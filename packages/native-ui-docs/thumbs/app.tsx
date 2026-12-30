@@ -1013,6 +1013,8 @@ const NATIVE_ONLY: [number, string, KnownIcon, Hue, string][] = [
   [5, 'Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
   [5, 'Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
   [6, 'Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
+  [10, 'Band', 'square', 'green', "A stretch in the worker's own colour"],
+  [10, 'Message', 'message-square', 'green', 'What a function did, drawn in the Chat'],
 ]
 
 const INLINE = {

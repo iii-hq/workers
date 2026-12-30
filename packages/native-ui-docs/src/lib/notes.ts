@@ -170,6 +170,45 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
 - The host brings the inset at the sides: a content with a padding of its own there sits further in than the title.
 `,
+  Message: `
+What the Chat shows where a function of the worker ran, in place of the row of the call, whichever agent ran it. Declare it with \`defineMessage\` and list it in \`defineApp({ messages })\`:
+
+\`\`\`tsx
+const report = defineMessage({
+  id: 'report',
+  of: ['reports::render'],
+  params: ({ input, output }) => {
+    const made = output as { id?: string } | null
+    return made?.id ? { id: made.id, name: String(input.name) } : null
+  },
+  text: (all) => (all.length === 1 ? \`Made \${all[0].name}\` : \`Made \${all.length} reports\`),
+  view: () => {
+    const m = useMessage<typeof report>()
+    return (
+      <Band padding={16} gap={8}>
+        <For each={m.items()}>{(r) => <Text role="strong">{r.name}</Text>}</For>
+      </Band>
+    )
+  },
+})
+
+defineApp({ pages: { root: Root }, messages: [report] })
+\`\`\`
+
+- **One answer, one message**, where the first of its calls was. \`params\` runs in the worker's VM on each call that is over (\`when: 'started'\`: from its first moment) and \`items()\` has what it made of them, equal ones once; null leaves a call out. That one, and a call that failed, keep their rows.
+- **\`text\`** is the message in words: found, copied, read aloud, and shown where the view can't be. With nothing of either, the rows of the calls are there as ever.
+- **The host draws the frame**: rounded corners that cut the body, 300 to 660 dp wide, as tall as its body up to ${catalog.limits.maxMessageHeight} dp, where it is cut. The padding is the view's. Nothing scrolls, and another height comes at most once a second, never under a finger.
+- **\`useMessage()\`** gives \`items()\`, \`width()\` and \`session\`; \`useSurface()\` says where a view that a [Widget](/widget) also uses is drawn.
+- **By itself it changes nothing**: it starts because somebody reads a conversation. Until a touch on it, within the last 5 s, \`iii.call\` reaches only the functions that the declaration names in \`reads\`, which only read; any other is \`forbidden\`.
+- **It asks nothing**, as a widget, but for a link: within 5 s of a touch \`iii.openUrl\` asks and opens the web, and opens an address of the worker's own (\`iii://<ns>/…\`) where the app shows it, without a question.
+- At most four are live in a conversation, the ones on screen; the others are their last picture.
+- The build writes the declarations next to the bundle (\`native.messages.json\`) for the worker's descriptor. An app of an older catalogue shows the rows of the calls.
+`,
+  Band: `
+- The colour and the ink are the worker's tile's, in the light and in the dark theme: text, icons and buttons in it need no tone. The tones that mean something (danger, success) are the ink too, so say it in words.
+- A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
+- A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
+`,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
 
@@ -312,6 +351,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
 - \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
+- **In a [message](/message)** it plays too, and one without a \`poster\` shows its first frame, which the app reads from the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
 `,
   HtmlView: `
 - **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
