@@ -60,6 +60,16 @@
 - **A whole chat can be copied or saved.** "Export" in a chat's menu copies it as Markdown, downloads
   it, or downloads it with its sub-agents; the command palette has the first two. It is the whole chat,
   also what isn't loaded, and what a worker keeps out of the raw view of its calls stays out here.
+- **A marked part of a chat is copied as Markdown.** Links keep their address, lists their numbers,
+  code its fence, and tables, mentions and pictures what they mean; a mail or a document gets clean
+  HTML. Words marked inside one line stay just those words, and lines inside one code block just those
+  lines. Across several messages the names, times and buttons stay out. The bar over marked text
+  copies the same.
+- **A table in a reply can be copied.** Point at it (or reach it with the keyboard; on a touch screen
+  the button is always there) and a button under its last column copies it as Markdown, CSV or HTML,
+  or as aligned text for chat apps. Markdown and HTML keep links, bold and code; CSV and the aligned
+  text hold the words, and what a spreadsheet would run as a formula arrives in CSV as text. Works in
+  worker pages' Markdown too.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

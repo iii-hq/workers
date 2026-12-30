@@ -219,8 +219,8 @@ describe('UserMessage', () => {
     const html = renderToStaticMarkup(<Message message={message} />)
 
     expect(html).toContain('data-slash-command="/skill:coder/index"')
-    // The data attribute and the visible label only — no chip repeating it.
-    expect(html.match(/coder\/index/g)).toHaveLength(2)
+    // Shown once: no chip repeats it.
+    expect(html.match(/>\/?coder\/index</g)).toHaveLength(1)
     expect(html).not.toContain('skill:coder/index</span>')
     expect(html).toContain('>/other</span>')
   })

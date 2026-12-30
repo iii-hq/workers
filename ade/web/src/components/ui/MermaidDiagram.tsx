@@ -8,6 +8,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { ImageViewer } from '@/components/ui/ImageViewer'
 import { type Theme, useTheme } from '@/hooks/use-theme'
+import { codeFence } from '@/lib/markdown-copy'
 import { cachedMermaidSvg, renderMermaid } from '@/lib/mermaid'
 
 export const MermaidStreamingContext = createContext(false)
@@ -108,6 +109,8 @@ export function MermaidDiagram({ source }: { source: string }) {
       ref={figureRef}
       className="my-4 min-w-0 max-w-full rounded-lg border border-border bg-bg"
       data-mermaid-diagram=""
+      data-markdown-copy={codeFence(source, 'mermaid')}
+      data-copy-text={source}
     >
       <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-ink-faint">
         <span>Mermaid</span>

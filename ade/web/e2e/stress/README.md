@@ -45,6 +45,11 @@ It asserts behaviour, not timings, so it has no budgets.
 `transcript-print.spec.ts` does it for a print, which draws every loaded row, and
 `transcript-copy.spec.ts` for Select all and copy, which does too.
 
+`pnpm test:marks` runs `transcript-marks.spec.ts`: it copies marked parts of
+replies (`?say=`) with the mouse and the keyboard. Browsers mark differently, so
+it runs in Chromium, Firefox and WebKit, against a production build of the page
+(`pnpm exec playwright install chromium firefox webkit` once before).
+
 ## Cold start
 
 `cold-start.spec.ts` measures opening the console with many workers installed,
