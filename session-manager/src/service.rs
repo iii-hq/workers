@@ -125,6 +125,9 @@ impl Clock for SystemClock {
 
 /// How many chats a search reads from their files at a time.
 const SEARCH_READS: usize = 4;
+/// How many function results a search reads to find the one that names a pull
+/// request the chat created. It is among the next few, or there is none.
+const RESULTS_READ_FOR_A_CALL: usize = 50;
 
 /// Run work that keeps a core busy where it holds up no other request.
 async fn off_the_runtime<T: Send + 'static>(
@@ -673,26 +676,50 @@ impl SessionService {
     }
 
     /// Add the results of the calls that created a pull request, which name
-    /// it. A summary doesn't say which call a result answers, so the results
-    /// behind such a call are read until its own is there.
+    /// it. A summary doesn't say which call a result answers, and summaries
+    /// come in no order. So what follows the call is read, nearest first, until
+    /// its result is there or [`RESULTS_READ_FOR_A_CALL`] were read: a call that
+    /// waits, or that a fork cut off from its result, has none.
     async fn add_created_pull_requests(
         &self,
         session_id: &str,
         summaries: &[EntrySummary],
         builder: &mut SearchDocBuilder,
     ) -> Result<(), SessionError> {
-        let mut waiting: HashSet<String> = HashSet::new();
-        // The results from one assistant message to the next.
-        for turn in summaries.chunk_by(|_, next| next.role != Some(Role::Assistant)) {
-            waiting.extend(builder.create_calls(&turn[0].id).iter().cloned());
-            if waiting.is_empty() {
-                continue;
+        let mut made: Vec<(&str, HashSet<String>)> = Vec::new();
+        for entry in summaries {
+            let calls = builder.create_calls(&entry.id);
+            if !calls.is_empty() {
+                made.push((&entry.id, calls.iter().cloned().collect()));
             }
-            let results: Vec<(String, u64)> = turn
-                .iter()
-                .filter(|entry| entry.role == Some(Role::FunctionResult))
-                .map(|entry| (entry.id.to_string(), entry.size))
-                .collect();
+        }
+        if made.is_empty() {
+            return Ok(());
+        }
+        let mut following: HashMap<&str, Vec<&EntrySummary>> = HashMap::new();
+        for entry in summaries {
+            if let Some(parent) = entry.parent_id.as_deref() {
+                following.entry(parent).or_default().push(entry);
+            }
+        }
+        for (asked, mut waiting) in made {
+            let mut results: Vec<(String, u64)> = Vec::new();
+            let mut seen = HashSet::from([asked]);
+            let mut level = vec![asked];
+            while !level.is_empty() && results.len() < RESULTS_READ_FOR_A_CALL {
+                let mut below = Vec::new();
+                for entry in level.iter().filter_map(|id| following.get(id)).flatten() {
+                    if !seen.insert(&entry.id) {
+                        continue;
+                    }
+                    if entry.role == Some(Role::FunctionResult) {
+                        results.push((entry.id.to_string(), entry.size));
+                    }
+                    below.push(&*entry.id);
+                }
+                level = below;
+            }
+            results.truncate(RESULTS_READ_FOR_A_CALL);
             self.for_each_entry(session_id, &results, |entry| {
                 if let SessionEntry::Message { message, .. } = &entry
                     && let AgentMessage::FunctionResult {
@@ -3944,6 +3971,7 @@ mod tests {
     /// it, or not at all, since a search reads no other results of functions.
     #[tokio::test]
     async fn a_chat_finds_the_pull_request_it_created_among_its_results() {
+        use crate::search::PullRequestSource::{Created, Mentioned};
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
         let link = "https://github.com/acme/shop/pull/2616";
@@ -3977,7 +4005,7 @@ mod tests {
                 })
             };
             let elsewhere = "https://github.com/acme/shop/pull/7";
-            for message in [
+            let messages = [
                 asks(vec![call("c0", "github::pr::list", serde_json::json!({}))]),
                 result("c0", "github::pr::list", elsewhere),
                 asks(vec![call("c1", function_id, arguments)]),
@@ -3985,18 +4013,33 @@ mod tests {
                 asks(vec![call("c2", "github::pr::list", serde_json::json!({}))]),
                 result("c2", "github::pr::list", elsewhere),
                 result("c1", "github::pr::create", link),
-            ] {
+            ];
+            for (n, message) in messages.into_iter().enumerate() {
                 let request = AppendRequest {
                     session_id: id.clone(),
                     message: Some(serde_json::from_value(message).expect("message")),
                     custom: None,
                     parent_id: None,
-                    entry_id: None,
+                    // The store lists them by id: each answer before its call.
+                    entry_id: Some(format!("e{}", 9 - n)),
                     origin: None,
                 };
                 service.append(request, false).await.expect("append");
             }
             created.push(id);
+        }
+        // A fork has the result as a copy, under ids of its own.
+        let mut forks = Vec::new();
+        for title in ["fork", "another fork", "a third"] {
+            let (forked, _) = service
+                .fork(ForkRequest {
+                    session_id: created[0].clone(),
+                    entry_id: "e4".into(),
+                    title: Some(title.into()),
+                })
+                .await
+                .expect("fork");
+            forks.insert(0, (forked.session_id, Some(Mentioned), false));
         }
         let named = stamped_session(&service, "till", &[("look", link, "b")]).await;
 
@@ -4008,12 +4051,12 @@ mod tests {
             };
             hits.iter().map(of).collect::<Vec<_>>()
         };
-        use crate::search::PullRequestSource::{Created, Mentioned};
-        let expected = vec![
+        let mut expected = vec![
             (created[1].clone(), Some(Created), false),
             (created[0].clone(), Some(Created), false),
             (named, Some(Mentioned), true),
         ];
+        expected.extend(forks);
         assert_eq!(found().await, expected);
         assert!(search_in(&service, "#7", None, None).await.is_empty());
 
