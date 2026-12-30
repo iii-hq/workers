@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { insertIntoComposer } from '@/lib/composer-insert'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
@@ -127,4 +127,24 @@ it('a waiting answer goes out as it was given', async () => {
   await insert('* a\n1. b\n1. c', { submit: true })
   await render()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
+})
+
+it('tells two files of one name apart, and takes the name they are kept under', async () => {
+  await render()
+  const shot = () => new File(['x'], 'image.png', { type: 'image/png' })
+  await act(async () => {
+    attachToComposer([shot()])
+    await later()
+  })
+  await act(async () => {
+    attachToComposer([shot()])
+    await later()
+  })
+  const [chips] = onAttachmentsChange.mock.lastCall as [Attachment[]]
+  expect(chips.map(({ name }) => name)).toEqual(['image.png', 'image-2.png'])
+  expect(editor()).toMatch(/image\.png.*image-2\.png/)
+  // The chat already had an `image-2.png`.
+  const synced = { ...chips[1], attachmentId: 'a_2', name: 'image-3.png' }
+  await render({ syncedAttachments: [chips[0], synced] })
+  expect(editor()).toMatch(/image\.png.*image-3\.png/)
 })
