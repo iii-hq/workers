@@ -27,7 +27,10 @@ import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
-import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
+import {
+  AgentOptionsMenu,
+  agentModeStandsOut,
+} from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
 import {
   ChatSettingsSheet,
@@ -322,7 +325,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   // Taken out of the box they are behind "+", and here only while they say
   // something: anything but iii asking first is never out of sight.
   const permissionsInBar = isInBar(bar, 'permissions') || permissionsStandOut
-  const modeInBar = isInBar(bar, 'agent-options')
+  const modeInBar =
+    isInBar(bar, 'agent-options') ||
+    (options.agent ? agentModeStandsOut(options.agent.view) : false)
   // With harnesses to look at, the picker opens during a turn too, and says why
   // nothing can be changed.
   const modelPaused =

@@ -58,18 +58,26 @@ export function agentOptionsLabel(view: AgentOptionsView): string {
   return names.length > 0 ? names.join(' · ') : 'Options'
 }
 
+/** The person sees every permission request of the chat. */
+const showsEachRequest = (view: AgentOptionsView) =>
+  view.asks || view.autoAllow === false
+
+/** Set for this chat, or something runs in it without a question: never to be
+ *  out of sight, whatever was taken out of the message box. */
+export const agentModeStandsOut = (view: AgentOptionsView): boolean =>
+  view.chosen || !showsEachRequest(view)
+
 /** When a change applies, then what happens to the chat's permission requests (the last line). */
 export function agentOptionsNotes(
   view: AgentOptionsView,
   running: boolean,
 ): string[] {
   const hasMode = view.options.some((option) => option.permission)
-  const requests =
-    view.asks || view.autoAllow === false
-      ? 'This chat shows you each request.'
-      : view.autoAllow === 'edits'
-        ? `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
-        : `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
+  const requests = showsEachRequest(view)
+    ? 'This chat shows you each request.'
+    : view.autoAllow === 'edits'
+      ? `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
+      : `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
   return running
     ? ['Takes effect with your next message.', requests]
     : [requests]

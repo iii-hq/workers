@@ -90,7 +90,10 @@ import type {
 import type { AgentInMenu } from './AgentProfilePicker'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
-import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
+import {
+  AgentOptionsMenu,
+  agentModeStandsOut,
+} from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
@@ -1705,7 +1708,9 @@ export function Composer({
   // Taken out of the box they are behind "+", and here only while they say
   // something: anything but iii asking first is never out of sight.
   const permissionsInBar = isInBar(bar, 'permissions') || permissionsStandOut
-  const modeInBar = isInBar(bar, 'agent-options')
+  const modeInBar =
+    isInBar(bar, 'agent-options') ||
+    (agentOptions ? agentModeStandsOut(agentOptions.view) : false)
   const [agentName, setAgentName] = useState<string | null>(null)
   const [agentPage, setAgentPage] = useState<HTMLElement | null>(null)
   const agentNode = agentPicker?.({

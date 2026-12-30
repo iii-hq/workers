@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { rememberedMessageBar, rememberMessageBar } from '@/lib/message-bar'
 import type { ComposerControlProps } from '@/types/injectable-ui'
+import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import { Composer } from '../Composer'
 import { RichComposerFromProps } from './tiptap/like-classic/props.fixture'
 import { composerControlNodes } from './worker-controls'
@@ -55,6 +56,34 @@ function Judge({ metadata, reportAtDefault }: ComposerControlProps) {
   return <button type="button" aria-label="Decision model" />
 }
 
+/** An agent with a mode of its own, such as Codex. */
+const agentMode = (
+  view: Partial<AgentOptionsHandle['view']>,
+): AgentOptionsHandle => ({
+  view: {
+    rev: 1,
+    options: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        description: null,
+        type: 'select',
+        permission: true,
+        value: 'ask',
+        values: [{ value: 'ask', name: 'Ask', description: null }],
+      },
+    ],
+    chosen: false,
+    asks: true,
+    autoAllow: false,
+    ...view,
+  },
+  error: null,
+  refresh: vi.fn(),
+  pick: vi.fn(),
+  reset: vi.fn(),
+})
+
 describe.each([
   ['the message box', Composer],
   ['the rich message box', RichComposerFromProps],
@@ -62,6 +91,7 @@ describe.each([
   const render = (
     mode: 'manual' | 'full' = 'manual',
     bank: string | null = null,
+    agentOptions: AgentOptionsHandle | null = null,
   ) =>
     act(async () =>
       root.render(
@@ -72,6 +102,7 @@ describe.each([
             modelOptions={[]}
             permissionMode={mode}
             thinkingLevel="default"
+            agentOptions={agentOptions}
             showMemoryBank
             memoryBank={bank}
             onMemoryBankChange={vi.fn()}
@@ -143,6 +174,18 @@ describe.each([
     // Prevents: a chat that never asks, and nobody sees it.
     await render('full', 'work')
     expect(parts()).toEqual({ ...NONE, memory: true, permissions: true })
+  })
+
+  // Prevents: an agent that asks nothing, behind the "+".
+  it.each([
+    ['at its default, asking each time', {}, false],
+    ['set for this chat', { chosen: true }, true],
+    ['with every request allowed', { asks: false, autoAllow: true }, true],
+    ['with edits allowed', { asks: false, autoAllow: 'edits' }, true],
+  ] as const)("an agent's own mode, taken out, %s", async (_, view, shown) => {
+    rememberMessageBar({ 'agent-options': false }, {})
+    await render('manual', null, agentMode(view))
+    expect(has('[data-fold="agent-options"]')).toBe(shown)
   })
 
   it('a right click on them leads to the choice, and it holds', async () => {
