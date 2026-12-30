@@ -24,6 +24,8 @@ export interface CatalogModelRow {
   option_descriptors?: ProviderOptionDescriptor[]
   /** The provider keeps it for those who still use it; absent means current. */
   legacy?: boolean
+  /** Who made it (`openai`), where the provider serves several makers' models. */
+  maker?: string
 }
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
@@ -131,6 +133,7 @@ export function parseModelRows(
       speeds,
       ...(option_descriptors ? { option_descriptors } : {}),
       ...(o.legacy === true ? { legacy: true } : {}),
+      ...(typeof o.maker === 'string' && o.maker ? { maker: o.maker } : {}),
     })
   }
   return out
@@ -195,6 +198,7 @@ export function catalogRowsToModelOptions(
       ? { optionDescriptors: m.option_descriptors }
       : {}),
     ...(m.legacy ? { older: true } : {}),
+    ...(m.maker ? { maker: m.maker } : {}),
   }))
 }
 

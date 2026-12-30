@@ -158,6 +158,36 @@ describe('the picker’s models', () => {
     ])
   })
 
+  it('names who made a model where one agent runs several makers’', () => {
+    const rows = [
+      ['one', 'GPT 6.3 Astra', 'openai'],
+      ['two', 'Grok 4.7'],
+      // An id says nothing of its maker.
+      ['claude-three', 'Kimi K3'],
+      ['four', 'Renamed', 'google'],
+    ].map(([id, display_name, maker]) => ({
+      id,
+      display_name,
+      maker,
+      provider: 'agent',
+    }))
+    const list = catalogRowsToModelOptions(parseModelRows(rows))
+    const named = (byMaker: boolean) =>
+      Object.fromEntries(
+        pickerModels(list, { providerName: () => 'Agent', byMaker }).map(
+          ({ name, provider, maker }) => [name, [provider, maker]],
+        ),
+      )
+    expect(named(true)).toEqual({
+      'GPT-6.3 Astra': ['OpenAI', 'openai'],
+      'Grok 4.7': ['xAI', 'xai'],
+      'Kimi K3': ['Agent', undefined],
+      Renamed: ['Google', 'google'],
+    })
+    // iii's own names who serves it: that is what one pays.
+    expect(named(false)['GPT-6.3 Astra']).toEqual(['Agent', undefined])
+  })
+
   it('keeps the chat’s model while its provider is away, not while it reads', () => {
     const away = { providerName, current: 'gone::gpt-5.5' }
     expect(pickerModels(options, away)[0]).toMatchObject({

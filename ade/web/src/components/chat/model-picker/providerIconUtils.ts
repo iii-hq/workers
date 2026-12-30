@@ -16,6 +16,10 @@ export type ModelEsque = {
   /** Who serves it, and how that is paid for. */
   provider?: string | undefined
   paidBy?: ConnectionKind | undefined
+  /** Whose logo it has, where that isn't its provider's. */
+  maker?: string | undefined
+  /** The logo its provider's worker brings, for one this console doesn't know. */
+  providerIcon?: string | undefined
   aliases?: ReadonlyArray<string> | undefined
   isDefault?: boolean | undefined
   badge?: 'new' | undefined

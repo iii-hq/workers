@@ -133,7 +133,7 @@ const get = (selector: string) => {
 const click = (selector: string) => act(async () => get(selector).click())
 const hand = () => handOf(look, (one) => document.querySelector(one))
 const turnOn = async (name: string, on = true) => {
-  await act(async () => hand().reveal()?.click())
+  await act(async () => hand().reveal())
   await act(async () => hand().toggle(name, on).click())
 }
 const trigger = () => get('[data-model-picker-trigger]')
@@ -574,7 +574,7 @@ describe.each(EVERY)('in the look %s', (drawn) => {
           onModelOptionsChange: onOptions,
         })
       await show()
-      await act(async () => hand().reveal()?.click())
+      await act(async () => hand().reveal())
       expect(document.body.textContent).toContain('Brand new')
       // The agent's own mode has a pill of its own.
       expect(document.querySelector('[aria-label^="Mode:"]')).toBeNull()

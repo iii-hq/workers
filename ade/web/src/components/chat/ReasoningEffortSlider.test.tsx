@@ -69,12 +69,11 @@ describe('ReasoningEffortSlider', () => {
     expect(html).toContain('aria-valuetext="default"')
   })
 
-  it('calls no level chosen when none is, and lets one take the first', () => {
+  it('calls no level chosen when none is', () => {
     const html = renderToStaticMarkup(
       <ReasoningEffortSlider options={OPTIONS} value="" onChange={() => {}} />,
     )
     expect(html).toContain('aria-valuetext="Not set"')
-    expect(html).toContain('min="-1"')
     expect(html).not.toContain('aria-pressed="true"')
   })
 })

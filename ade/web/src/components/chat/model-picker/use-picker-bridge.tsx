@@ -192,6 +192,9 @@ export function usePickerBridge(
       ? [ownModelRow(entry)]
       : pickerModels(offered, {
           providerName: (id) => providerLabel(list.providers, id),
+          providerIcon: (id) =>
+            list.providers.find((one) => one.id === id)?.icon_svg,
+          byMaker: entry.id !== DEFAULT_HARNESS_ID,
           paidBy: (id) =>
             connectionKindOf(
               id,
@@ -501,7 +504,9 @@ export function usePickerBridge(
       choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID)
         ? { onAddProvider: addProvider }
         : {}),
-      ...(canConfigure
+      ...(ctx &&
+      (canConfigure ||
+        choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID))
         ? {
             onConfigureProvider: (providerId: string) => {
               onClose()

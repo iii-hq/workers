@@ -14,11 +14,7 @@ export const byText = (find: Find, group: string, text: string) =>
 /** For a new look: a `hand.ts` in its folder, which carries the look's id. */
 export interface Hand {
   /** What to press to turn an option on or off. */
-  toggle: (
-    find: Find,
-    name: string,
-    on: boolean,
-  ) => Element | null | undefined
+  toggle: (find: Find, name: string, on: boolean) => Element | null | undefined
   fast: (find: Find, name: string) => Element | null | undefined
   /** What to press before the options are there. */
   reveal?: (find: Find) => Element | null | undefined
@@ -26,6 +22,8 @@ export interface Hand {
   columnHasSpeed: boolean
   /** Where the levels are, in their order; the chosen one is on. */
   levels?: string
+  /** It has every option's values in sight, and no menu for them. */
+  hasNoMenus?: boolean
   /** What it says of a model without any. */
   none?: string
   /** What the rows that open something say. */
@@ -66,6 +64,7 @@ export function handOf(look: PickerLookId, find: Find) {
   return {
     list: LOOKS.find(({ id }) => id === look)?.look.list,
     rows: hand.rows ?? ROWS,
+    hasNoMenus: hand.hasNoMenus === true,
     none: hand.none ?? 'No effort levels',
     levels: () => levels().map(nameOf),
     level: (name: string) =>
@@ -80,7 +79,14 @@ export function handOf(look: PickerLookId, find: Find) {
       return on ? nameOf(on) : null
     },
     columnHasSpeed: hand.columnHasSpeed,
-    reveal: () => hand.reveal?.(find) as HTMLElement | null | undefined,
+    /** Not `click()`: jsdom refuses that for anything in a disabled fieldset. */
+    reveal: () => {
+      hand
+        .reveal?.(find)
+        ?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        )
+    },
     toggle: (name: string, on: boolean) =>
       there(hand.toggle(find, name, on), name),
     fast: (name: string) => there(hand.fast(find, name), name),

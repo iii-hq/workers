@@ -397,8 +397,7 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       await press('Enter')
       // Where the list opens on the chat's own model, that is the one marked.
       if (hasTab()) expect(onPick).not.toHaveBeenCalled()
-      else
-        expect(onPick).toHaveBeenCalledExactlyOnceWith('iii', 'openai::luna')
+      else expect(onPick).toHaveBeenCalledExactlyOnceWith('iii', 'openai::luna')
     })
 
     it('picks by number, over the rows that can be picked', async () => {
@@ -493,5 +492,41 @@ describe('on a phone, in a look that has a list by provider', () => {
     // A search is one list, by what matches best.
     await type('three')
     expect(headings()).toEqual([])
+  })
+
+  it('leads there by Enter as well, and picks nothing for it', async () => {
+    const onConfigureProvider = vi.fn()
+    await open({
+      model: 'b::2',
+      modelOptionsByInstance: new Map([['iii', list]]),
+      onConfigureProvider,
+    })
+    get('[data-provider-group="Acme"] button').focus()
+    await press('Enter')
+    expect(onPick).not.toHaveBeenCalled()
+  })
+
+  it('keeps two providers of one name apart, and older models with their own', async () => {
+    await open({
+      model: 'a::1',
+      modelOptionsByInstance: new Map([
+        [
+          'iii',
+          [
+            model('a::1', 'One', { provider: 'Acme' }),
+            model('b::1', 'Two', { provider: 'Borealis' }),
+            model('a2::1', 'Three', { provider: 'Acme' }),
+            model('a::0', 'Zero', { provider: 'Acme', isLegacy: true }),
+          ],
+        ],
+      ]),
+    })
+    expect(headings()).toEqual(['Acme', 'Acme', 'Borealis'])
+    const fold = [...host.querySelectorAll<HTMLElement>('[role="option"]')].at(
+      -1,
+    )
+    await act(async () => fold?.click())
+    expect(rows()).toEqual(['a::1', 'a::0', 'a2::1', 'b::1', 'Older models'])
+    expect(headings()).toEqual(['Acme', 'Acme', 'Borealis'])
   })
 })

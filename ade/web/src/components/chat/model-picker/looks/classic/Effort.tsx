@@ -1,7 +1,7 @@
 import { use } from 'react'
+import { ReasoningEffortSlider } from '../../../ReasoningEffortSlider'
 import { DockedPickerContext } from '../../docked-context'
 import type { PickerLook } from '../look'
-import { ReasoningEffortSlider } from '../../../ReasoningEffortSlider'
 
 /** The levels as one slider. */
 export const Effort: PickerLook['Levels'] = ({ levels, note, alone }) => {

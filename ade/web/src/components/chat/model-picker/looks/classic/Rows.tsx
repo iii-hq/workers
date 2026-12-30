@@ -56,7 +56,8 @@ function ModelRow(
         <ModelMark
           modelId={model.slug}
           modelLabel={model.name}
-          providerId={providerForModel(model.slug)}
+          providerId={model.maker ?? providerForModel(model.slug)}
+          providerIconSvg={model.providerIcon}
           providerLabel={model.provider ?? model.entry.displayName}
           className="size-4"
         />

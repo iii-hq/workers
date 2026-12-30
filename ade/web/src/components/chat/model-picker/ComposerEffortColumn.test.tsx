@@ -85,7 +85,7 @@ const get = (selector: string) => {
 }
 const click = (element: HTMLElement) => act(async () => element.click())
 const hand = () => handOf(look, (one) => document.querySelector(one))
-const reveal = () => act(async () => hand().reveal()?.click())
+const reveal = () => act(async () => hand().reveal())
 const chosenFor = (id: string) =>
   chosen?.find((selection) => selection.id === id)?.value
 

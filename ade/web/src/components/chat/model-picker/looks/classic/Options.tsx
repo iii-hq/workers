@@ -69,6 +69,7 @@ export const Options: PickerLook['Options'] = ({
       {/* No button: in a chat that can't be changed now it opens as well. */}
       {more.length > 0 ? (
         <details open={isOpen}>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is there to be pressed */}
           <summary
             data-effort-row
             tabIndex={tabStop && first.length === 0 ? 0 : -1}

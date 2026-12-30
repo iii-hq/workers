@@ -112,7 +112,7 @@ export function ModelListRow(
           <ModelMark
             modelId={model.slug}
             modelLabel={model.name}
-            providerId={providerForModel(model.slug)}
+            providerId={model.maker ?? providerForModel(model.slug)}
             providerLabel={model.subProvider ?? model.entry.displayName}
             className="size-4"
           />

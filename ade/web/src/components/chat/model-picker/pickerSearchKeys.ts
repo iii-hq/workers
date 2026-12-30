@@ -23,7 +23,7 @@ export function pickerSearchKeys(input: {
   onPick: (slug: string, instanceId: ProviderInstanceId) => boolean
   onFocusEffort: (() => void) | undefined
   /** False without a rail to go to: the key does what it always does. */
-  onFocusRail: () => boolean
+  onFocusRail: (backwards: boolean) => boolean
 }) {
   return (
     event: KeyboardEvent<HTMLInputElement> & {
@@ -45,7 +45,7 @@ export function pickerSearchKeys(input: {
         !event.shiftKey &&
         input.query.length === 0) ||
       (event.key === 'Tab' && event.shiftKey)
-    if (plain && toRail && input.onFocusRail()) {
+    if (plain && toRail && input.onFocusRail(event.key === 'Tab')) {
       take()
       return
     }

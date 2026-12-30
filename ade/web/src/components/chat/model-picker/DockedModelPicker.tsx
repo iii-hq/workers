@@ -144,6 +144,9 @@ export function DockedModelPicker({
         }}
         className={cn(
           'relative flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
+          // A sheet is lower than what is in it on a phone that lies on its side.
+          look.sheet !== undefined &&
+            'min-w-0 overflow-y-auto overscroll-contain',
           className,
         )}
       >

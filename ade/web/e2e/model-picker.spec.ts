@@ -139,7 +139,10 @@ async function take(page: Page, option: string, name: string) {
 }
 const level = (page: Page, name: string) =>
   look === 'classic'
-    ? page.getByRole('button', { name: `${name} reasoning effort` })
+    ? page.getByRole('button', {
+        name: `${name} reasoning effort`,
+        exact: true,
+      })
     : page.locator(`[data-effort-level="${name}"]`)
 /** Looks a model up first where a list starts with a few. */
 async function pick(page: Page, slug: string, name: string) {
@@ -663,12 +666,16 @@ test.describe('Classic', () => {
     // By keyboard alone: Tab leads from the search to the first grip.
     await page.getByPlaceholder(SEARCH).focus()
     await page.keyboard.press('Tab')
-    await expect(page.getByRole('button', { name: /^Move/ }).first()).toBeFocused()
+    await expect(
+      page.getByRole('button', { name: /^Move/ }).first(),
+    ).toBeFocused()
     await page.keyboard.press('End')
     await expect
       .poll(() => starred(page))
       .toEqual([three[2], three[0], three[1]])
-    await expect(page.getByRole('button', { name: /^Move/ }).last()).toBeFocused()
+    await expect(
+      page.getByRole('button', { name: /^Move/ }).last(),
+    ).toBeFocused()
   })
 
   test('keeps the effort and its last line in a short window', async ({
@@ -739,6 +746,44 @@ test.describe('Classic', () => {
       /Cobalt model 1, High/i,
     )
     await expect(page.locator(TRIGGER)).toBeFocused()
+  })
+
+  test('its sheet can be used whole on a phone that lies on its side, and a small tablet', async ({
+    page,
+  }) => {
+    for (const [width, height] of [
+      [740, 360],
+      [700, 900],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await openPicker(page, '?at=right')
+      const box = await boxOf(page)
+      const last = page.locator('[data-model-details-trigger]')
+      await last.scrollIntoViewIfNeeded()
+      await expect(last).toBeInViewport({ ratio: 1 })
+      const foot = await boxOf(page, '[data-model-details-trigger]')
+      // At the foot of the sheet, with no gap under it.
+      expect(foot.y + foot.height).toBeLessThanOrEqual(box.y + box.height)
+      expect(foot.y + foot.height).toBeGreaterThan(box.y + box.height - 40)
+      await page.getByRole('switch', { name: 'Fast' }).click()
+      await expect(page.locator(TRIGGER)).toHaveAttribute('aria-label', /Fast/)
+    }
+  })
+
+  test('keeps what was typed when another style draws it in another frame', async ({
+    page,
+  }) => {
+    look = ''
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPicker(page, '?at=right')
+    await page.getByPlaceholder(SEARCH).fill('cobalt')
+    const choice = page.getByRole('group', { name: 'Style of this picker' })
+    await choice.getByText('T3 Code').click()
+    await expect(page.locator(BOX)).toBeVisible()
+    await expect(page.getByPlaceholder(SEARCH)).toHaveValue('cobalt')
+    await choice.getByText('Classic').click()
+    await expect(page.getByPlaceholder(SEARCH)).toHaveValue('cobalt')
+    await expect(page.locator(BOX)).toHaveCount(0)
   })
 
   test('manages models in a dialog over it, and is there again after it', async ({

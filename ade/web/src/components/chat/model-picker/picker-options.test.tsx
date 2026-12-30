@@ -159,7 +159,7 @@ describe.each(EVERY)('in the look %s', (drawn) => {
     it('take no click', async () => {
       await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
       const hand = handOf(look, (one) => document.querySelector(one))
-      await act(async () => hand.reveal()?.click())
+      await act(async () => hand.reveal())
       const controls = [
         ...all('[data-model-picker-effort] button'),
         ...all('[role="radio"]:not(input)'),
@@ -179,8 +179,8 @@ describe.each(EVERY)('in the look %s', (drawn) => {
     it('close a menu that was open', async () => {
       await show([EFFORT, MODE])
       const row = all('[aria-label="Style: Usual"]')[0]
-      // A look that has the values side by side has no menu.
-      if (!row) return
+      if (handOf(look, () => null).hasNoMenus)
+        return expect(row).toBeUndefined()
       await act(async () => row?.click())
       expect(all('[role="menuitemradio"]').length).toBe(3)
       await show([EFFORT, MODE], true)

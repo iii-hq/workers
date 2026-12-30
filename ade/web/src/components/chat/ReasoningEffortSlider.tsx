@@ -108,6 +108,8 @@ interface ReasoningEffortSliderProps {
   showStops?: boolean
 }
 
+const FIRST_KEYS = ['ArrowLeft', 'ArrowRight', 'Home', 'Enter', ' ']
+
 /**
  * Reasoning effort as a pill slider: drag, click a dot, or arrow the thumb
  * across the levels. The fill and the level name take on more of the accent
@@ -135,6 +137,10 @@ export function ReasoningEffortSlider({
   const swap = useTextSwap(current?.label ?? current?.effort ?? '')
 
   if (options.length === 0) return null
+  const takeFirst = () => {
+    const first = options.find((option) => !option.disabled)
+    if (first) onChange(first.effort)
+  }
 
   return (
     <div
@@ -179,11 +185,13 @@ export function ReasoningEffortSlider({
         <input
           id={id}
           type="range"
-          min={Math.min(0, index)}
+          min={0}
           max={Math.max(0, options.length - 1)}
           step={1}
-          value={index}
-          aria-valuetext={current ? (current.label ?? current.effort) : 'Not set'}
+          value={Math.max(0, index)}
+          aria-valuetext={
+            current ? (current.label ?? current.effort) : 'Not set'
+          }
           title={current?.description}
           disabled={disabled}
           onChange={(event) => {
@@ -194,6 +202,16 @@ export function ReasoningEffortSlider({
             while (options[at]?.disabled) at += step
             const next = options[at]
             if (next && next.effort !== value) onChange(next.effort)
+          }}
+          // Nothing chosen stands where the first level is, so going there is
+          // no change for the browser.
+          onClick={() => {
+            if (index < 0) takeFirst()
+          }}
+          onKeyDown={(event) => {
+            if (index >= 0 || !FIRST_KEYS.includes(event.key)) return
+            event.preventDefault()
+            takeFirst()
           }}
           className="reasoning-effort__range"
         />

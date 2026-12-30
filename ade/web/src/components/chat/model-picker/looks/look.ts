@@ -4,8 +4,8 @@ import type {
   ColumnControl,
   SelectDescriptor,
 } from '../effort-controls'
-import type { TraitsSelection, TraitsSelectionInput } from '../traits'
 import type { ModelEsque } from '../providerIconUtils'
+import type { TraitsSelection, TraitsSelectionInput } from '../traits'
 import type { Picker } from '../use-picker'
 
 /** One of a model's levels. */

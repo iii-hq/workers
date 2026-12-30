@@ -28,7 +28,8 @@ function Mark({ model, className }: { model: ModelEsque; className: string }) {
     <ModelMark
       modelId={model.slug}
       modelLabel={model.name}
-      providerId={providerForModel(model.slug)}
+      providerId={model.maker ?? providerForModel(model.slug)}
+      providerIconSvg={model.providerIcon}
       providerLabel={model.provider ?? model.name}
       className={className}
     />

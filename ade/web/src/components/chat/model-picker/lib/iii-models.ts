@@ -21,9 +21,11 @@ import {
   formatModelLabel,
   modelNameFromId,
   providerForModel,
+  providerName,
 } from '../../model-picker-presentation'
 import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
+import { makerOf } from './makers'
 import { selectableProviderOptionChoices } from './model-options'
 import { serviceTierSpeed } from './model-traits'
 import type {
@@ -174,6 +176,9 @@ export function pickerModels(
   input: {
     providerName: (providerId: string) => string
     paidBy?: (providerId: string) => ConnectionKind
+    providerIcon?: (providerId: string) => string | undefined
+    /** An agent that runs several makers' models: named by those, it is one provider itself. */
+    byMaker?: boolean
     current?: ModelId | null
     loading?: boolean
   },
@@ -182,6 +187,7 @@ export function pickerModels(
   const models = options.map((option, index): ModelEsque => {
     const name = names[index]
     const provider = providerForModel(option.id)
+    const maker = input.byMaker ? makerOf(option) : null
     const twice = names.indexOf(name) !== names.lastIndexOf(name)
     return {
       slug: option.id,
@@ -192,7 +198,12 @@ export function pickerModels(
       // An id without a provider is the agent's own: nobody else serves it.
       ...(provider && option.id.includes(CATALOG_MODEL_KEY_SEP)
         ? {
-            provider: input.providerName(provider),
+            provider: maker
+              ? (providerName(maker) ?? maker)
+              : input.providerName(provider),
+            ...(maker
+              ? { maker }
+              : { providerIcon: input.providerIcon?.(provider) }),
             paidBy: input.paidBy?.(provider),
           }
         : {}),

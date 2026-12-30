@@ -28,6 +28,7 @@ import {
   DockedModelPicker,
   type DockedModelPickerProps,
 } from './DockedModelPicker'
+import type { PickerMemory } from './lib/picker-props'
 import type { ProviderInstanceId } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
 import { retainedModelWhileProviderLocked } from './ProviderModelPicker.logic'
@@ -90,6 +91,10 @@ export function ProviderModelPicker({
   // Touch opens on the popup itself so the on-screen keyboard stays down until the search is tapped.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)')
   const { look } = useChosenLook()
+  // Another style, or a phone that was turned, draws it in another frame.
+  const memory = useRef<PickerMemory | null>(null)
+  const isSheet = look.sheet !== undefined
+  const wasSheet = useRef(isSheet)
 
   // The popup focuses its search when it opens. Starting the list afresh while
   // it is open takes the focused field away, so the new one gets the focus.
@@ -133,10 +138,18 @@ export function ProviderModelPicker({
     if (next) {
       setAnchor(steadyAnchor(triggerRef))
       setVisit((count) => count + 1)
+      memory.current = null
     }
     onOpenChange?.(next)
     if (open === undefined) setUncontrolledOpen(next)
   }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the frame changes
+  useEffect(() => {
+    if (wasSheet.current === isSheet) return
+    wasSheet.current = isSheet
+    // Turned, another toolbar may be the one that is seen.
+    if (!triggerRef.current?.getClientRects().length) setIsMenuOpen(false)
+  }, [isSheet])
   const closing = { onRequestClose: () => setIsMenuOpen(false) }
   const { onAddProvider } = picker
 
@@ -145,10 +158,7 @@ export function ProviderModelPicker({
       {activeEntry && triggerLabel === undefined ? (
         // Narrow composers show the model's logo in its place.
         <span data-model-picker-trigger-icon className="contents">
-          <HarnessMark
-            harness={activeEntry.harness}
-            className="mx-0! size-4"
-          />
+          <HarnessMark harness={activeEntry.harness} className="mx-0! size-4" />
         </span>
       ) : null}
       {modelLogo && triggerLabel === undefined ? (
@@ -191,6 +201,7 @@ export function ProviderModelPicker({
       key={`${visit}/${openedAt}`}
       {...picker}
       {...closing}
+      memory={memory}
       searchInputRef={searchInputRef}
       modelLabel={title}
       {...(onAddProvider
@@ -201,10 +212,7 @@ export function ProviderModelPicker({
             },
           }
         : {})}
-      onInstanceModelChange={(
-        instanceId: ProviderInstanceId,
-        slug: string,
-      ) => {
+      onInstanceModelChange={(instanceId: ProviderInstanceId, slug: string) => {
         picker.onInstanceModelChange(instanceId, slug)
         // Beside an effort column the popup stays open for the levels.
         if (!picker.effortColumn) setIsMenuOpen(false)
@@ -233,6 +241,7 @@ export function ProviderModelPicker({
           <BottomSheetContent
             heading={look.sheet}
             closeLabel="Close model picker"
+            returnFocusTo={triggerRef}
             className="h-[min(82dvh,720px)]"
           >
             {inside}
@@ -252,11 +261,7 @@ export function ProviderModelPicker({
           unavailable,
         ])}
       />
-      <PopoverTrigger
-        render={buttonOf({})}
-      >
-        {label}
-      </PopoverTrigger>
+      <PopoverTrigger render={buttonOf({})}>{label}</PopoverTrigger>
       <PopoverContent
         aria-label="Choose model"
         ref={(popup: HTMLDivElement | null) => {

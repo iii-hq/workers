@@ -8,6 +8,12 @@ export interface ModelPick {
   model: string
 }
 
+export interface PickerMemory {
+  query: string
+  /** A harness, or the starred ones' own tab. */
+  tab: string
+}
+
 export interface ModelPickerContentProps {
   activeInstanceId: ProviderInstanceId
   model: string
@@ -37,6 +43,8 @@ export interface ModelPickerContentProps {
   onRequestClose?: () => void
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void
+  /** Where it was before it moved to another frame, in the same visit. */
+  memory?: RefObject<PickerMemory | null>
   /** What the search starts with, for a picker opened on some words. */
   initialQuery?: string
   /** The owning popup moves focus here when it opens (its `initialFocus`). */

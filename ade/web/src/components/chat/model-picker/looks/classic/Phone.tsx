@@ -14,9 +14,13 @@ import { getDisplayModelName } from '../../providerIconUtils'
 import { ComboboxItem } from '../../ui/combobox'
 import type { ModelRowProps, Picker, ProviderHeading } from '../../use-picker'
 import type { PickerLook } from '../look'
+import { keepTyped } from './keep-typed'
 import { LastLine } from './LastLine'
 import { itemsOf } from './Rail'
 import { Row } from './Rows'
+
+const showWhole = (button: HTMLElement | null) =>
+  button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 
 /** Who runs the chat, by name: a finger can't ask a logo what it is. */
 function Runners({
@@ -35,6 +39,8 @@ function Runners({
         return (
           <Toolbar.Button
             key={item.id}
+            // The last of many starts out of sight.
+            ref={isOpen ? showWhole : undefined}
             type="button"
             data-model-picker-provider={item.id}
             aria-pressed={isOpen}
@@ -50,7 +56,7 @@ function Runners({
             )}
           >
             {item.mark}
-            {item.title}
+            {item.isOff ? item.name : item.title}
           </Toolbar.Button>
         )
       })}
@@ -58,14 +64,14 @@ function Runners({
   )
 }
 
-function Heading({ id, name, onConfigure }: ProviderHeading) {
+function Heading({ id, name, iconSvg, onConfigure }: ProviderHeading) {
   return (
     <div
       data-provider-group={name}
       className="flex h-9 items-center justify-between gap-3 px-2 pt-1"
     >
       <h3 className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink-faint">
-        <ProviderIcon label={name} providerId={id ?? name} />
+        <ProviderIcon iconSvg={iconSvg} label={name} providerId={id} />
         <span className="min-w-0 truncate">{name}</span>
       </h3>
       {onConfigure ? (
@@ -74,6 +80,7 @@ function Heading({ id, name, onConfigure }: ProviderHeading) {
           variant="quiet"
           size="xs"
           onClick={onConfigure}
+          onKeyDown={keepTyped}
           className="-mr-2"
         >
           Configure
@@ -93,7 +100,7 @@ function ModelRow(props: ModelRowProps & { index: number }) {
         index={props.index}
         value={modelPickerModelKey(model.instanceId, model.slug)}
         disabled={Boolean(props.disabledReason)}
-        title={props.disabledReason ?? name}
+        title={name}
         data-model-option={model.slug}
         className={cn(
           'min-h-11 w-full min-w-0! cursor-pointer gap-3 rounded-md px-2 text-base text-ink data-highlighted:bg-surface-hover data-disabled:opacity-40',
@@ -104,7 +111,8 @@ function ModelRow(props: ModelRowProps & { index: number }) {
         <ModelMark
           modelId={model.slug}
           modelLabel={model.name}
-          providerId={providerForModel(model.slug)}
+          providerId={model.maker ?? providerForModel(model.slug)}
+          providerIconSvg={model.providerIcon}
           providerLabel={model.provider ?? model.entry.displayName}
         />
         <span className="min-w-0 truncate">
@@ -122,6 +130,11 @@ function ModelRow(props: ModelRowProps & { index: number }) {
         ) : null}
         {model.isUnavailable ? (
           <span className="shrink-0 text-warn">Unavailable</span>
+        ) : null}
+        {props.disabledReason ? (
+          <span className="ml-auto min-w-0 truncate text-sm">
+            {props.disabledReason}
+          </span>
         ) : null}
         {props.isSelected ? (
           <Check aria-hidden className="ml-auto size-4 shrink-0" />
@@ -192,8 +205,9 @@ export const phone: NonNullable<PickerLook['phone']> = {
   },
   classes: {
     docked: 'min-h-64 w-full shrink-0 grow basis-64 flex-col',
-    alone: 'h-full max-h-none w-full flex-col',
-    body: 'w-full flex-col',
+    // The sheet has its height already.
+    alone: 'max-h-none min-h-0! w-full flex-1 flex-col',
+    body: 'h-auto w-full shrink-0 grow flex-col',
     effort: 'w-full shrink-0 bg-surface',
     effortList: 'px-3 py-3',
     note: 'px-3 py-2',

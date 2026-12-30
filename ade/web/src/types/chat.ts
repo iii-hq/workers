@@ -42,6 +42,8 @@ export interface ModelOption {
   optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
   /** A model its provider keeps for those who still use it: folded away. */
   older?: boolean
+  /** Who made it, where one agent runs several makers' models. */
+  maker?: string
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */

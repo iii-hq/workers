@@ -5,13 +5,15 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
+
+import type { ConnectionKind } from '@/lib/provider-connection'
+import { providerForModel } from '../../model-picker-presentation'
 import {
   modelPickerAllModelsKey,
   modelPickerLegacySectionKey,
   modelPickerModelKey,
   modelPickerSubProviderSectionKey,
 } from '../modelPickerKeys'
-import type { ConnectionKind } from '@/lib/provider-connection'
 import type { ModelEsque } from '../providerIconUtils'
 import {
   isProviderInstancePickerReady,
@@ -38,6 +40,8 @@ export interface ModelPickerItem {
   /** Who serves it, also where its name alone says which it is. */
   provider?: string
   paidBy?: ConnectionKind
+  maker?: string
+  providerIcon?: string
   badge?: 'new'
   isLegacy: boolean
   isUnavailable: boolean
@@ -141,6 +145,8 @@ export function flattenPickerModels(
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
           ...(model.provider ? { provider: model.provider } : {}),
           ...(model.paidBy ? { paidBy: model.paidBy } : {}),
+          ...(model.maker ? { maker: model.maker } : {}),
+          ...(model.providerIcon ? { providerIcon: model.providerIcon } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           isLegacy: model.isLegacy === true,
           isUnavailable: model.isUnavailable === true,
@@ -213,7 +219,8 @@ export function filterPickerModels(input: {
       name: model.name,
       slug: model.slug,
       ...(model.shortName ? { shortName: model.shortName } : {}),
-      ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+      // Found by who serves or made it, whatever its id says.
+      subProvider: model.subProvider ?? model.provider,
       driverKind: model.entry.driverKind,
       providerDisplayName: model.entry.displayName,
       isFavorite: isFavorite(model),
@@ -230,11 +237,30 @@ export function filterPickerModels(input: {
   )
 }
 
+export const providerIdOf = (model: ModelPickerItem) =>
+  model.maker ?? providerForModel(model.slug)
+
 /** By provider and else as they are; what has none, such as a fixed row, leads. */
 export const sortByProvider = (models: ReadonlyArray<ModelPickerItem>) =>
-  [...models].sort((a, b) =>
-    (a.provider ?? '').localeCompare(b.provider ?? '', 'en'),
+  [...models].sort(
+    (a, b) =>
+      (a.provider ?? '').localeCompare(b.provider ?? '', 'en') ||
+      // Two can have one name.
+      (a.provider
+        ? (providerIdOf(a) ?? '').localeCompare(providerIdOf(b) ?? '', 'en')
+        : 0),
   )
+
+/** Unfolded, the older models stand with the others of their provider. */
+export function withOlderAmongTheirs(rows: PickerRows): PickerRows {
+  if (!rows.legacy?.isExpanded) return rows
+  const visibleModels = sortByProvider(rows.visibleModels)
+  return {
+    ...rows,
+    visibleModels,
+    keys: [...visibleModels.map(keyOf), rows.legacy.key],
+  }
+}
 
 export interface SubProviderSection {
   key: string
