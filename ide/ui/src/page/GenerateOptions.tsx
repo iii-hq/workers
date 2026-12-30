@@ -1,8 +1,9 @@
 /* Generate's options, beside the button: a shadcn popover naming the model
-   and reasoning effort that write the message (each a row that opens its
-   own list, and a pick saves at once into the worker's `commit_messages`
-   settings) and the repository instructions, with the full settings a
-   click away. */
+   that writes the message and, when one is picked here, its reasoning effort
+   (each a row that opens its own list, and a pick saves at once into the
+   worker's `commit_messages` settings) and the repository instructions, with
+   the full settings a click away. With no pick the `writing` worker writes,
+   with a model and an effort of its own. */
 
 import type { Host } from '@iii-dev/console-ui'
 import {
@@ -87,20 +88,12 @@ type Page = 'main' | 'model' | 'thinking'
 export function GenerateOptions({
   host,
   config: read,
-  model: readModel,
-  usesChatDefault: readUsesChat,
-  chatModel,
   onReload,
   onOpenSettings,
 }: {
   host: Host
   /** The worker's settings; null on a worker without them (only Settings then). */
   config: CommitMessageConfig | null
-  /** The model Generate will use. */
-  model: string | null
-  usesChatDefault: boolean
-  /** The chat composer's model, used when none is set here. */
-  chatModel: string | null
   onReload: () => void
   onOpenSettings: () => void
 }) {
@@ -120,9 +113,6 @@ export function GenerateOptions({
     if (caughtUp) setSaved(null)
   }, [read, saved])
   const config = read && saved ? { ...read, ...saved } : read
-  const pickedModel = saved !== null && 'model' in saved
-  const model = pickedModel ? (saved.model ?? chatModel) : readModel
-  const usesChatDefault = pickedModel ? saved.model === null : readUsesChat
 
   // The catalog, read once a popover opens on it.
   useEffect(() => {
@@ -165,7 +155,7 @@ export function GenerateOptions({
 
   const stored = config?.model ?? null
   // The catalog's name for it (Claude Sonnet 5.5) once read, else the id.
-  const modelName = model ? (models?.find((choice) => choice.id === model)?.label ?? modelLabel(model)) : 'None'
+  const modelName = stored ? (models?.find((choice) => choice.id === stored)?.label ?? modelLabel(stored)) : 'Default'
   const lowered = query.trim().toLowerCase()
   const shownModels = (models ?? []).filter(
     (choice) => lowered === '' || `${choice.label} ${choice.id}`.toLowerCase().includes(lowered),
@@ -209,27 +199,27 @@ export function GenerateOptions({
           type="button"
           className="shui-gen-row"
           disabled={config === null}
-          aria-label={`Model: ${modelName}${usesChatDefault && model ? ', chat default' : ''}. Change`}
+          aria-label={`Model: ${modelName}. Change`}
           onClick={() => setPage('model')}
         >
           <span className="shui-gen-row-label">Model</span>
-          <span className="shui-gen-row-value" data-stacked={(usesChatDefault && model) || undefined}>
+          <span className="shui-gen-row-value">
             <span className="shui-gen-row-model">{modelName}</span>
-            {usesChatDefault && model ? <span className="shui-gen-row-hint">Chat default</span> : null}
           </span>
           <ChevronRight aria-hidden className="shui-gen-row-caret" />
         </button>
-        <button
-          type="button"
-          className="shui-gen-row"
-          disabled={config === null}
-          aria-label={`Thinking: ${thinkingLabel(config?.thinking)}. Change`}
-          onClick={() => setPage('thinking')}
-        >
-          <span className="shui-gen-row-label">Thinking</span>
-          <span className="shui-gen-row-value">{thinkingLabel(config?.thinking)}</span>
-          <ChevronRight aria-hidden className="shui-gen-row-caret" />
-        </button>
+        {stored === null ? null : (
+          <button
+            type="button"
+            className="shui-gen-row"
+            aria-label={`Thinking: ${thinkingLabel(config?.thinking)}. Change`}
+            onClick={() => setPage('thinking')}
+          >
+            <span className="shui-gen-row-label">Thinking</span>
+            <span className="shui-gen-row-value">{thinkingLabel(config?.thinking)}</span>
+            <ChevronRight aria-hidden className="shui-gen-row-caret" />
+          </button>
+        )}
       </div>
       <Separator className="shui-gen-sep" />
       <div className="shui-gen-section">
@@ -292,10 +282,10 @@ export function GenerateOptions({
       <List className="shui-gen-list" aria-label="Models">
         {lowered === ''
           ? choiceRow(
-              'chat-default',
+              'default',
               stored === null,
-              'Chat default',
-              chatModel ? `Follows the chat · ${modelLabel(chatModel)}` : 'Follows the chat’s model',
+              'Default',
+              'Writing’s small model, else the chat’s',
               () => void save({ model: null }),
             )
           : null}

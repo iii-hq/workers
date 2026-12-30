@@ -1160,7 +1160,7 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, previews/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
   console_buffer: 500       # per-session console ring buffer (entries)
@@ -1455,6 +1455,57 @@ four calls of `browser::frame` waiting, each of them room for one picture.
   the running screencast, or, while nobody watches the tab, one captured for
   it (a picture up to a second old does; none in 1.5 s answers without). The
   pictures of a screencast that ended are never the first of the next one.
+
+### Thumbnails of many tabs
+
+A grid of tabs wants a small picture of each, now and then, and must not hold
+them for it. A `browser::screencast::start` with `preview: true`, a
+`viewer_id` and `max_width` or `every_ms` asks for that:
+
+```json
+{ "session_id": "b1", "viewer_id": "grid-7f3c-b1", "preview": true, "max_width": 340, "every_ms": 1000 }
+```
+
+- The pictures come by `browser::frame` with the same `viewer_id`, `wait_ms`
+  and `preview: true`, as above; `browser::on-frame-event` has none of them.
+  Without `preview` such a call is known by its `viewer_id` once the start
+  arrived. The lease is that of any named viewer: renew it, or stop.
+- One picture when the page changed, about one per `every_ms` (default 1000,
+  held to 500..60000) at most, and none while it stands still. After one that
+  came late the next may come up to a quarter sooner. `max_width` is in the
+  picture's own pixels (default 340, held to 64..1024); `width` and `height`
+  are the page's. A picture 340 pixels wide weighs from 10 KB (a desktop page)
+  to 40 KB (a phone page full of text) as it travels. All who look at a tab
+  get the same one, at the widest `max_width` and the shortest `every_ms`
+  among them.
+- It is a look, whoever starts it: a page that a person has (see
+  [Who has a page](#who-has-a-page)) keeps its thumbnail, which is no screen that
+  shows them the page.
+- Chromium says when a page changed, and now and then it keeps one change to
+  itself, or its screencast falls silent. The first is made good two turns after
+  the last picture: the screencast starts once more, with the page as it is. One
+  that begins without a picture is started once more as well, and the page
+  is captured in its place: after 4 turns, 8, 16, and every 32 from then on (a
+  minute at most) while nothing changes, and each turn when something does.
+- It is not watching. The tab counts as unwatched, sleeps on its
+  `inactive_after_ms`, and gives its place when another tab opens past
+  `max_sessions`. Asleep it stays asleep, whoever starts or asks.
+- A tab asleep answers with its last picture and `asleep: true`; `active` stays
+  true while the lease does. The picture is taken as the tab goes to sleep and
+  kept in `<data_dir>/previews` until the tab closes or
+  `browser::clear-browser-data` runs, so it is there after a restart too, as wide
+  as it was taken, whatever `max_width` asks. An incognito tab never sleeps: its
+  pictures stay in memory and go with it.
+  Where an origin policy denies `access` or `downloads`, no picture outlasts
+  the page.
+- When somebody watches the same tab, the thumbnails are made from their
+  screencast. One `viewer_id` has a thumbnail or a screen of a tab, the one it
+  started last.
+- Lightpanda draws no pages, so the start is refused there, also for a tab
+  asleep that would open in it.
+
+`preview: true` alone is the console's corner preview: it watches the tab, and
+only leaves its size alone.
 
 `browser::resize` with `mobile: true` makes the tab a phone the page can
 see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,

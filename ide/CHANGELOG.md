@@ -38,6 +38,12 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **Generate names branches and stashes.** Where you stash changes, rename a
+  branch or start one from your changes, a commit or a stash, Generate writes
+  the text from them, with Shorter, Try again and Undo. The kinds `branch` and
+  `stash` are new in the `writing` worker's settings, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need that
+  worker.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -218,6 +224,21 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- **Generate writes commit messages in your style.** With no
+  `commit_messages.model` set, the shared `writing` worker writes them with its
+  one small model instead of the chat's, and its style and its settings for
+  the kind `commit` count. `commit_messages.instructions` still win, and a
+  model you set still writes alone. `commit_messages.thinking` no longer
+  counts where `writing` writes. Without that worker the chat's model writes, as
+  before. After a message was written, Shorter and Try again change it, and
+  Undo steps back through the versions to what you had typed.
+  `shell::scm::commit-message` takes `previous` and `change` for this.
+  The settings `writing` has for the checkout's chat project or for its
+  repository count: the page names both, in the new field `scope`.
+- **Generate only names protected files.** It leaves out the content of files
+  the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
+  reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
+  across folders, and both run the same test cases.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
@@ -336,6 +357,9 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A generated commit message is no longer lost** when you open another view
+  while it is written, and no longer lands on a branch you switched to
+  meanwhile. A failure is read out by screen readers.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

@@ -27,6 +27,8 @@ mod holder;
 mod messages;
 #[path = "support/page_ratio.rs"]
 mod page_ratio;
+#[path = "native_viewer/previews.rs"]
+mod previews;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]

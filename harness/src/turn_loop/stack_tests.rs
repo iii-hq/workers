@@ -885,6 +885,70 @@ async fn the_final_write_records_the_provider_the_router_chose() {
     );
 }
 
+/// The write that ends the reply: no other one stamps its time.
+fn ends_the_reply(function: &str, data: &Value) -> bool {
+    function == "session::update-message" && !data["timestamp"].is_null()
+}
+
+/// The session store is away when the answer is finished: the same answer is
+/// written again until it is there, and the model is asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_reply_is_kept_while_the_session_store_is_away() {
+    static AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+    fn refuse(function: &str, data: &Value) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        ends_the_reply(function, data)
+            && AWAY
+                .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+                .is_ok()
+    }
+    let (result, calls, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.25)["message"].clone()),
+        json!({}),
+        refuse,
+        |_, _| false,
+        json!({"code": "function_not_found", "message": "Function not found"}),
+        None,
+        step_one,
+    )
+    .await;
+    let result = result.expect("the step ends with its answer");
+    assert_eq!(result.status, TurnStatus::Completed);
+    let writes: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| ends_the_reply(f, data))
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(writes.iter().all(|write| *write == writes[0]), "{writes:?}");
+    let asked = calls.iter().filter(|(f, _)| f == "router::chat").count();
+    assert_eq!(asked, 1, "the model answered again");
+}
+
+/// An answer about the write itself is not asked for twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_the_session_store_refuses_is_written_once() {
+    let (result, calls, _) = run_on_engine_refusing_with(
+        json!({}),
+        json!([]),
+        Some(text_reply(0.25)["message"].clone()),
+        json!({}),
+        ends_the_reply,
+        |_, _| false,
+        json!({"code": "invocation_failed",
+            "message": "handler error: session/entry_not_found: entry e_t1_1_assistant"}),
+        None,
+        step_one,
+    )
+    .await;
+    let error = result.expect_err("the step fails").to_string();
+    assert!(error.contains("session/entry_not_found"), "{error}");
+    let writes = calls.iter().filter(|(f, data)| ends_the_reply(f, data));
+    assert_eq!(writes.count(), 1);
+}
+
 /// A step redelivered after its reply's final write regenerates into the
 /// same entry (the append is idempotent): the clear marks it streaming
 /// again, so the old stop reason never passes for the new generation's.

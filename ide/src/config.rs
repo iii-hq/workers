@@ -94,9 +94,9 @@ pub struct ShellConfig {
     pub turns: TurnsConfig,
 
     /// The Commit panel's "Generate" button (`shell::scm::commit-message`):
-    /// which model writes the message, how hard it thinks, and any repository
-    /// conventions to add to the prompt. Read live on every call, so an edit
-    /// applies without a restart.
+    /// repository conventions for the message, and a model of its own if the
+    /// `writing` worker's shouldn't write it. Read live on every call, so an
+    /// edit applies without a restart.
     #[serde(default)]
     pub commit_messages: CommitMessagesConfig,
 
@@ -146,15 +146,18 @@ impl TurnsConfig {
 #[serde(default)]
 pub struct CommitMessagesConfig {
     /// `llm-router` model that writes the message: `provider::model` or a bare
-    /// model id. `null` (the default) uses the model the caller passes as
-    /// `fallback_model`, which the Commit panel fills with the chat's default.
+    /// model id. `null` (the default) lets the `writing` worker write it with
+    /// its small model, in your style. Without that worker, the chat's model
+    /// writes.
     pub model: Option<String>,
     /// Reasoning effort sent to the model: `default` sends no reasoning
     /// override (the model's own default); otherwise `minimal`, `low`
-    /// (the default), `medium`, `high` or `xhigh`.
+    /// (the default), `medium`, `high` or `xhigh`. The `writing` worker has a
+    /// setting of its own for this.
     pub thinking: CommitThinking,
     /// Free text appended to the prompt, e.g. "Use Conventional Commits".
-    /// Takes precedence over the built-in style rules. Empty by default.
+    /// Takes precedence over the built-in style rules and over the settings of
+    /// the `writing` worker. Empty by default.
     pub instructions: String,
 }
 
