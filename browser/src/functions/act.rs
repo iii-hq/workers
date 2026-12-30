@@ -105,10 +105,10 @@ pub struct ActOutput {
     pub detail: String,
     /// What the page asked meanwhile (alert, confirm, prompt, a list…), and
     /// what was answered.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
     /// Windows the page opened meanwhile: each is a tab of its own.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened: Vec<Opened>,
 }
 
@@ -133,19 +133,25 @@ pub fn where_to_go(opened: &[Opened], came: bool) -> String {
 
 /// For the end of `detail`: an agent whose page was told no hears how it says
 /// yes.
-pub fn how_to_answer(asked: &[Asked]) -> &'static str {
+pub fn how_to_answer(asked: &[Asked]) -> String {
+    let denied = asked.iter().find_map(|asked| asked.denied.as_ref());
+    if let Some(why) = denied {
+        return format!("; the page wanted files and got none: {why}");
+    }
     let refused = |asked: &&Asked| asked.answered.as_ref().is_some_and(|answer| !answer.ok);
     let mut refused = asked.iter().filter(refused).peekable();
     if refused.peek().is_none() {
-        return "";
+        return String::new();
     }
     if refused.any(|asked| asked.kind == AskKind::Leave) {
         return "; the page asked whether to leave it, which was refused: go on with \
                 browser::navigate, or call browser::ask::get, do this again and answer with \
-                browser::ask::answer";
+                browser::ask::answer"
+            .to_string();
     }
     "; the page asked something, which was refused (see `asked`): to answer it yourself, call \
      browser::ask::get, do this again and answer with browser::ask::answer"
+        .to_string()
 }
 
 pub struct KeySpec {

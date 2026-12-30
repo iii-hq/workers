@@ -1205,6 +1205,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
+A page reads the scale factor its tab was given (1, or what `browser::resize`
+set) as `devicePixelRatio`, but for Chromium 159 to 161 without a window: there
+every page reads `frame_density`. These versions lay a frame of another site
+out at the wrong size when the two differ (a 300 px frame took itself for 600).
+Pictures, coordinates and what `browser::resize` does to a screenshot's size
+stay as they are; a page may load larger images, or pick the layout it has for
+dense screens. At `frame_density: 1` it reads 1.
+
 `file` is on the default scheme list so `browser::navigate` can open a local
 file. It is worth knowing what that permits: navigation is not checked against
 a session's filesystem scope the way the workers that read files directly are,
@@ -1722,14 +1730,26 @@ three functions can be observed. A date or a colour that counts as a password
   `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
   1 GB a question. A piece can be sent again, and `at: 0` begins its file
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
-  leaves it is refused. The worker keeps them in a folder of the tab's, which
-  goes with it, or once sixteen newer ones came after the page got its files, as
-  those of `browser::upload` do. Whoever chooses files may be away from the page for it: after
-  `{ holding: true }`, and after each piece, the question stays for ten minutes
-  with nobody watching, and the tab does not sleep.
+  leaves it is refused. A name that another file of the folder has already
+  (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
+  worker keeps them in a folder of the tab's, which goes with it, or once
+  sixteen newer ones came after the page got its files, as those of
+  `browser::upload` do. Whoever chooses files may be away from the page for it:
+  after `{ holding: true }`, and after each piece, the question stays for ten
+  minutes with nobody watching, and the tab does not sleep.
+- **Sites that may have no files.** Where the document that has the field, in
+  whatever page it is, comes from an origin with `uploads: deny`
+  ([Configuration](#configuration)), nobody is asked and the page hears that
+  nothing was chosen. `browser::act` says so in `asked`, with the rule in
+  `denied`. When the rule comes while files are being chosen,
+  `browser::ask::file` and `browser::ask::answer` fail with it, and the question
+  is over.
 - A list that the page draws itself (`appearance: base-select`, or a widget of
   its own) is in the picture and is not asked about, nor is one that the page
-  opens with `showPicker()`. What a person chose or wrote is not in a log.
+  opens with `showPicker()`.
+- **The log** has a line for each question that somebody answered: the tab, the
+  `kind`, yes or no, and how many options or files. What they chose or wrote,
+  and the page's own words, are not in it.
 
 ## Element picking
 

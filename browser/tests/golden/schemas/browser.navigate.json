@@ -34,7 +34,6 @@
     "title": "NavigateOutput",
     "type": "object",
     "required": [
-      "asked",
       "ok",
       "timed_out",
       "url"
@@ -136,6 +135,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "denied": {
+            "description": "Why nobody was asked, or could answer: a rule of the operator's.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "id": {

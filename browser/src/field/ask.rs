@@ -10,7 +10,7 @@
 //! show a question must not freeze the page. With nobody there the worker
 //! answers the first four by itself, and leaves the others to the browser.
 //!
-//! What a person answers is never in a log.
+//! What a person chooses or writes is never in a log, only that they answered.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,7 @@ use chromiumoxide::cdp::browser_protocol::page as cdp_page;
 
 use super::*;
 use crate::functions::ask::{Answer, Piece};
+use crate::functions::{OriginPermission, check_origin_permission};
 
 const SCRIPT: &str = include_str!("ask.js");
 
@@ -52,6 +53,8 @@ const SENT: Duration = Duration::from_secs(10);
 /// once it was quiet for that long.
 const LETS_GO: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(50);
+/// An act waits this long for what it brought about to be a question.
+const COMES: Duration = Duration::from_millis(500);
 const MAX_OPEN: usize = 8;
 /// Questions remembered for the acts that caused them, and for how long.
 const MAX_ASKED: usize = 20;
@@ -175,6 +178,9 @@ pub struct Asked {
     pub message: Option<String>,
     /// None while it is open, waiting for the person who watches.
     pub answered: Option<Answered>,
+    /// Why nobody was asked, or could answer: a rule of the operator's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -207,6 +213,10 @@ struct InPage {
     accept: Option<Vec<String>>,
     folder: Option<bool>,
     capture: Option<String>,
+    /// For files: the origin of the document, its address, and the origins of
+    /// the documents around it, the nearest first.
+    #[serde(default)]
+    origins: Vec<String>,
 }
 
 impl InPage {
@@ -248,6 +258,8 @@ enum Of {
         n: u64,
         node: i64,
         came: Arc<tokio::sync::Mutex<Came>>,
+        /// Whose rules say whether it takes files.
+        owners: Vec<String>,
     },
 }
 
@@ -293,6 +305,7 @@ struct Logged {
     kind: AskKind,
     message: Option<String>,
     answered: Option<bool>,
+    denied: Option<String>,
     told: bool,
     /// When it was asked, then when it was answered.
     at: Instant,
@@ -335,18 +348,15 @@ impl Asking {
 
     fn push(&mut self, ask: Ask, of: Of) {
         let now = Instant::now();
-        self.log.push_back(Logged {
+        self.log(Logged {
             id: ask.id.clone(),
             kind: ask.kind,
             message: ask.message.clone(),
             answered: None,
+            denied: None,
             told: false,
             at: now,
         });
-        if self.log.len() > MAX_ASKED {
-            let over = self.log.iter().position(|old| old.answered.is_some());
-            self.log.remove(over.unwrap_or_default());
-        }
         self.open.push(Open {
             ask,
             of,
@@ -359,6 +369,14 @@ impl Asking {
             sent: false,
             answering: false,
         });
+    }
+
+    fn log(&mut self, asked: Logged) {
+        self.log.push_back(asked);
+        if self.log.len() > MAX_ASKED {
+            let over = self.log.iter().position(|old| old.answered.is_some());
+            self.log.remove(over.unwrap_or_default());
+        }
     }
 
     /// Somebody is choosing files, perhaps with the app out of sight.
@@ -416,8 +434,11 @@ pub struct Asks {
     /// The page's fields are asked about.
     on: AtomicBool,
     pub(super) changed: Notify,
-    /// Some question waits for a person, or the page stays.
+    /// Some question waits for a person, or the page stays, or files it wants
+    /// were asked for.
     waiting: Notify,
+    /// Wishes for files that are no question yet.
+    coming: AtomicUsize,
 }
 
 /// Whatever the page asks once this is gone, no call sent the tab elsewhere.
@@ -482,6 +503,12 @@ impl Asks {
         self.until(|asks| asks.page_waits(Some(from))).await;
     }
 
+    /// Back once files that the page wants are asked for, or refused.
+    pub async fn until_files_are_asked(&self) {
+        let none = |asks: &Self| asks.coming.load(Ordering::Relaxed) == 0;
+        let _ = tokio::time::timeout(COMES, self.until(none)).await;
+    }
+
     async fn until(&self, is: impl Fn(&Self) -> bool) {
         loop {
             let mut waiting = std::pin::pin!(self.waiting.notified());
@@ -517,6 +544,7 @@ impl Asks {
                 kind: logged.kind,
                 message: logged.message.clone(),
                 answered: logged.answered.map(|ok| Answered { ok }),
+                denied: logged.denied.clone(),
             }
         })
         .collect()
@@ -562,6 +590,20 @@ fn site_of(url: &str, page: &str) -> (String, bool) {
     let own = host(url);
     own.or_else(|| url.starts_with("about:").then(|| host(page)).flatten())
         .unwrap_or_default()
+}
+
+/// Whose rules a document is under: its own, or, for one that has no address
+/// (`data:`, or `about:srcdoc` in a sandbox), those of every document around it.
+fn owners(mut origins: Vec<String>) -> Vec<String> {
+    let has_host = |origin: &String| {
+        let origin = url::Url::parse(origin).map(|url| url.origin());
+        origin.is_ok_and(|origin| origin.is_tuple())
+    };
+    let own = origins.iter().take(2).position(has_host);
+    match own {
+        Some(own) => vec![origins.swap_remove(own)],
+        None => origins.split_off(origins.len().min(2)),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +665,33 @@ fn path_in_folder(path: &str) -> Result<PathBuf, String> {
         return Err(format!("at most {MAX_FOLDERS} folders in folders"));
     }
     Ok(parts.into_iter().map(file_name).collect())
+}
+
+/// The first of `name`, `name (1)`… that is not `taken`. The disk says which
+/// are: to some, `A.txt` and `a.txt` are one file.
+fn free_name(dir: &Path, name: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let stem = name.file_stem().unwrap_or_default().to_string_lossy();
+    let kind = name.extension().unwrap_or_default().to_string_lossy();
+    let dot = if kind.is_empty() { "" } else { "." };
+    let others = (1..).map(|i| dir.join(format!("{stem} ({i}){dot}{kind}")));
+    let mut names = std::iter::once(dir.join(name)).chain(others);
+    names.find(|path| !taken(path)).unwrap_or_default()
+}
+
+/// Move a file to its `name` in `root`, over none of those there.
+fn place(from: &Path, root: &Path, name: &Path) -> std::io::Result<PathBuf> {
+    let is_there = |path: &Path| path.symlink_metadata().is_ok();
+    let mut dir = root.to_path_buf();
+    for folder in name.parent().into_iter().flat_map(Path::iter) {
+        dir = free_name(&dir, folder.as_ref(), |path| {
+            is_there(path) && !path.is_dir()
+        });
+    }
+    std::fs::create_dir_all(&dir)?;
+    let file = Path::new(name.file_name().unwrap_or_default());
+    let path = free_name(&dir, file, is_there);
+    std::fs::rename(from, &path)?;
+    Ok(path)
 }
 
 impl Came {
@@ -695,23 +764,27 @@ impl Came {
             return Ok(Vec::new());
         };
         let root = dir.join("folder");
+        let part = |n: &u32| dir.join(format!("{n}.part"));
         let mut paths = Vec::new();
         for (n, file) in &self.files {
-            let path = match folder {
-                true => root.join(&file.name),
-                false => dir.join(n.to_string()).join(&file.name),
-            };
-            let kept = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-            kept.and_then(|()| std::fs::rename(dir.join(format!("{n}.part")), &path))
-                .map_err(|error| format!("the files could not be kept: {}", error.kind()))?;
-            paths.push(path);
+            let own = dir.join(n.to_string());
+            match place(&part(n), if folder { &root } else { &own }, &file.name) {
+                Ok(path) => paths.push(path),
+                Err(error) => {
+                    // As they were, for another try.
+                    for (n, path) in self.files.keys().zip(paths) {
+                        let _ = std::fs::rename(path, part(n));
+                    }
+                    return Err(format!("the files could not be kept: {}", error.kind()));
+                }
+            }
         }
         if !folder || paths.is_empty() {
             return Ok(paths);
         }
         // The page sees the name of the folder that was chosen.
-        let mut tops = self.files.values().map(|file| {
-            let mut parts = file.name.iter();
+        let mut tops = paths.iter().map(|path| {
+            let mut parts = path.strip_prefix(&root).unwrap_or(path).iter();
             let top = parts.next();
             parts.next().and(top).map(ToOwned::to_owned)
         });
@@ -746,7 +819,7 @@ impl Fields {
             let _ = self.install_asks(Some(target)).await;
         }
         drop(watch);
-        self.follow_frames();
+        self.follow_frames(None);
         Ok(true)
     }
 
@@ -800,13 +873,17 @@ impl Fields {
     }
 
     /// A tap in a frame of another site finds the script there already, unlike
-    /// a field, whose frame is known once it has the focus.
-    pub(super) fn follow_frames(self: &Arc<Self>) {
+    /// a field, whose frame is known once it has the focus. `new` is one that
+    /// Chromium just told of, and may not list yet.
+    pub(super) fn follow_frames(self: &Arc<Self>, new: Option<String>) {
         if !self.asks.are_on() {
             return;
         }
         let fields = self.clone();
         tokio::spawn(async move {
+            if let Some(frame) = new {
+                let _ = fields.attach_once(&frame).await;
+            }
             let only = json!({ "filter": [{ "type": "iframe" }] });
             let Ok(found) = fields.command(None, "Target.getTargets", only).await else {
                 return;
@@ -878,30 +955,66 @@ impl Fields {
             return;
         };
         let fields = self.clone();
+        fields.asks.coming.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            let doc = {
-                let inner = fields.lock();
-                let doc = inner.doc_of(&frame);
-                doc.map(|(key, _)| key.clone())
-            };
-            let Some(doc) = doc else { return };
-            let group = fields.group();
-            let asked = fields.ask_for_files(&doc, node, &group).await;
-            fields.release(&doc, &group).await;
-            match asked {
-                Ok(new) => {
-                    let of = Of::Files {
-                        n: new.n,
-                        node,
-                        doc,
-                        came: Arc::default(),
-                    };
-                    fields.put(&mut fields.asks.lock(), new, of);
-                    fields.asks.changed.notify_one();
-                }
-                Err(error) => tracing::debug!(%error, "a page's files were not asked for"),
-            }
+            fields.want_files(node, &frame).await;
+            fields.asks.coming.fetch_sub(1, Ordering::Relaxed);
+            fields.asks.waiting.notify_waiters();
         });
+    }
+
+    async fn want_files(&self, node: i64, frame: &str) {
+        let doc = {
+            let inner = self.lock();
+            inner.doc_of(frame).map(|(key, _)| key.clone())
+        };
+        let Some(doc) = doc else { return };
+        let group = self.group();
+        let asked = self.ask_for_files(&doc, node, &group).await;
+        self.release(&doc, &group).await;
+        let mut new = match asked {
+            Ok(new) => new,
+            Err(error) => {
+                tracing::debug!(%error, "a page's files were not asked for");
+                return;
+            }
+        };
+        let mut owners = owners(std::mem::take(&mut new.origins));
+        if owners.is_empty() {
+            owners.extend(self.page.url().await.ok().flatten());
+        }
+        let Some(why) = self.denies_files(&owners) else {
+            let of = Of::Files {
+                n: new.n,
+                node,
+                doc,
+                came: Arc::default(),
+                owners,
+            };
+            self.put(&mut self.asks.lock(), new, of);
+            self.asks.changed.notify_one();
+            return;
+        };
+        // Nobody is asked, and the page hears that nothing was chosen.
+        let nothing = json!({ "n": new.n, "ok": false });
+        let _ = self.answer_in(&doc, nothing).await;
+        self.asks.lock().log(Logged {
+            id: new_id(),
+            kind: new.kind,
+            message: None,
+            answered: Some(false),
+            denied: Some(why),
+            told: false,
+            at: Instant::now(),
+        });
+    }
+
+    /// Why no files go to a document of these `owners`: the operator's rules, as
+    /// they are now.
+    fn denies_files(&self, owners: &[String]) -> Option<String> {
+        let config = self.config.load();
+        let check = |owner| check_origin_permission(&config, owner, OriginPermission::Uploads);
+        owners.iter().find_map(|owner| check(owner).err())
     }
 
     async fn ask_for_files(&self, doc: &DocKey, node: i64, group: &str) -> Result<InPage, String> {
@@ -995,12 +1108,12 @@ impl Session {
         match (self.asks_watched(emitter), self.asks().are_on()) {
             (true, false) => self.asks_observed(emitter).await,
             // Frames in the frames of other sites are not told of.
-            (true, true) => self.fields.follow_frames(),
+            (true, true) => self.fields.follow_frames(None),
             (false, true) if self.asks().holds() => {}
             (false, true) => {
                 // The page hears that nothing was chosen.
                 for id in self.asks().of_fields() {
-                    let _ = self.answer_ask(&id, Answer::with(false)).await;
+                    let _ = self.give_answer(&id, Answer::with(false), false).await;
                 }
                 let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
@@ -1197,7 +1310,8 @@ impl Session {
         for (id, ok) in due {
             let session = self.clone();
             tokio::spawn(async move {
-                if let Err(error) = session.answer_ask(&id, Answer::with(ok)).await {
+                let answer = Answer::with(ok);
+                if let Err(error) = session.give_answer(&id, answer, false).await {
                     tracing::debug!(session_id = %session.id, %error, "a page's question was not answered");
                 }
             });
@@ -1253,6 +1367,41 @@ impl Session {
 
     /// `browser::ask::answer`: false when nothing waits for it any more.
     pub async fn answer_ask(self: &Arc<Self>, id: &str, answer: Answer) -> Result<bool, String> {
+        if answer.ok != Some(false) {
+            self.end_denied(id).await?;
+        }
+        self.give_answer(id, answer, true).await
+    }
+
+    /// The rules may be others than when files were asked for: then the page
+    /// hears that nothing was chosen, and whoever chose them why.
+    async fn end_denied(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let owners = {
+            let inner = self.asks().lock();
+            let open = inner.open.iter().find(|open| open.ask.id == id);
+            match open.map(|open| &open.of) {
+                Some(Of::Files { owners, .. }) => owners.clone(),
+                _ => return Ok(()),
+            }
+        };
+        let Some(why) = self.fields.denies_files(&owners) else {
+            return Ok(());
+        };
+        let _ = self.give_answer(id, Answer::with(false), false).await;
+        let mut inner = self.asks().lock();
+        if let Some(logged) = inner.log.iter_mut().find(|logged| logged.id == id) {
+            logged.denied = Some(why.clone());
+        }
+        Err(why)
+    }
+
+    /// `theirs`: somebody answered, and not the worker for nobody.
+    async fn give_answer(
+        self: &Arc<Self>,
+        id: &str,
+        answer: Answer,
+        theirs: bool,
+    ) -> Result<bool, String> {
         /// What an answer needs once the lock is gone.
         enum To {
             Dialog(AskKind),
@@ -1278,7 +1427,9 @@ impl Session {
             let to = match &open.of {
                 Of::Dialog => To::Dialog(kind),
                 Of::Page { doc, n } => To::Page(doc.clone(), *n),
-                Of::Files { doc, n, node, came } => {
+                Of::Files {
+                    doc, n, node, came, ..
+                } => {
                     let folder = open.ask.folder == Some(true);
                     To::Files(doc.clone(), *n, *node, folder, came.clone())
                 }
@@ -1289,6 +1440,8 @@ impl Session {
             (to, kind)
         };
         let ok = answer.ok == Some(true);
+        let options = answer.picked.as_ref().filter(|_| ok).map(Vec::len);
+        let mut files = None;
         let done = match to {
             To::Dialog(kind) => {
                 let mut params = json!({ "accept": ok });
@@ -1311,7 +1464,11 @@ impl Session {
                 }
             }
             To::Files(doc, n, node, folder, came) => {
-                self.give_files(&doc, n, node, folder, came, ok).await
+                let given = self.give_files(&doc, n, node, folder, came, ok).await;
+                given.map(|(done, given)| {
+                    files = ok.then_some(given);
+                    done
+                })
             }
         };
         let mut inner = self.asks().lock();
@@ -1333,7 +1490,12 @@ impl Session {
         };
         drop(inner);
         self.closed(closed, ok);
-        tracing::debug!(session_id = %self.id, ?kind, ok, "a page's question is over");
+        if theirs && done == Ok(true) {
+            // Never what was chosen or written, nor the page's words.
+            tracing::info!(session_id = %self.id, ?kind, ok, options, files, "a page's question was answered");
+        } else {
+            tracing::debug!(session_id = %self.id, ?kind, ok, "a page's question is over");
+        }
         done
     }
 
@@ -1345,7 +1507,7 @@ impl Session {
         folder: bool,
         came: Arc<tokio::sync::Mutex<Came>>,
         ok: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, usize), String> {
         let mut came = came.lock_owned().await;
         let (paths, mut came) = match ok {
             false => (Vec::new(), came),
@@ -1367,13 +1529,14 @@ impl Session {
         }
         // The page hears that nothing was chosen, as from the browser.
         let given = done && !paths.is_empty();
+        let files = if given { came.files.len() } else { 0 };
         let said = self.fields.answer_in(doc, json!({ "n": n, "ok": given }));
         let said = said.await;
         if !given {
             came.clear();
             done = done && said.is_ok_and(|said| said == "done");
         }
-        Ok(done)
+        Ok((done, files))
     }
 
     /// `browser::ask::file`: false when nothing waits for it any more.
@@ -1383,6 +1546,7 @@ impl Session {
             data.map_err(|_| "the piece is not base64")?
         };
         piece.fits(data.len())?;
+        self.end_denied(id).await?;
         let (came, folder) = {
             let mut inner = self.asks().lock();
             let is = |open: &&mut Open| open.ask.id == id && !open.answering;
@@ -1499,12 +1663,13 @@ pub async fn follow(
 }
 
 /// Folders of files for pages that a worker which ended without closing its
-/// tabs left behind.
-pub fn sweep_files() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
+/// tabs left behind. Looked for before this one has a tab: from then on, a
+/// folder with its number may be its own.
+pub fn left_folders(temp: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return Vec::new();
     };
-    for entry in entries.flatten() {
+    let is_left = |entry: &std::fs::DirEntry| {
         let name = entry.file_name();
         let owner = name
             .to_str()
@@ -1513,10 +1678,10 @@ pub fn sweep_files() {
             .and_then(|pid| pid.parse::<u32>().ok());
         // In a container every worker may have the same number.
         let ended = |pid| pid == std::process::id() || !crate::session::is_running(pid);
-        if owner.is_some_and(ended) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+        owner.is_some_and(ended)
+    };
+    let left = entries.flatten().filter(is_left);
+    left.map(|entry| entry.path()).collect()
 }
 
 #[cfg(test)]
@@ -1604,6 +1769,93 @@ mod tests {
         assert_eq!(whole, b"abcdef");
         came.clear();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn no_file_of_a_folder_takes_the_place_of_another() {
+        let dir = std::env::temp_dir().join(format!("ask-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut came = Came {
+            dir: Some(dir.clone()),
+            files: BTreeMap::new(),
+        };
+        // `a_` is a file, and a folder to others.
+        let names = [
+            "in/a?.txt",
+            "in/a*.txt",
+            "in/a_.txt",
+            "in/b",
+            "in/b/c",
+            "in/b/d",
+        ];
+        for (n, name) in (0..).zip(names) {
+            let piece = Piece {
+                n,
+                name: String::new(),
+                mime: None,
+                size: 1,
+                at: 0,
+                data: String::new(),
+            };
+            let name = path_in_folder(name).unwrap();
+            came.take(&dir, &piece, name, n.to_string().as_bytes())
+                .unwrap();
+        }
+        // One that cannot be moved leaves the others where they were.
+        std::fs::rename(dir.join("5.part"), dir.join("away")).unwrap();
+        assert!(came.settle(true).is_err());
+        std::fs::rename(dir.join("away"), dir.join("5.part")).unwrap();
+        assert_eq!(came.settle(true).unwrap(), [dir.join("folder/in")]);
+        let kept = [
+            "in/a_.txt",
+            "in/a_ (1).txt",
+            "in/a_ (2).txt",
+            "in/b",
+            "in/b (1)/c",
+            "in/b (1)/d",
+        ];
+        for (n, name) in kept.iter().enumerate() {
+            let is = std::fs::read_to_string(dir.join("folder").join(name));
+            assert_eq!(is.unwrap(), n.to_string(), "{name}");
+        }
+        came.clear();
+    }
+
+    #[test]
+    fn a_document_without_an_address_is_under_the_rules_around_it() {
+        let owners = |origins: &[&str]| owners(origins.iter().map(ToString::to_string).collect());
+        let (shop, pay) = ("https://shop.example", "https://pay.example");
+        assert_eq!(owners(&[pay, "about:srcdoc", shop]), [pay]);
+        assert_eq!(
+            owners(&["null", "https://pay.example/a", shop]),
+            ["https://pay.example/a"]
+        );
+        let blob = "blob:https://pay.example/1";
+        assert_eq!(owners(&["null", blob, shop]), [blob]);
+        assert_eq!(
+            owners(&["null", "about:srcdoc", "null", shop]),
+            ["null", shop]
+        );
+        assert_eq!(owners(&["null", "data:text/html,a"]), [""; 0]);
+        assert_eq!(owners(&[]), [""; 0]);
+    }
+
+    #[test]
+    fn only_what_an_ended_worker_left_is_swept() {
+        let temp = std::env::temp_dir().join(format!("ask-sweep-{}", std::process::id()));
+        let own = std::process::id();
+        let folder = |of: &str| temp.join(format!("iii-browser-upload-{of}-b1-1"));
+        for of in ["4294967294", &own.to_string(), "1"] {
+            std::fs::create_dir_all(folder(of)).unwrap();
+        }
+        std::fs::create_dir_all(temp.join("else")).unwrap();
+        let mut left = left_folders(&temp);
+        left.sort();
+        let mut want = [folder(&own.to_string()), folder("4294967294")];
+        want.sort();
+        assert_eq!(left, want);
+        std::fs::remove_dir_all(&temp).unwrap();
+        assert!(left_folders(&temp).is_empty());
     }
 
     #[test]

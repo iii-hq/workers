@@ -52,17 +52,18 @@
     return el.type === 'color' ? 'color' : null
   }
 
-  /** Numbers for options, as long as they live: a page may draw its list anew
-   * under an answer that is on its way. */
-  const numbers = new WeakMap()
-  const next = new WeakMap()
+  /** Numbers for the options of a list, as long as they live: a page may draw
+   * its list anew under an answer that is on its way, and an option that moves
+   * to another list gets a number of that one. */
+  const lists = new WeakMap()
+  const numbersOf = (list) => {
+    if (!lists.has(list)) lists.set(list, { next: 0, of: new WeakMap() })
+    return lists.get(list)
+  }
   const numberOf = (list, option) => {
-    if (!numbers.has(option)) {
-      const number = next.get(list) ?? 0
-      next.set(list, number + 1)
-      numbers.set(option, number)
-    }
-    return numbers.get(option)
+    const numbers = numbersOf(list)
+    if (!numbers.of.has(option)) numbers.of.set(option, numbers.next++)
+    return numbers.of.get(option)
   }
 
   const listOf = (el) => {
@@ -197,15 +198,25 @@
   // -------------------------------------------------------------------------
   // What the browser would open
 
-  /** After the element's own listeners, which may refuse the browser's window
-   * because the page draws one of its own. */
-  const afterThePage = (event, el, then) => {
+  /** After the page's own listeners, which may refuse the browser's window
+   * because the page draws one of its own: those of the element, and those
+   * around it, where many pages have one for all (React does). A listener that
+   * keeps the event to itself is the last one. */
+  const afterThePage = (event, then) => {
+    const done = new AbortController()
+    const { signal } = done
     const last = (same) => {
-      if (same !== event || same.defaultPrevented) return
+      const ends = same.currentTarget === globalThis || same.cancelBubble
+      if (same !== event || !ends) return
+      done.abort()
+      if (same.defaultPrevented) return
       same.preventDefault()
       then()
     }
-    el.addEventListener(event.type, last, { once: true })
+    for (const at of event.composedPath()) {
+      at.addEventListener(event.type, last, { signal, passive: false })
+    }
+    setTimeout(() => done.abort())
   }
   const begin = (el, kind) => {
     el.focus({ preventScroll: true })
@@ -213,7 +224,7 @@
     look()
   }
   const ask = (event, el, kind) => {
-    afterThePage(event, el, () => begin(el, kind))
+    afterThePage(event, () => begin(el, kind))
   }
   const targetOf = (event) => {
     const [el] = event.composedPath()
@@ -234,11 +245,9 @@
       const [to] = end.changedTouches
       const far = Math.hypot(to.clientX - clientX, to.clientY - clientY)
       const isTap = far < SLOP && end.timeStamp - event.timeStamp < TAP_MS
-      if (!isTap || end.defaultPrevented || !end.cancelable) return
-      end.preventDefault()
-      begin(el, 'list')
+      if (isTap && end.cancelable) ask(end, el, 'list')
     }
-    el.addEventListener('touchend', lift, { once: true, passive: false })
+    el.addEventListener('touchend', lift, { once: true, capture: true })
   }
   const onClick = (event) => {
     const el = targetOf(event)
@@ -282,10 +291,11 @@
   }
 
   /** What was not offered (hidden, or too far down a long list) stays as it is. */
-  const wasOffered = (option) =>
-    numbers.has(option)
-      ? asked.offered.has(numbers.get(option))
-      : [...asked.offered.values()].some(({ text }) => text === clean(option.label, OPTION))
+  const wasOffered = (option) => {
+    const number = numbersOf(asked.el).of.get(option)
+    if (number !== undefined) return asked.offered.has(number)
+    return [...asked.offered.values()].some(({ text }) => text === clean(option.label, OPTION))
+  }
 
   const pick = (el, picked) => {
     const wanted = new Set(picked.map((number) => optionOf(el, number)).filter(Boolean))
@@ -372,7 +382,9 @@
       const state = describe()
       said = JSON.stringify(state)
       timer = setTimeout(look, LOOK_MS)
-      return state
+      // For the operator's rules: whose the document is, and what is around it.
+      const { href, ancestorOrigins } = location
+      return { ...state, origins: [self.origin, href.slice(0, 2_000), ...ancestorOrigins] }
     },
     answer,
   }

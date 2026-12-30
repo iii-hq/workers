@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::config::SharedConfig;
 use crate::events::{Emitter, EventKind};
 use crate::functions::field::Edit;
 use crate::session::{Session, Tab, now_ms};
@@ -340,6 +341,7 @@ struct Watch {
 /// The fields of a live page.
 pub struct Fields {
     page: Page,
+    config: SharedConfig,
     /// What the page asks of those who watch.
     pub asks: ask::Asks,
     inner: Mutex<Inner>,
@@ -392,10 +394,11 @@ fn through(places: Vec<[f64; 3]>, rect: [f64; 4]) -> [f64; 4] {
 }
 
 impl Fields {
-    pub fn new(page: Page) -> Self {
+    pub fn new(page: Page, config: SharedConfig) -> Self {
         let (work, todo) = mpsc::unbounded_channel();
         Self {
             page,
+            config,
             asks: ask::Asks::default(),
             inner: Mutex::default(),
             watch: tokio::sync::Mutex::default(),
@@ -1552,8 +1555,9 @@ async fn listen(
                     fields.changed.notify_one();
                 }
                 Some(event) = attached.next() => {
-                    if event.target_info.r#type == "iframe" {
-                        fields.follow_frames();
+                    let info = &event.target_info;
+                    if info.r#type == "iframe" {
+                        fields.follow_frames(Some(info.target_id.inner().clone()));
                     }
                 }
                 Some(event) = files.next() => {
