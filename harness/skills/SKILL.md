@@ -86,9 +86,10 @@ Consumer-facing:
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
-  `shell::exec_bg` jobs the stopped sessions started through their own function
-  calls (the harness stamps those with the session; jobs started by observer
-  deliveries or `fp::pipe` steps are unowned and survive). It does not end a
+  `shell::exec_bg` jobs the stopped sessions started: through their own function
+  calls, a `fp::pipe` or `fp::batch` step, or an observer's delivery. Jobs that a
+  `code-runner` script, a schedule or a queue started have no owner: they survive,
+  and the person doesn't see them in the Chat. It does not end a
   session that is observing, which ends on its observer's next notification,
   deadline included. A stop that means no more turns
   passes `quiet_deadlines: true`: that observer's deadline then starts no turn, and the session
