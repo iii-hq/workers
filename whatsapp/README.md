@@ -148,12 +148,13 @@ See [Cloud API coverage and contracts](https://github.com/iii-hq/workers/blob/ma
 
 ## Event functions
 
-The worker hosts two event sources. Each event is one call of the function, which returns the event, and iii delivers it to the function's observers. Both are private: only this worker calls them, and anyone may observe them. Neither takes args; observers select events with filters on the event's fields. The worker calls each function only while something observes it.
+The worker hosts three event sources. Each event is one call of the function, which returns the event, and iii delivers it to the function's observers. All are private: only this worker calls them, and anyone may observe them. None takes args; observers select events with filters on the event's fields. The worker calls the first two only while something observes them.
 
 | Function | Args | Filter on | Event |
 | --- | --- | --- | --- |
 | `whatsapp::on-events` | none | `input.session_id`, `input.kind` | `{ session_id, sequence, kind, timestamp_ms, data }`: native session, message, receipt and group events |
 | `whatsapp::cloud::on-events` | none | `input.kind`, `input.chat_id`, `input.sender_id`, `input.message_type`, `input.status`, `input.business_account_id`, `input.phone_number_id`, `input.field`, `input.event`, `input.group_id`, `input.participant_id` | `{ kind, business_account_id, phone_number_id, message_id, chat_id, sender_id?, message_type?, text?, status?, timestamp_ms, data, event_id?, field?, event?, group_id?, participant_id? }`: verified Cloud webhook events after persistence |
+| `whatsapp::on-config-applied` | none | `input.outcome` | `{ id, outcome }`: the worker has taken over a configuration (`applied`, `restart_required`) or refused it (`rejected`), and once after its start. It carries no settings: read them with `whatsapp::config-status` or `whatsapp::cloud::status` |
 
 Delivery is best effort and not retried: target return values do not send replies. Set `namespace` on the observed source when the worker runs outside the observer's namespace; the target resolves in the observing worker's namespace, and observer metadata reaches the target as the call's metadata.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -282,6 +283,105 @@ func TestConfigurationReloadResolvesAndFollowsSecretChanges(t *testing.T) {
 	// The secrets worker admits only callers from its own namespace.
 	if resolvedIn != `"team-a"` {
 		t.Fatalf("secrets::resolve called in namespace %s", resolvedIn)
+	}
+}
+
+// Prevents: a page that shows the old account until somebody reloads it, an
+// event for every re-read, and a credential in an event anybody may observe.
+func TestConfigurationTellsWhenItIsAppliedOrRefused(t *testing.T) {
+	clearCloudEnvironment(t)
+	c := DefaultConfig()
+	c.DataDir = t.TempDir()
+	c.Cloud.Enabled, c.Cloud.BusinessAccountID, c.Cloud.PhoneNumberID = true, "1234", "100"
+	c.Cloud.AccessToken = "configured-token-value"
+	var mu sync.Mutex
+	current, available := c, true
+	var events []json.RawMessage
+	peer := newCallbackPeer(t, func(msg map[string]json.RawMessage) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch string(msg["function_id"]) {
+		case `"configuration::get"`:
+			if len(msg["invocation_id"]) == 0 {
+				return nil
+			}
+			reply := callbackInvocationReply(msg)
+			if !available {
+				reply["error"] = map[string]any{"code": "unavailable", "message": "stopped"}
+				return reply
+			}
+			reply["result"] = map[string]any{"value": current}
+			return reply
+		case `"` + onConfigAppliedFn + `"`:
+			if string(msg["type"]) == `"invokefunction"` {
+				events = append(events, msg["data"])
+			}
+		}
+		return nil
+	})
+	peer.registerWorker(t)
+	manager, err := newTestManager(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Shutdown(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := registerConfiguration(ctx, peer.client, manager, false); err != nil {
+		t.Fatal(err)
+	}
+	outcomes := func(want int) []string {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			mu.Lock()
+			seen := append([]json.RawMessage(nil), events...)
+			mu.Unlock()
+			if len(seen) >= want || time.Now().After(deadline) {
+				got := make([]string, 0, len(seen))
+				for _, raw := range seen {
+					var event map[string]string
+					if err := json.Unmarshal(raw, &event); err != nil || len(event) != 2 || event["id"] != ConfigID() {
+						t.Fatalf("event %s: %v", raw, err)
+					}
+					got = append(got, event["outcome"])
+				}
+				return got
+			}
+		}
+	}
+	reload := func(change func()) {
+		t.Helper()
+		mu.Lock()
+		change()
+		mu.Unlock()
+		if _, remote, err := peer.invoke(ctx, "whatsapp::on-config-change", json.RawMessage(`{}`)); err != nil || remote != nil {
+			t.Fatal(remote, err)
+		}
+	}
+	reload(func() {}) // the same configuration again: nothing to tell
+	reload(func() { current.Cloud.PhoneNumberID = "200" })
+	reload(func() { current.DataDir += "-moved" })
+	reload(func() { available = false })
+	if got, want := outcomes(3), []string{"applied", "restart_required", "rejected"}; !slices.Equal(got, want) {
+		t.Fatalf("outcomes %v, want %v", got, want)
+	}
+}
+
+// Prevents: a page that stayed open over a restart and shows what the worker
+// before had, because the event went out before anything could hear it.
+func TestStartIsToldOnceSomethingObserves(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asked, told := 0, 0
+	tellAtStart(ctx, func() bool { asked++; return asked > 3 }, func() { told++ }, time.Millisecond, time.Minute)
+	if asked != 4 || told != 1 {
+		t.Fatalf("asked %d times, told %d times", asked, told)
+	}
+	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, 20*time.Millisecond)
+	cancel()
+	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, time.Minute)
+	if told != 1 {
+		t.Fatal("told although nothing observes")
 	}
 }
 
