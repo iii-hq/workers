@@ -564,6 +564,13 @@ async fn fire(
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
 
+    let event = Box::pin(crate::private_form::clean_event(
+        deps,
+        &binding.owner.session_id,
+        event,
+    ))
+    .await;
+
     let (delivered, outcome) = dispatch(deps, &claimed, &event).await;
 
     if retiring && !retire(deps, &claimed).await {

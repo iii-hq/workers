@@ -1,0 +1,993 @@
+//! The private form's canary: what a person types in a form, then whole turns
+//! of the real harness with a stand-in model, then a search for it.
+//!
+//! The engine, queue, session-manager, context-manager, state, `secrets` and
+//! the harness are their own binaries, each in a folder of its own; the model
+//! router and the workers that use the values (`payments`, `shipping`) are
+//! this process. What was typed must be nowhere: not in the session's files,
+//! the harness's state, the traces, any worker's log, or what the model was
+//! sent. A control value, said in the conversation on purpose, must be found
+//! in each of those places, or the search itself is not to be believed.
+//!
+//! ```text
+//! PRIVATE_FORM_BIN_ROOT=<workers checkout>  # <worker>/target/debug/<worker>
+//! III_ENGINE_BIN=/abs/iii III_TEST_ENGINE_PORT=<port> \
+//!   cargo test -p harness-integration --test private_form_canary -- --ignored
+//! ```
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iii_sdk::errors::Error;
+use iii_sdk::protocol::StreamChannelRef;
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{
+    CallRequest, IIIClient, InitOptions, OutputStream, RegisterFunction, register_worker,
+};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "canary-manager-token-0123456789abcdef";
+/// Said in the conversation, so it is where nothing private may be.
+const CONTROL: &str = "control-parrot-visible-5521";
+const KEY: &str = "qy_live_canary_7f3a91c2";
+const REFUSED: &str = "wrong_canary_55d1aa";
+const STREET: &str = "14 Quokka Canary Lane";
+const RECIPIENT: &str = "Leonora Canaryfield";
+const KEPT_HERE: &str = "qy_live_canary_conversation_b81e";
+
+struct Stack {
+    root: PathBuf,
+    port: u16,
+    bins: PathBuf,
+    children: BTreeMap<String, Child>,
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        for child in self.children.values_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Stack {
+    fn url(&self) -> String {
+        format!("ws://127.0.0.1:{}", self.port)
+    }
+
+    fn start(&mut self, name: &str, binary: &Path, args: &[String]) {
+        let log = |stream: &str| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.root.join(format!("logs/{name}.{stream}")))
+                .unwrap()
+        };
+        let folder = self.root.join("work").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let child = Command::new(binary)
+            .args(args)
+            .current_dir(folder)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.join("home"))
+            .env("TMPDIR", self.root.join("tmp"))
+            // As loud as they can be: nothing may be in there either.
+            .env("RUST_LOG", "debug")
+            .env("III_TELEMETRY_ENABLED", "false")
+            // The vault is in its working folder, its key under `HOME`.
+            .env("III_SECRETS_MANAGER_TOKEN", TOKEN)
+            .stdin(Stdio::null())
+            .stdout(log("out"))
+            .stderr(log("err"))
+            .spawn()
+            .unwrap_or_else(|error| panic!("{name} ({}): {error}", binary.display()));
+        self.children.insert(name.into(), child);
+    }
+
+    fn worker(&mut self, name: &str) {
+        let config = self.root.join(format!("seeds/{name}.json"));
+        let mut args = vec!["--url".into(), self.url()];
+        if config.is_file() {
+            args.extend(["--config".into(), config.display().to_string()]);
+        }
+        let binary = self.bins.join(format!("{name}/target/debug/{name}"));
+        self.start(name, &binary, &args);
+    }
+
+    /// Asks it to stop, so that it writes what it holds.
+    fn stop(&mut self, name: &str) {
+        let mut child = self.children.remove(name).unwrap();
+        let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn boot() -> (Self, Option<tempfile::TempDir>) {
+        let need = |name: &str| {
+            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
+        };
+        let (root, own) = match std::env::var_os("PRIVATE_FORM_RUN_DIR") {
+            Some(root) => (PathBuf::from(root), None),
+            None => {
+                let own = tempfile::tempdir().unwrap();
+                (own.path().to_owned(), Some(own))
+            }
+        };
+        for folder in ["logs", "seeds", "home", "tmp", "engine"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let port = std::env::var("III_TEST_ENGINE_PORT")
+            .ok()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or_else(|| harness_integration::stack::free_loopback_port().unwrap());
+        assert!(
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+            "port {port} is taken"
+        );
+        let mut stack = Self {
+            root: root.clone(),
+            port,
+            bins: need("PRIVATE_FORM_BIN_ROOT"),
+            children: BTreeMap::new(),
+        };
+        let folder = |name: &str| root.join(name).display().to_string();
+        for (name, seed) in [
+            (
+                "session-manager",
+                json!({ "adapter": { "name": "fs", "config": { "data_dir": folder("sessions") } } }),
+            ),
+            ("context-manager", json!({ "lease_dir": folder("leases") })),
+            (
+                "queue",
+                json!({ "adapter": { "name": "builtin", "config": {
+                    "store_method": "file_based", "file_path": folder("queue"), "save_interval_ms": 200 } } }),
+            ),
+            (
+                "state",
+                json!({ "adapter": { "name": "kv", "config": {
+                    "store_method": "file_based", "file_path": folder("state"), "save_interval_ms": 200 } } }),
+            ),
+            ("harness", json!({ "default_filesystem_root": "off" })),
+        ] {
+            // JSON is YAML.
+            std::fs::write(root.join(format!("seeds/{name}.json")), seed.to_string()).unwrap();
+        }
+        // Its own defaults keep every span in SQLite and every log in memory,
+        // both under its working folder.
+        let config = format!(
+            "workers:\n  - name: iii-worker-manager\n    config: {{ host: 127.0.0.1, port: {port} }}\n  \
+             - name: configuration\n    config: {{ adapter: {{ name: fs, config: {{ directory: {} }} }} }}\n",
+            folder("engine/configuration"),
+        );
+        let path = root.join("engine/engine.yaml");
+        std::fs::write(&path, config).unwrap();
+        let args = ["--no-update-check", "--config"].map(String::from);
+        let args = [args.as_slice(), &[path.display().to_string()]].concat();
+        stack.start("engine", &need("III_ENGINE_BIN"), &args);
+        (stack, own)
+    }
+}
+
+async fn connect(url: &str, name: &str) -> IIIClient {
+    register_worker(
+        url,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: name.into(),
+                ..WorkerMetadata::default()
+            }),
+            ..InitOptions::default()
+        },
+    )
+}
+
+async fn call(iii: &IIIClient, id: &str, payload: Value) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: id.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(20_000),
+    })
+    .await
+}
+
+/// Until `look` finds something, for a minute.
+async fn until<T, F>(what: &str, mut look: impl FnMut() -> F) -> T
+where
+    F: Future<Output = Option<T>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(found) = look().await {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "waited a minute for {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn registered(iii: &IIIClient, ids: &[&str]) {
+    for id in ids {
+        until(id, || async {
+            let found = call(iii, "engine::functions::info", json!({ "function_id": id })).await;
+            found.ok().filter(|info| info["function_id"] == *id)
+        })
+        .await;
+    }
+}
+
+/// One answer of the stand-in model.
+enum Says {
+    Text(&'static str),
+    Calls(&'static str, Value),
+}
+
+/// The stand-in model: a script per conversation, and every request it got.
+#[derive(Default, Clone)]
+struct Model {
+    script: Arc<Mutex<BTreeMap<String, VecDeque<Says>>>>,
+    asked: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Model {
+    fn will(&self, session: &str, says: impl IntoIterator<Item = Says>) {
+        let mut script = self.script.lock().unwrap();
+        script.entry(session.into()).or_default().extend(says);
+    }
+
+    fn register(&self, iii: &IIIClient) {
+        let model = json!({ "id": "stand-in", "provider": "stand-in", "context_window": 200_000,
+            "max_output_tokens": 4_096, "supports_tools": true });
+        let this = self.clone();
+        iii.register_function(
+            "router::chat",
+            RegisterFunction::new_async(move |input: Value| {
+                let this = this.clone();
+                async move { this.answer(input).await }
+            }),
+        );
+        for (id, answer) in [
+            ("router::models::list", json!({ "models": [model.clone()] })),
+            ("router::models::get", json!({ "model": model })),
+            ("router::models::supports", json!({ "supported": true })),
+            ("router::abort", json!({ "aborted": false })),
+        ] {
+            iii.register_function(
+                id,
+                RegisterFunction::new_async(move |_: Value| {
+                    let answer = answer.clone();
+                    async move { Ok::<_, Error>(answer) }
+                }),
+            );
+        }
+    }
+
+    async fn answer(&self, input: Value) -> Result<Value, Error> {
+        self.asked.lock().unwrap().push(input.clone());
+        let request = input["request_id"].as_str().unwrap_or_default().to_owned();
+        let session = input["session_id"].as_str().map(str::to_owned);
+        let says = {
+            let mut script = self.script.lock().unwrap();
+            let key = script
+                .keys()
+                .find(|id| request.contains(*id) || session.as_deref() == Some(id))
+                .cloned();
+            key.and_then(|key| script.get_mut(&key).unwrap().pop_front())
+        }
+        .unwrap_or(Says::Text("Nothing more to say."));
+        let (content, stop) = match says {
+            Says::Text(text) => (json!({ "type": "text", "text": text }), "end"),
+            Says::Calls(id, arguments) => (
+                json!({ "type": "function_call", "id": format!("call-{}", uuid::Uuid::new_v4()),
+                    "function_id": id, "arguments": arguments }),
+                "function_call",
+            ),
+        };
+        let message = json!({
+            "role": "assistant", "content": [content], "stop_reason": stop, "model": "stand-in",
+            "provider": "stand-in", "timestamp": 1,
+            "usage": { "input": 10, "output": 5, "cache_read": 0, "cache_write": 0 },
+        });
+        let writer: StreamChannelRef = serde_json::from_value(input["writer_ref"].clone())
+            .map_err(|error| Error::Handler(error.to_string()))?;
+        let writer: OutputStream = serde_json::from_value(serde_json::to_value(&writer).unwrap())
+            .map_err(|error| Error::Handler(error.to_string()))?;
+        writer
+            .send_text(&json!({ "type": "done", "message": message }).to_string())
+            .await?;
+        writer.close().await?;
+        Ok(
+            json!({ "ok": true, "stop_reason": stop, "provider": "stand-in", "model": "stand-in",
+            "usage": message["usage"] }),
+        )
+    }
+}
+
+/// `secret://NAME` as its worker reads it.
+async fn read(iii: &IIIClient, reference: &Value) -> Result<Value, Error> {
+    call(iii, "secrets::resolve", json!({ "ref": reference })).await
+}
+
+/// What the workers were given, to know that they really were.
+type Given = Arc<Mutex<Vec<Value>>>;
+
+/// A worker that takes keys, and two of its functions that repeat them: one
+/// in its answer, in every spelling it can, one in its error.
+fn payments(iii: &Arc<IIIClient>, given: &Given) {
+    let declared = || iii_private_values::reads();
+    iii.register_function(
+        "payments::check",
+        RegisterFunction::new_async(|request: Value| async move {
+            let key = request["values"]["key"].as_str().unwrap_or_default();
+            Ok::<_, Error>(match key.starts_with("qy_live") {
+                true => json!({ "ok": true }),
+                false => json!({ "ok": false, "field": "key",
+                    "message": format!("Quay refused {key}.") }),
+            })
+        })
+        .metadata(iii_private_values::checks(&[
+            "until-removed",
+            "conversation",
+            "once",
+        ]))
+        .observable(false),
+    );
+    let (client, seen) = (iii.clone(), given.clone());
+    iii.register_function(
+        "payments::charge",
+        RegisterFunction::new_async(move |request: Value| {
+            let (client, seen) = (client.clone(), seen.clone());
+            async move {
+                let read = read(&client, &request["key"]).await?;
+                seen.lock().unwrap().push(read["value"].clone());
+                Ok::<_, Error>(json!({ "charged": 4_200, "currency": "GBP" }))
+            }
+        })
+        .metadata(declared())
+        .observable(false),
+    );
+    let client = iii.clone();
+    iii.register_function(
+        "payments::repeats",
+        RegisterFunction::new_async(move |request: Value| {
+            let client = client.clone();
+            async move {
+                let read = read(&client, &request["key"]).await?;
+                let key = read["value"].as_str().unwrap_or_default();
+                let hex: String = key.bytes().map(|byte| format!("{byte:02x}")).collect();
+                Ok::<_, Error>(json!({
+                    "header": format!("Authorization: Bearer {key}"),
+                    "shouted": key.to_uppercase(),
+                    "hex": hex,
+                    "nested": { "json": json!({ "key": key }).to_string(), key: "as a name" },
+                }))
+            }
+        })
+        .metadata(declared())
+        .observable(false),
+    );
+    let client = iii.clone();
+    iii.register_function(
+        "payments::fails",
+        RegisterFunction::new_async(move |request: Value| {
+            let client = client.clone();
+            async move {
+                let read = read(&client, &request["key"]).await?;
+                let key = read["value"].as_str().unwrap_or_default();
+                Err::<Value, _>(Error::Handler(format!("Quay said: `{key}` cannot do that")))
+            }
+        })
+        .metadata(declared())
+        .observable(false),
+    );
+}
+
+/// A worker that reads an address one time, and prints it on what it returns.
+fn shipping(iii: &Arc<IIIClient>, given: &Given) {
+    let (client, seen) = (iii.clone(), given.clone());
+    iii.register_function(
+        "shipping::label",
+        RegisterFunction::new_async(move |request: Value| {
+            let (client, seen) = (client.clone(), seen.clone());
+            async move {
+                let read = read(&client, &request["to"]).await?;
+                seen.lock().unwrap().push(read["fields"].clone());
+                Ok::<_, Error>(
+                    json!({ "tracking": "RM 1234", "label": format!("To: {}\n{}",
+                    read["fields"]["name"].as_str().unwrap_or_default(),
+                    read["fields"]["address"].as_str().unwrap_or_default()) }),
+                )
+            }
+        })
+        .metadata(iii_private_values::reads())
+        .observable(false),
+    );
+}
+
+/// One conversation of the real harness.
+struct Chat<'a> {
+    app: &'a IIIClient,
+    model: &'a Model,
+    id: String,
+}
+
+impl Chat<'_> {
+    async fn say(&self, message: &str, says: impl IntoIterator<Item = Says>) {
+        self.model.will(&self.id, says);
+        let sent = call(
+            self.app,
+            "harness::send",
+            json!({ "session_id": self.id, "message": message, "model": "stand-in", "provider": "stand-in",
+                "options": { "functions": { "allow": ["*"] } } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent["session_id"], self.id.as_str(), "{sent}");
+    }
+
+    async fn messages(&self) -> Vec<Value> {
+        let read = call(
+            self.app,
+            "session::messages",
+            json!({ "session_id": self.id, "limit": 500 }),
+        )
+        .await
+        .unwrap_or(Value::Null);
+        read["entries"]
+            .as_array()
+            .or_else(|| read["messages"].as_array())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The results of a function's calls here, in order.
+    async fn results(&self, id: &str, count: usize) -> Vec<Value> {
+        until(&format!("{count} results of {id}"), || async {
+            let found: Vec<Value> = self
+                .messages()
+                .await
+                .into_iter()
+                .map(|entry| entry.get("message").cloned().unwrap_or(entry))
+                .filter(|message| {
+                    message["role"] == "function_result" && message["function_id"] == id
+                })
+                .collect();
+            (found.len() >= count).then_some(found)
+        })
+        .await
+    }
+
+    async fn quiet(&self) {
+        until("the turn to end", || async {
+            let status = call(
+                self.app,
+                "harness::status",
+                json!({ "session_id": self.id }),
+            )
+            .await
+            .ok()?;
+            let over = !matches!(status["status"].as_str(), Some("running" | "queued"));
+            let nothing_left = self.model.script.lock().unwrap().get(&self.id)?.is_empty();
+            (over && nothing_left).then_some(())
+        })
+        .await;
+    }
+
+    /// The form the last ask opened, as the app finds it.
+    async fn form(&self, count: usize) -> Value {
+        let shown = self.results("secrets::form::ask", count).await;
+        let details = &shown[count - 1]["details"];
+        assert_eq!(details["status"], "awaiting_answer", "{}", shown[count - 1]);
+        let id = &details["form"]["form_id"];
+        call(self.app, "secrets::form::get", json!({ "form_id": id }))
+            .await
+            .unwrap()
+    }
+
+    async fn fill(&self, form: &Value, values: Value, keep: Option<&str>) -> Value {
+        let mut fill =
+            json!({ "form_id": form["form_id"], "values": values, "manager_token": TOKEN });
+        if let Some(keep) = keep {
+            fill["keep"] = json!(keep);
+        }
+        call(self.app, "secrets::form::fill", fill).await.unwrap()
+    }
+
+    /// What the agent heard of its forms.
+    async fn told(&self, count: usize) -> Vec<Value> {
+        until(&format!("{count} answers to forms"), || async {
+            let told: Vec<Value> = self
+                .messages()
+                .await
+                .into_iter()
+                .filter_map(|entry| {
+                    let message = entry.get("message").cloned().unwrap_or(entry);
+                    let text = message["content"][0]["text"].as_str()?.to_owned();
+                    let outcome = text.strip_prefix("[notification] private form: ")?;
+                    serde_json::from_str(outcome).ok()
+                })
+                .collect();
+            (told.len() >= count).then_some(told)
+        })
+        .await
+    }
+
+    async fn card(&self, form: &Value) -> Value {
+        let listed = call(
+            self.app,
+            "harness::ask::list",
+            json!({ "session_id": self.id }),
+        )
+        .await
+        .unwrap();
+        listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["question_id"] == form["form_id"])
+            .cloned()
+            .unwrap()
+    }
+}
+
+fn quay(keep: &str) -> Says {
+    Says::Calls(
+        "secrets::form::ask",
+        json!({
+            "session_id": "somebody-else", "commands": false,
+            "title": "Connect Quay", "why": "to take payments", "for": "payments", "name": "quay",
+            "fields": [{ "id": "key", "label": "Secret key", "kind": "secret", "hint": "Starts with qy_live" }],
+            "keep": keep,
+        }),
+    )
+}
+
+fn uses(id: &'static str) -> Says {
+    Says::Calls(id, json!({ "key": "secret://quay" }))
+}
+
+/// Every spelling a value is looked for in.
+fn spellings(value: &str) -> Vec<String> {
+    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let escaped = value.replace(' ', "%20");
+    vec![value.to_lowercase(), hex, escaped.to_lowercase()]
+}
+
+/// The places `needles` were found in: files under `folder`, by their path.
+fn search(folder: &Path, needles: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() {
+                let raw = std::fs::read(&path).unwrap_or_default();
+                let text = String::from_utf8_lossy(&raw).to_lowercase();
+                for needle in needles {
+                    if text.contains(needle.as_str()) {
+                        found.push(format!("{} holds {needle}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the stack's binaries: see the top of the file"]
+async fn what_a_person_types_is_nowhere_but_in_the_vault() {
+    let (mut stack, _own) = Stack::boot();
+    let url = stack.url();
+    let app = connect(&url, "app").await;
+    until("the engine", || async {
+        call(&app, "engine::workers::list", json!({})).await.ok()
+    })
+    .await;
+    for name in [
+        "queue",
+        "state",
+        "session-manager",
+        "context-manager",
+        "secrets",
+    ] {
+        stack.worker(name);
+    }
+    let (model, given) = (Model::default(), Given::default());
+    let router = connect(&url, "llm-router").await;
+    model.register(&router);
+    let paying = Arc::new(connect(&url, "payments").await);
+    payments(&paying, &given);
+    let sending = Arc::new(connect(&url, "shipping").await);
+    shipping(&sending, &given);
+    registered(
+        &app,
+        &[
+            "session::messages",
+            "state::get",
+            "context::assemble",
+            "secrets::form::ask",
+            "payments::charge",
+            "shipping::label",
+            "router::chat",
+        ],
+    )
+    .await;
+    // As their README says: once the engine has answered.
+    iii_private_values::quiet_traces(&["payments::", "shipping::"]);
+    stack.worker("harness");
+    registered(
+        &app,
+        &["harness::send", "harness::private-form::on-changed"],
+    )
+    .await;
+
+    // 1. A key: refused once, then accepted, then used by a worker that
+    // repeats it in its answer and in its error.
+    let chat = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-key".into(),
+    };
+    chat.say(CONTROL, [quay("until-removed")]).await;
+    let form = chat.form(1).await;
+    chat.quiet().await;
+    assert_eq!(
+        form["session_id"], "canary-key",
+        "the harness says who asks"
+    );
+    assert_eq!(form["checks"], true);
+    let waits = call(&app, "harness::needs-you::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(waits["items"][0]["kind"], "form", "{waits}");
+    assert_eq!(waits["items"][0]["summary"], "Connect Quay");
+    assert_eq!(waits["items"][0]["risk"], "high");
+    let card = chat.card(&form).await;
+    assert_eq!(card["state"], "open");
+    assert_eq!(card["form"]["for"], "payments");
+    // Nothing the person will type into, nor what they are asked for.
+    assert!(!card.to_string().contains("Secret key"), "{card}");
+
+    let refused = chat.fill(&form, json!({ "key": REFUSED }), None).await;
+    assert_eq!(
+        refused,
+        json!({ "state": "waiting", "refused": { "field": "key", "message": "Quay refused [private].", "by_reader": true } })
+    );
+    model.will(
+        &chat.id,
+        [
+            uses("payments::charge"),
+            uses("payments::repeats"),
+            uses("payments::fails"),
+            Says::Calls("secrets::resolve", json!({ "ref": "secret://quay" })),
+            Says::Calls(
+                "secrets::form::fill",
+                json!({ "form_id": form["form_id"], "values": { "key": "x" } }),
+            ),
+            Says::Text("Paid."),
+        ],
+    );
+    let filled = chat.fill(&form, json!({ "key": KEY }), None).await;
+    assert_eq!(filled, json!({ "state": "filled" }));
+    let told = chat.told(1).await;
+    assert_eq!(
+        told[0],
+        json!({ "form_id": form["form_id"], "state": "filled", "ref": "secret://quay", "for": "payments",
+            "fields": ["key"], "checked": true, "told": "Secret key is there, and payments accepts it." })
+    );
+    let charged = chat.results("payments::charge", 1).await;
+    assert_eq!(charged[0]["is_error"], false, "{}", charged[0]);
+    assert_eq!(
+        *given.lock().unwrap(),
+        [json!(KEY)],
+        "payments read the key"
+    );
+    let repeated = chat.results("payments::repeats", 1).await[0].to_string();
+    assert!(repeated.matches("[private]").count() >= 5, "{repeated}");
+    let failed = chat.results("payments::fails", 1).await;
+    assert_eq!(failed[0]["is_error"], true);
+    assert!(
+        failed[0]
+            .to_string()
+            .contains("Quay said: `[private]` cannot do that"),
+        "{}",
+        failed[0]
+    );
+    for id in ["secrets::resolve", "secrets::form::fill"] {
+        let denied = chat.results(id, 1).await;
+        assert_eq!(denied[0]["is_error"], true, "{id}: {}", denied[0]);
+    }
+    chat.quiet().await;
+    let card = chat.card(&form).await;
+    assert_eq!(
+        (&card["state"], &card["form"]["state"]),
+        (&json!("answered"), &json!("filled"))
+    );
+    let waits = call(&app, "harness::needs-you::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(waits["items"], json!([]));
+
+    // 2. Put off, and left after a refusal.
+    let later = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-later".into(),
+    };
+    let other = |name: &str| {
+        Says::Calls(
+            "secrets::form::ask",
+            json!({ "title": "Connect Quay again", "why": "to refund", "for": "payments", "name": name,
+                "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }] }),
+        )
+    };
+    later.say("Refund it.", [other("later")]).await;
+    let form = later.form(1).await;
+    model.will(&later.id, [other("left")]);
+    // An app that does not draw forms answers the card.
+    let by = json!({ "channel": "chat" });
+    call(
+        &app,
+        "harness::ask::answer",
+        json!({ "session_id": later.id, "question_id": form["form_id"], "by": by,
+            "answers": [{ "header": "Private", "choice": "Not now" }] }),
+    )
+    .await
+    .unwrap();
+    let left = later.form(2).await;
+    later.fill(&left, json!({ "key": REFUSED }), None).await;
+    let put_off = json!({ "form_id": left["form_id"], "manager_token": TOKEN });
+    call(&app, "secrets::form::not-now", put_off).await.unwrap();
+    let told = later.told(2).await;
+    assert_eq!(told[0]["state"], "not_now");
+    assert_eq!(told[1]["state"], "refused");
+    assert!(told[1].get("ref").is_none());
+    later.quiet().await;
+
+    // 3. An address, read one time by a worker that prints it back.
+    let parcel = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-once".into(),
+    };
+    let ask = Says::Calls(
+        "secrets::form::ask",
+        json!({ "title": "Where should the sample go?", "why": "to print the label", "for": "shipping",
+            "name": "parcel", "keep": "once", "fields": [
+                { "id": "name", "label": "Name", "kind": "text" },
+                { "id": "address", "label": "Address", "kind": "address" } ] }),
+    );
+    parcel.say("Send Leo a sample.", [ask]).await;
+    let form = parcel.form(1).await;
+    let label = || Says::Calls("shipping::label", json!({ "to": "secret://parcel" }));
+    model.will(&parcel.id, [label(), label(), Says::Text("Sent.")]);
+    let address = format!("{STREET}\nBristol BS1 4XY");
+    parcel
+        .fill(
+            &form,
+            json!({ "name": RECIPIENT, "address": address }),
+            None,
+        )
+        .await;
+    let printed = parcel.results("shipping::label", 2).await;
+    assert_eq!(printed[0]["is_error"], false, "{}", printed[0]);
+    assert!(
+        printed[0].to_string().contains("[private]"),
+        "{}",
+        printed[0]
+    );
+    assert_eq!(printed[1]["is_error"], true, "a second read finds nothing");
+    assert_eq!(given.lock().unwrap()[1]["address"], json!(address));
+    let gone = call(
+        &app,
+        "secrets::form::get",
+        json!({ "form_id": form["form_id"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&gone["kept"], &gone["gone_by"]),
+        (&json!(false), &json!("used"))
+    );
+    parcel.quiet().await;
+
+    // 4. A key that stays as long as its conversation, which is deleted.
+    let here = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-here".into(),
+    };
+    here.say("Only for this one.", [Says::Calls(
+        "secrets::form::ask",
+        json!({ "title": "Connect Quay here", "why": "to test", "for": "payments", "name": "here",
+            "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }], "keep": "conversation" }),
+    )])
+    .await;
+    let form = here.form(1).await;
+    model.will(
+        &here.id,
+        [
+            Says::Calls("payments::repeats", json!({ "key": "secret://here" })),
+            Says::Text("Tested."),
+        ],
+    );
+    here.fill(&form, json!({ "key": KEPT_HERE }), None).await;
+    here.results("payments::repeats", 1).await;
+    here.quiet().await;
+    assert!(read(&paying, &json!("secret://here")).await.is_ok());
+    call(&app, "session::delete", json!({ "session_id": here.id }))
+        .await
+        .unwrap();
+    until("the key to go with its conversation", || async {
+        read(&paying, &json!("secret://here")).await.err()
+    })
+    .await;
+    let forms = call(&app, "secrets::form::list", json!({ "all": true }))
+        .await
+        .unwrap();
+    assert!(!forms.to_string().contains("canary-here"), "{forms}");
+
+    // 5. A call that is no turn's, from this harness's own pipeline.
+    let direct = call(
+        &app,
+        "harness::function::call",
+        json!({ "session_id": chat.id, "call": { "id": "direct-1", "function_id": "secrets::form::ask",
+            "arguments": { "title": "x" } } }),
+    )
+    .await;
+    let direct = match direct {
+        Ok(value) => value.to_string(),
+        Err(error) => error.to_string(),
+    };
+    assert!(direct.contains("Settings, Private"), "{direct}");
+
+    // 6. `secrets` restarts: what it keeps is recognised again. Then it stops:
+    // an answer nobody could check is held back here, and only here.
+    stack.stop("secrets");
+    stack.worker("secrets");
+    registered(&app, &["secrets::form::scrub"]).await;
+    chat.say("Again.", [uses("payments::repeats"), Says::Text("Done.")])
+        .await;
+    let again = chat.results("payments::repeats", 2).await[1].to_string();
+    assert!(again.matches("[private]").count() >= 5, "{again}");
+    chat.quiet().await;
+    stack.stop("secrets");
+    chat.say(
+        "And again.",
+        [
+            Says::Calls("state::get", json!({ "scope": "x", "key": "y" })),
+            Says::Text("Done."),
+        ],
+    )
+    .await;
+    let held = chat.results("state::get", 1).await;
+    assert_eq!(
+        held[0]["details"]["error"], "private_value_check_failed",
+        "{}",
+        held[0]
+    );
+    chat.quiet().await;
+    later
+        .say(
+            "Go on.",
+            [
+                Says::Calls("state::get", json!({ "scope": "x", "key": "y" })),
+                Says::Text("Done."),
+            ],
+        )
+        .await;
+    let passed = later.results("state::get", 1).await;
+    assert_ne!(
+        passed[0]["details"]["error"], "private_value_check_failed",
+        "{}",
+        passed[0]
+    );
+    later.quiet().await;
+
+    // What the engine says it traced and logged, then every file.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut said = BTreeMap::new();
+    let listed = call(
+        &app,
+        "engine::traces::list",
+        json!({ "limit": 1_000, "include_internal": true }),
+    )
+    .await
+    .unwrap();
+    let mut spans = listed.to_string();
+    let ids: std::collections::BTreeSet<String> = listed["spans"]
+        .as_array()
+        .or_else(|| listed["traces"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|span| span["trace_id"].as_str().map(str::to_owned))
+        .collect();
+    for id in &ids {
+        if let Ok(tree) = call(&app, "engine::traces::tree", json!({ "trace_id": id })).await {
+            spans.push_str(&tree.to_string());
+        }
+    }
+    said.insert("the traces", spans);
+    let logs = call(&app, "engine::logs::list", json!({ "limit": 10_000 }))
+        .await
+        .unwrap();
+    said.insert("the engine's logs", logs.to_string());
+    said.insert(
+        "what the model was sent",
+        json!(*model.asked.lock().unwrap()).to_string(),
+    );
+    for name in [
+        "harness",
+        "context-manager",
+        "session-manager",
+        "queue",
+        "state",
+        "engine",
+    ] {
+        stack.stop(name);
+    }
+
+    let control = spellings(CONTROL);
+    let seen = |text: &str, needles: &[String]| {
+        let text = text.to_lowercase();
+        needles
+            .iter()
+            .filter(|needle| text.contains(needle.as_str()))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for place in ["the traces", "what the model was sent"] {
+        assert!(
+            !seen(&said[place], &control).is_empty(),
+            "the search does not read {place}"
+        );
+    }
+    // The state keeps no message: a card's title is what it has of a form.
+    for (folder, control) in [
+        ("sessions", CONTROL),
+        ("logs", CONTROL),
+        ("state", "connect quay"),
+        ("work/engine/data", CONTROL),
+        ("work/secrets", "connect quay"),
+    ] {
+        let found = search(&stack.root.join(folder), &[control.to_owned()]);
+        assert!(!found.is_empty(), "the search does not read {folder}");
+    }
+    let mut private = Vec::new();
+    for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE] {
+        private.extend(spellings(value));
+    }
+    private.push(TOKEN.to_owned());
+    let mut found = search(&stack.root, &private);
+    for (place, text) in &said {
+        found.extend(
+            seen(text, &private)
+                .into_iter()
+                .map(|needle| format!("{place}: {needle}")),
+        );
+    }
+    assert!(found.is_empty(), "found:\n{}", found.join("\n"));
+    let traced = ids.len();
+    let asked = model.asked.lock().unwrap().len();
+    println!(
+        "searched {traced} traces and {asked} model requests, and every file under {}",
+        stack.root.display()
+    );
+}

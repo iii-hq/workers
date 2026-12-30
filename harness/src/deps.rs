@@ -77,6 +77,9 @@ pub struct Deps {
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// The private forms agents asked a person to fill in; see
+    /// [`crate::private_form`].
+    pub private_forms: crate::private_form::Forms,
     /// The jobs `shell::exec_bg` left running, by conversation; see
     /// [`crate::background`].
     pub background: crate::background::Background,
@@ -132,6 +135,7 @@ impl Deps {
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            private_forms: crate::private_form::Forms::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             consults: crate::side_chat::consult::Consults::default(),

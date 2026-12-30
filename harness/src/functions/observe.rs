@@ -422,6 +422,9 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
+    if function_id == crate::private_form::ASK_ID {
+        return crate::private_form::not_here();
+    }
     if agents_never_call(function_id) {
         return call::denied_result(function_id);
     }
@@ -532,6 +535,8 @@ pub async fn invoke(
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
     }
+    // Before the cap: a value cut in half would not be recognised.
+    let result = Box::pin(crate::private_form::clean(deps, session_id, result)).await;
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 
@@ -623,6 +628,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Releases a held call: an agent would approve a call the person
         // has to (a sub-agent in another harness, H32), whatever the mode.
         || function_id == crate::functions::FUNCTION_RESOLVE_ID
+        // What a person types in a private form, and what is made of it, is
+        // theirs and the harness's. An agent only asks, in its own turn.
+        || (function_id.contains("secrets::form::")
+            && function_id != crate::private_form::ASK_ID
+            && function_id != crate::private_form::READERS_ID)
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID

@@ -96,7 +96,7 @@ fn default_prompt_enforces_efficiency_discipline() {
     assert!(out.contains("After the required deliverable exists"));
     assert!(out.contains("do not replay successful work"));
     assert!(
-        out.len() <= 27_040,
+        out.len() <= 27_480,
         "default prompt grew to {} bytes",
         out.len()
     );

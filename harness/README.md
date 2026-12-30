@@ -1271,6 +1271,62 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## Private forms (`secrets::form::ask`)
+
+An agent that needs a key, a password or an address asks for it with a
+[private form](https://github.com/iii-hq/workers/tree/main/secrets#private-forms)
+of the `secrets` worker, never in the conversation and never with
+`harness::ask`; the system prompt says so. Like `harness::ask`, the call is
+answered by the turn loop: it shares the "one per step" rule, needs a person
+(no sub-agent, no JSON output contract), and ends the turn. The harness says
+which conversation asks, whatever the arguments say, and whether the agent can
+run commands on this computer, which the form tells the person.
+
+What the harness keeps is a card, never a value: an ask entry whose
+`question_id` is the form's id, with `deliver_to: harness::private-form` and
+
+```json
+"form": { "v": 1, "form_id": "…", "title": "Connect Quay", "for": "payments", "name": "quay", "state": "waiting" }
+```
+
+`state` follows the form's (`filled`, `refused`, `not_now`, `withdrawn`, or
+`gone` when `secrets` does not have it any more). The call's result carries
+the same object in `details.form`, with `details.status: "awaiting_answer"`.
+An app draws the form from `secrets::form::get`, and sends what the person
+typed to `secrets::form::fill`; an app that does not know forms shows a
+question whose only answer is "Not now". In Needs you the item's `kind` is
+`form` and its `risk` is `high`. A worker's own card may not carry `form`.
+
+When the form is settled the agent hears it in a message of the conversation:
+
+```text
+[notification] private form: {"form_id":"…","state":"filled","told":"Secret key is there, and payments accepts it.","for":"payments","ref":"secret://quay","fields":["key"],"checked":true}
+```
+
+Its entry id is `e_form_<form id>` and its origin `{ "notification": true,
+"private_form": { "form_id", "state" } }`, so an app that draws the card can
+leave the line out. Several answers while the agent works are one turn, as for
+any notification. A form that a new one replaced (`withdrawn`) says nothing.
+
+**What a worker answers** is cleaned before it is stored, sent to the model or
+shown: `secrets::form::scrub` cuts every private value it holds, in the
+spellings a program gives it, out of results, errors and observed events, and
+`[private]` is left in its place. In a conversation where a form was filled
+(and in its sub-agents) an answer that `secrets` could not check is held back,
+with `private_value_check_failed`; anywhere else it goes on. A value cut in
+pieces or rewritten is not recognised, and neither is one a hook adds after
+the cleaning.
+
+A deleted conversation takes the values that were to stay as long as it did.
+Another harness's agent, `harness::function::call` and anything else outside
+a turn get `NOT_HERE`, with words that send the person to Settings, Private.
+An agent may call `secrets::form::ask` and `secrets::form::readers`; every
+other function of a form is refused to it, whatever its policy says.
+
+`tests/integration/tests/private_form_canary.rs` types made-up values in
+forms of the real stack and searches for them in the session files, the
+state, the traces, the logs of every worker and the model's requests.
+
 ## Extending a session's profile (`harness::agent::extend`)
 
 `harness::agent::extend { profile }` lets a session that runs as an agent
@@ -1723,13 +1779,13 @@ Needs you too, and any device answers it: **Allow once**, **Always allow this he
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
-ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
+ever call (`harness::ask::answer`, `secrets::form::fill`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused; an observer set up earlier calls only what runs by itself in the
 policy the conversation has when it fires. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
-(`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
+(`harness::ask`, `secrets::form::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
 **A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
@@ -3064,6 +3120,7 @@ summary, risk, subagent?, quick? }`:
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |
+| `form` | … with `form` | the form's title | `high`, none: the person fills it on its card |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |

@@ -2271,8 +2271,10 @@ fn restore_checkpoints(
             done.child_turn_id = child["child_turn_id"].as_str().map(str::to_string);
             done.child_session_reused = child["reused"].as_bool() == Some(true);
         }
-        if result.function_id == crate::functions::ASK_ID
-            && result.details["status"] == "awaiting_answer"
+        if matches!(
+            result.function_id.as_str(),
+            crate::functions::ASK_ID | crate::private_form::ASK_ID
+        ) && result.details["status"] == "awaiting_answer"
         {
             record.ask_step = Some(record.step);
             record.ask_seen_step = Some(record.step);
@@ -2749,29 +2751,38 @@ async fn finish_step(
             // reconciliation above still apply. Decide it (who can answer,
             // one per step, shape, limits), record the awaiting-answer result
             // or the refusal, and mark it Done. Never parks; refusals leave the
-            // turn running so the model can react.
-            if call.function_id == crate::functions::ASK_ID && namespace == implicit {
+            // turn running so the model can react. secrets::form::ask is one
+            // too: only here is it known which conversation asks.
+            let form = call.function_id == crate::private_form::ASK_ID;
+            if (form || call.function_id == crate::functions::ASK_ID) && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
-                let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
-                    Ok(req) => {
-                        crate::ask_store::accept(
-                            deps,
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
-                        .await?;
-                        crate::ask::awaiting_result(
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
+                let mut data = if form {
+                    let commands =
+                        crate::private_form::runs_commands(&*deps.functions().await, &policy);
+                    let ends = strategy.is_json();
+                    Box::pin(ask_privately(deps, &mut record, ends, call_args, commands)).await?
+                } else {
+                    match gate_ask(&mut record, strategy.is_json(), call_args) {
+                        Ok(req) => {
+                            crate::ask_store::accept(
+                                deps,
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                            .await?;
+                            crate::ask::awaiting_result(
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                        }
+                        Err(msg) => crate::ask::refused(&msg),
                     }
-                    Err(msg) => crate::ask::refused(&msg),
                 };
                 let mut ask_annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
@@ -3600,8 +3611,27 @@ fn gate_ask(
     decision
 }
 
-/// Whether this step accepted a `harness::ask`, the only kind that ends the
-/// turn on the question.
+/// [`gate_ask`] for a private form, which `secrets` still has to take: the
+/// marker that ends the turn is set only on one the person sees.
+async fn ask_privately(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    has_output_contract: bool,
+    args: &Value,
+    commands: bool,
+) -> Result<call::ResultData, HarnessError> {
+    if let Err(message) = crate::private_form::gate(record, has_output_contract) {
+        return Ok(crate::ask::refused(message));
+    }
+    let shown = crate::private_form::open(deps, record, args, commands).await?;
+    if crate::private_form::is_shown(&shown) {
+        record.ask_step = Some(record.step);
+    }
+    Ok(shown)
+}
+
+/// Whether this step accepted a `harness::ask`, or a private form: what ends
+/// the turn on the question.
 fn ask_accepted_this_step(record: &TurnRecord) -> bool {
     record.ask_step == Some(record.step)
 }

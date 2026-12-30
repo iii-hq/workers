@@ -282,6 +282,9 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The private forms agents ask a person to fill in: what became of them,
+    // and the conversations deleted while `secrets` was away.
+    harness::private_form::register(&deps);
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
     iii.shutdown_async().await;
