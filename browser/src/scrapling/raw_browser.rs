@@ -2412,12 +2412,12 @@ fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<Reso
     })
 }
 
-/// The Chromiums that said at their last start in the sandbox that they have
-/// none, and whether that lasts.
+/// The Chromiums that had no sandbox at their last start in it, and whether
+/// that lasts.
 static SANDBOX_FAILURES: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 
-/// Keeps how a start in the sandbox went: `failure` is what
-/// [`chromium::sandbox_failure`] made of it, `None` when it worked.
+/// Keeps how a start in the sandbox went: `failure` is whether its want of one
+/// lasts, `None` when it worked.
 fn note_sandbox(path: &Path, options: &RawBrowserOptions, failure: Option<bool>) {
     // A caller's own switches (compat mode) say nothing about the next start.
     if !options.extra_flags.is_empty() {
@@ -2449,9 +2449,8 @@ pub(crate) fn without_sandbox(config: &WorkerConfig) -> Option<bool> {
     sandbox_missing(&chromium_executable(config, false).ok()?)
 }
 
-/// Starts Chromium in its sandbox, and once more without it when it says that
-/// it has none. No page is open in it yet; one in another scraping browser can
-/// bring that about only by using up what this machine gives them all.
+/// Starts Chromium in its sandbox, and once more without it when it has none
+/// here. No page is open in it yet.
 async fn launch(
     resolved: &Resolved,
     options: &RawBrowserOptions,
@@ -2473,8 +2472,7 @@ async fn launch(
         let profile = TempProfile::new()?;
         let mut command = launch_command(path, &profile.path, options, stealth, gate, no_sandbox);
         // shortcut: no size limit while the browser lives (it goes with the
-        // profile). A configured headless shell writes the page's console there
-        // too: keep only the first words, through a pipe, if that fills a disk.
+        // profile), read it through a pipe if that matters.
         let log = profile.path.join("stderr.log");
         if !no_sandbox {
             let log = std::fs::File::create(&log);
@@ -2498,7 +2496,9 @@ async fn launch(
         if !said.trim().is_empty() {
             error = format!("{error}: {}", crate::session::truncate(said.trim(), 2_000));
         }
-        let Some(lasts) = chromium::sandbox_failure(&said, chromium::userns_denied()) else {
+        let failure = chromium::sandbox_failure(&said, chromium::userns_denied())
+            .or_else(|| chromium::sandbox_namespaces_refused().then_some(false));
+        let Some(lasts) = failure else {
             return Err(format!(
                 "{error}. If this is about its sandbox: {SCRAPING_SANDBOX_HOW}"
             ));
@@ -3088,6 +3088,9 @@ done
             without.start(stealth).await.unwrap();
             assert_eq!(without.sandboxed(), [true, false], "stealth {stealth}");
 
+            if crate::chromium::sandbox_namespaces_refused() {
+                continue; // Any end counts as no sandbox here.
+            }
             let broken = StandIn::new("Missing X server or $DISPLAY");
             let error = broken.start(stealth).await.unwrap_err();
             assert!(error.contains("Missing X server or $DISPLAY"), "{error}");
@@ -3141,6 +3144,71 @@ done
         assert!(scraping_sandbox_issue(&other.config).is_none());
         noted(&lasting, &flags, None);
         assert!(scraping_sandbox_issue(&lasting.config).is_some());
+    }
+
+    /// From here on the kernel gives this thread, and what it starts, no
+    /// network namespace, as in a systemd unit with `RestrictNamespaces=~net`.
+    #[cfg(target_os = "linux")]
+    fn refuse_network_namespaces() {
+        let load = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+        let equal = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+        let any_bit = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+        let answer = (libc::BPF_RET | libc::BPF_K) as u16;
+        // SAFETY: the filter outlives the call that copies it into the kernel.
+        // It reads the call's number (at 0) and its flags (at 16).
+        unsafe {
+            let mut filter = [
+                libc::BPF_STMT(load, 0),
+                libc::BPF_JUMP(equal, libc::SYS_clone as u32, 0, 3),
+                libc::BPF_STMT(load, 16),
+                libc::BPF_JUMP(any_bit, libc::CLONE_NEWNET as u32, 0, 1),
+                libc::BPF_STMT(answer, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+                libc::BPF_STMT(answer, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_mut_ptr(),
+            };
+            let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+            let set = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, unused, unused, unused);
+            assert_eq!(set, 0);
+            let mode = libc::SECCOMP_MODE_FILTER as libc::c_ulong;
+            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, mode, &program), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wordless_end_means_no_sandbox_only_where_its_namespaces_are_refused() {
+        use crate::functions::doctor::scraping_sandbox_issue;
+
+        if crate::chromium::runs_as_root()
+            || crate::chromium::userns_denied()
+            || crate::chromium::sandbox_namespaces_refused()
+        {
+            return; // Nothing is left here for this test to refuse.
+        }
+        let start = |stand_in: &StandIn| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            runtime.unwrap().block_on(stand_in.start(false))
+        };
+        let wordless = StandIn::new("\n");
+        start(&wordless).unwrap_err();
+        assert_eq!(wordless.sandboxed(), [true]);
+        assert!(scraping_sandbox_issue(&wordless.config).is_none());
+
+        // A thread of its own, since a filter stays as long as its thread.
+        let refused = std::thread::spawn(move || {
+            refuse_network_namespaces();
+            for _ in 0..2 {
+                start(&wordless).unwrap();
+                assert_eq!(wordless.sandboxed(), [true, false]);
+                assert!(scraping_sandbox_issue(&wordless.config).is_some());
+            }
+        });
+        refused.join().unwrap();
     }
 
     #[test]

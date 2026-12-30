@@ -90,10 +90,11 @@ pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
 }
 
 /// How scraping's Chromium gets its sandbox back, whichever Chromium it is.
-pub const SCRAPING_SANDBOX_HOW: &str = "allow unprivileged user namespaces (in a container, its \
-     seccomp profile must allow `CLONE_NEWUSER` and `chroot`, some profiles the latter only with \
-     the capability `SYS_CHROOT`), or use a distribution Chromium whose `chrome-sandbox` belongs \
-     to root with mode 4755, in a worker that runs without `no_new_privs`";
+pub const SCRAPING_SANDBOX_HOW: &str = "allow unprivileged user, PID and network namespaces (in \
+     a container, its seccomp profile must allow `CLONE_NEWUSER`, `CLONE_NEWPID`, `CLONE_NEWNET` \
+     and `chroot`, some profiles the latter only with the capability `SYS_CHROOT`), or, where user \
+     namespaces stay denied, use a distribution Chromium whose `chrome-sandbox` belongs to root \
+     with mode 4755, in a worker that runs without `no_new_privs`";
 
 /// Scraping without its sandbox: it may use another Chromium than the tabs,
 /// and goes without one where they don't.
@@ -299,6 +300,8 @@ mod tests {
             let how = issue.enable_how;
             assert!(how.contains(says), "{how}");
             assert_eq!(how.contains("CLONE_NEWUSER"), !as_root, "{how}");
+            assert_eq!(how.contains("CLONE_NEWPID"), !as_root, "{how}");
+            assert_eq!(how.contains("CLONE_NEWNET"), !as_root, "{how}");
             assert_eq!(how.contains("SYS_CHROOT"), !as_root, "{how}");
             assert_eq!(how.contains("restart"), lasts && !as_root, "{how}");
             // Scraping may use one the person installed or named.

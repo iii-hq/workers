@@ -538,31 +538,45 @@ pub fn userns_denied() -> bool {
 
 /// Whether this process may create a user namespace right now. The sysctls
 /// above are absent on EKS/amzn2023, where a seccomp profile denies
-/// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. A forked child does
-/// does a `clone(CLONE_NEWUSER)` (the call Chromium makes) as a child that
-/// only `_exit`s, so no namespace is entered by a worker thread. Any answer
-/// but a clear denial keeps the sandbox. Cached: it does not change while the
-/// worker runs.
+/// `unshare(CLONE_NEWUSER)` instead, so ask the kernel. Any answer but a clear
+/// denial keeps the sandbox. Cached: it does not change while the worker runs.
 #[cfg(target_os = "linux")]
 fn userns_creatable() -> bool {
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| unsafe {
-        // clone(CLONE_NEWUSER) is what Chromium itself calls; seccomp filters per syscall.
-        let pid = libc::syscall(
-            libc::SYS_clone,
-            libc::CLONE_NEWUSER | libc::SIGCHLD,
-            0,
-            0,
-            0,
-            0,
-        );
+    // Any errno but these (ENOMEM...) cannot decide.
+    *CACHE.get_or_init(|| {
+        !matches!(
+            clone_refusal(libc::CLONE_NEWUSER),
+            Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL)
+        )
+    })
+}
+
+/// Whether the kernel makes a user namespace right now, but not together with
+/// the PID and the network one of Chromium's sandbox. Chromium asks for the
+/// first alone before it counts on all three, and then ends without a word.
+pub fn sandbox_namespaces_refused() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let all = libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNET;
+        clone_refusal(libc::CLONE_NEWUSER).is_none() && clone_refusal(all).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// The errno with which the kernel refuses these `namespaces` right now, if it
+/// does. It does a `clone` (the call Chromium makes; seccomp filters per
+/// syscall) of a child that only `_exit`s, so no namespace is entered by a
+/// worker thread.
+#[cfg(target_os = "linux")]
+fn clone_refusal(namespaces: libc::c_int) -> Option<i32> {
+    unsafe {
+        let pid = libc::syscall(libc::SYS_clone, namespaces | libc::SIGCHLD, 0, 0, 0, 0);
         if pid < 0 {
-            // Denied outright: not creatable if the kernel said EPERM/EACCES/ENOSYS/EINVAL-ish
-            // from the namespace call; any other errno (ENOMEM...) cannot decide.
-            return !matches!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EPERM | libc::EACCES | libc::ENOSYS | libc::EINVAL)
-            );
+            return std::io::Error::last_os_error().raw_os_error();
         }
         if pid == 0 {
             libc::_exit(0);
@@ -570,11 +584,11 @@ fn userns_creatable() -> bool {
         let mut status = 0;
         while libc::waitpid(pid as libc::pid_t, &mut status, 0) < 0 {
             if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return true; // cannot probe; keep the sandbox, the relaunch fallback covers a real block
+                break; // cannot probe; keep the sandbox, the relaunch fallback covers a real block
             }
         }
-        true
-    })
+        None
+    }
 }
 
 /// Whether a Chromium from `source` must run with `--no-sandbox` when
