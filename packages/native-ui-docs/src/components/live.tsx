@@ -106,6 +106,7 @@ export function Live({
               onHost={onHost}
               style={{ height: '100%' }}
               {...rest}
+              hostOptions={{ ownPages: true }}
             />
           )}
         </Fit>

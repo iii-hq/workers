@@ -65,6 +65,7 @@ function Stand({ bundle, width }: { bundle: string; width: number }) {
       {room.w ? (
         <div className="screen-window" style={{ width: width * scale, height: room.h }}>
           <div style={{ width, height: room.h / scale, transform: `scale(${scale})`, transformOrigin: '0 0' }}>
+            {/* No `ownPages`: a model wrote this app, not the site. */}
             <NativeUiPreview
               bundle={bundle}
               ns="demo"
