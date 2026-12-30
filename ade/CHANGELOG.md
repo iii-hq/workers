@@ -23,6 +23,9 @@
 - **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
   same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
   are still rearranged by dragging them within the list.
+- **Name a folder outside the project in a message.** `#~/` or `#/` lists the folders there, like the
+  folder picker does, and goes on with the path you type; `@` does too. The agent gets the path and
+  reads the folder itself, with the permissions it has. Nothing is uploaded.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
