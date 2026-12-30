@@ -72,7 +72,7 @@
   projects. The other rows need newer workers: a new project `harness::projects::create-new` and
   the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
   worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
-- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘G (Alt+Shift+G
   on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
   asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project.
   Both are in the command palette too.
