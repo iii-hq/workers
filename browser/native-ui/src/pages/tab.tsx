@@ -43,6 +43,7 @@ import {
   select,
   sessionOf,
 } from '../state'
+import { APPEARANCE_LABELS, pickAppearance } from './appearance'
 import { Bars } from './bars'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
@@ -186,11 +187,21 @@ export function TabPage(props: { id: string }) {
   }
 
   const menu = async () => {
+    // A worker that can't set it names none, and a read-only tab refuses.
+    const appearance = readOnly() ? undefined : sessionOf(tab.id)?.appearance
     const items: [MenuAction, () => unknown][] = [
       [{ label: 'Find in page', icon: 'search' }, () => tab.setFind(tab.find() ?? { query: '', count: 0, index: 0 })],
       [{ label: 'Zoom in', icon: 'zoom-in' }, () => zoom('in')],
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
+      ...(appearance
+        ? [
+            [
+              { label: 'Appearance', icon: 'sun', hint: APPEARANCE_LABELS[appearance] },
+              () => pickAppearance(tab.id, appearance, menuButton),
+            ] satisfies [MenuAction, () => unknown],
+          ]
+        : []),
       [{ label: 'Screenshot', icon: 'camera' }, screenshot],
       [{ label: 'Console', icon: 'terminal' }, () => devtools('console')],
       [{ label: 'Network', icon: 'network' }, () => devtools('network')],

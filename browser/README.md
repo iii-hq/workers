@@ -84,6 +84,14 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Light and dark.** `browser::appearance` tells a tab's pages `light` or
+  `dark` through `prefers-color-scheme`, or `system` again for what the
+  browser itself says. It recolours nothing: a page with a switch of its own
+  doesn't follow. The choice is the tab's, so every viewer reads the same one
+  from `browser::sessions::list`, and it holds over navigation, sleep and a
+  restart. A tab in a person's own browser gets that browser's setting back
+  when it's let go. Frames from another site may keep the browser's own
+  scheme. Read-only tabs and the other engines refuse it.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
@@ -471,6 +479,7 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
+`browser::appearance` (light, dark, or the browser's own),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
 (requests + failures), `browser::dom::read` (DOM tree with refs),
@@ -1255,7 +1264,7 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its appearance was set | `{ session_id, active, url, title, appearance, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |

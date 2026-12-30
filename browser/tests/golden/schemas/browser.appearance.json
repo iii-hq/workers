@@ -1,0 +1,68 @@
+{
+  "function_id": "browser::appearance",
+  "description": "Show a tab's pages light or dark, or as the browser itself says (system). It only sets prefers-color-scheme: a page with a switch of its own keeps it. The choice is the tab's and holds over navigation, sleep and a restart. Chromium only.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AppearanceInput",
+    "type": "object",
+    "required": [
+      "appearance",
+      "session_id"
+    ],
+    "properties": {
+      "appearance": {
+        "description": "`light`, `dark`, or `system` for what the browser itself says.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/Appearance"
+          }
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "definitions": {
+      "Appearance": {
+        "type": "string",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AppearanceOutput",
+    "type": "object",
+    "required": [
+      "appearance",
+      "ok"
+    ],
+    "properties": {
+      "appearance": {
+        "description": "What the tab is set to now.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/Appearance"
+          }
+        ]
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "definitions": {
+      "Appearance": {
+        "type": "string",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
+      }
+    }
+  }
+}

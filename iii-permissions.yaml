@@ -518,8 +518,9 @@ rules:
   # human gestures (the console drives them as user-initiated SDK calls,
   # which bypass this gate); screencast::*/stream::*/frame exist only to
   # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
-  # act, evaluate, console/network reads, dom/styles, history, screenshot)
-  # stays at the needs_approval default.
+  # act, evaluate, console/network reads, dom/styles, history, screenshot,
+  # appearance, which changes what the person sees in the tab too) stays at
+  # the needs_approval default.
   - '!browser::pick::start'
   - '!browser::pick::resolve'
   - '!browser::pick::stop'

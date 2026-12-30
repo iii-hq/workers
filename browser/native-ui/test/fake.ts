@@ -18,6 +18,8 @@ export interface FakeTab {
   incognito?: boolean
   read_only?: boolean
   handoffs?: Payload[]
+  /** Set by a worker that knows light and dark. */
+  appearance?: string
 }
 
 export interface Held {
@@ -76,6 +78,7 @@ export class FakeBrowser {
       'clear-data',
       'act',
       'handoff::confirm',
+      'appearance',
       'chromium::status',
       'chromium::install',
     ]
@@ -162,6 +165,9 @@ export class FakeBrowser {
         return { ok: true, cleared: ['cookies', 'cache', 'storage'] }
       case 'browser::act':
         return { ok: true, detail: '' }
+      case 'browser::appearance':
+        if (tab) tab.appearance = p.appearance
+        return { ok: true, appearance: p.appearance }
       case 'browser::handoff::confirm':
         return { ok: true, handoff_id: p.handoff_id }
       case 'browser::chromium::status':

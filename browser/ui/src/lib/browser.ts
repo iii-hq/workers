@@ -72,6 +72,11 @@ export const handoffSchema = z.object({
 })
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
+/** What a tab's pages read from `prefers-color-scheme`. */
+export const APPEARANCES = ['system', 'light', 'dark'] as const
+const appearanceSchema = z.enum(APPEARANCES)
+export type BrowserAppearance = z.infer<typeof appearanceSchema>
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   url: z.string(),
@@ -90,6 +95,8 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  /** Absent where it can't be set: an older worker, another engine. */
+  appearance: appearanceSchema.optional().catch(undefined),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -112,6 +119,17 @@ const doctorSchema = z.object({
 })
 export type BrowserDoctorInfo = z.infer<typeof doctorSchema>
 export type BrowserDoctorIssue = z.infer<typeof doctorIssueSchema>
+
+export const BROWSER_APPEARANCE_FUNCTION_ID = 'browser::appearance'
+
+/** Show the tab's pages light or dark, or as the browser itself says. */
+export async function setBrowserAppearance(
+  iii: ExtensionIii,
+  sessionId: string,
+  appearance: BrowserAppearance,
+): Promise<void> {
+  await iii.call(BROWSER_APPEARANCE_FUNCTION_ID, { session_id: sessionId, appearance })
+}
 
 const historySchema = z.object({
   ok: z.boolean(),

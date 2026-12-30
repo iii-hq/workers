@@ -1033,6 +1033,17 @@
 [data-iii-ui="browser"] .br-ui-menu-zoom-level.is-set {
   color: var(--color-ink);
 }
+[data-iii-ui="browser"] .br-ui-submenu {
+  max-width: 260px;
+}
+[data-iii-ui="browser"] .br-ui-menu-note {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
+}
 
 /* downloads panel */
 [data-iii-ui="browser"] .br-ui-downloads {

@@ -22,6 +22,14 @@
       }
     },
     "definitions": {
+      "Appearance": {
+        "type": "string",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
+      },
       "SessionInfo": {
         "type": "object",
         "required": [
@@ -40,6 +48,17 @@
           "active": {
             "description": "True while the tab has its page open. A sleeping tab (false) is listed and usable; the next call on it reopens the page at `url`.",
             "type": "boolean"
+          },
+          "appearance": {
+            "description": "What the tab's pages read from `prefers-color-scheme`; set it with `browser::appearance`. Absent on an engine that can't.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "console_entries": {
             "description": "Console entries captured since the page opened; 0 while asleep.",

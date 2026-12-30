@@ -21,6 +21,7 @@ import {
   type Host,
   IconButton,
   Input,
+  type PageCommandsApi,
   SegmentedControl,
   StatusPanel,
   Toolbar,
@@ -48,6 +49,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
+  type BrowserAppearance,
   type BrowserClickOptions,
   type BrowserFindAction,
   type BrowserSessionInfo,
@@ -71,12 +73,14 @@ import {
   resolveBrowserPick,
   screenshotFileName,
   scrollBrowserAt,
+  setBrowserAppearance,
   setBrowserCookies,
   takeBrowserScreenshot,
   typeBrowserText,
   zoomBrowserPage,
 } from '../lib/browser'
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
+import { appearanceCommands } from '../lib/appearance'
 import { cn } from '../lib/cn'
 import { useBrowserSessionEvent } from '../lib/events'
 import type { WaitingHandoff } from '../lib/handoffs'
@@ -101,6 +105,7 @@ import {
   undoAnnotation,
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
+import { AppearanceMenu } from './AppearanceMenu'
 import { ConsolePanel } from './ConsolePanel'
 import {
   type DevicePreset,
@@ -200,6 +205,8 @@ interface SessionViewProps {
   /** Populated with this tab's verbs while mounted, so the page's commands
    * can reach them. */
   actionsRef?: RefObject<SessionActions | null>
+  /** Where this tab's own commands go; absent on older consoles. */
+  commands?: PageCommandsApi
   onSessionsRefresh: () => void
   onNewTab: (incognito: boolean) => void
   /** A load this pane started began or ended (the tab strip's spinner). */
@@ -214,6 +221,7 @@ export function SessionView({
   enabled,
   tabId,
   actionsRef,
+  commands,
   onSessionsRefresh,
   onNewTab,
   onLoadingChange,
@@ -995,6 +1003,23 @@ export function SessionView({
     },
   })
 
+  // The choice is the tab's, not this viewer's: the list brings it back. A
+  // worker that can't set it names none, and a read-only tab refuses.
+  const appearance = session.read_only ? undefined : session.appearance
+  const setAppearance = useCallback(
+    (next: BrowserAppearance) => {
+      void runAction(async () => {
+        await setBrowserAppearance(host.iii, sessionId, next)
+        onSessionsRefresh()
+      })
+    },
+    [host, sessionId, runAction, onSessionsRefresh],
+  )
+  useEffect(
+    () => (appearance ? commands?.register(appearanceCommands(setAppearance)) : undefined),
+    [commands, appearance, setAppearance],
+  )
+
   const takeScreenshot = useCallback(() => {
     void runAction(async () => {
       const shot = await takeBrowserScreenshot(host.iii, sessionId)
@@ -1283,7 +1308,9 @@ export function SessionView({
               showDiagnostics: () => setShowDoctor(true),
               openSavedSets: () => onOpenSavedSets?.(),
             }}
-          />
+          >
+            {appearance ? <AppearanceMenu value={appearance} onChange={setAppearance} /> : null}
+          </PageMenu>
           <button type="submit" className="br-ui-visually-hidden" tabIndex={-1}>
             navigate to address
           </button>
