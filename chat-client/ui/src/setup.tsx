@@ -21,9 +21,10 @@ import { type FormEvent, type ReactNode, useState } from 'react'
 import type { Status } from './api'
 import { ActButton, Tile } from './bits'
 import { Field } from './dialogs'
-import { ADDRESS, isAddress, Server } from './invites'
+import { ADDRESS, Server } from './invites'
 import type { ChatModel } from './model'
-import { say } from './say'
+import { needsSignIn, say } from './say'
+import { hostOf, isAddress } from './team'
 import { save } from './transfer'
 
 function Step({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
@@ -258,6 +259,7 @@ const Offline = () => (
 
 /** What can be told of an invite before anybody is asked. */
 function whatIsWrong(line: string): string | null {
+  if (/^https?:\/\/\S+\?context=\S+$/.test(line)) return null
   if (!/^wss?:\/\//.test(line))
     return 'This is not an invite. Paste the whole line you got: it begins with wss:// or ws://.'
   if (/\s/.test(line)) return 'There is a space or a line break in it. Copy the invite again, the whole line.'
@@ -286,7 +288,7 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
   }
   return (
     <form className="tc-form" onSubmit={submit}>
-      <Field hint={hint} label="Your invite">
+      <Field hint={hint} label="Your invite, or the team link">
         {(id) => (
           <Input
             autoCapitalize="none"
@@ -308,12 +310,72 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
   )
 }
 
+/** Somebody opened the team's link here. It joins nothing by itself, and says whose server it leads to. */
+export function JoinByLink({
+  model,
+  status,
+  address,
+  onSignIn,
+  onDecline,
+}: {
+  model: ChatModel
+  status: Status
+  address: string
+  onSignIn: () => void
+  onDecline: () => void
+}) {
+  const [signedOut, setSignedOut] = useState(false)
+  const { busy, run, problem } = useRun()
+  const host = hostOf(address)
+  const known = status.teams.some((t) => t.id === host)
+  const current = status.team && (status.team.host ? `${status.team.host}'s team` : status.team.id)
+  const join = () =>
+    run('join', async () => {
+      setSignedOut(false)
+      if (known) return model.call('team::use', { team: host })
+      return model.call('team::join', { invite: address }).catch((error: unknown) => {
+        setSignedOut(needsSignIn(error))
+        throw error
+      })
+    })
+  return (
+    <Step icon={Users} title={known ? "Open this team's chat?" : "Join this team's chat?"}>
+      <p>
+        The link you opened is for the team on <strong className="tc-step__host">{host}</strong>.{' '}
+        {known ? 'This machine is on it already.' : 'You come in with your own account, without an invite.'}
+      </p>
+      {known ? null : (
+        <p className="tc-panel__faint">Join only a team you know: its people will see your name and picture.</p>
+      )}
+      {current ? (
+        <p className="tc-panel__faint">
+          The chat shows one team at a time. This machine stays on {current}, whose chat is closed here meanwhile.
+        </p>
+      ) : null}
+      {problem}
+      <div className="tc-panel__actions">
+        {signedOut ? (
+          <Button onClick={onSignIn} variant="primary">
+            Sign in to iii cloud
+          </Button>
+        ) : null}
+        <Button disabled={busy !== null} onClick={() => void join()} variant={signedOut ? 'secondary' : 'primary'}>
+          {known ? 'Open' : busy ? 'Joining…' : 'Join'}
+        </Button>
+        <Button disabled={busy !== null} onClick={onDecline} variant="secondary">
+          {current ? 'Not now' : 'I have an invite'}
+        </Button>
+      </div>
+    </Step>
+  )
+}
+
 function Join({ model }: { model: ChatModel }) {
   return (
     <Step icon={MessagesSquare} title="Join your team's chat">
       <p>Channels, direct messages and files, only for your team, on a server that is yours.</p>
       <InviteForm
-        hint="Whoever set the team up, or an admin, makes one for you. Paste the whole line you got."
+        hint="Whoever set the team up, or an admin, sends you one. Paste the whole line you got."
         model={model}
       />
       <p className="tc-panel__faint">
@@ -447,8 +509,7 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
     return (
       <Step icon={ServerIcon} title="The team's chat lives on this machine">
         <p>
-          People join from their own machines, with an invite you make here. Nobody chats from this one, and it cannot
-          read private messages.
+          People join from their own machines. Nobody chats from this one, and it cannot read private messages.
         </p>
         <Server model={model} />
         <p className="tc-panel__faint">

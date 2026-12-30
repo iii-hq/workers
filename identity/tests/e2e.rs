@@ -761,15 +761,16 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
     };
     let ((server, address), bia, ana, nobody) = tokio::join!(
         Machine::server(&binaries, "acme"),
-        // No secrets worker: there is nothing to keep.
-        Machine::boot(&binaries, "acme"),
+        // No secrets worker: there is nothing to keep. And no setting: the account that is here is the one.
+        Machine::boot(&binaries, ""),
         Machine::member(&binaries, ""),
         Machine::boot(&binaries, "acme"),
     );
     let host = address.trim_start_matches("ws://");
     let changes = server.changes().await;
     let without = bia.ask("identity::join", json!({ "url": address })).await;
-    assert_eq!(code(without), "IDENTITY_UNAVAILABLE", "no provider yet");
+    let without = without.unwrap_err().to_string();
+    assert!(without.contains("no account to come with"), "{without}");
     let _there = provider(&server, "");
     let _here = provider(&bia, "bia");
     let _signed_out = provider(&nobody, "");
@@ -804,6 +805,14 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
     let invite = server.invite("ana", false).await;
     ana.get("identity::join", json!({ "invite": invite })).await;
     let roster = server.get("identity::team::get", json!({})).await;
+    assert_eq!(roster["accounts"], "acme");
+    let there = bia
+        .get("identity::team::get", json!({ "server": host }))
+        .await;
+    assert_eq!(
+        there["accounts"], "acme",
+        "a member may pass the address on"
+    );
     let providers: Vec<_> = roster["members"]
         .as_array()
         .unwrap()

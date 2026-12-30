@@ -98,7 +98,7 @@ function Invite(props: { hint: string }) {
     <Column gap={12}>
       <TextField
         testTag="invite"
-        label="Your invite"
+        label="Your invite, or the team link"
         hint={props.hint}
         keyboard="url"
         placeholder="wss://team.example.com#idi_…"
@@ -190,7 +190,7 @@ export function Setup() {
           title="Join your team's chat"
           words="Channels, direct messages and files, only for your team, on a server that is yours."
         >
-          <Invite hint="Whoever set the team up, or an admin, makes one for you." />
+          <Invite hint="Whoever set the team up, or an admin, sends you one." />
         </Step>
       </Show>
       <Show when={is('choose_team')}>
