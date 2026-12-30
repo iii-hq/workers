@@ -1061,6 +1061,9 @@ const cookieSpecSchema = z.object({
   name: z.string(),
   value: z.string(),
   domain: z.string().optional(),
+  /** `domain`'s alone, or its subdomains' too; without this a leading dot in
+   * `domain` says it. */
+  host_only: z.boolean().optional(),
   path: z.string().optional(),
   expires: z.number().optional(),
   secure: z.boolean().optional(),
@@ -1086,13 +1089,16 @@ export async function setBrowserCookies(
   iii: ExtensionIii,
   sessionId: string,
   cookies: BrowserCookie[],
-): Promise<number> {
+): Promise<{ count: number; refused: number[] }> {
   const res = await iii.call<unknown>(BROWSER_COOKIES_SET_FUNCTION_ID, {
     session_id: sessionId,
     cookies,
   })
-  const parsed = z.object({ ok: z.boolean(), count: z.number() }).safeParse(res)
-  return parsed.success ? parsed.data.count : 0
+  // A worker from before `refused` sets all of them or fails.
+  const parsed = z
+    .object({ count: z.number(), refused: z.array(z.number()).default([]) })
+    .safeParse(res)
+  return parsed.success ? parsed.data : { count: 0, refused: [] }
 }
 
 export async function clearBrowserCookies(
@@ -1130,12 +1136,12 @@ export function parseCookieFile(text: string): BrowserCookie[] {
       return []
     }
   }
-  return trimmed
+  // Not trimmed: the line of a cookie without a value ends in a tab.
+  return text
     .split(/\r?\n/)
-    .map((line) => line.trim())
     .filter(
       (line) =>
-        line !== '' &&
+        line.trim() !== '' &&
         // #HttpOnly_ marks an HttpOnly cookie, not a comment.
         (!line.startsWith('#') || line.startsWith('#HttpOnly_')),
     )
@@ -1150,12 +1156,16 @@ function cookieFromJson(raw: Record<string, unknown>): BrowserCookie | null {
   const sameSite = str(raw.sameSite ?? raw.same_site)
   const cookie: BrowserCookie = { name, value: str(raw.value) ?? '' }
   const domain = str(raw.domain)
-  if (domain) cookie.domain = domain
+  if (domain) {
+    // Without a word on it, the leading dot tells, as in a browser's own list.
+    const flag = raw.hostOnly ?? raw.host_only
+    scopeTo(cookie, domain, flag == null ? !domain.startsWith('.') : flag !== false)
+  }
   const path = str(raw.path)
   if (path) cookie.path = path
   // CDP dumps use expires: -1 for a session cookie; only a real future
   // stamp travels.
-  if (typeof expiryRaw === 'number' && expiryRaw > 0) cookie.expires = expiryRaw
+  if (typeof expiryRaw === 'number' && expiryRaw > 0) cookie.expires = inSeconds(expiryRaw)
   const secure = bool(raw.secure)
   if (secure !== undefined) cookie.secure = secure
   const httpOnly = bool(raw.httpOnly ?? raw.http_only)
@@ -1164,18 +1174,34 @@ function cookieFromJson(raw: Record<string, unknown>): BrowserCookie | null {
   return cookie
 }
 
+/** For `domain` alone, or for its subdomains too. A worker from before
+ * `host_only` goes by the dot, so that says the same. */
+function scopeTo(cookie: BrowserCookie, domain: string, alone: boolean): void {
+  const host = domain.replace(/^\.+/, '')
+  cookie.domain = alone ? host : `.${host}`
+  cookie.host_only = alone
+}
+
+/** Some exporters write milliseconds: as seconds that is after the year 5000. */
+function inSeconds(expires: number): number {
+  return expires > 1e11 ? expires / 1000 : expires
+}
+
 function cookieFromNetscape(line: string): BrowserCookie | null {
   const parts = line.split('\t')
   if (parts.length < 7) return null
-  const [domain, , path, secure, expires, name, value] = parts
+  const [host, subdomains, path, secure, expires, name, content] = parts
+  const domain = host.trim()
+  const value = content?.trim()
   if (!name) return null
   const cookie: BrowserCookie = { name, value: value ?? '' }
-  if (domain) cookie.domain = domain.replace(/^#HttpOnly_/, '')
+  if (domain)
+    scopeTo(cookie, domain.replace(/^#HttpOnly_/, ''), subdomains?.trim().toUpperCase() !== 'TRUE')
   if (path) cookie.path = path
   cookie.secure = secure?.toUpperCase() === 'TRUE'
   cookie.http_only = domain.startsWith('#HttpOnly_')
   const expiresNum = Number(expires)
-  if (Number.isFinite(expiresNum) && expiresNum > 0) cookie.expires = expiresNum
+  if (Number.isFinite(expiresNum) && expiresNum > 0) cookie.expires = inSeconds(expiresNum)
   return cookie
 }
 

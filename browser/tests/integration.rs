@@ -4057,6 +4057,87 @@ fn cookie_names(listed: &serde_json::Value) -> Vec<String> {
     names
 }
 
+/// A host-only cookie stays with its host, a domain's cookie reaches the
+/// subdomains, and one that Chromium refuses is named by its place while the
+/// others are set.
+#[tokio::test]
+async fn cookies_set_keeps_a_host_only_cookie_to_its_host_and_names_the_refused() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        client.call(CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(50_000),
+        })
+    };
+    let opened = call(
+        "browser::sessions::start",
+        json!({ "url": serve_html("<title>a page</title>"), "incognito": true }),
+    )
+    .await
+    .expect("start");
+    let id = opened["session_id"].as_str().expect("id").to_string();
+
+    let set = call(
+        "browser::cookies::set",
+        json!({ "session_id": id, "cookies": [
+            { "name": "wide", "value": "v1", "domain": ".example.test", "path": "/", "secure": true },
+            { "name": "__Host-bad", "value": "v2", "domain": "example.test", "host_only": true, "path": "/sub", "secure": true },
+            { "name": "__Host-good", "value": "v3", "domain": "example.test", "host_only": true, "path": "/", "secure": true },
+            { "name": "odd", "value": "v4", "domain": "example.test/x", "host_only": true },
+            { "name": "shared", "value": "v5", "domain": "example.test", "host_only": false, "path": "/", "secure": true },
+            { "name": "dotless", "value": "v6", "domain": "example.test", "path": "/", "secure": true },
+            { "name": "cross", "value": "v7", "domain": ".example.test", "path": "/", "same_site": "None" },
+        ] }),
+    )
+    .await
+    .expect("set");
+    assert_eq!(set["count"], 4, "{set}");
+    assert_eq!(set["refused"], json!([1, 3, 6]), "{set}");
+
+    assert_eq!(set["ok"], false, "{set}");
+
+    // None that could be sent, and none that Chromium takes.
+    for cookie in [
+        json!({ "name": "cross", "value": "v8", "domain": ".example.test", "same_site": "None" }),
+        json!({ "name": "__Host-bad", "value": "v9", "domain": ".example.test", "secure": true }),
+    ] {
+        let none = call(
+            "browser::cookies::set",
+            json!({ "session_id": id, "cookies": [cookie] }),
+        )
+        .await
+        .expect("a refusal is an answer");
+        assert_eq!(none["count"], 0, "{none}");
+        assert_eq!(none["refused"], json!([0]), "{none}");
+    }
+
+    let at = |url: &'static str| {
+        call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [url] }),
+        )
+    };
+    let own = at("https://example.test/").await.expect("list the host's");
+    assert_eq!(
+        cookie_names(&own),
+        ["__Host-good", "dotless", "shared", "wide"],
+        "{own}"
+    );
+    let below = at("https://login.example.test/")
+        .await
+        .expect("list the subdomain's");
+    assert_eq!(cookie_names(&below), ["shared", "wide"], "{below}");
+
+    client.shutdown_async().await;
+}
+
 /// `browser::cookies::list` without `urls` sees only what the current page
 /// would send, so a cookie scoped to another path is missing; naming a URL
 /// under that path reaches it. `clear` takes the same `urls`. Saving and

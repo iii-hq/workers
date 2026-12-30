@@ -1,6 +1,6 @@
 {
   "function_id": "browser::cookies::set",
-  "description": "Set cookies on the session, like importing a cookie file. A cookie without a domain is scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so the function is not observable.",
+  "description": "Set cookies on the session, like importing a cookie file. A cookie without a domain is scoped to the current page's URL. host_only says whether a domain's subdomains get it too. same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so the function is not observable.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "CookiesSetInput",
@@ -44,6 +44,13 @@
             ],
             "format": "double"
           },
+          "host_only": {
+            "description": "Whether the cookie is `domain`'s alone (true) or its subdomains' too (false). Without this a leading dot in `domain` says it: with one they get it, without one they don't.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "http_only": {
             "type": [
               "boolean",
@@ -85,17 +92,28 @@
     "type": "object",
     "required": [
       "count",
-      "ok"
+      "ok",
+      "refused"
     ],
     "properties": {
       "count": {
-        "description": "How many cookies were sent.",
+        "description": "How many cookies were set. Obscura drops a bad one without a word, so there it is how many were sent.",
         "type": "integer",
         "format": "uint",
         "minimum": 0.0
       },
       "ok": {
+        "description": "False when one of them can't be set; `refused` says which.",
         "type": "boolean"
+      },
+      "refused": {
+        "description": "The places in `cookies` (from 0) of those that can't be set, such as a `__Host-` cookie with a path of its own or `SameSite=None` without `Secure`. The others are set all the same.",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
       }
     }
   }
