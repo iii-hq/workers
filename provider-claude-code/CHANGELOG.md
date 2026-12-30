@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
+  that Claude Code doesn't open is saved as the picture the app made of it, when the
+  message has one, with that picture's extension.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -12,6 +15,9 @@
   of Claude Code's own. A message no person wrote is never a command of Claude
   Code's there, nor the answer to a card, and a Claude Code that nothing would hold
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
+- **`claude-code::harness::describe` says that a file's name in the sentence is
+  read** (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
@@ -157,6 +163,19 @@
 
 ### Fixed
 
+- **The first message on a new computer gets its reply.** Where Claude Code was
+  signed in from the app and nobody had opened it yet, the yes on the folder card
+  led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
+  theme, its security notes) in place of the question, and after 40 s the turn
+  failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
+  skipping those screens. The person still sees them the first time they open it in
+  a terminal: nothing is chosen for them.
+- **A turn that fails for a reason of the worker's own says so in the Chat.** A
+  folder Claude Code does not trust, a session that did not start or that exited:
+  the turn stopped with no word in the conversation. The reason is now an error row
+  of the turn, and the report carries it as `result_error` too. For a folder, it
+  quotes what Claude Code said and what its terminal showed, which the log has as
+  well.
 - **What a `!` command printed is in the Chat.** Only Claude's reply was, so the
   person read about an output they had not seen. It now stands before the reply,
   in a block of code: what the command printed, errors too, or "The command
