@@ -117,7 +117,9 @@
         for (let el; seen < NODES && (el = walker.nextNode()); seen++) {
           add(el)
           const inside = rootOf(el)
-          if (inside) walk(inside)
+          if (!inside) continue
+          watchTypes(inside)
+          walk(inside)
         }
       }
       walk(document)
@@ -200,15 +202,29 @@
     return form ? 'go' : 'done'
   }
 
-  /** Fields the site hides: a password stays one while it is shown. */
+  /** Fields the site hides: a password stays one while it is shown, also when
+   * it was shown before anybody was in it. */
   const secrets = new WeakSet()
+  const wereHidden = (changes) => {
+    for (const { target, oldValue } of changes) {
+      if (oldValue?.toLowerCase() === 'password') secrets.add(target)
+    }
+  }
+  const types = new MutationObserver(wereHidden)
+  const watchTypes = (root) =>
+    types.observe(root, { attributeFilter: ['type'], attributeOldValue: true, subtree: true })
+  const isPassword = (el) =>
+    el.type === 'password' ||
+    /(^|\s)(current|new)-password(\s|$)/i.test(el.getAttribute('autocomplete') ?? '')
   const isSecret = (el) => {
+    // An eye that shows it can give it the focus in the same breath.
+    wereHidden(types.takeRecords())
     if (secrets.has(el)) return true
     const hides = () => {
       const { webkitTextSecurity } = getComputedStyle(el)
       return !!webkitTextSecurity && webkitTextSecurity !== 'none'
     }
-    if (!isInput(el) || (el.type !== 'password' && !hides())) return false
+    if (!isInput(el) || !(isPassword(el) || hides())) return false
     secrets.add(el)
     return true
   }
@@ -632,6 +648,7 @@
       on = true
       // Said anew to whoever listens now.
       said = ''
+      watchTypes(document)
       for (const [type, listener] of listeners) {
         addEventListener(type, listener, { capture: true, passive: true })
       }
@@ -640,6 +657,9 @@
     stop() {
       on = false
       clearTimeout(timer)
+      wereHidden(types.takeRecords())
+      types.disconnect()
+      for (const el of every('input[type=password]')) secrets.add(el)
       for (const [type, listener] of listeners) {
         removeEventListener(type, listener, { capture: true })
       }
@@ -669,13 +689,14 @@
     element: (id) => named.get(id)?.deref() ?? focused(),
     adopt(host, root) {
       closed.set(host, root)
+      watchTypes(root)
       soon()
     },
     choosing(how) {
       choosable = how
       around = null
     },
-    tools: { clean, isInput, labelOf, originOf, rectOf },
+    tools: { clean, isInput, isSecret, labelOf, originOf, rectOf },
   }
   globalThis.iiiField.start()
 })()

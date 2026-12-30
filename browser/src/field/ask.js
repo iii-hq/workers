@@ -12,7 +12,7 @@
     globalThis.iiiAsk.start()
     return
   }
-  const { clean, isInput, labelOf, originOf, rectOf } = globalThis.iiiField.tools
+  const { clean, isInput, isSecret, labelOf, originOf, rectOf } = globalThis.iiiField.tools
 
   /** Options of a list, the characters of one, and of all of them. */
   const OPTIONS = 5_000
@@ -141,11 +141,13 @@
       asked.offered = offered
       return { ...about, multiple: el.multiple, options }
     }
+    // What a field hides stays in its page, whatever became of the field.
+    const value = kind === 'file' || isSecret(el) ? '' : el.value
     if (kind === 'date') {
-      const { type, value, min, max, step } = el
+      const { type, min, max, step } = el
       return { ...about, type, value, min, max, step }
     }
-    if (kind === 'color') return { ...about, value: el.value, suggestions: suggestionsOf(el) }
+    if (kind === 'color') return { ...about, value, suggestions: suggestionsOf(el) }
     return { ...about, ...filesOf(el) }
   }
 

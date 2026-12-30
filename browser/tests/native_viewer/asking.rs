@@ -438,6 +438,16 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     ]);
     assert_eq!(on.page("log.splice(0)").await, changes);
 
+    // What a field keeps to itself is not in a question about it.
+    on.page("day.autocomplete = 'new-password'").await;
+    on.tap("day").await;
+    let ask = on.ask("date").await;
+    assert_eq!(ask["value"], "", "{ask}");
+    assert!(on.answer(&ask, json!({ "ok": false })).await);
+    on.nothing().await;
+    on.page("day.replaceWith(day.cloneNode())").await;
+    on.page("day.autocomplete = ''").await;
+
     // Nothing chosen changes nothing.
     on.tap("day").await;
     let ask = on.ask("date").await;

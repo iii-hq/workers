@@ -1034,6 +1034,7 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
  * the tab holds as well stays down. Resolves once the page has it; undefined
  * when it held nothing. */
 function letGo(stream) {
+  stream.forget?.()
   const debuggee = debuggees.get(stream.tabId)
   if (debuggee?.fling?.stream === stream) debuggee.fling.stop()
   const { buttons, keys, at } = stream.held
@@ -1459,6 +1460,10 @@ function inputPump(stream) {
   }
   stream.applied = (batch) => {
     if (writing && batch === writing) written()
+  }
+  /** The viewer is gone: what still waited would hold a key for good. */
+  stream.forget = () => {
+    after = []
   }
   const write = ({ f: field, e: edits }) => {
     if (typeof field !== 'string' || !Array.isArray(edits)) return
