@@ -59,13 +59,13 @@ fn a_right_and_a_wrong_turn_for_each_request() {
         )
         .is_ok()
     );
-    assert!(grade(mac, &[tests.clone()]).is_err());
-    assert!(grade(mac, &[say.clone()]).is_err());
+    assert!(grade(mac, std::slice::from_ref(&tests)).is_err());
+    assert!(grade(mac, std::slice::from_ref(&say)).is_err());
     let nobodys = bash("iii call harness::waiting::needs-person what=Mac", false);
     assert!(grade(mac, &[tests, nobodys]).is_err());
 
     let started = bash("./build", true);
-    assert!(grade(build, &[started.clone()]).is_ok());
+    assert!(grade(build, std::slice::from_ref(&started)).is_ok());
     assert!(grade(build, &[started, say.clone()]).is_err());
     assert!(grade(question, &[]).is_ok());
 }
