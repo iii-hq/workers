@@ -232,12 +232,12 @@ impl EngineClient {
             .ok()
     }
 
-    /// List registry function descriptors (best-effort; empty on failure).
-    pub async fn functions_list(&self) -> Vec<FunctionDescriptor> {
+    /// List registry function descriptors. `None` on failure, so the caller
+    /// keeps its previous list instead of declaring every function gone.
+    pub async fn functions_list(&self) -> Option<Vec<FunctionDescriptor>> {
         self.list(json!({}))
             .await
             .map(|v| parse_descriptor_list(&v))
-            .unwrap_or_default()
     }
 
     /// Whether the approval gate can approve a call in another namespace. A
