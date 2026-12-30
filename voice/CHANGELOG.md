@@ -204,6 +204,9 @@
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
   and reads the settings again.
+- **Two quick changes to the settings end with the newer one.** The answer to the
+  first read could come last, and Voice then worked with the older settings until
+  the next change.
 - **A cleaned dictation keeps its numbers.** "Um vírgula cinco por cento" could
   come back as "15%", and half an hour, May, two weeks, the day after tomorrow or
   next month as another time or date. What can't be told goes as it was said.
