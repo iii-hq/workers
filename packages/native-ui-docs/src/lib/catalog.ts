@@ -222,6 +222,10 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Lanes.folded': 8,
   'Pin.size': 8,
   'Sentence.onChange': 8,
+  'Image.mark': 9,
+  'RemoteScreen.foot': 9,
+  'RemoteScreen.mark': 9,
+  'RemoteScreen.onDrag': 9,
 }
 
 export function sinceOf(key: string): number {
@@ -277,6 +281,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     title: 'What is made of parts, and when it lands',
     added:
       "Ring (how far it is, with an arc for each of its pieces), Road (now, the day it is due, the day it lands), Tiles (a page whose tiles arrange themselves by its width) and Spine (what comes next, down a phone's page). Four states that look the same everywhere, done, in review, in progress and to do, in one hue: Blocks with a hue, ids to pick, squares, one that asks and one somebody is on; Meter.states. A Timeline's tracks with spans, capsules or blocks, with the day they are due and the day they land, on as many lines as they need, and the months over the days. A Chart's way ahead on a line, with a cone, marks, end labels and ticks; bars with highlight and values. A small HeatGrid (cell, ink), a Sentence with a number to step, marks and folded lanes in a Lanes, a Pin of any size.",
+  },
+  {
+    version: 9,
+    title: 'A live screen under a bar, in a grid and beside a conversation',
+    added:
+      'RemoteScreen: a foot for a bar of the app, under which the page goes on with its colours, and onDrag, which way a finger scrolls it; mark, an outline around a part of the picture with the rest dimmed, on an Image too. iii.chat.open with a text for the field, and iii.env.catalog, the catalogue the app draws, for an app that also runs on older ones. A RemoteScreen scrolled out of sight stops by itself.',
   },
 ]
 

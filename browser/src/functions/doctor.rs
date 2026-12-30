@@ -5,9 +5,11 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 
 use crate::chromium::Source;
 use crate::config::{BrowserEngine, WorkerConfig};
+use crate::recorder::encoder::{self, Ffmpeg, Format};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DoctorInput {}
@@ -59,21 +61,32 @@ pub struct DoctorOutput {
     /// How many proxies an incognito tab may be opened through
     /// (`allowed_proxies`); 0 = per-tab proxies are off.
     pub allowed_proxy_count: u64,
-    /// Whether ffmpeg is on PATH, which browser::recording requires.
+    /// Whether browser::recording::start can record a tab of the configured
+    /// engine: it draws the page, and ffmpeg is on PATH and makes mp4. When
+    /// false, one of `issues` says why and what to do.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,
 }
 
-/// Whether ffmpeg is invokable, gating `browser::recording`. Blocking; call
-/// from spawn_blocking.
-pub fn ffmpeg_available() -> bool {
-    std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+/// Why a tab cannot be recorded right now, or None when it can: what a
+/// screen shows before the person presses record.
+pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
+    if cfg.engine == BrowserEngine::Lightpanda {
+        return Some(DoctorIssue {
+            what: "Lightpanda draws no page, so its tabs cannot be recorded".to_string(),
+            enable_how: "set the worker config `engine` to chromium or obscura; a tab attached \
+                         from a Chromium that runs already can be recorded as it is"
+                .to_string(),
+        });
+    }
+    let found = match Ffmpeg::find().await {
+        Ok(ffmpeg) => ffmpeg.check(Format::Mp4),
+        Err(error) => Err(error),
+    };
+    found.err().map(|what| DoctorIssue {
+        what,
+        enable_how: encoder::MISSING_HOW.to_string(),
+    })
 }
 
 /// Resolve the engine binary the worker would launch: for Chromium, the
@@ -170,6 +183,48 @@ pub fn chromium_version(path: &std::path::Path) -> Option<String> {
     engine_version(BrowserEngine::Chromium, path)
 }
 
+/// The same for a launch, which other tabs wait for: None from a wrapper that
+/// has not said it in two seconds, and nothing of that is left running.
+pub async fn version_soon(path: &std::path::Path) -> Option<String> {
+    let mut command = tokio::process::Command::new(path);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().ok()?;
+    let mut said = child.stdout.take()?.take(4_096);
+    let mut line = Vec::new();
+    let reads = async { said.read_to_end(&mut line).await };
+    let read = tokio::time::timeout(std::time::Duration::from_secs(2), reads).await;
+    // Whoever closed its output may still go on.
+    let one = std::time::Duration::from_secs(1);
+    let ended = read.is_ok() && tokio::time::timeout(one, child.wait()).await.is_ok();
+    if !ended {
+        // It has an id until somebody has waited for it, and until then the
+        // group's is nobody else's.
+        #[cfg(unix)]
+        if let Some(group) = child.id() {
+            // SAFETY: plain libc call on the group of a child spawned above as
+            // its leader and not waited on.
+            unsafe {
+                libc::kill(-(group as i32), libc::SIGKILL);
+            }
+        }
+        let _ = child.kill().await;
+    }
+    if read.is_err() {
+        tracing::warn!(path = %path.display(), "it did not say its version in time");
+        return None;
+    }
+    let line = String::from_utf8_lossy(&line);
+    let line = line.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// The engine binary's version line: `chrome --version` / `obscura
 /// --version`, or `lightpanda version` (its CLI takes subcommands,
 /// `--version` is an unknown command).
@@ -231,5 +286,50 @@ mod tests {
         assert!(chromium.what.starts_with(crate::chromium::MISSING_CODE));
         assert!(chromium.enable_how.contains("browser::chromium::install"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wrapper that hangs gives no version, and neither it nor what it
+    /// started is left.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_version_that_never_comes_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("browser-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, does: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let says = script("says", "echo 'Chromium 151.0.1.2 '; echo more");
+        assert_eq!(
+            version_soon(&says).await.as_deref(),
+            Some("Chromium 151.0.1.2")
+        );
+        assert_eq!(version_soon(&dir.join("none")).await, None);
+
+        let pids = "echo $$ $! > \"$0.pids\"";
+        let hangs = script("hangs", &format!("sleep 60 & {pids}; wait"));
+        // It says it, ends its output and goes on.
+        let goes_on = format!("sleep 60 >&- & {pids}; echo Chromium 1; exec >&-; wait");
+        let goes_on = script("goes-on", &goes_on);
+        for (path, version, most) in [(hangs, None, 4_000), (goes_on, Some("Chromium 1"), 3_000)] {
+            let start = std::time::Instant::now();
+            assert_eq!(version_soon(&path).await.as_deref(), version);
+            let took = start.elapsed().as_millis();
+            assert!((900..most).contains(&took), "{took}");
+            let pids = std::fs::read_to_string(path.with_extension("pids")).unwrap();
+            assert_eq!(pids.split_whitespace().count(), 2);
+            for pid in pids.split_whitespace() {
+                let pid: i32 = pid.parse().unwrap();
+                // SAFETY: plain libc call that sends nothing.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    assert!(start.elapsed().as_secs() < 10, "{pid} is still there");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
