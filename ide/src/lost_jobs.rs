@@ -40,6 +40,9 @@ struct Entry {
     started_at_ms: u64,
     /// The process group it leads.
     group: Option<u32>,
+    /// [`crate::job_guard`] ends it if the worker dies.
+    #[serde(default)]
+    guarded: bool,
     /// The worker ended it with itself.
     #[serde(default)]
     ended: bool,
@@ -92,9 +95,9 @@ pub async fn open(dir: &Path) -> Vec<Lost> {
 }
 
 /// A job of the chat `session_id` runs now.
-pub fn started(record: &JobRecord, session_id: Option<&str>, group: Option<u32>) {
+pub fn started(record: &JobRecord, session_id: Option<&str>, group: Option<u32>, guarded: bool) {
     if let (Some(store), Some(session_id)) = (STORE.get(), session_id) {
-        store.started(record, session_id, group);
+        store.started(record, session_id, group, guarded);
     }
 }
 
@@ -148,13 +151,14 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn started(&self, record: &JobRecord, session_id: &str, group: Option<u32>) {
+    fn started(&self, record: &JobRecord, session_id: &str, group: Option<u32>, guarded: bool) {
         let entry = Entry {
             job_id: record.id.clone(),
             session_id: session_id.to_string(),
             program: jobs::program(&record.argv),
             started_at_ms: record.started_at_ms,
             group,
+            guarded,
             ended: false,
             line: None,
         };
@@ -209,6 +213,8 @@ fn read(path: PathBuf) -> Option<Lost> {
     let fate = match entry.ended {
         true => Fate::Ended,
         false if entry.group.is_some_and(crate::exec::host::group_exists) => Fate::MayRun,
+        // It ran when the worker died, and the guard ended it.
+        false if entry.guarded => Fate::Ended,
         false => Fate::Unknown,
     };
     Some(Lost { path, entry, fate })

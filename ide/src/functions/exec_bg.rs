@@ -217,7 +217,7 @@ pub(crate) async fn spawn_host_job(
     };
     let background = background_of(owner, chosen, &record);
     let started = record.clone();
-    let mut group = None;
+    let (mut group, mut guarded) = (None, false);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
@@ -227,7 +227,7 @@ pub(crate) async fn spawn_host_job(
         group = host_pid;
         let start = host_pid.and_then(iii_processes::start_token);
         if let Some((pid, start)) = host_pid.zip(start) {
-            job_guard::name(pid, start);
+            guarded = job_guard::name(pid, start);
             // The guard has only the number to say which job it ended.
             tracing::info!(job_id = ?id, pid, "background job started");
         }
@@ -246,7 +246,7 @@ pub(crate) async fn spawn_host_job(
     .await?;
     // Only a chat that the harness named hears of a restart.
     let chat = background.as_deref().filter(|b| b.is_vouched());
-    crate::lost_jobs::started(&started, chat.map(|b| b.session_id()), group);
+    crate::lost_jobs::started(&started, chat.map(|b| b.session_id()), group, guarded);
 
     let id_clone = id.clone();
     let limit = cfg.max_output_bytes;

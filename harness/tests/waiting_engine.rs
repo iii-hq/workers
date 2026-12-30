@@ -233,6 +233,7 @@ async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
         of.stopped("shell::servers::stop", data, json!({}))
     });
     event(&worker, "shell::on-job-finished");
+    event(&worker, "shell::background::on-changed");
     event(&worker, "shell::servers::on-changed");
     connect(&worker).await;
     worker
@@ -276,6 +277,7 @@ async fn harness(engine: &Engine) -> Arc<Deps> {
     connect(&iii).await;
     harness::discovery::seed(&iii, &deps.functions, 5_000).await;
     harness::functions::waiting::start_needs_person(&deps);
+    harness::background::register(&deps);
     deps
 }
 
@@ -446,6 +448,32 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     runs.commands.lock().unwrap().remove(0);
     emit(&shell, "shell::on-job-finished", finished("build")).await;
     client.hears("s", "build ended").await;
+    assert_eq!(client.entries("s").await.len(), 3);
+
+    // One that leaves something running (`npm run dev &`) goes on for the person, and the end
+    // of that is no job's end.
+    runs.commands.lock().unwrap().push(job("left"));
+    assert_eq!(client.entries("s").await.len(), 4);
+    until(
+        "hears what is left",
+        is_heard("shell::background::on-changed"),
+    )
+    .await;
+    client.settles().await;
+    emit(&shell, "shell::on-job-finished", finished("left")).await;
+    client.hears("s", "its command ended").await;
+    assert_eq!(client.entries("s").await.len(), 4);
+    client.settles().await;
+    let left = runs.commands.lock().unwrap().pop().unwrap();
+    let ended = json!({ "state": "exited", "exit_code": 0, "ended_at_ms": 3, "rev": 2,
+        "change": "state", "now_ms": 3 });
+    emit(
+        &shell,
+        "shell::background::on-changed",
+        changed(left, ended),
+    )
+    .await;
+    client.hears("s", "what it left ended").await;
     assert_eq!(client.entries("s").await.len(), 3);
 
     // Its server ends what iii did not start: not without the person's yes.

@@ -23,9 +23,9 @@
 - **A command that a restart of this worker ends or loses says so.** Its chat gets a
   line with the program's name, an observer of `shell::on-job-finished` for that job
   is notified, and `shell::status` answers instead of not knowing the job. Such a job
-  has `stopped_by: "restart"`: `killed` when it ended with the worker, `failed` when a
-  crash lost sight of it; the line then says that it may still be running, or that
-  nobody saw how it ended. Host commands of a chat only.
+  has `stopped_by: "restart"`: `killed` when it ended with the worker, also after a
+  crash, `failed` when it was lost sight of; the line then says that it may still be
+  running, or that nobody saw how it ended. Host commands of a chat only.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

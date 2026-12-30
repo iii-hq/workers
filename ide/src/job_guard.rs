@@ -83,16 +83,21 @@ pub fn start() {
 }
 
 /// Names a job: its process is `pid` and started at `start`
-/// (`iii_processes::start_token`). Its end needs no word, the guard looks.
-pub fn name(pid: u32, start: u64) {
-    let Some(guard) = GUARD.get() else { return };
+/// (`iii_processes::start_token`). Its end needs no word, the guard looks. Whether the
+/// guard was told.
+pub fn name(pid: u32, start: u64) -> bool {
+    let Some(guard) = GUARD.get() else {
+        return false;
+    };
     let mut guard = guard.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(pipe) = guard.stdin.as_mut() else {
-        return;
+        return false;
     };
-    if let Err(error) = pipe.write_all(format!("{pid} {start}\n").as_bytes()) {
+    let told = pipe.write_all(format!("{pid} {start}\n").as_bytes());
+    if let Err(error) = &told {
         tracing::warn!(%error, "the job guard is gone: background jobs would outlive a crash of this worker");
     }
+    told.is_ok()
 }
 
 /// Reads what the worker says until the pipe closes. The jobs that were named and

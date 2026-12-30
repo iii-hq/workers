@@ -76,10 +76,13 @@ async fn what_ran_when_the_worker_went_is_told_in_its_chat() {
     let other = job("other", &["make"], JobStatus::Running);
     // Our own group is there for sure.
     let mine = unsafe { libc::getpgrp() } as u32;
-    store.started(&done, "a", None);
-    store.started(&sleep, "a", None);
-    store.started(&build, "a", Some(mine));
-    store.started(&other, "b", None);
+    store.started(&done, "a", None, false);
+    store.started(&sleep, "a", None, false);
+    store.started(&build, "a", Some(mine), false);
+    store.started(&other, "b", None, false);
+    // The worker crashed, and its guard ended this one.
+    let guarded = job("guarded", &["cargo"], JobStatus::Running);
+    store.started(&guarded, "c", None, true);
     store.ended(&done);
     store.ended(&ended_with_it(sleep));
     for file in fs::read_dir(dir.path()).unwrap() {
@@ -109,6 +112,7 @@ async fn what_ran_when_the_worker_went_is_told_in_its_chat() {
                 "b",
                 "The shell worker restarted while make ran. How it ended is not known."
             ),
+            ("c", "The shell worker restarted, and cargo ended with it."),
         ]
     );
     assert_eq!(files(dir.path()), 0);
@@ -128,7 +132,7 @@ async fn it_is_said_once_however_often_it_is_tried() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = Store::open(dir.path()).await.unwrap();
-        store.started(&job("j", &["make"], JobStatus::Running), "a", None);
+        store.started(&job("j", &["make"], JobStatus::Running), "a", None, false);
         drop(store);
         let (_store, lost) = Store::open(dir.path()).await.unwrap();
         let sessions = Arc::new(Sessions::default());
@@ -150,14 +154,19 @@ async fn what_was_told_together_stays_one_line_over_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = Store::open(dir.path()).await.unwrap();
     for id in ["one", "two"] {
-        store.started(&job(id, &["make"], JobStatus::Running), "a", None);
+        store.started(&job(id, &["make"], JobStatus::Running), "a", None, false);
     }
     drop(store);
     let (store, mut lost) = Store::open(dir.path()).await.unwrap();
     let said = name_line(&mut lost).unwrap();
     // It was sent, and the worker ended here.
     remove(&lost[0].path);
-    store.started(&job("three", &["npm"], JobStatus::Running), "a", None);
+    store.started(
+        &job("three", &["npm"], JobStatus::Running),
+        "a",
+        None,
+        false,
+    );
     drop(store);
     // Cut off as it was written: the job's own file is still whole.
     fs::write(lost[1].path.with_extension(HALF), "{").unwrap();
@@ -187,8 +196,8 @@ async fn a_lost_job_is_there_again_as_one_that_ended() {
     let (store, _) = Store::open(dir.path()).await.unwrap();
     let (killed, gone) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let make = |id: uuid::Uuid| job(&id.to_string(), &["make"], JobStatus::Running);
-    store.started(&make(killed), "a", None);
-    store.started(&make(gone), "a", None);
+    store.started(&make(killed), "a", None, false);
+    store.started(&make(gone), "a", None, false);
     store.ended(&ended_with_it(make(killed)));
     drop(store);
     let (_store, lost) = Store::open(dir.path()).await.unwrap();
@@ -271,6 +280,7 @@ fn several_are_named_in_one_sentence() {
             program: program.into(),
             started_at_ms: 1,
             group: None,
+            guarded: false,
             ended: false,
             line: None,
         },
