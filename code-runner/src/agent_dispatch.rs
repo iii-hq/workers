@@ -120,6 +120,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::compact",
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
+    "harness::link-card",
     "harness::retry",
     // An agent spawns under its own turn, with that turn's limits. From here
     // the new agent would have no parent.

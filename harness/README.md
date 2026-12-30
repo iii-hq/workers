@@ -879,7 +879,8 @@ Only a person has a conversation compacted. An agent's `/compact` and its call
 of `harness::compact` are refused, for its own conversation too, and it is told
 to ask the person. So is a `/compact` from code-runner, whose scripts an agent
 may have written, or out of a queue, which doesn't say who queued it
-(`compact_not_yours`). Autocompact is as it was.
+(`compact_not_yours`). The same for `/claude-compact`, the command's name in a
+Claude Code chat. Autocompact is as it was.
 
 Every device watching the session learns about it, not only the one that asked:
 
@@ -1462,21 +1463,24 @@ worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
 of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
 a person changes those, in the console. What a chat holds is the person's too,
 the agent's own chat's included: every `session::*` function but its reads and
-its events, also as `<machine>::session::*`, `harness::compact`, `/compact` sent
-with `harness::send` or by a schedule, and `harness::side-chat::*` but a side
-chat's reads of its source. `session::archive` and `session::unarchive` can be
-undone and are left to the chat's policy, and an agent describes its own chat
-with `harness::set-description`. State writes in the scopes where
+its events, also as `<machine>::session::*`, `harness::compact`, `/compact` (or
+`/claude-compact`) sent with `harness::send` or by a schedule, and
+`harness::side-chat::*` but a side chat's reads of its source.
+`session::archive` and `session::unarchive` can be undone and are left to the
+chat's policy, and an agent describes its own chat with
+`harness::set-description`. State writes in the scopes where
 workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
 `workflow_session_index`, `workflow_idem`) and a worker's private state
 (`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are
 denied too: those records are the worker's, and it answers through its own
 functions. A call an observer delivers, a
-post-turn validator's too, and one named inside another (a pipe, a batch, a
-schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
-held to the same. `queue::replace` is denied in the same way: it changes a call
-that is stored in the queue, so an agent queues a corrected message and discards
-the old one, or asks the person.
+post-turn validator's or a condition's too, and one named inside another (a pipe,
+a batch, a schedule, a queued message, a bridge, an `iii call` in iii's shell,
+alone or among other commands) are held to the same. `harness::link-card` is
+refused there too: only the agent's own call links a card, to its own chat.
+`queue::replace` is denied in the same way: it changes a call that is stored in
+the queue, so an agent queues a corrected message and discards the old one, or
+asks the person.
 
 A call named inside another is refused as well when no agent makes it itself
 (`approval::*`), and when it writes files (`coder::*`, `shell::fs::*`,
@@ -2741,8 +2745,8 @@ A send is refused before anything is written, `harness/rejected` with a
   session another harness runs, `harness::retry` on one whose harness does
   not declare `retry`, or `/compact` sent to a harness whose capabilities do
   not name `compact`.
-- `compact_not_yours`: `/compact` from an agent, a code-runner script or a
-  queued message, on any harness.
+- `compact_not_yours`: `/compact` or `/claude-compact` from an agent, a
+  code-runner script or a queued message, on any harness.
 
 An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,

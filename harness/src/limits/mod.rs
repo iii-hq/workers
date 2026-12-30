@@ -191,7 +191,8 @@ fn writes_session(function_id: &str) -> bool {
         })
 }
 
-/// Whether the call sends `/compact` to a chat, now or when its schedule is due.
+/// Whether the call has a chat compacted by a message, now or when its schedule
+/// is due.
 fn sends_compact(function_id: &str, payload: &Value) -> bool {
     if function_of("harness::", function_id) == Some("send") {
         return is_compact_command(payload);
@@ -199,7 +200,7 @@ fn sends_compact(function_id: &str, payload: &Value) -> bool {
     let schedule = function_of("cron::schedules::", function_id);
     let prompt = payload["target"]["agent"]["prompt"].as_str();
     matches!(schedule, Some("create" | "update"))
-        && prompt.is_some_and(|prompt| crate::compaction::parse(prompt).is_some())
+        && prompt.is_some_and(crate::compaction::compacts_somewhere)
 }
 
 /// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their

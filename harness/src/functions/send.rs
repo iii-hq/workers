@@ -558,7 +558,7 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
-    if command_of(&req).is_some() && may_be_an_agents(channel) {
+    if compacts(&req) && may_be_an_agents(channel) {
         return Err(HarnessError::rejected(
             "compact_not_yours",
             "`/compact` is the person's command: an agent, a script or a queued message does \
@@ -693,9 +693,15 @@ fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
 }
 
-/// [`command_of`], of the payload of a call that is not made yet.
+/// Whether the send compacts its chat, whichever harness runs it. Another one
+/// than iii may read the command beside a file, too.
+fn compacts(req: &SendRequest) -> bool {
+    crate::compaction::compacts_somewhere(&message_text(&req.message))
+}
+
+/// [`compacts`], of the payload of a call that is not made yet.
 pub(crate) fn is_compact_command(payload: &Value) -> bool {
-    SendRequest::deserialize(payload).is_ok_and(|req| command_of(&req).is_some())
+    SendRequest::deserialize(payload).is_ok_and(|req| compacts(&req))
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -5511,11 +5517,12 @@ mod tests {
     async fn only_a_person_compacts_by_command() {
         use crate::side_chat::tests::{Fake, MAIN, code};
         let fake = Fake::with_conversation().await;
-        let request = || {
-            let request = json!({ "session_id": MAIN, "message": "/compact" });
+        let request = |message: &str| {
+            let request = json!({ "session_id": MAIN, "message": message });
             serde_json::from_value::<SendRequest>(request).unwrap()
         };
-        let send = |ctx| iii_sdk::scope(ctx, handle(&fake.deps, request()));
+        let sent = |ctx, message| iii_sdk::scope(ctx, handle(&fake.deps, request(message)));
+        let send = |ctx| sent(ctx, "/compact");
         let agents = Some(crate::clients::engine::session_stamp("agent"));
         for not_a_persons in [
             ctx(agents, false, Some("harness")),
@@ -5524,10 +5531,14 @@ mod tests {
             // A script's call too, with `action: { type: "enqueue" }`.
             ctx(None, false, Some("queue")),
         ] {
-            let error = send(Some(not_a_persons)).await.expect_err("refused");
-            assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+            // As the chat of another harness would read it, too.
+            for message in ["/compact", "/claude-compact", "\u{200b}/compact"] {
+                let error = sent(Some(not_a_persons.clone()), message).await;
+                let error = error.expect_err("refused");
+                assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
+            }
         }
-        let sent = handle_from_invoke(&fake.deps, request(), MAIN, true).await;
+        let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true).await;
         let error = sent.expect_err("refused");
         assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
         assert!(fake.calls_to("session::append").is_empty());

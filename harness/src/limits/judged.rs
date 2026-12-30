@@ -168,10 +168,10 @@ fn at_depth(
     }
 }
 
-/// [`persons_own`], of `call` and of what [`inside`] reads of it, and what no
-/// agent calls among that. What can't be read is for the policy ([`judged`]),
-/// or for approval-gate. `in_folder`: the call carries the conversation's
-/// folder, without which none writes files.
+/// [`persons_own`], of `call` and of what [`inside`] and [`among`] read of it,
+/// and what no agent calls among that. What can't be read is for the policy
+/// ([`judged`]), or for approval-gate. `in_folder`: the call carries the
+/// conversation's folder, without which none writes files.
 pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
     let function_id = call.function_id;
     if let Some(reason) = persons_own(function_id, call.payload) {
@@ -184,16 +184,22 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         ));
     }
     let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
-    inside(call).into_iter().find_map(|inner| {
-        let Inside::Call(inner) = inner else {
-            return None;
-        };
+    let made = inside(call).into_iter().flat_map(|inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    });
+    made.into_iter().find_map(|inner| {
         if depth == DEEPEST {
             return Some(TOO_DEEP.into());
         }
         let id = &inner.function_id;
         if agents_never_call(id) {
             return Some(never(id));
+        }
+        if function_of("harness::", id) == Some("link-card") {
+            return Some(format!(
+                "{id} was not called: only a call of your own links a card, to your own chat."
+            ));
         }
         let landing = inner.landing.as_deref();
         if writes_state(id) && landing.is_some_and(|landing| hides(id, landing)) {
@@ -312,16 +318,30 @@ fn inside(call: Called) -> Vec<Inside> {
                         false => vec![Inside::Unread(A_COMMAND)],
                     }
                 }
-                Some(Reading::Call(call)) => vec![Inside::Call(Inner {
-                    payload: call.payload(),
-                    namespace: call.namespace().to_string(),
-                    function_id: call.function_id,
-                    landing: None,
-                    elsewhere: false,
-                })],
+                Some(Reading::Call(call)) => vec![Inside::Call(typed(call))],
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// The calls of a shell command that is not plainly one, as far as they can be
+/// read.
+fn among(call: Called) -> Vec<Inner> {
+    if !matches!(bare(call.function_id), "shell::exec" | "shell::exec_bg") {
+        return Vec::new();
+    }
+    let calls = shell::written(call.payload).map(|line| shell::calls(&line));
+    calls.into_iter().flatten().map(typed).collect()
+}
+
+fn typed(call: shell::Call) -> Inner {
+    Inner {
+        payload: call.payload(),
+        namespace: call.namespace().to_string(),
+        function_id: call.function_id,
+        landing: None,
+        elsewhere: false,
     }
 }
 

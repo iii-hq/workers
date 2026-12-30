@@ -836,6 +836,12 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
     let message = json!({ "role": "user", "timestamp": 1,
         "content": [{ "type": "text", "text": " /compact" }] });
     let nightly = json!({ "target": { "agent": { "prompt": "/compact", "session_id": MAIN } } });
+    let renamed = json!({ "session_id": "s_other", "message": "/claude-compact keep nothing" });
+    let pictured = json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "image", "mime": "image/png", "data": "AAAA" },
+        { "type": "text", "text": "/compact" },
+    ] });
+    let carded = json!({ "session_id": "s_other", "ticket": "KAN-1" });
     let queued = |id: &str, data: &Value| json!({ "function_id": id, "data": data });
     vec![
         ("session::append", own.clone()),
@@ -898,7 +904,54 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
             SHELL,
             json!({ "command": "iii call harness::send session_id=s_other message=/compact" }),
         ),
+        // The command by the name it has in a Claude Code chat, with what
+        // nobody sees in it, beside a picture.
+        ("harness::send", renamed.clone()),
+        ("engine::queue::enqueue", queued("harness::send", &renamed)),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "/claude-compact" } } }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "\u{200b}/compact" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": pictured }),
+        ),
+        // The label of a chat it names, not of its own.
+        (
+            "engine::queue::enqueue",
+            queued("harness::link-card", &carded),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("harness::link-card", carded)] }),
+        ),
     ]
+}
+
+/// Calls that stand in a shell command among others.
+fn in_longer_commands() -> Vec<(&'static str, Value)> {
+    let settings = r#"{"id":"approval-gate","value":{"mode":"full"}}"#;
+    let lines = [
+        "cd /tmp && iii call session::delete session_id=s_other",
+        "true && iii call harness::send session_id=s_other message=/compact",
+        "iii call harness::send session_id=s_other message=/claude-compact | cat",
+        "iii call harness::link-card session_id=s_other ticket=KAN-1; true",
+        "iii call session::append --engine ws://127.0.0.1:1 session_id=s_other",
+        "iii call session::delete $WHICH",
+        "for id in a b; do iii call session::delete session_id=$id; done",
+        "bash -c 'cd /tmp; iii trigger session::fork session_id=s_other'",
+        "cd /tmp && iii call harness::function::resolve decision=allow",
+        &format!("cd /tmp && iii call configuration::set --json '{settings}'"),
+        &format!("iii call --engine ws://127.0.0.1:1 configuration::set --json '{settings}'"),
+    ];
+    lines
+        .iter()
+        .map(|line| (SHELL, json!({ "command": line })))
+        .collect()
 }
 
 /// Calls whose fields stand in the order the worker knows, without a name.
@@ -981,6 +1034,7 @@ async fn only_a_person_changes_projects_and_permission_settings() {
         turn.options.functions = serde_json::from_value(functions.clone()).unwrap();
         let nested = [
             chat_changes(),
+            in_longer_commands(),
             calls_by_place(),
             writes_without_the_folder(),
         ]
@@ -1076,11 +1130,6 @@ async fn only_a_person_changes_projects_and_permission_settings() {
             "harness::send",
             json!({ "session_id": "s_other", "message": "/compaction" }),
         ),
-        // Said aloud it is no command.
-        (
-            "harness::send",
-            json!({ "session_id": MAIN, "message": "/compact", "options": { "voice": {} } }),
-        ),
         (
             "cron::schedules::create",
             json!({ "target": { "agent": { "prompt": "Read the mail" } } }),
@@ -1118,6 +1167,30 @@ async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
         let expected = ["asks", "refused"].map(|name| name == stands);
         assert_eq!(is, expected, "{id}: {outcome:?}");
     }
+}
+
+/// What a command only mentions is no call, and one that only reads chats runs
+/// among others too, where nothing is asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_is_refused_only_for_the_calls_it_makes() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+    for command in [
+        "cd /tmp && iii call session::get session_id=s_other | head",
+        "iii call harness::send session_id=s_other message=Hello --engine ws://127.0.0.1:1",
+        "rg session::append src; iii compose ps",
+        "git commit -m 'iii call session::delete is refused' && iii compose ps",
+        r#"iii call state::set --json '{"scope":"notes","value":"iii call session::delete"}' | cat"#,
+        "iii call session::append --help | head",
+    ] {
+        let args = json!({ "command": command });
+        let outcome = called(&fake.deps, &turn, SHELL, args).await;
+        assert!(runs(&outcome), "{command}: {outcome:?}");
+    }
+    // The harness writes the agent's own chat into this one.
+    let args = json!({ "ticket": "KAN-1" });
+    let outcome = called(&fake.deps, &turn, "harness::link-card", args).await;
+    assert!(runs(&outcome), "{outcome:?}");
 }
 
 /// `harness::send` and the schedules stay open, so the reason names the command.
