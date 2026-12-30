@@ -866,6 +866,8 @@ rules:
   # Home's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!home::context::*'
   - home::get
   - home::look
   - home::widgets
