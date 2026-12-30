@@ -219,8 +219,7 @@ const isBlank = (message: AssistantMessage) =>
 function wasCut(turn: readonly Message[]): boolean {
   const noted = turn.some(
     (m) =>
-      (m.role === 'system' &&
-        (turnFailedOn(m) || m.id.endsWith('_stopped'))) ||
+      (m.role === 'system' && (turnFailedOn(m) || m.id.endsWith('_stopped'))) ||
       (m.role === 'assistant' && m.stopReason === 'aborted'),
   )
   if (noted) return true
