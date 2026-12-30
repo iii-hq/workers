@@ -427,6 +427,13 @@ async fn events_wait_while_session_manager_is_away() {
     assert_eq!(stack.turn_id().await, "t_last");
 
     stack.start_session_manager().await;
+    // It registers its functions one after another, this one later.
+    answers(
+        &stack.client,
+        "session::messages",
+        json!({ "session_id": "s1" }),
+    )
+    .await;
     stack.wait_told(&[1, 2, 3]).await;
     assert_ne!(stack.turn_id().await, "t_last");
     stack.stop().await;
