@@ -2,15 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
 import {
+  carriedPlacing,
   createDraftAttachmentStore,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
   draftFromMeta,
-  carriedPlacing,
   draftWords,
+  mergeSyncedAttachments,
   placedChips,
   placesOf,
-  mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,

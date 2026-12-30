@@ -43,19 +43,19 @@ import {
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
+  carriedPlacing,
   createDraftAttachmentStore,
   type DraftAttachmentChange,
-  draftAttachmentIds,
   type DraftPlaces,
   type DraftPlacing,
-  carriedPlacing,
+  draftAttachmentIds,
   draftFromMeta,
   draftWords,
   placedChips,
   placesOf,
-  withoutPlace,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
+  withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'

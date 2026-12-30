@@ -22,6 +22,8 @@ const onTextChange = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // jsdom has no layout; the editor asks where the caret is after text is put in.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
     spy.mockReset()
   }
