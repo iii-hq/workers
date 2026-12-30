@@ -199,6 +199,10 @@ export function SlashCommandsPlugin({
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
+  const release = () => {
+    openRef.current = false
+    if (menuOpenRef) menuOpenRef.current = false
+  }
   // The chat moved to another harness under the open menu.
   useEffect(() => {
     if (openRef.current) refresh()
@@ -209,6 +213,11 @@ export function SlashCommandsPlugin({
     },
     [menuOpenRef],
   )
+
+  const release = () => {
+    openRef.current = false
+    if (menuOpenRef) menuOpenRef.current = false
+  }
 
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
@@ -249,6 +258,9 @@ export function SlashCommandsPlugin({
       onQueryChange={(next) => {
         setQuery(next)
         if (next !== null) setLeads($slashLeads())
+        // Typed on before the menu was drawn: the plugin calls no `onClose`,
+        // and Enter would do nothing from then on.
+        else if (openRef.current) release()
       }}
       onSelectOption={onSelectOption}
       onOpen={() => {
@@ -256,10 +268,7 @@ export function SlashCommandsPlugin({
         if (menuOpenRef) menuOpenRef.current = sure
         refresh()
       }}
-      onClose={() => {
-        openRef.current = false
-        if (menuOpenRef) menuOpenRef.current = false
-      }}
+      onClose={release}
       triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.

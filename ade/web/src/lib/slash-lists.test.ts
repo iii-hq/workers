@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const call = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
+const client = vi.hoisted(
+  () => ({ call, browserId: 'tab' }) as Record<string, unknown>,
+)
+vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => client }))
 
 const WORKERS = 'engine::functions::list'
 const AGENT = 'harness::harnesses::commands'
@@ -125,6 +128,88 @@ it('goes by the list it has while a new one is slow', async () => {
   }
 })
 
+// Prevents: a command that is missing from an open menu, or goes to the agent as
+// plain words, for half a minute after its worker started.
+it('follows the workers as they come and go, without a read of its own', async () => {
+  let changed = () => {}
+  const observe = vi.fn()
+  client.on = (_id: string, handler: () => void) => {
+    changed = handler
+  }
+  client.observe = observe
+  const find = await freshPage()
+  const { startChatCapabilities } = await import('./chat-capabilities')
+  call.mockImplementation(async () => ({ functions: [] }))
+  expect(await find('/standup', undefined, [])).toBeNull()
+  vi.useFakeTimers()
+  try {
+    startChatCapabilities()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(observe).toHaveBeenCalledWith(
+      'engine::on-functions-changed',
+      expect.any(String),
+    )
+    const nowThereAre = async (...functions: unknown[]) => {
+      call.mockImplementation(async () => ({ functions }))
+      changed()
+      await vi.advanceTimersByTimeAsync(5_000)
+      call.mockClear()
+    }
+    const [kanban] = standup.functions
+    await nowThereAre(kanban)
+    expect(await find('/standup', undefined, [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    // It stopped: the words were for it. Sent again, they are the agent's.
+    await nowThereAre()
+    expect(await find('/standup', undefined, [])).toBe('unread')
+    expect(await find('/standup', undefined, [])).toBeNull()
+    // It restarted: nothing to say.
+    await nowThereAre(kanban)
+    await nowThereAre()
+    await nowThereAre(kanban)
+    expect(await find('/standup', undefined, [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    // Another worker has the name now: it is asked about once.
+    const notes = {
+      ...kanban,
+      function_id: 'notes::command::standup',
+      worker_name: 'notes',
+    }
+    await nowThereAre(notes)
+    expect(await find('/standup', undefined, [])).toEqual({
+      choices: ['/notes:standup'],
+    })
+    expect(await find('/standup', undefined, [])).toMatchObject({
+      command: { worker: 'notes' },
+    })
+    // The name went from two that left to a third.
+    const news = {
+      ...kanban,
+      function_id: 'news::command::standup',
+      worker_name: 'news',
+    }
+    await nowThereAre(kanban, notes)
+    await nowThereAre(news)
+    expect(await find('/news:standup', undefined, [])).toMatchObject({
+      command: { worker: 'news' },
+    })
+    expect(await find('/standup', undefined, [])).toEqual({
+      choices: ['/news:standup'],
+    })
+    expect(reads(WORKERS)).toBe(0)
+    // Nor when nobody knows which commands the chat's agent has.
+    await nowThereAre()
+    call.mockImplementation(async () => {
+      throw new Error('down')
+    })
+    expect(await find('/standup', 'claude-code', [])).toBe('unread')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 // Prevents: the words go to the worker that was there first, because the list is
 // from before the second one came.
 it('looks who has the name now, once the list is old', async () => {
@@ -236,6 +321,42 @@ describe('an agent whose list is empty', () => {
       await vi.advanceTimersByTimeAsync(100)
       expect(await agentHasCommand('acp-again', '/review')).toBe(true)
     }
+  })
+
+  // Prevents: an agent that starts again after a failed read counts as one
+  // without commands on its first empty answer.
+  it('is asked twice again after a failed read', async () => {
+    const { agentHasCommand } = await import('./slash-lists')
+    answer = async () => ({ commands: [] })
+    void agentHasCommand('acp-back', '/side')
+    await vi.advanceTimersByTimeAsync(2_100)
+    vi.setSystemTime(Date.now() + 31_000)
+    answer = async () => Promise.reject(new Error('down'))
+    expect(await agentHasCommand('acp-back', '/side')).toBe('unread')
+    answer = async () => ({ commands: [] })
+    const back = agentHasCommand('acp-back', '/side')
+    await vi.advanceTimersByTimeAsync(1_000)
+    answer = async () => ({ commands: [{ name: 'side' }] })
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(await back).toBe(true)
+  })
+
+  // Prevents: a word for the agent that a worker carries out, because the
+  // agent's list is from before it started again.
+  it('leaves a bare name to nobody while its list cannot be read again', async () => {
+    const { findListedWorkerCommand: find } = await import('./slash-lists')
+    answer = async () => ({ commands: [{ name: 'review' }] })
+    expect(await find('/standup', 'acp-was', [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    vi.setSystemTime(Date.now() + 31_000)
+    answer = async () => Promise.reject(new Error('down'))
+    expect(await find('/standup', 'acp-was', [])).toBe('unread')
+    expect(await find('/kanban:standup', 'acp-was', [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+    // What it had is its own still.
+    expect(await find('/review', 'acp-was', [])).toBeNull()
   })
 
   it('is unknown when it cannot be read, or has no such function', async () => {

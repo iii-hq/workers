@@ -228,6 +228,32 @@ describe('usage limits', () => {
     expect(accounts()[1]).toContain('77%')
   })
 
+  // Prevents: figures of an account nobody is signed in to any more.
+  it('leaves an account without figures that signed out meanwhile', async () => {
+    let arrive = (_: unknown) => {}
+    fresh = () => new Promise((resolve) => (arrive = resolve))
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    const slow = arrive
+    const later = list()
+    Object.assign(later.harnesses[0].accounts[1], {
+      state: 'signed_out',
+      usage: null,
+    })
+    listed = async () => later
+    fresh = async () => Promise.reject(new Error('timeout'))
+    await act(async () => limits.open?.())
+    await act(async () =>
+      slow({
+        harnesses: [
+          { id: 'codex', accounts: [{ id: 'main', usage: usage(77) }] },
+        ],
+      }),
+    )
+    expect(host.textContent).toContain('Not signed in.')
+    expect(host.textContent).not.toContain('77%')
+  })
+
   it('has the account this chat runs on first', async () => {
     current = 'other'
     await show('acp-codex')
@@ -259,6 +285,15 @@ describe('usage limits', () => {
     await show('nothing')
     await act(async () => root.unmount())
     root = createRoot(host)
+    await show('acp-codex')
+    expect(limits.open).not.toBeNull()
+  })
+
+  it('asks again when another model is picked that has no accounts either', async () => {
+    listed = async () => ({ harnesses: [] })
+    await show('openai')
+    expect(limits.open).toBeNull()
+    listed = async () => list()
     await show('acp-codex')
     expect(limits.open).not.toBeNull()
   })

@@ -111,7 +111,7 @@ export function useUsageLimits(
   const family = asks && all ? familyOf(all, runsOn) : null
   const id = family?.id ?? null
   // An owner that was away when the list was read may be back.
-  const missing = asks && Boolean(runsOn) && id === null
+  const missing = asks && id === null ? runsOn : null
   useEffect(() => {
     if (missing) void readList()
   }, [missing])

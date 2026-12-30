@@ -162,7 +162,8 @@ export async function readUsageNow(
   return usage
 }
 
-/** `family` as it is now, with `usage` read for its accounts. */
+/** `family` as it is now, with `usage` read for its accounts. One that signed
+ *  out meanwhile has none. */
 export function withUsage(
   family: AccountFamily,
   usage: ReadonlyMap<string, AccountLimits['usage']>,
@@ -171,7 +172,7 @@ export function withUsage(
     ...family,
     accounts: family.accounts.map((account) => ({
       ...account,
-      usage: usage.get(account.id) ?? null,
+      usage: account.signedOut ? null : (usage.get(account.id) ?? null),
     })),
   }
 }

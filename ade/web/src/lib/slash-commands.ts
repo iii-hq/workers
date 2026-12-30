@@ -58,17 +58,19 @@ export async function fetchHarnessCommands(
     harness,
   })
   if (!Array.isArray(res?.commands)) return []
-  return res.commands.flatMap((row: unknown) => {
+  // By name: an agent may report one twice, and the menu tells its rows apart
+  // by it.
+  const commands = new Map<string, SlashCommand>()
+  for (const row of res.commands) {
     const { name, description } = (row ?? {}) as Record<string, unknown>
-    if (typeof name !== 'string' || !name) return []
-    return [
-      {
-        command: `/${name}`,
-        description: typeof description === 'string' ? description : '',
-        text: true,
-      },
-    ]
-  })
+    if (typeof name !== 'string' || !name || commands.has(name)) continue
+    commands.set(name, {
+      command: `/${name}`,
+      description: typeof description === 'string' ? description : '',
+      text: true,
+    })
+  }
+  return [...commands.values()]
 }
 
 export const COMPACT_COMMAND = '/compact'
