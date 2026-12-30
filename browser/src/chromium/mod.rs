@@ -599,6 +599,45 @@ pub fn is_no_usable_sandbox(error: &str) -> bool {
     error.contains("No usable sandbox")
 }
 
+/// Linux only: Chromium starts no sandbox for root there.
+pub fn runs_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Whether what a Chromium `said` as it ended is that it has no sandbox to
+/// start in, and then whether that lasts. It lasts only where this machine
+/// blocks user namespaces (`userns_blocked`): Chromium turns to its setuid
+/// helper, and complains about it, after any failure to make a namespace,
+/// also a moment without a free one.
+pub fn sandbox_failure(said: &str, userns_blocked: bool) -> Option<bool> {
+    const NAMESPACE: &str = "Failed to move to new namespace";
+    let mut failures = said
+        .lines()
+        .filter(|line| {
+            [
+                "No usable sandbox",
+                NAMESPACE,
+                "SUID sandbox helper binary was found, but is not configured correctly",
+                "setuid sandbox is not running as root",
+            ]
+            .iter()
+            .any(|text| line.contains(text))
+        })
+        .peekable();
+    failures.peek()?;
+    let denied =
+        failures.all(|line| !line.contains(NAMESPACE) || line.contains("Operation not permitted"));
+    Some(userns_blocked && denied)
+}
+
 /// [`runs_without_sandbox`] for this machine.
 pub fn needs_no_sandbox(resolved: &Resolved) -> bool {
     runs_without_sandbox(resolved.source, sandbox_blocked())
@@ -905,6 +944,42 @@ mod tests {
         assert!(!is_no_usable_sandbox(
             "failed to launch Chromium: not found"
         ));
+    }
+
+    #[test]
+    fn a_sandbox_failure_is_told_from_any_other_and_from_a_passing_one() {
+        let namespace = "Failed to move to new namespace: PID namespaces supported, Network \
+                         namespace supported, but failed: errno = ";
+        let denied = format!("{namespace}Operation not permitted");
+        for said in [
+            "[7:7:1229/120000.1:FATAL:zygote_host_impl_linux.cc(132)] No usable sandbox! If this \
+             is a Debian system, please install the chromium-sandbox package",
+            "[7:7:1229/120000.1:FATAL:setuid_sandbox_host.cc(158)] The SUID sandbox helper binary \
+             was found, but is not configured correctly. Rather than run without sandboxing I'm \
+             aborting now.",
+            "The setuid sandbox is not running as root. Common causes:\n  * An unprivileged \
+             process using ptrace on it, like a debugger.",
+            &denied,
+        ] {
+            // Chromium tries its helper after any failure to make a namespace,
+            // so only a machine that blocks them makes the answer last.
+            let said = format!("Gtk-Message: something else\n{said}\nTrace/breakpoint trap");
+            assert_eq!(sandbox_failure(&said, true), Some(true), "{said}");
+            assert_eq!(sandbox_failure(&said, false), Some(false), "{said}");
+        }
+        for errno in [
+            "Resource temporarily unavailable",
+            "No space left on device",
+        ] {
+            let said = format!(
+                "The setuid sandbox is not running as root. Common causes:\n{namespace}{errno}\n\
+                 socket: Operation not permitted"
+            );
+            assert_eq!(sandbox_failure(&said, true), Some(false), "{said}");
+        }
+        for said in ["", "Missing X server or $DISPLAY\nOperation not permitted"] {
+            assert_eq!(sandbox_failure(said, true), None, "{said}");
+        }
     }
 
     #[test]

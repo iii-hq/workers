@@ -89,6 +89,38 @@ pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
     })
 }
 
+/// How scraping's Chromium gets its sandbox back, whichever Chromium it is.
+pub const SCRAPING_SANDBOX_HOW: &str = "allow unprivileged user namespaces (in a container, allow \
+     `CLONE_NEWUSER` in its seccomp profile), or use a distribution Chromium whose \
+     `chrome-sandbox` belongs to root with mode 4755, in a worker that runs without \
+     `no_new_privs`";
+
+/// Scraping without its sandbox: it may use another Chromium than the tabs,
+/// and goes without one where they don't.
+pub fn scraping_sandbox_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
+    let lasts = crate::scrapling::raw_browser::without_sandbox(cfg)?;
+    Some(unsandboxed_scraping(crate::chromium::runs_as_root(), lasts))
+}
+
+fn unsandboxed_scraping(as_root: bool, lasts: bool) -> DoctorIssue {
+    DoctorIssue {
+        what: "scraping runs Chromium without its sandbox: browser::dynamic-fetch, \
+               browser::stealthy-fetch, browser::screenshot-url, browser::auto-fetch and \
+               browser::crawl where they open a browser, and the browser scraping sessions"
+            .to_string(),
+        enable_how: match (as_root, lasts) {
+            (true, _) => "run the worker as a user other than root: Chromium has no sandbox for \
+                          root on Linux"
+                .to_string(),
+            (false, true) => format!("{SCRAPING_SANDBOX_HOW}; then restart the worker"),
+            (false, false) => format!(
+                "this may pass: scraping tries the sandbox again at its next start. If it \
+                 stays, {SCRAPING_SANDBOX_HOW}"
+            ),
+        },
+    }
+}
+
 /// Resolve the engine binary the worker would launch: for Chromium, the
 /// shared resolver ([`crate::chromium::resolve_executable`]: config,
 /// `$CHROME`, system installs, the managed download, Playwright/Puppeteer
@@ -251,6 +283,26 @@ mod tests {
             ..WorkerConfig::default()
         };
         assert!(detect_executable(&cfg).is_none());
+    }
+
+    #[test]
+    fn doctor_names_scraping_when_it_runs_without_the_sandbox() {
+        for (as_root, lasts, says) in [
+            (true, true, "a user other than root"),
+            (false, true, "then restart the worker"),
+            (false, false, "tries the sandbox again"),
+        ] {
+            let issue = unsandboxed_scraping(as_root, lasts);
+            for id in ["dynamic-fetch", "stealthy-fetch", "screenshot-url", "crawl"] {
+                assert!(issue.what.contains(id), "{}", issue.what);
+            }
+            let how = issue.enable_how;
+            assert!(how.contains(says), "{how}");
+            assert_eq!(how.contains("CLONE_NEWUSER"), !as_root, "{how}");
+            assert_eq!(how.contains("restart"), lasts && !as_root, "{how}");
+            // Scraping may use one the person installed or named.
+            assert!(!how.contains("the downloaded Chromium"), "{how}");
+        }
     }
 
     #[test]
