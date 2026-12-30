@@ -116,6 +116,24 @@ describe('the list', () => {
     expect(host.keys('conversations')).toEqual(['section Channels', 'theirs'])
   })
 
+  test('a worker that starts again takes nobody away from what they read', async () => {
+    const w = world()
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    const { status } = w
+    w.status = { ...status, stage: 'starting', team: null }
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(host.keys('messages')).toContain('b')
+    w.status = status
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(host.keys('messages')).toContain('b')
+  })
+
   test('when the worker does not answer, it says so and asks again', async () => {
     const w = world()
     w.failing.status = 'no such function'

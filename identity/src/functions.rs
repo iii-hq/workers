@@ -825,6 +825,19 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
         (None, Some(url)) => {
             let url = url.trim_end_matches('/');
             client::check_url(url).map_err(failed)?;
+            let host = client::host_of(url);
+            // Before anything is said over there; below it is looked at once more.
+            if input.unasked
+                && ctx
+                    .servers
+                    .read()
+                    .await
+                    .map_err(failed)?
+                    .left
+                    .contains(&host)
+            {
+                return Err(left_here(&host));
+            }
             can_join(&ctx, url).await?;
             by_account(&ctx, url).await?
         }
@@ -835,13 +848,7 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
         .update(|servers| {
             // They can have left while this was on its way.
             if input.unasked && servers.left.contains(&server.server) {
-                return Err(coded(
-                    LEFT_HERE,
-                    format!(
-                        "the person left the team of {} on this machine",
-                        server.server
-                    ),
-                ));
+                return Err(left_here(&server.server));
             }
             let (over, others) = std::mem::take(&mut servers.servers)
                 .into_iter()
@@ -858,6 +865,13 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<Server, Error> {
     }
     announce(&ctx, Event::ServerJoined, None, Some(&server.server)).await;
     Ok(shown(server))
+}
+
+fn left_here(server: &str) -> Error {
+    coded(
+        LEFT_HERE,
+        format!("the person left the team of {server} on this machine"),
+    )
 }
 
 /// A server without where its token is kept.

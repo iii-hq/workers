@@ -930,8 +930,19 @@ impl Laptop {
             at: NOW,
         };
         let ask = Signed::make(&it.phone, api::ASK_DOMAIN, &ask).unwrap();
-        it.at_phone(None, api::MACHINE_ASK, json!({ "ask": ask }))
-            .unwrap();
+        let ask = json!({ "ask": ask });
+        it.at_phone(None, api::MACHINE_ASK, ask.clone()).unwrap();
+        // Somebody who saw the request sends it again from the place of a machine that was taken out.
+        let gone = MachineKeys::generate().id();
+        let mut old = Caller {
+            name: "ana".into(),
+            machine: Some(gone),
+            door: Some("old".into()),
+        };
+        it.world.service.came_in(&old).unwrap();
+        old.machine = None;
+        let again = it.world.service.call(&old, api::MACHINE_ASK, ask, NOW);
+        again.unwrap();
         it
     }
 
@@ -1002,6 +1013,11 @@ fn a_machine_that_was_taken_out_does_not_start_over_in_the_persons_name() {
     let mut laptop = Laptop::new();
     assert_eq!(laptop.looks(), Ok(()));
     laptop.let_in();
+    let old = Caller {
+        door: Some("old".into()),
+        ..Laptop::phone_with(None)
+    };
+    assert!(!laptop.world.service.hears_open(&old));
     // It was off, and never said that it is in.
     laptop.take_out();
     assert_eq!(laptop.looks().unwrap_err(), "MACHINE_NOT_IN_USE");

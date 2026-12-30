@@ -22,7 +22,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { act, call, type Found } from '../api'
+import { act, call, type Found, say } from '../api'
 import { reading, Tile } from '../parts'
 import { keptRecovery, outside, postponeRecovery, recovery, refresh, setRecovery, status } from '../state'
 
@@ -144,7 +144,7 @@ function Invite(props: { hint: string }) {
 function FindTeam() {
   const [found, setFound] = createSignal<Found | null>(null)
   const [looking, setLooking] = createSignal(false)
-  const [failed, setFailed] = createSignal(false)
+  const [failed, setFailed] = createSignal<string | null>(null)
   const [invited, setInvited] = createSignal(false)
   const { busy, run } = useBusy()
   const look = async () => {
@@ -152,9 +152,9 @@ function FindTeam() {
     setLooking(true)
     try {
       setFound(await call<Found>('team::find', {}, 90_000))
-      setFailed(false)
-    } catch {
-      setFailed(true)
+      setFailed(null)
+    } catch (error) {
+      setFailed(say(error))
       // What was found stays, and an invite leads there, too. Whether they are signed in is not known now.
       setFound((before) => ({ teams: before?.teams ?? [], opened: 0, sign_in: false }))
     }
@@ -228,7 +228,7 @@ function FindTeam() {
       <Show when={(nothing() || failed()) && !looking()}>
         <Text testTag="no-team-found" tone="muted">
           {failed()
-            ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'
+            ? `Your team could not be looked up now. ${failed()}`
             : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}
         </Text>
       </Show>

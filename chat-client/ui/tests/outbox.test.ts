@@ -272,6 +272,16 @@ describe('another team on this machine', () => {
     expect(ids()).toEqual(['d'])
   })
 
+  it('nothing stays when a machine that comes back to the page reads that it was turned away', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    answers['conversation::list'] = { conversations: [{ id: 'c' }] }
+    hear({ type: 'lists' })
+    await vi.advanceTimersByTimeAsync(0)
+    answers.status = { ...status, stage: 'refused' }
+    await model.refresh()
+    expect(model.state.conversations).toBeNull()
+  })
+
   it('a list that comes after this machine was turned away is not kept', async () => {
     const { model, answers, hear } = await started(() => new Promise(() => {}))
     let late: (value: unknown) => void = () => {}

@@ -387,9 +387,12 @@ impl Chat {
                     ..Found::default()
                 });
             }
-            // Or an identity from before this.
-            Err(error) if matches!(error.code(), Some("NO_ACCOUNT" | "function_not_found")) => {
-                return Ok(Found::default());
+            Err(error) if error.code() == Some("NO_ACCOUNT") => return Ok(Found::default()),
+            Err(error) if error.code() == Some("function_not_found") => {
+                return Err(ChatError::new(
+                    "NO_IDENTITY",
+                    "The identity worker of this machine is not running, or is too old to look for teams. Start it, or update it.",
+                ));
             }
             answer => answer.map_err(plain)?,
         };

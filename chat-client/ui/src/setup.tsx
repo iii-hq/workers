@@ -402,7 +402,7 @@ export function JoinByLink({
 function useFound(model: ChatModel, visible: boolean) {
   const [found, setFound] = useState<Found | null>(null)
   const [looking, setLooking] = useState(true)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   const busy = useRef(false)
   const look = useCallback(async () => {
     if (busy.current) return
@@ -410,11 +410,11 @@ function useFound(model: ChatModel, visible: boolean) {
     setLooking(true)
     try {
       setFound(await model.call<Found>('team::find'))
-      setFailed(false)
-    } catch {
+      setFailed(null)
+    } catch (error) {
       // What was found stays, and an invite leads there, too. Whether they are signed in is not known now.
       setFound((before) => ({ teams: before?.teams ?? [], opened: 0, sign_in: false }))
-      setFailed(true)
+      setFailed(say(error))
     } finally {
       busy.current = false
       setLooking(false)
@@ -492,7 +492,7 @@ function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean
       {(nothing || failed) && !looking ? (
         <p className="tc-panel__faint">
           {failed
-            ? 'Your team could not be looked up now. Try again in a moment, or use an invite.'
+            ? `Your team could not be looked up now. ${failed}`
             : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}{' '}
           <button className="tc-link" onClick={() => void look()} type="button">
             Look again

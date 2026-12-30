@@ -261,7 +261,11 @@ export class ChatModel {
   #stand(status: Status): boolean {
     const before = this.#state.status
     const settled = !before || !inside(before) || !['starting', 'connecting'].includes(status.stage)
-    if (settled && before?.team && status.team && before.team.id !== status.team.id) this.#clear()
+    if (settled) {
+      const refused = status.stage === 'refused' && before?.stage !== 'refused'
+      if (refused || (before && inside(before) && !status.team)) this.#forget()
+      else if (before?.team && status.team && before.team.id !== status.team.id) this.#clear()
+    }
     this.#set({ status: settled ? status : { ...before, online: false }, problem: null })
     return settled
   }
@@ -275,8 +279,6 @@ export class ChatModel {
           `${status?.team?.id} ${status?.team?.name} ${status?.stage} ${status?.locked}`
         if (team(before) === team(event.status)) break
         if (inside(event.status)) void this.#ready()
-        else if (inside(before) && !event.status.team) this.#forget()
-        else if (event.status.stage === 'refused') this.#forget()
         break
       }
       case 'lists':

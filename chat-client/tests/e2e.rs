@@ -293,7 +293,16 @@ impl Machine {
                 machine.url
             );
             std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
-            let args = ["--url", &machine.url, "--config", "proxy.yaml"];
+            // A try of its own: the settings of the one before stay with the engine, with the port that was taken.
+            let instance = format!("try-{tries}");
+            let args = [
+                "--url",
+                &machine.url,
+                "--config",
+                "proxy.yaml",
+                "--instance",
+                &instance,
+            ];
             let mut proxy =
                 Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
             // Somebody else may take the port first: they answer at it, and the proxy leaves.

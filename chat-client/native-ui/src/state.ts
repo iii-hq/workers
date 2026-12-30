@@ -33,6 +33,11 @@ let turn = 0
 /** Where the worker stands now. Of another team, or once this machine was turned away, nothing of before stays. */
 function stand(next: Status) {
   const before = status()
+  // A worker that starts again finds out in a moment where it stood: nobody is taken away from what they write.
+  if (before && inside(before) && ['starting', 'connecting'].includes(next.stage)) {
+    setStatus({ ...before, online: false })
+    return
+  }
   batch(() => {
     if (before?.team && (before.team.id !== next.team?.id || next.stage === 'refused')) {
       turn += 1
@@ -117,14 +122,10 @@ export async function refresh(): Promise<void> {
 const onEvent = (event: ChatEvent) => {
   if (event.type === 'status') {
     const before = status()
-    // A worker that starts again finds out in a moment where it stood: nobody is taken away from what they write.
-    if (before && inside(before) && ['starting', 'connecting'].includes(event.status.stage)) {
-      setStatus({ ...before, online: false })
-      return
-    }
     stand(event.status)
-    const other = before?.team?.id !== event.status.team?.id || before?.stage !== event.status.stage
-    if (other || before?.locked !== event.status.locked) void readLists()
+    const now = status()
+    const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
+    if (other || before?.locked !== now?.locked) void readLists()
   } else if (event.type === 'lists') void readLists()
 }
 

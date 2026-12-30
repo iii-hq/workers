@@ -184,7 +184,8 @@ impl Store {
         ))
     }
 
-    /// `door`: the machine as the team knows it.
+    /// `door`: the machine as the team knows it. That of the first time stays: the same request sent again from another
+    /// place, by who saw it, does not bring that place in.
     pub fn add_ask(
         &self,
         person: &str,
@@ -194,7 +195,9 @@ impl Store {
         ask: &Signed,
     ) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (person, machine) DO UPDATE
+             SET at = excluded.at, payload = excluded.payload, signature = excluded.signature",
             params![person, machine, door, at, ask.payload, ask.signature],
         )
         .map(drop)
