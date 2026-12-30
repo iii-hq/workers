@@ -518,7 +518,7 @@ export function TabPage(props: TabPageProps) {
       await choose([...pointActs(px, py), addressAct])
       return
     }
-    setMark(since(9) ? markOf(h, frame.width, frame.height) : null)
+    setMark(markOf(h, frame.width, frame.height))
     if (over) {
       steps.close()
       setHeld(h)

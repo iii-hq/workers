@@ -202,6 +202,31 @@ eachApp('the sheet', () => {
     expect(callsOf(host, 'browser::wrong::read')).toHaveLength(read)
   })
 
+  it('of two readings the last one stands, and the rows stay meanwhile', async () => {
+    const { host, fake } = await opened()
+    await menu(host, 'What went wrong')
+    const all = titles(host)
+    fake.hold('browser::wrong::read')
+    await updated(host, { wrong: 4 })
+    await updated(host, { wrong: 5 })
+    expect(titles(host)).toEqual(all)
+    const [first, last] = fake.waiting('browser::wrong::read')
+    last.resolve({ entries: THREE.slice(0, 2), total: 2 })
+    await host.settle()
+    first.resolve({ entries: [], total: 0 })
+    await host.settle()
+    expect(titles(host)).toEqual(all.slice(0, 2))
+  })
+
+  it('goes as the tab is closed elsewhere', async () => {
+    const { host, fake } = await opened()
+    await menu(host, 'What went wrong')
+    expect(isOpen(host, 'wrong')).toBe(true)
+    fake.tabs = []
+    await host.emitObserved('browser::on-session-stopped', { session_id: 's1', reason: 'manual', timestamp: 1 })
+    expect(isOpen(host, 'wrong')).toBe(false)
+  })
+
   it('says that nothing did, and why it doesn’t know', async () => {
     const { host, fake } = await opened({}, { wrong: 0 })
     fake.wrong.s1 = []
@@ -316,5 +341,18 @@ describe('to have it fixed', () => {
     expect(host.clipboard[0]).toContain('3 things went wrong')
     expect(host.toasts.at(-1)?.text).toBe("Couldn't open the chat. It is copied, to paste there")
     expect(isOpen(host, 'wrong')).toBe(true)
+  })
+
+  it('one who left before the Chat opened finds what they had copied', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const chat = () => new Promise<boolean>((resolve) => (answer = resolve))
+    const { host } = await opened({ ui: { ...choose('What went wrong'), chat } })
+    await menu(host, 'What went wrong')
+    await host.press('wrong-ask')
+    await host.env({ visible: false })
+    answer(false)
+    await host.settle()
+    expect(host.clipboard).toEqual([])
+    expect(host.toasts).toEqual([])
   })
 })

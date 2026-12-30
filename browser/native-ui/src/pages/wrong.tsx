@@ -101,14 +101,12 @@ export function WrongSheet(props: {
   const list = () => (
     <Column testTag="wrong-rows">
       <For each={ids()}>
-        {(id, i) => {
+        {(id) => {
           const w = createMemo<Wrong>((before) => byId().get(id) ?? (before as Wrong), byId().get(id) as Wrong)
           const words = createMemo(() => said(w()))
           return (
             <Column>
-              <Show when={i() > 0}>
-                <Divider />
-              </Show>
+              <Divider />
               <Row gap={12} align="start" padding={[12, 0]}>
                 <Icon name="circle-alert" size={20} tone="danger" />
                 <Column weight={1} gap={2}>

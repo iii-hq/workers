@@ -56,6 +56,8 @@ describe('what it is called', () => {
   })
 
   it('Copy takes the words of it, else its address, else its code', () => {
+    const place = heldOf(picked({ tag: 'main', text: 'One Two', html: '<main><p><p><p><p></main>' }), 0, 0)
+    expect([place.name, place.text]).toEqual(['A part of the page', 'One Two'])
     expect(heldOf(picked({ tag: 'img', attributes: { src: '/lamp.webp' }, html: '<img>' }), 0, 0).text).toBe(
       '/lamp.webp',
     )
@@ -230,6 +232,13 @@ describe('on a phone, in the Dock', () => {
 describe('the mark goes as the page may have moved', () => {
   it.each<[string, (host: TestHost) => Promise<unknown>]>([
     ['a finger scrolls', (host) => host.drag('screen', 'up')],
+    [
+      'it is enlarged',
+      async (host) => {
+        await host.press('tab-menu')
+        await host.press('zoom-in')
+      },
+    ],
     ['the page has another size', (host) => host.emit('screen', 'frame', [390, 420, false])],
     [
       'an agent did something',
@@ -343,9 +352,13 @@ describe('where there is no Dock it is a menu at the pointer', () => {
     expect(menu.actions.map((a) => a.label)).toEqual(WHAT)
     expect(props(host, 'screen').mark).toBeTruthy()
     expect(exists(host, 'held')).toBe(false)
-    answer(3)
+    answer(0)
     await host.settle()
     expect(props(host, 'screen').mark ?? null).toBeNull()
+    expect(host.clipboard).toEqual(['Desk lamp, brass'])
+    await press(host)
+    answer(3)
+    await host.settle()
     expect((host.chats[0] as { text: string }).text).toContain('Change this: ')
   })
 
