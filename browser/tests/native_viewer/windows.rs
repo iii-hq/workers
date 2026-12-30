@@ -352,31 +352,37 @@ async fn a_page_cannot_flood_the_browser_with_tabs() {
     };
     let mut on = Opening::on(&h, json!({}), 0).await;
     let act = on.click("many").await;
-    let opened = act["opened"].as_array().unwrap();
-    assert_eq!(opened.len(), 12, "{act}");
-    let refused = opened.iter().find(|w| w["refused"].is_string()).unwrap();
-    let why = refused["refused"].as_str().unwrap();
+    let mut by = Vec::new();
+    for _ in 0..11 {
+        by.push(on.starts().await["by"].as_str().unwrap().to_string());
+    }
+    assert_eq!(by.iter().filter(|by| *by == "agent").count(), 1, "{by:?}");
+    // On a slow machine some come after the act.
+    let next = json!({ "session_id": on.id, "action": "scroll", "delta_y": 10 });
+    let next = call(&on.client, "browser::act", next).await;
+    let opened = [&act, &next].map(|act| act["opened"].as_array().cloned());
+    let opened = opened.into_iter().flatten().flatten();
+    let (refused, tabs): (Vec<_>, Vec<_>) = opened.partition(|w| w["refused"].is_string());
+    assert_eq!(tabs.len(), 11, "{act} {next}");
+    let why = refused[0]["refused"].as_str().unwrap();
     assert!(why.contains("at most 10 windows"), "{why}");
-    assert_eq!(refused["times"], 39);
-    sleep(Duration::from_millis(1500)).await;
+    let times = refused.iter().map(|w| w["times"].as_u64().unwrap_or(1));
+    assert_eq!(times.sum::<u64>(), 39, "{act} {next}");
     let list = on.list().await;
     assert_eq!(list.len(), 12, "{list:?}");
-    let by = {
-        let mut by = Vec::new();
-        while let Ok(tab) = on.started.try_recv() {
-            by.push(tab["by"].as_str().unwrap().to_string());
-        }
-        by
-    };
-    assert_eq!(by.iter().filter(|by| *by == "agent").count(), 1, "{by:?}");
-    assert_eq!(by.len(), 11, "{by:?}");
     // Not one page is left that is no tab.
-    let pages = open_pages(&h).await;
-    let theirs = pages
-        .iter()
-        .filter(|page| page["url"].as_str().unwrap().contains(&on.next));
     let awake = list[1..].iter().filter(|tab| tab["active"] == true).count();
-    assert_eq!(theirs.count(), awake);
+    let start = Instant::now();
+    loop {
+        let pages = open_pages(&h).await;
+        let is_theirs = |page: &&Value| page["url"].as_str().unwrap().contains(&on.next);
+        let theirs = pages.iter().filter(is_theirs).count();
+        if theirs == awake {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{theirs} {awake}");
+        sleep(Duration::from_millis(50)).await;
+    }
 
     // A window's own windows are counted with the rest.
     let window = list.iter().rev().find(|tab| tab["active"] == true).unwrap();
