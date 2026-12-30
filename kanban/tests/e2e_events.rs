@@ -18,9 +18,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use iii_kanban::config::KanbanConfig;
-use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN, TICKET_OR_PARENT_REQUIRED};
+use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN, TICKET_OR_PARENT_REQUIRED, Which};
 use iii_kanban::functions::{self, Ctx};
-use iii_kanban::store::BoardStore;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
@@ -130,13 +129,7 @@ fn boot_owner(iii: &Arc<IIIClient>, folder: &std::path::Path) -> Arc<Ctx> {
     };
     let config = Arc::new(RwLock::new(config));
     events::register(iii);
-    let ctx = Arc::new(Ctx {
-        iii: iii.clone(),
-        store: BoardStore::new(config.clone()),
-        config,
-        dispatch: Default::default(),
-        working: Default::default(),
-    });
+    let ctx = Arc::new(Ctx::new(iii.clone(), config));
     functions::register_functions(&ctx);
     ctx
 }
@@ -727,7 +720,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
     );
     settled(&comments_handle).await.unwrap();
     // Before the harness comes up, the observers remain pending and replay retries.
-    assert!(questions::reconcile(&ctx).await.is_err());
+    assert!(questions::reconcile(&ctx, Which::Local).await.is_err());
     questions::spawn_reconcile(ctx.clone());
     tokio::time::sleep(Duration::from_millis(200)).await;
     let pending = json!({
@@ -832,7 +825,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
         "2026-11-21T12:01:00.000Z"
     );
     // A second replay is idempotent, including the fallback-linked entry.
-    questions::reconcile(&ctx).await.unwrap();
+    questions::reconcile(&ctx, Which::Local).await.unwrap();
     assert_eq!(taken(&session_calls).len(), 1);
     call(&owner,"kanban::question::answer",json!({"ticket_id":key,"comment_id":comment_id,"answers":[{"header":"Builds","choice":"Yes"}],"user":"Pat"})).await;
     let mut forwarded = taken(&answers);
@@ -889,7 +882,7 @@ async fn question_observers_and_boot_reconciliation_use_the_harness_contract() {
     comments_handle.dispose().await.unwrap();
     *repeated.lock().unwrap() = true;
     assert!(
-        questions::reconcile(&ctx)
+        questions::reconcile(&ctx, Which::Local)
             .await
             .unwrap_err()
             .to_string()
@@ -930,7 +923,14 @@ async fn a_missing_harness_ask_keeps_the_answer_on_the_card_as_not_delivered() {
     }))
     .unwrap();
     ctx.store
-        .update(|board, _| questions::mirror(board, &entry, None, "2026-11-21T12:00:00Z"))
+        .update(|board, _| {
+            Ok(questions::mirror(
+                board,
+                &entry,
+                None,
+                "2026-11-21T12:00:00Z",
+            )?)
+        })
         .await
         .unwrap();
     let ticket = call(&owner, "kanban::ticket::get", json!({"id":key})).await;
@@ -966,7 +966,12 @@ async fn a_missing_harness_ask_keeps_the_answer_on_the_card_as_not_delivered() {
             race.state = questions::AskState::Withdrawn;
             race.outcome = Some(questions::AnswerOutcome::Withdrawn);
             race.settled_at = Some(1795262460000_i64);
-            questions::mirror(board, &race, None, "2026-11-21T12:02:00Z")
+            Ok(questions::mirror(
+                board,
+                &race,
+                None,
+                "2026-11-21T12:02:00Z",
+            )?)
         })
         .await
         .unwrap();
@@ -1499,7 +1504,7 @@ async fn a_new_number_of_agents_keeps_the_day_its_trial_said() {
     };
     let folder = tempfile::tempdir().unwrap();
     let ctx = boot_owner(&owner, folder.path());
-    configuration::register(&owner, None).await.unwrap();
+    configuration::register(&ctx, None).await.unwrap();
     booted(&owner).await;
     let stored = |agents: u32| {
         let mut config = ctx.config.read().unwrap().to_json();

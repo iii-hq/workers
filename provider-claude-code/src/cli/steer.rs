@@ -124,6 +124,7 @@ impl Worker {
                 entry_id: entry_id.clone(),
                 turn_id: turn_id.clone(),
                 text: None,
+                typed: None,
                 held: false,
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
@@ -171,6 +172,7 @@ impl Worker {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
                     p.text = Some(normalize(&text));
+                    p.typed = Some(text.clone());
                     true
                 }
                 None => false,
@@ -196,10 +198,13 @@ impl Worker {
         };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
-            Some(p) => p
-                .paste_and_enter(&text, given_up)
-                .await
-                .map_err(|e| e.to_string()),
+            Some(p) => {
+                self.clear_prompt(id, &p, given_up).await;
+                let entered = p.paste_and_enter(&text, given_up).await;
+                self.with(id, |s| p.note_paste(&text, &mut s.pasted));
+                self.save_state();
+                entered.map_err(|e| e.to_string())
+            }
             None => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
@@ -333,57 +338,50 @@ impl Worker {
         }
     }
 
-    /// At the start, before the transcript is skipped to its end: the
-    /// messages on their way that Claude Code took or ran while the worker
-    /// was away are not any more.
-    pub fn steers_taken_while_away(&self, id: &str, end: u64) {
-        let Some(offset) = self.with(id, |s| (!s.steers.is_empty()).then_some(s.offset)) else {
-            return;
-        };
-        let Some(offset) = offset else {
+    /// At the start, before the transcript is skipped to its end, what it says
+    /// from while the worker was away: the messages on their way that Claude
+    /// Code took or ran are not any more, and the one typed last may not be put
+    /// back (`put_back.rs`). Line by line, as when read live.
+    pub fn messages_while_away(&self, id: &str, end: u64) {
+        let waits = self.with(id, |s| {
+            (s.typed.is_some() || !s.steers.is_empty()).then_some(s.offset)
+        });
+        let Some(offset) = waits.flatten().filter(|offset| end > *offset) else {
             return;
         };
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        if end <= offset {
-            return;
-        }
         let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
             return;
         };
-        let taken = self
-            .with(id, |s| {
-                taken_in(&mut s.steers, &String::from_utf8_lossy(&bytes))
-            })
-            .unwrap_or_default();
-        for steer in taken {
+        let taken = self.with(id, |s| {
+            let mut taken = Vec::new();
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Ok(entry) = serde_json::from_str(line) {
+                    crate::cli::put_back::follow(s, &entry);
+                    taken.extend(take_shown(&mut s.steers, &entry));
+                }
+            }
+            taken
+        });
+        for steer in taken.unwrap_or_default() {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took a message sent into the turn while the worker was away");
         }
     }
 }
 
-/// The messages on their way that the transcript lines `text` show Claude
-/// Code took (an attachment) or ran (a prompt), taken out of `steers`.
-fn taken_in(steers: &mut Vec<Steer>, text: &str) -> Vec<Steer> {
-    let mut taken = Vec::new();
-    for line in text.lines() {
-        if steers.is_empty() {
-            break;
+/// The messages on their way that `entry`, a line of the transcript, shows
+/// Claude Code took (an attachment) or ran (a prompt), taken out of `steers`.
+fn take_shown(steers: &mut Vec<Steer>, entry: &Value) -> Vec<Steer> {
+    let prompt = match entry["type"].as_str() {
+        Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
+            user_text(&entry["attachment"]["prompt"])
         }
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let prompt = match entry["type"].as_str() {
-            Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
-                user_text(&entry["attachment"]["prompt"])
-            }
-            Some("user") if entry["isMeta"] != true => user_text(&entry["message"]["content"]),
-            _ => continue,
-        };
-        taken.extend(take_matching(steers, &prompt).0);
-    }
-    taken
+        Some("user") if entry["isMeta"] != true => user_text(&entry["message"]["content"]),
+        _ => return Vec::new(),
+    };
+    take_matching(steers, &prompt).0
 }
 
 /// Claude Code's turn was interrupted (a Stop), or ended while the worker
@@ -501,6 +499,24 @@ fn unwrapped(text: &str) -> Cow<'_, str> {
         Regex::new(r#"(?m)^</?pasted_content id="[0-9a-f]{4}">(?:\n|$)"#).unwrap()
     });
     TAG.replace_all(text, "")
+}
+
+/// Whether `said`, a prompt in the transcript, is `typed` and nothing else.
+pub(crate) fn says(said: &str, typed: &str) -> bool {
+    let typed = normalize(typed);
+    [said, &*unwrapped(said)]
+        .iter()
+        .any(|said| normalize(said) == typed)
+}
+
+/// The messages on their way that `text`, a prompt in the transcript, is, each
+/// as it was typed; None when it has more.
+pub(crate) fn sent_into_the_turn(steers: &[Steer], text: &str) -> Option<Vec<String>> {
+    let (taken, rest) = take_matching(&mut steers.to_vec(), text);
+    if taken.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    taken.into_iter().map(|steer| steer.typed).collect()
 }
 
 /// Takes the messages on their way that `text` is, or has: one, or several
@@ -678,6 +694,7 @@ mod tests {
             entry_id: entry.into(),
             turn_id: "t1".into(),
             text: text.map(str::to_string),
+            typed: None,
             held: false,
         }
     }
