@@ -86,7 +86,7 @@ async function open(page: Page): Promise<void> {
 
 interface Watched extends Window {
   /** The colors of everything on the page in each frame since the change. */
-  frames: string[][]
+  drawn: string[][]
   fading: () => string[]
 }
 
@@ -99,15 +99,15 @@ function watch() {
       const style = getComputedStyle(element)
       return `${element.tagName} ${element.textContent?.slice(0, 20)}: ${style.backgroundColor} ${style.color} ${style.borderTopColor}`
     })
-  page.frames = []
+  page.drawn = []
   page.fading = () =>
     document
       .getAnimations()
       .filter((one) => one instanceof CSSTransition)
       .map((one) => (one as CSSTransition).transitionProperty)
   const next = () => {
-    page.frames.push(colors())
-    if (page.frames.length < 60) requestAnimationFrame(next)
+    page.drawn.push(colors())
+    if (page.drawn.length < 60) requestAnimationFrame(next)
   }
   new MutationObserver((_, observer) => {
     observer.disconnect()
@@ -121,12 +121,12 @@ function watch() {
 /** Nothing on the page has another color later than in the first frame. */
 async function changedInOneFrame(page: Page) {
   await page.waitForFunction(
-    () => (window as unknown as Watched).frames.length === 60,
+    () => (window as unknown as Watched).drawn.length === 60,
   )
   const late = await page.evaluate(() => {
-    const { frames } = window as unknown as Watched
-    const last = frames[59]
-    return frames.flatMap((frame, at) =>
+    const { drawn } = window as unknown as Watched
+    const last = drawn[59]
+    return drawn.flatMap((frame, at) =>
       frame.flatMap((color, i) =>
         color === last[i] ? [] : [`frame ${at + 1}: ${color}`],
       ),
