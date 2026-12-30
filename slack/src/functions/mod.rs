@@ -33,7 +33,7 @@ use iii_sdk::{Capture, IIIClient, Observed, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::deps::Deps;
 
@@ -52,11 +52,14 @@ pub(crate) fn schema_value<T: JsonSchema>() -> serde_json::Value {
 
 /// Register a typed async function with the engine. Shared by hand-written
 /// handlers and the [`slack_method!`] macro.
+/// `needs_human` becomes the function's `metadata.needs_human`: whether a person
+/// must allow each call of it an agent makes. `None` leaves it undecided.
 pub(crate) fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
     id: &str,
     description: &str,
+    needs_human: Option<bool>,
     handler: F,
 ) where
     Req: DeserializeOwned + JsonSchema + Send + 'static,
@@ -65,15 +68,16 @@ pub(crate) fn register<Req, Resp, F, Fut>(
     Fut: Future<Output = Result<Resp, Error>> + Send + 'static,
 {
     let deps = deps.clone();
-    iii.register_function(
-        id,
-        RegisterFunction::new_async(move |req: Req| {
-            let deps = deps.clone();
-            let handler = handler.clone();
-            async move { handler(deps, req).await }
-        })
-        .description(description),
-    );
+    let mut function = RegisterFunction::new_async(move |req: Req| {
+        let deps = deps.clone();
+        let handler = handler.clone();
+        async move { handler(deps, req).await }
+    })
+    .description(description);
+    if let Some(needs_human) = needs_human {
+        function = function.metadata(json!({ "needs_human": needs_human }));
+    }
+    iii.register_function(id, function);
 }
 
 /// The event a `capture: [output]` observer target receives: the output of
@@ -117,6 +121,7 @@ pub(crate) fn register_observed<Req, Resp, F, Fut>(
         deps,
         id,
         description,
+        None,
         move |deps, event: Observed<Value, Req>| {
             let handler = handler.clone();
             async move { handler(deps, observed_output(event)?).await }
@@ -169,10 +174,10 @@ pub struct InWorkspace<T> {
 
 /// Generate a passthrough registration fn: serialize `$req` into Slack params,
 /// POST `$method` with the token the request chooses (see [`Routed`]), return the
-/// full Slack payload.
+/// full Slack payload. `needs_human` is the mark [`register`] takes.
 #[macro_export]
 macro_rules! slack_method {
-    ($fname:ident, $id:expr, $method:expr, $desc:expr, $req:ty) => {
+    ($fname:ident, $id:expr, $method:expr, $desc:expr, $req:ty, needs_human: $needs_human:expr) => {
         pub fn $fname(
             iii: &::std::sync::Arc<::iii_sdk::IIIClient>,
             deps: &::std::sync::Arc<$crate::deps::Deps>,
@@ -187,6 +192,7 @@ macro_rules! slack_method {
                 deps,
                 $id,
                 $desc,
+                Some($needs_human),
                 |d, req: $crate::functions::Routed<$req>| async move {
                     $crate::functions::passthrough(&d, $method, req).await
                 },
@@ -233,7 +239,6 @@ pub async fn passthrough<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn routing_fields_never_reach_slack() {

@@ -61,35 +61,40 @@ slack_method!(
     "slack::users::conversations",
     "users.conversations",
     "List the conversations a user is a member of (the token's own user by default).",
-    ConversationsReq
+    ConversationsReq,
+    needs_human: false
 );
 slack_method!(
     list,
     "slack::users::list",
     "users.list",
     "List workspace users.",
-    ListReq
+    ListReq,
+    needs_human: false
 );
 slack_method!(
     info,
     "slack::users::info",
     "users.info",
     "Get a Slack user's account details: name, timezone, team, and admin/bot flags.",
-    InfoReq
+    InfoReq,
+    needs_human: false
 );
 slack_method!(
     lookup_by_email,
     "slack::users::lookup-by-email",
     "users.lookupByEmail",
     "Look up a Slack workspace user by their email address.",
-    LookupByEmailReq
+    LookupByEmailReq,
+    needs_human: false
 );
 slack_method!(
     profile_get,
     "slack::users::profile-get",
     "users.profile.get",
     "Get a user's profile fields: display name, title, phone, and status.",
-    ProfileGetReq
+    ProfileGetReq,
+    needs_human: false
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

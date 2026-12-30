@@ -29,6 +29,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::search::messages",
         "Search messages in the workspace by keyword. Requires a configured user_token.",
+        Some(false),
         |d, req: InWorkspace<MessagesReq>| async move {
             let params = serde_json::to_value(&req.params)
                 .map_err(|e| iii_sdk::errors::Error::Handler(format!("serialize search: {e}")))?;

@@ -38,7 +38,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         })
         .request_format(super::schema_value::<InteractionsHttpRequest>())
         .response_format(serde_json::json!({ "type": "null" }))
-        .description("Slack interactivity ingress (block actions / view submissions)."),
+        .description("Slack interactivity ingress (block actions / view submissions).")
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
 }
 

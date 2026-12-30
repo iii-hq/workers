@@ -29,8 +29,10 @@ import (
 var compressedCatalog []byte
 
 type CatalogEntry struct {
-	ID             string         `json:"id"`
-	Description    string         `json:"description"`
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	// Whether a person must allow each call an agent makes; absent while undecided.
+	NeedsHuman     *bool          `json:"needs_human,omitempty"`
 	RequestFormat  map[string]any `json:"request_format"`
 	ResponseFormat map[string]any `json:"response_format"`
 }
@@ -207,7 +209,12 @@ func notObservable() *bool {
 
 func installOperation[T operation](client *iii.Client, r *Registry) error {
 	var t T
-	metadata, _ := json.Marshal(map[string]any{"description": catalogEntries[t.ID()].Description})
+	entry := catalogEntries[t.ID()]
+	fields := map[string]any{"description": entry.Description}
+	if entry.NeedsHuman != nil {
+		fields["needs_human"] = *entry.NeedsHuman
+	}
+	metadata, _ := json.Marshal(fields)
 	options := iii.RegisterFunctionOptions{Metadata: metadata}
 	if credentialOperations[t.ID()] {
 		options.Observable = notObservable()

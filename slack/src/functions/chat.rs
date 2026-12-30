@@ -96,42 +96,48 @@ slack_method!(
     "slack::chat::post-message",
     "chat.postMessage",
     "Post a message to a channel, DM, or thread.",
-    PostMessageReq
+    PostMessageReq,
+    needs_human: true
 );
 slack_method!(
     update,
     "slack::chat::update",
     "chat.update",
     "Edit an existing message by ts.",
-    UpdateReq
+    UpdateReq,
+    needs_human: true
 );
 slack_method!(
     delete,
     "slack::chat::delete",
     "chat.delete",
     "Delete a message by ts.",
-    DeleteReq
+    DeleteReq,
+    needs_human: true
 );
 slack_method!(
     post_ephemeral,
     "slack::chat::post-ephemeral",
     "chat.postEphemeral",
     "Post a message visible only to one user.",
-    PostEphemeralReq
+    PostEphemeralReq,
+    needs_human: true
 );
 slack_method!(
     schedule_message,
     "slack::chat::schedule-message",
     "chat.scheduleMessage",
     "Schedule a message to post at a future time.",
-    ScheduleMessageReq
+    ScheduleMessageReq,
+    needs_human: true
 );
 slack_method!(
     get_permalink,
     "slack::chat::get-permalink",
     "chat.getPermalink",
     "Get a permalink URL for a message.",
-    GetPermalinkReq
+    GetPermalinkReq,
+    needs_human: false
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

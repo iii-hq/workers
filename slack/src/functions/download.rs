@@ -363,6 +363,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::files::download",
         "Download a Slack file's content (base64) by file id, up to a size limit.",
+        Some(false),
         |d, req: DownloadReq| async move { download(&d, req).await },
     );
 }

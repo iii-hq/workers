@@ -54,6 +54,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 cucumber = "0.21"
 uuid = { version = "1", features = ["v4"] }
+tokio-tungstenite = "0.28"
 
 [[test]]
 name = "bdd"

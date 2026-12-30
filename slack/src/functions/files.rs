@@ -34,14 +34,16 @@ slack_method!(
     "slack::files::info",
     "files.info",
     "Get metadata for a file.",
-    InfoReq
+    InfoReq,
+    needs_human: false
 );
 slack_method!(
     list,
     "slack::files::list",
     "files.list",
     "List files visible to the bot.",
-    ListReq
+    ListReq,
+    needs_human: false
 );
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -179,6 +181,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::files::upload",
         "Upload a file to Slack and optionally share it to a channel.",
+        Some(true),
         |d, req: UploadReq| async move { upload(&d, req).await },
     );
 }

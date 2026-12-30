@@ -37,7 +37,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         })
         .request_format(super::schema_value::<EventsHttpRequest>())
         .response_format(serde_json::json!({ "type": "null" }))
-        .description("Slack Events API ingress (signature-verified)."),
+        .description("Slack Events API ingress (signature-verified).")
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
 }
 

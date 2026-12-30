@@ -198,6 +198,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::usage",
         DESC,
+        None,
         |d, req: UsageReq| async move { usage(&d, req).await },
     );
 }
