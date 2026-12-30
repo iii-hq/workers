@@ -2474,18 +2474,14 @@ async fn launch(
         // shortcut: no size limit while the browser lives (it is in the
         // profile's folder), read it through a pipe if that matters.
         let log = profile.path.join("stderr.log");
-        if !no_sandbox {
-            let log = std::fs::File::create(&log);
-            command.stderr(log.map_err(|e| format!("creating the browser's log: {e}"))?);
-        }
+        let stderr = std::fs::File::create(&log);
+        command.stderr(stderr.map_err(|e| format!("creating the browser's log: {e}"))?);
         let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
         let started = initialize_root(&client, persistent).await;
-        if no_sandbox {
-            started?;
-            return Ok((profile, client));
-        }
         let Err(mut error) = started else {
-            note_sandbox(path, options, None);
+            if !no_sandbox {
+                note_sandbox(path, options, None);
+            }
             return Ok((profile, client));
         };
         let mut said = Vec::new();
@@ -2495,6 +2491,9 @@ async fn launch(
         let said = String::from_utf8_lossy(&said);
         if !said.trim().is_empty() {
             error = format!("{error}: {}", crate::session::truncate(said.trim(), 2_000));
+        }
+        if no_sandbox {
+            return Err(error);
         }
         let failure = chromium::sandbox_failure(&said, chromium::userns_denied())
             .or_else(|| chromium::sandbox_namespaces_refused().then_some(false));
@@ -3009,7 +3008,8 @@ mod tests {
     /// A stand-in for Chromium in a folder of its own, since what a start
     /// says is kept per path. It writes down its switches and answers every
     /// CDP command. Started with the sandbox, it says what stands in
-    /// `chromium.says` and ends instead, if anything does.
+    /// `chromium.says` and ends instead, if anything does; started without
+    /// it, what stands in `chromium.says-without`.
     #[cfg(unix)]
     struct StandIn {
         folder: TempProfile,
@@ -3028,8 +3028,10 @@ mod tests {
                 &draft,
                 r#"#!/usr/bin/env bash
 echo "$*" >> "$0.starts"
-if [[ " $* " != *" --no-sandbox "* && -s "$0.says" ]]; then
-  cat "$0.says" >&2
+says="$0.says"
+if [[ " $* " == *" --no-sandbox "* ]]; then says="$0.says-without"; fi
+if [[ -s $says ]]; then
+  cat "$says" >&2
   exit 1
 fi
 while IFS= read -r -d '' command <&3; do
@@ -3095,6 +3097,27 @@ done
             let error = broken.start(stealth).await.unwrap_err();
             assert!(error.contains("Missing X server or $DISPLAY"), "{error}");
             assert_eq!(broken.sandboxed(), [true], "stealth {stealth}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_start_without_the_sandbox_carries_chromiums_words() {
+        if crate::chromium::runs_as_root() {
+            return; // Root has no sandbox to start in.
+        }
+        let broken = StandIn::new("[1:1:FATAL:zygote_host_impl_linux.cc] No usable sandbox!");
+        let words = "Missing X server or $DISPLAY";
+        std::fs::write(broken.folder.path.join("chromium.says-without"), words).unwrap();
+
+        // The second start of a call, then one that goes without straight away.
+        for sandboxed in [&[true, false][..], &[false]] {
+            let error = broken.start(false).await.unwrap_err();
+            assert!(error.contains(words), "{error}");
+            assert_eq!(broken.sandboxed(), sandboxed);
+            let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+            let path = Path::new(&broken.config.scrapling.chromium_executable);
+            note_sandbox(path, &options, Some(true));
         }
     }
 
