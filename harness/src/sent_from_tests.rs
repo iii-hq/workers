@@ -112,6 +112,33 @@ fn a_name_cannot_leave_its_place() {
     }
 }
 
+/// Prevents: text nobody sees in a name, which the model would read; and an
+/// emoji taken apart for it.
+#[test]
+fn a_name_has_nothing_hidden_in_it() {
+    for hidden in [
+        '\u{034f}',
+        '\u{180b}',
+        '\u{180f}',
+        '\u{200d}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{e0001}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        let name = format!("Mac{hidden}Book");
+        let said = from(json!({ "device": { "name": name, "form": "computer" } }));
+        assert_eq!(
+            said.bounded().unwrap().device.unwrap().name.unwrap(),
+            "Mac Book",
+            "{hidden:?}"
+        );
+    }
+    let said = from(json!({ "device": { "name": "Mac \u{2764}\u{fe0f}", "form": "computer" } }));
+    assert!(said.note().unwrap().contains("Mac \u{2764}\u{fe0f}"));
+}
+
 /// Prevents: the line with every message, "here" still meaning the Mac on the
 /// phone or after a message from nobody knows where, and a request that
 /// changes what an earlier one said (the prompt cache).
