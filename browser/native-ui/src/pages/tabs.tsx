@@ -24,6 +24,7 @@ import {
   ListRow,
   type NodeRef,
   onCleanup,
+  type ParentProps,
   RemoteScreen,
   Row,
   Scroll,
@@ -165,6 +166,19 @@ export function Picture(props: { id: string; testTag: string; enabled?: boolean;
   )
 }
 
+/**
+ * In the middle of the room there is. The iii app on an iPad centres a child
+ * in what the box holds and not in the box: the empty column holds all of it.
+ */
+export function Middle(props: ParentProps) {
+  return (
+    <Box weight={1} width={-1} height={-1} contentAlign="center">
+      <Column width={-1} height={-1} />
+      {props.children}
+    </Box>
+  )
+}
+
 /** The grid's pictures move while it is what is seen. */
 const seen = () => iii.env.visible && (iii.env.windowClass === 'wide' || (selected() === null && draft() === null))
 
@@ -179,9 +193,9 @@ function Cell(props: { id: string; height: number; still: boolean }) {
           <Show
             when={!blank() && !props.still}
             fallback={
-              <Box width={-1} height={-1} contentAlign="center">
+              <Middle>
                 <Icon name="globe" size={28} tone="faint" />
-              </Box>
+              </Middle>
             }
           >
             <Picture id={props.id} testTag={`picture:${props.id}`} enabled={seen()} />

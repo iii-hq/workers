@@ -6,7 +6,6 @@
  */
 
 import {
-  Box,
   Button,
   Column,
   createEffect,
@@ -52,7 +51,7 @@ import {
 import { ChromiumSetup, useChromium } from './chromium'
 import { NewTab } from './new'
 import { TabPage } from './tab'
-import { Foot, Grid, ListError, NewTabButton, newTabMenu, TabList } from './tabs'
+import { Foot, Grid, ListError, Middle, NewTabButton, newTabMenu, TabList } from './tabs'
 
 const PANEL = 'tabs-panel'
 
@@ -236,7 +235,7 @@ export function RootPage() {
 
 function Nothing() {
   return (
-    <Box weight={1} width={-1} contentAlign="center">
+    <Middle>
       <EmptyState
         testTag="no-tab-open"
         icon="globe"
@@ -248,6 +247,6 @@ function Nothing() {
           </Button>
         }
       />
-    </Box>
+    </Middle>
   )
 }

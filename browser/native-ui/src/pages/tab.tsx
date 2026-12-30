@@ -67,7 +67,7 @@ import {
 } from '../state'
 import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
-import { Picture } from './tabs'
+import { Middle, Picture } from './tabs'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
 const CLOSED = new Map<string, string>([
@@ -80,6 +80,11 @@ const CLOSED = new Map<string, string>([
 
 /** What of the page's foot is the bar's, in dp: the page ends above it. */
 const FOOT = 64
+
+/** The Dock's width where the page has more. */
+const DOCK = 456
+/** How wide the page's place is, as its last picture said. A wider Dock would push it over the tabs beside it. */
+const [room, setRoom] = createSignal(0)
 
 export interface TabPageProps {
   id: string
@@ -437,7 +442,11 @@ export function TabPage(props: TabPageProps) {
         tab.setWaking(false)
         setViewError(null)
       }}
-      onFrame={(width: number, _height: number, modeChanged?: unknown) => framed(tab, width, modeChanged)}
+      onFrame={(width: number, _height: number, modeChanged?: unknown) => {
+        // A page that is only looked at keeps a width of its own.
+        if (!readOnly()) setRoom(width)
+        framed(tab, width, modeChanged)
+      }}
       onError={(message: string) => setViewError(message || 'The page stopped streaming.')}
       onKeyboard={(open: boolean) => tab.setKeyboard(open === true)}
       onLongPress={(x: number, y: number) => void pageMenu(x, y)}
@@ -472,7 +481,7 @@ export function TabPage(props: TabPageProps) {
         </Column>
       }
     >
-      <Column testTag="dock" width={wide() ? 456 : -1} padding={[0, 8, 8, 8]}>
+      <Column testTag="dock" width={wide() && room() > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
         {/* Pressed between its buttons it does what its line does: the page under it hears nothing. */}
         <Card padding={[1, 1]} gap={0} tone={edge()} onPress={steps.toggle}>
           {line()}
@@ -552,14 +561,7 @@ export function TabPage(props: TabPageProps) {
 
   return (
     <Column testTag="tab" weight={1}>
-      <Show
-        when={!tab.closed()}
-        fallback={
-          <Box weight={1} width={-1} contentAlign="center">
-            {closed()}
-          </Box>
-        }
-      >
+      <Show when={!tab.closed()} fallback={<Middle>{closed()}</Middle>}>
         <Show when={kind === 'desk'}>
           {bars}
           <Divider />

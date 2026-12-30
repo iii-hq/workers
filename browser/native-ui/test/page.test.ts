@@ -236,6 +236,30 @@ describe('the Dock', () => {
     expect(props(host, 'tabs-split').showDetail ?? false).toBe(false)
   })
 
+  it('is never wider than the page, which it would push over the tabs beside it', async () => {
+    const { host } = await opened([SHOP], { env: { windowClass: 'wide', platform: 'ipados' } })
+    const width = () => props(host, 'dock').width
+    // Nobody said yet how wide the page is.
+    expect(width()).toBe(-1)
+    await host.emit('screen', 'frame', [809, 1100, false])
+    expect(width()).toBe(456)
+    // Upright, and what the page has when this Dock itself makes it wider.
+    await host.emit('screen', 'frame', [456, 1100, false])
+    expect(width()).toBe(-1)
+    await host.emit('screen', 'frame', [449, 1100, false])
+    expect(width()).toBe(-1)
+    await host.emit('screen', 'frame', [809, 1100, false])
+    await host.env({ windowClass: 'compact' })
+    expect(width()).toBe(-1)
+  })
+
+  it('takes no width from a page that is only looked at, which has its own', async () => {
+    const env = { windowClass: 'wide', platform: 'ipados' } as const
+    const { host } = await opened([{ ...SHOP, read_only: true }], { env })
+    await host.emit('screen', 'frame', [1280, 800, false])
+    expect(props(host, 'dock').width).toBe(-1)
+  })
+
   it('goes small as the person reads on, and comes back', async () => {
     const { host } = await opened([{ ...SHOP, holder: agent({ step: step(1, 'Pressed “Next”') }) }])
     await host.press('line-title')
