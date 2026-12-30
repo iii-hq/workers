@@ -60,9 +60,10 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
 - **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 8, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
   to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, Timeline,
-  HeatGrid, Sentence, a Meter's `tones` and `selected`, a Chart's `tones` and `zeros`, an Image's
+  HeatGrid, Sentence, Countdown, Slider, a Meter's `tones` and `selected`, a Chart's `tones`, `zeros`, `ahead` and
+  `stack: opposed` (not its `live`), an Image's
   `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys`, all of a ListRow and
-  a held button (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii
+  a held button (`onHold`), and nothing else: another of their types is a box with its name ("Dial: only in the iii
   app"), and what else they added to an older type (an Image's `region`, a Divider's `now`) is logged once and not
   drawn. Look
   at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a

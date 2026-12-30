@@ -59,10 +59,24 @@
       "steps"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "elapsed_ms": {
         "type": "integer",
         "format": "uint64",
         "minimum": 0.0
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "judge_requests": {
         "type": "integer",
@@ -85,6 +99,13 @@
           {
             "$ref": "#/definitions/ElementsOutput"
           }
+        ]
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
         ]
       },
       "reason": {
@@ -317,6 +338,13 @@
             "type": "string",
             "enum": [
               "judge_unavailable"
+            ]
+          },
+          {
+            "description": "A person has the page: nothing more was done, and `reason` says how to go on.",
+            "type": "string",
+            "enum": [
+              "held"
             ]
           }
         ]
