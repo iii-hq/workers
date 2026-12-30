@@ -27,7 +27,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
       'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
   },
   'components/CommandPalette.tsx': {
-    max: 15,
+    max: 11,
     reason:
       'phone chrome: full-screen on phones vs a centred dialog, keyboard hints only where a keyboard is',
   },
@@ -102,6 +102,8 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/SearchField.tsx': { max: 3, reason: TOUCH },
   'components/ui/OpenDetailsAffordance.tsx': { max: 5, reason: TOUCH },
   'components/ui/PageChrome.tsx': { max: 3, reason: TOUCH },
+  // Moved here with the palette's looks, out of CommandPalette.tsx.
+  'components/ui/PaletteParts.tsx': { max: 4, reason: TOUCH },
   'components/ui/RawValueInput.tsx': {
     max: 2,
     reason: 'phone chrome: the input and its button stack as 44px rows',
