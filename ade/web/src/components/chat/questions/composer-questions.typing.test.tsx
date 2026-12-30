@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DESKTOP_POINTER_QUERY } from '@/hooks/use-media-query'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { saveSendKey } from '@/lib/send-key'
 
@@ -226,6 +227,13 @@ describe('a question that comes over a written message', () => {
   })
 
   it('gives the caret back with the message when it closes elsewhere', async () => {
+    // At a desk: on a phone that would bring the keyboard up again.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === DESKTOP_POINTER_QUERY,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
     await show()
     field().focus()
     await arrives(ask())
