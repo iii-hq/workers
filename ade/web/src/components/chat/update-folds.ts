@@ -3,6 +3,7 @@ import {
   activityFromObserverRecord,
   type ObserverRegistration,
 } from '@/components/observer-activity/model'
+import { isTroubleOver } from '@/lib/model-trouble'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
 import { notificationBindingId } from '@/lib/sessions/entry-mapper'
 import type {
@@ -241,6 +242,7 @@ export function supersededUpdates(
       const quiet =
         m.kind === 'skills' ||
         m.kind === 'model-note' ||
+        isTroubleOver(m) ||
         m.id.endsWith(':checklist')
       if (!quiet) run.stays = true
     } else if (m.role === 'thought') {

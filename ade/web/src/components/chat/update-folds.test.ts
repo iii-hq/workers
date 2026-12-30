@@ -673,6 +673,39 @@ describe('the folds of the updates', () => {
     ])
   })
 
+  it('leaves one line where a turn hides the same', () => {
+    const rows = rowsOf(waiting)
+    const [turn] = createTurnFolds()(rows, { idle: true, keepsInSight })
+    const folds = [
+      { ...turn, key: 'updates:x', label: '1 earlier update' },
+      turn,
+    ]
+    const lines = foldRows(
+      rows,
+      foldView(folds, () => false),
+    ).flatMap((row) => (row.kind === 'fold' ? [row.key] : []))
+    expect(lines).toEqual([turn.key])
+  })
+
+  it('folds an update whose trouble is over', () => {
+    const trouble = (state: 'over' | 'holding') =>
+      ({
+        id: 'trouble',
+        role: 'system',
+        kind: 'model-trouble',
+        content: '',
+        trouble: { state, events: [] },
+        createdAt: 1,
+      }) as unknown as Message
+    const withTrouble = (state: 'over' | 'holding') => [
+      ...waiting.slice(0, 2),
+      trouble(state),
+      ...waiting.slice(2),
+    ]
+    expect(keysOf(withTrouble('over'))).not.toContain('u1')
+    expect(keysOf(withTrouble('holding'))).toContain('u1')
+  })
+
   it('keeps its key when it grows at either end', () => {
     const updateFolds = createUpdateFolds()
     const [{ key }] = ask(updateFolds, [answer, ...waiting.slice(3)])

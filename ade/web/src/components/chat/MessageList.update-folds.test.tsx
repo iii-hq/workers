@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { saveChatDetail } from '@/lib/chat-detail'
 import { saveFoldUpdates } from '@/lib/fold-updates'
 import type { Message } from '@/types/chat'
 import { MessageList } from './MessageList'
@@ -174,6 +175,39 @@ describe('earlier updates in the list', () => {
     expect(row('u2')).toBeNull()
     await gone()
     expect(row('final')).toBeNull()
+  })
+
+  it('is one line in Zen too, and opens there', async () => {
+    saveChatDetail('zen')
+    saveFoldUpdates(true)
+    await render(chat)
+    await gone()
+    expect(line()?.textContent).toBe('2 earlier updates')
+    // Only the wake of the newest one is a hidden step.
+    expect(container.textContent?.match(/hidden step/g)).toHaveLength(1)
+    expect(row('final')).not.toBeNull()
+    await act(() => line()?.click())
+    expect(row('u1')).not.toBeNull()
+    expect(row('u2')).not.toBeNull()
+  })
+
+  it('waits for the result of a command that a page left out', async () => {
+    saveFoldUpdates(true)
+    const command: Message = {
+      id: 'c1',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: { command: 'make' },
+      unloaded: true,
+      createdAt: 1,
+    }
+    const read = vi.fn(async () => true)
+    await render([...chat.slice(0, 3), command, ...chat.slice(3)], {
+      onLoadActivityEntries: read,
+    })
+    await gone()
+    expect(row('u1')).not.toBeNull()
+    expect(read).toHaveBeenCalled()
   })
 
   it('keeps an update whose call failed', async () => {
