@@ -96,6 +96,10 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **A pasted place opens at its line.** Go to file and the command palette's `#`
+  search find the file of `src/pty.rs:1234` and open it at that line, also with a
+  column or a last line (`:12:5`, `:12-40`), as GitHub (`#L12-L40`) and `tsc`
+  (`(12,5)`) write it, and with the folder in front.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all

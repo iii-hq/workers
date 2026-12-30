@@ -3,7 +3,8 @@
  *
  * A files source answers `#` (and any query once it is a few characters)
  * with path matches from the coder worker under the chat's working
- * directory, each row opening that file in the shell page. Worker-level
+ * directory, each row opening that file in the shell page, at the line when
+ * the query ends in one (`src/pty.rs:12`). Worker-level
  * commands open the page on a verb. Everything here is registered from
  * setup, so it exists only while the shell worker is connected; older
  * consoles without `host.palette` / `host.commands` simply get nothing.
@@ -11,6 +12,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { coderInfo, coderSearch, relativeTo } from './coder'
+import { splitFilePlace } from './file-place'
 
 const FILE_ROWS = 30
 
@@ -37,11 +39,12 @@ export function registerShellPalette(host: Host): void {
     async search(query, { workingDir, signal }) {
       const base = workingDir ?? (await primaryRoot(host))
       if (signal.aborted) return []
+      const { path, place } = splitFilePlace(query, base)
       // Quick-open ranking: the worker scores every path by fuzzy
       // subsequence match and returns the best first, skipping what
       // .gitignore hides.
       const out = await coderSearch(host, {
-        query,
+        query: path,
         regex: false,
         ignoreCase: true,
         path: base,
@@ -65,7 +68,7 @@ export function registerShellPalette(host: Host): void {
             run: () =>
               host.panels?.open({
                 pageId: 'ide',
-                context: { type: 'file', path: match.path },
+                context: { type: 'file', path: match.path, ...place },
               }),
           }
         })

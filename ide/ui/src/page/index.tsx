@@ -66,6 +66,7 @@ import { selectSideView } from './side-view'
 import { useHead } from './worktree-head'
 import { EditorWarmup } from './EditorWarmup'
 import { editorFontStack, useEditorPrefs } from './editor-prefs'
+import type { FilePlace } from './file-place'
 import { createFilePrefetcher } from './file-prefetch'
 import { BranchChangesView } from './BranchChangesView'
 import { isProtectedPath } from './protected-paths'
@@ -2480,6 +2481,10 @@ export function ShellExplorerPage({
 
   // The heavy children are memoized; their callbacks keep their identity.
   const openPinnedFile = useCallback((rel: string) => openFileTab(rel, { pin: true }), [openFileTab])
+  const openFoundFile = useCallback(
+    (rel: string, place?: FilePlace) => openFileTab(rel, { pin: true, ...place }),
+    [openFileTab],
+  )
   const refreshTimeline = useCallback(() => {
     turnCache.clear()
     refreshSessionTurns()
@@ -3142,7 +3147,7 @@ export function ShellExplorerPage({
           open={quickOpen}
           onOpenChange={setQuickOpen}
           recent={recentFiles}
-          onOpenFile={openPinnedFile}
+          onOpenFile={openFoundFile}
         />
         {newWorkerBase !== null && root !== null ? (
           <NewWorkerDialog
