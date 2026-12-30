@@ -178,6 +178,7 @@ export function ChatPanel({
     setThinkingLevel,
     setSpeed,
     setWorkingDir,
+    shellAvailable,
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
@@ -1010,6 +1011,7 @@ export function ChatPanel({
               defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
+              workingDirEnabled={realBackend && shellAvailable}
               agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>

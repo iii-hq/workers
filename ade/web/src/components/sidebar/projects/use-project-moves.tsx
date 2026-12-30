@@ -3,13 +3,25 @@ import {
   type ChatProject,
   describeProjectError,
   NO_PROJECT,
+  projectOf as projectForPath,
 } from '@/lib/backend/projects'
+import { errText } from '@/lib/errors'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
+import { canChangeProjectFolder, checkedFolder } from '@/lib/project-folder'
 import { offerUndo } from '@/lib/undo-offers'
+import { requestFolderOnOpen } from '@/lib/working-directory-request'
 import type { Conversation } from '@/types/chat'
 import { MoveToProjectDialog } from './MoveToProjectDialog'
 
 const NONE: readonly ChatProject[] = []
+/** The last move or undo of each chat. On a phone the list is gone while the
+ *  chat is open, so an older one can't see a newer one in its own chats. */
+const last = new Map<string, symbol>()
+const begin = (id: string) => {
+  const mine = Symbol()
+  last.set(id, mine)
+  return () => last.get(id) === mine
+}
 /** What a project's errors are told with, where none is being made. */
 const NEW = { name: '', folders: [] }
 
@@ -30,6 +42,7 @@ export interface ProjectMoves {
     to: string,
     /** The kind of the undo that takes something else back too. */
     partOf?: string,
+    withFolder?: boolean,
   ) => Promise<{ error?: string; undone?: boolean }>
   of: (id: string) => string
   /** What the undo says of one chat moved there. */
@@ -45,6 +58,7 @@ export function useProjectMoves({
   chats,
   projects = NONE,
   archived,
+  openChat,
   onMove,
 }: {
   /** Every chat this list knows, the archived ones too. */
@@ -52,12 +66,14 @@ export function useProjectMoves({
   projects: readonly ChatProject[] | undefined
   /** Whether a project is out of the way: a chat would be gone from sight. */
   archived: (projectId: string) => boolean
+  /** Only when the composer can pick a working directory. */
+  openChat?: (id: string) => void
   /** Absent on an engine without projects. */
   onMove: ((id: string, projectId: string) => Promise<void>) | undefined
 }): ProjectMoves & { ask: (id: string) => void; dialog: ReactNode } {
-  const latest = useRef({ chats, projects, onMove })
+  const latest = useRef({ chats, projects, onMove, openChat })
   useEffect(() => {
-    latest.current = { chats, projects, onMove }
+    latest.current = { chats, projects, onMove, openChat }
   })
   const moves = useMemo<ProjectMoves>(() => {
     const chatOf = (id: string) =>
@@ -83,9 +99,43 @@ export function useProjectMoves({
     return {
       of,
       said: (to) => `Chat ${where(to)}`,
-      move: async (id, to, partOf) => {
+      move: async (id, to, partOf, withFolder) => {
         const from = of(id)
         if (from === to) return {}
+        const isLast = begin(id)
+        const before = chatOf(id)?.workingDir
+        const project = latest.current.projects.find((p) => p.id === to)
+        let path: string | undefined
+        if (
+          withFolder &&
+          before &&
+          project?.folders[0] &&
+          !projectForPath(before, [project])
+        ) {
+          try {
+            path = await checkedFolder(project.folders[0], chatOf(id), before)
+          } catch (error) {
+            return { error: errText(error) }
+          }
+          if (
+            !isLast() ||
+            of(id) !== from ||
+            chatOf(id)?.workingDir !== before ||
+            latest.current.projects.find((p) => p.id === to)?.folders[0] !==
+              project.folders[0]
+          )
+            return { error: 'The chat changed. Choose the project again.' }
+        }
+        let changed = false
+        let cancel: (() => void) | undefined
+        const open = (from: string, path: string) => {
+          latest.current.openChat?.(id)
+          cancel = requestFolderOnOpen({ sessionId: id, from, path }, (ok) => {
+            changed = ok
+            if (!ok)
+              tellListFailure("The chat moved but its folder didn't change.")
+          })
+        }
         tellListFailure(null)
         const done = where(to)
         let undone = false
@@ -95,6 +145,8 @@ export function useProjectMoves({
             count === 1 || partOf ? `Chat ${done}` : `${count} chats ${done}`,
           undo: () => {
             undone = true
+            cancel?.()
+            const isLastBack = begin(id)
             const chat = chatOf(id)
             const now = of(id)
             // Gone, or back already.
@@ -109,14 +161,31 @@ export function useProjectMoves({
               )
               return
             }
-            void write(id, from).then(({ error }) => {
+            void write(id, from).then(async ({ error }) => {
               if (error !== undefined)
-                tellListFailure(`That could not be undone: ${error}`)
+                return tellListFailure(`That could not be undone: ${error}`)
+              if (!changed || !path || !before) return
+              // A list that is gone still has the folder from before.
+              const known = chatOf(id)?.workingDir
+              if (known !== path && known !== before) return
+              try {
+                const old = await checkedFolder(before, chatOf(id), path)
+                // The chat's own view knows whether it still works in `path`.
+                if (isLastBack()) open(path, old)
+              } catch (err) {
+                tellListFailure(
+                  `Project restored. Folder unchanged: ${errText(err)}`,
+                )
+              }
             })
           },
         })
         const result = await write(id, to)
         if (result.error !== undefined) takeBack()
+        else if (!undone && isLast()) {
+          if (before && path) open(before, path)
+          else if (withFolder) latest.current.openChat?.(id)
+        }
         return { ...result, undone }
       },
     }
@@ -128,6 +197,9 @@ export function useProjectMoves({
     open: boolean
     chat: string
   } | null>(null)
+  const target = asked
+    ? chats.find((chat) => chat.id === asked.chat)
+    : undefined
   return {
     ...moves,
     ask: (chat) =>
@@ -138,11 +210,11 @@ export function useProjectMoves({
         open={asked.open}
         onClose={() => setAsked({ ...asked, open: false })}
         projects={projects.filter((project) => !archived(project.id))}
-        from={projectOf(
-          chats.find((chat) => chat.id === asked.chat),
-          projects,
-        )}
-        onMove={(to) => moves.move(asked.chat, to)}
+        from={projectOf(target, projects)}
+        canChangeFolder={!!openChat && canChangeProjectFolder(target)}
+        onMove={(to, withFolder) =>
+          moves.move(asked.chat, to, undefined, withFolder)
+        }
       />
     ) : null,
   }

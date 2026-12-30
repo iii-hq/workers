@@ -136,6 +136,8 @@
   there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
   back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
   without accents. When a move fails, it says why; before, the chat went back without a word.
+  "Also work in the project’s folder" there opens the chat and changes its folder too, from the next
+  message on.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
