@@ -39,6 +39,8 @@ DB_READ = "Run a read query."
 DB_WRITE = "Run writes."
 DB_SAVE = "Save a query file for the iii app."
 NUI_TOOLS = "Check the tools."
+# Skills of the iii kind only, for agents that call functions.
+III_SKILLS = ["native-ui.md"]
 NUI_FIND = "Find the engine that runs the workers."
 NUI_LAYOUT = "Make the worker a workspace with its app."
 NUI_BUILD = "Build and test the app."
@@ -110,9 +112,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(self.field("iii_engine_version"), ">=0.26.0")
         self.assertLessEqual(len(self.field("description")), 1024)
 
-    def test_installs_no_worker(self):
-        # Installing the kit must never add a worker to anyone's compose file.
-        self.assertEqual(self.field("workers"), "{}")
+    def test_brings_the_simulator_and_no_other_worker(self):
+        # Installing the kit adds what is listed to the person's compose file: only what its skills can't do without.
+        listed = (KIT / "iii.kit.yaml").read_text().split("\nworkers:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  ([a-z0-9-]+):", listed, re.M), ["ui-simulator"])
 
     def test_changelog_has_the_version(self):
         first = re.search(r"^## (\S+)", (KIT / "CHANGELOG.md").read_text(), re.M)
@@ -165,9 +168,51 @@ class SkillFileTests(unittest.TestCase):
         for path in files:
             with self.subTest(path=str(path)):
                 self.assertEqual(path.suffix, ".md")
+                if str(path) in III_SKILLS:
+                    continue
                 self.assertEqual(path.parts[0], "claude-code")
                 self.assertIn(path.parts[1], SKILL_NAMES)
                 self.assertGreater(len(path.parts), 2)
+
+    def test_the_skills_for_iii_agents_only_call_functions(self):
+        # The harness refuses its agents the `iii` CLI and curl to the engine: a skill that says to run them is no use.
+        for name in III_SKILLS:
+            with self.subTest(skill=name):
+                text = (KIT / "skills" / name).read_text()
+                self.assertEqual(re.findall(r"^```(?:bash|sh|zsh)$", text, re.M), [])
+                self.assertEqual(re.findall(r"\biii (?:call|trigger|compose|ps)\b|\bcurl\b", text), [])
+                self.assertIn(f"[`{Path(name).stem}`](skills/{name})", (KIT / "README.md").read_text())
+                self.assertIn(f"`iii/app-skills/{Path(name).stem}`", (KIT / "agents" / "iii-base.md").read_text())
+
+    def test_both_native_ui_skills_serve_the_app_with_the_same_file(self):
+        serve = [next(b for b in re.findall(r"```js\n(.*?)```", (KIT / "skills" / f).read_text(), re.S)
+                      if "export function serveNativeUi" in b)
+                 for f in ("native-ui.md", "claude-code/iii-native-ui/SKILL.md")]
+        self.assertEqual(serve[0], serve[1])
+
+    def test_both_native_ui_skills_have_the_screen_looked_at(self):
+        for f in ("native-ui.md", "claude-code/iii-native-ui/SKILL.md"):
+            with self.subTest(file=f):
+                text = (KIT / "skills" / f).read_text()
+                for needed in ("ui-simulator::", "nobody has seen the screen", "iii.env.width", "scenario"):
+                    self.assertIn(needed, text)
+                self.assertNotIn("no layout per device", text)
+
+    def test_both_native_ui_skills_settle_where_the_person_opens_it_first(self):
+        # The ADE doesn't draw a native screen: a person who is there must hear it before the work, not after.
+        for f, first_step in (("native-ui.md", "\n## 1. Before writing"), ("claude-code/iii-native-ui/SKILL.md", "\n## What you need")):
+            with self.subTest(file=f):
+                text = (KIT / "skills" / f).read_text()
+                before = text.split(first_step)[0]
+                for needed in ("Only the iii app draws this screen", "a native screen in the iii app", "a page in the ADE",
+                               "`ade/injectable-ui`", "A worker can have both", "report"):
+                    self.assertIn(needed, before.replace("**", ""))
+                self.assertIn("without saying where it opens", " ".join(text.split("\n---\n", 1)[0].split()))
+        native = (KIT / "skills" / "native-ui.md").read_text()
+        self.assertIn("session::get", native)
+        # What the apps and the ADE write in a conversation's metadata.
+        for surface in ("android", "apple", "desktop", "console"):
+            self.assertIn(f"`{surface}`", native)
 
     def test_backend_description_triggers_on_building_a_backend(self):
         description = frontmatter((SKILLS / "iii-backend" / "SKILL.md").read_text())["description"]

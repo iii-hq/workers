@@ -15,6 +15,7 @@ import {
   RELEASES_PAGE_ID,
   TICKET_PAGE_ID,
 } from './src/shared'
+import { watchNotices } from './src/team/inbox'
 import { TicketPage } from './src/ticket'
 
 export default function setup(host: Host) {
@@ -68,4 +69,5 @@ export default function setup(host: Host) {
   host.observerRenderers?.register(createKanbanObserverRenderer(host))
   // `@kanban(id="…")` chat mentions preview as the ticket card.
   host.mentions?.registerRenderer(createTicketMentionRenderer(host))
+  watchNotices(host)
 }

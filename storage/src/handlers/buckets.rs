@@ -696,9 +696,10 @@ pub(crate) mod tests {
             expanded: Mutex::new(None),
         });
         let runtime = StorageRuntime::with_store(
-            Arc::new(EngineDispatcher::new(iii_sdk::IIIClient::new(
-                "ws://127.0.0.1:1",
-            ))),
+            Arc::new(EngineDispatcher::new(
+                iii_sdk::IIIClient::new("ws://127.0.0.1:1"),
+                state.latest.clone(),
+            )),
             &state,
             Arc::new(RwLock::new(HashSet::new())),
             Some(store.clone() as Arc<dyn ConfigStore>),
