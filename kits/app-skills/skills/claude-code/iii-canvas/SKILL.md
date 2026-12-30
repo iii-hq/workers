@@ -243,7 +243,8 @@ them, the block of step 4 shows them.
 2. **What is agreed and the screens are the spec.** Keep the words, the order and the numbers: sizes, spaces, colours.
    Screens of one section in several sizes are one screen, at each width.
 3. **A board is a drawing, not a component.** Build it with what the project has, its components, tokens and data;
-   don't paste its HTML, nor its invented people and prices.
+   don't paste its HTML, nor its invented people and prices. A worker's own screen in the iii app isn't HTML: the skill
+   `iii-native-ui` builds it, and its pictures are the ones to compare in 5.
 4. **What no screen shows** (loading, empty, an error, a long name): draw it on the canvas when it matters, or say what
    you chose.
 5. **Compare**: your page at the same size beside the screen's picture.
@@ -265,9 +266,10 @@ them, the block of step 4 shows them.
 
 ## Tell the user
 
-One or two sentences: what is there now, and what you want an opinion on. Then where: the iii app, on this engine, Home,
-**Canvas**, and the canvas's title. There they play the screens, press on a place to write a note, and send the notes
-together. In a plain terminal, say whether you are waiting for them. Never paste the HTML.
+One or two sentences: what is there now, and what you want an opinion on. Then where: the iii app (not the ADE, which
+doesn't show a canvas), on this engine, Home, **Canvas**, and the canvas's title. There they play the screens, press on a
+place to write a note, and send the notes together. In a plain terminal, say whether you are waiting for them. Never
+paste the HTML.
 
 ## When something fails
 
