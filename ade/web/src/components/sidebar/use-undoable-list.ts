@@ -21,9 +21,10 @@ export function useUndoableList(
     pinnedIds,
     togglePin,
     setPin,
+    inEngine: pinsInEngine,
   }: Pick<
     ReturnType<typeof usePinnedConversations>,
-    'pinnedIds' | 'togglePin' | 'setPin'
+    'pinnedIds' | 'togglePin' | 'setPin' | 'inEngine'
   >,
   {
     archivedChats,
@@ -42,11 +43,14 @@ export function useUndoableList(
   const pin = useCallback(
     (id: string) => {
       const at = pinnedIds.indexOf(id)
-      togglePin(id)
-      offerUndo({
+      const stands = togglePin(id)
+      const takeBack = offerUndo({
         kind: at === -1 ? 'pin' : 'unpin',
         summary: said(at === -1 ? 'pinned' : 'unpinned', 'chat'),
-        undo: () => setPin(id, at === -1 ? null : at),
+        undo: () => void setPin(id, at === -1 ? null : at),
+      })
+      void stands.then((done) => {
+        if (!done) takeBack()
       })
     },
     [pinnedIds, togglePin, setPin],
@@ -55,9 +59,10 @@ export function useUndoableList(
     (id: string, refused?: (error: unknown) => void) => {
       const inEngine = engine?.chats.some((chat) => chat.id === id) ?? false
       const archived = inEngine || archivedChats.has(id)
-      // An archived chat leaves Pinned too: it is out of the way.
-      const at = archived ? -1 : pinnedIds.indexOf(id)
-      if (at !== -1) setPin(id, null)
+      // An archived chat leaves Pinned too: it is out of the way. A pin the
+      // engine keeps stays with the chat, for when it comes back.
+      const at = archived || pinsInEngine ? -1 : pinnedIds.indexOf(id)
+      if (at !== -1) void setPin(id, null)
       /** Whether the engine refused. An undo that overtook it is no refusal. */
       const move = async (to: boolean) => {
         // On its way there or back it may be filed here as well.
@@ -67,7 +72,7 @@ export function useUndoableList(
         if (!result) archiveChat(id, to)
         else if (result.error !== undefined && result.archived !== to) {
           takeBack()
-          if (at !== -1) setPin(id, at)
+          if (at !== -1) void setPin(id, at)
           if (to && refused) refused(result.error)
           else
             tellListFailure(
@@ -83,13 +88,21 @@ export function useUndoableList(
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
           void move(archived)
-          if (at !== -1) setPin(id, at)
+          if (at !== -1) void setPin(id, at)
         },
       })
       const refusal = move(!archived)
       if (!archived) onArchiving?.(id, refusal)
     },
-    [archivedChats, pinnedIds, setPin, archiveChat, engine, onArchiving],
+    [
+      archivedChats,
+      pinnedIds,
+      pinsInEngine,
+      setPin,
+      archiveChat,
+      engine,
+      onArchiving,
+    ],
   )
   const archiveProject = useCallback(
     (key: string) => {

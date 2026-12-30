@@ -194,6 +194,7 @@ export function ChatPanel({
     snoozing = NO_SNOOZING,
     grouping = NO_GROUPING,
     reading = NO_READING,
+    pinning,
     draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
@@ -927,6 +928,7 @@ export function ChatPanel({
               woken={woken}
               needsKnown={needsAreKnown(needs)}
               groups={groups}
+              pinning={pinning}
               onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
               onMarkUnread={reading.available ? markUnread : undefined}

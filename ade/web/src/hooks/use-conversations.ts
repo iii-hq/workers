@@ -190,6 +190,7 @@ import {
   useArchivedConversations,
 } from './use-archived-conversations'
 import type { ChatGrouping } from './use-chat-grouping'
+import type { ChatPinning } from './use-chat-pinning'
 import {
   type ChatSnoozing,
   useChatPlacement,
@@ -1958,6 +1959,8 @@ export interface ConversationsApi {
   grouping: ChatGrouping
   /** What of the chats was read. */
   reading: ChatReading
+  /** The pinned chats, where the engine keeps them. */
+  pinning: ChatPinning
   /** The groups that new chats join once they are sent. */
   draftGroups: DraftGroups
   activeId: string | null
@@ -4196,17 +4199,19 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
-  const { snoozing, grouping, placed, sleepsThrough } = useChatPlacement({
-    places,
-    enabled: serverEnabled === true,
-    listReads,
-    isArchived: useCallback(
-      (id: string) => archiveRef.current.roots.has(id),
-      [],
-    ),
-    beginRead: beginSessionRead,
-    readAgain: lookupSessionMeta,
-  })
+  const { snoozing, grouping, pinning, placed, sleepsThrough } =
+    useChatPlacement({
+      places,
+      enabled: serverEnabled === true,
+      listReads,
+      isArchived: useCallback(
+        (id: string) => archiveRef.current.roots.has(id),
+        [],
+      ),
+      archiveVersion,
+      beginRead: beginSessionRead,
+      readAgain: lookupSessionMeta,
+    })
   sleepsThroughRef.current = sleepsThrough
   const reading = useChatReading({
     reads: places.reads,
@@ -5603,6 +5608,7 @@ export function useConversations(
     snoozing,
     grouping,
     reading,
+    pinning,
     draftGroups,
     activeId,
     active: placedActive,

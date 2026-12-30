@@ -71,6 +71,11 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Pinned chats are the same on every device.** The engine keeps the pins and their order
+  (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
+  browser before go there when it opens the console, in their order. An archived chat keeps its pin
+  and is back in its place once it is unarchived. With a session-manager without `session::pin`
+  they stay in the browser, as before.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

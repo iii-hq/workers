@@ -15,12 +15,14 @@ let root: Root
 let failure: string | null
 let engine: Parameters<typeof useUndoableList>[2]
 const archiving = vi.fn<(id: string, refused: Promise<boolean>) => void>()
+/** Pins the engine keeps; without them they are this browser's. */
+let pinning: Parameters<typeof usePinnedConversations>[0]
 let pins: ReturnType<typeof usePinnedConversations>
 let filing: ReturnType<typeof useChatListArrangement>
 let list: ReturnType<typeof useUndoableList>
 
 function Probe() {
-  pins = usePinnedConversations()
+  pins = usePinnedConversations(pinning)
   filing = useChatListArrangement()
   failure = useListFailure()
   list = useUndoableList(pins, filing, engine, archiving)
@@ -33,6 +35,7 @@ beforeEach(async () => {
   localStorage.clear()
   engine = undefined
   archiving.mockClear()
+  pinning = undefined
   tellListFailure(null)
   savePinnedConversationIds(['a', 'b', 'c'])
   root = createRoot(document.createElement('div'))
@@ -85,6 +88,33 @@ it('undoes an unpin after the list that asked for it was closed', async () => {
   root = createRoot(document.createElement('div'))
   await act(async () => root.render(<Probe />))
   expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
+})
+
+describe('where the engine keeps the pins', () => {
+  type Pinning = NonNullable<typeof pinning>
+  const show = async (set: Pinning['set']) => {
+    savePinnedConversationIds([])
+    const ids = ['a', 'b', 'c']
+    pinning = { available: true, ids, now: () => ids, set }
+    await act(async () => root.unmount())
+    root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+  }
+
+  it('leaves the pin on a chat that is archived, and with its undo', async () => {
+    const set = vi.fn<Pinning['set']>(async () => ({}))
+    await show(set)
+    await act(async () => list.archive('b'))
+    await undo()
+    expect(set).not.toHaveBeenCalled()
+  })
+
+  it('offers no undo for an unpin the engine refused', async () => {
+    await show(async () => ({ error: new Error('offline') }))
+    await act(async () => list.pin('b'))
+    expect(currentUndo()).toBeNull()
+    expect(failure).toBe('The chat was not unpinned: offline')
+  })
 })
 
 describe('where the engine keeps the archive', () => {

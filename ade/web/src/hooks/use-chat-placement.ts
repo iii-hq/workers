@@ -1,6 +1,6 @@
 /**
  * Where the person put their chats, as the engine keeps it (`session::snooze`,
- * `session::groups`): what this client knows of it, the reads that find what
+ * `session::groups`, `session::pin`): what this client knows of it, the reads that find what
  * stands past the end of the list, and the calls. The conversations carry it as
  * fields (`snoozed`, `chatGroup`), so an event from any device shows at once.
  */
@@ -40,6 +40,7 @@ import type {
 } from '@/lib/sessions/types'
 import type { Conversation } from '@/types/chat'
 import { groupMarks, useChatGrouping } from './use-chat-grouping'
+import { pinMarks, useChatPinning } from './use-chat-pinning'
 import { readMarks } from './use-chat-reading'
 import { usePlacedSessions } from './use-placed-sessions'
 
@@ -81,31 +82,36 @@ export function createChatPlaces() {
   const snoozes = snoozeMarks(soon)
   const groups = groupMarks(soon)
   const reads = readMarks(soon)
+  const pins = pinMarks(soon)
   return {
     /** Do it together with what the last events changed. */
     soon,
     snoozes,
     groups,
     reads,
+    pins,
     /** A read of sessions begins; what comes back is told with their records. */
     beginRead() {
-      const began = [snoozes.begin(), groups.begin(), reads.begin()]
+      const kinds = [snoozes, groups, reads, pins]
+      const began = kinds.map((marks) => marks.begin())
       return (metas: readonly SessionMeta[]) => {
-        snoozes.read(metas, began[0])
-        groups.read(metas, began[1])
-        reads.read(metas, began[2])
+        kinds.forEach((marks, at) => {
+          marks.read(metas, began[at])
+        })
       }
     },
     /** `false`: the session has to be read, events of one moment disagree. */
     heard({ session_id, metadata, timestamp }: MetaUpdatedEvent): boolean {
-      return [snoozes, groups, reads]
-        .map((marks) => marks.heard(session_id, metadata, timestamp))
-        .every(Boolean)
+      const agree = [snoozes, groups, reads, pins].map((marks) =>
+        marks.heard(session_id, metadata, timestamp),
+      )
+      return agree.every(Boolean)
     },
     forget(id: string) {
       snoozes.forget(id)
       groups.forget(id)
       reads.forget(id)
+      pins.forget(id)
     },
   }
 }
@@ -116,10 +122,11 @@ const withSnooze = joinedCopies<ChatSnooze | undefined>((c, snoozed) => ({
 }))
 
 export function useChatPlacement({
-  places: { snoozes, groups },
+  places: { snoozes, groups, pins },
   enabled,
   listReads,
   isArchived,
+  archiveVersion,
   beginRead,
   readAgain,
 }: {
@@ -129,6 +136,8 @@ export function useChatPlacement({
   /** How often the list was read from its top. */
   listReads: number
   isArchived: (id: string) => boolean
+  /** Another number each time a chat was archived or came back. */
+  archiveVersion: number
   beginRead: () => (metas: readonly SessionMeta[]) => void
   readAgain: (id: string) => void
 }) {
@@ -198,6 +207,16 @@ export function useChatPlacement({
     readAgain,
   })
 
+  const pinning = useChatPinning({
+    pins,
+    enabled,
+    listReads,
+    isArchived,
+    archiveVersion,
+    beginRead,
+    readAgain,
+  })
+
   /** The same list and rows, each chat with its place where it has one. */
   const slept = useCallback(
     (list: Conversation[]): Conversation[] => {
@@ -233,7 +252,7 @@ export function useChatPlacement({
       !endWakes({ status, statusReason: status_reason }),
     [now],
   )
-  return { snoozing, grouping, placed, sleepsThrough }
+  return { snoozing, grouping, pinning, placed, sleepsThrough }
 }
 
 /** One for as long as the store lives. */

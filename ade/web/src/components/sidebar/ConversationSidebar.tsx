@@ -34,6 +34,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
+import type { ChatPinning } from '@/hooks/use-chat-pinning'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
@@ -149,6 +150,8 @@ interface ConversationSidebarProps {
   snooze?: SnoozeActions
   /** The person's groups (`Conversation.chatGroup`). */
   groups?: GroupActions
+  /** The pins the engine keeps; without them they are this browser's. */
+  pinning?: ChatPinning
   /** Start a chat that joins a group once it is sent. */
   onCreateInGroup?: (group: ChatGroup, folder?: string) => void
   /** Chats that woke by themselves and were not opened since. */
@@ -371,6 +374,7 @@ export function ConversationSidebar({
   onArchiving,
   snooze,
   groups,
+  pinning,
   onCreateInGroup,
   woken,
   needsKnown = false,
@@ -484,7 +488,7 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const pins = usePinnedConversations()
+  const pins = usePinnedConversations(pinning)
   const { pinned: savedPinned, movePin } = pins
 
   const filing = useChatListArrangement()
