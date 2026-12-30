@@ -35,9 +35,13 @@ skills for installed workers, plus this worker and the `iii` engine which are
 always present. A skill you know exists stays invisible until its worker is
 downloaded, so when one is missing, install it and look again. With
 `auto_download` enabled the worker pulls the skills of every `compose::status`
-worker at boot, and again whenever a worker connects (it observes
-`engine::on-workers-changed`), so a worker added with `compose::add` appears
-once it is up, without a manual download. System-installed agent skills
+worker installed from the registry at boot, and again whenever a worker connects
+(it observes `engine::on-workers-changed`), so a package added with
+`compose::add` appears once it is up, without a manual download. A worker that
+runs from a folder (`path://`, version `local`) is left out. Unless asked to, do
+not download skills by its name: a registry package of that name may be another
+worker. Read its functions with `engine::functions::info`, or its own guide if
+the project has one under `local_skills_folder`. System-installed agent skills
 under the read-only `agents_skills_folder` (`.agents/skills` under
 `III_COMPOSE_DIR`, or the process current directory when standalone) are
 also always visible in `list`/`get` — they are skills, not workers, so they

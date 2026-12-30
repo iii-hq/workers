@@ -126,6 +126,13 @@ export function nodeById(id: unknown): ElementNode | undefined {
  */
 export const appCatalog = { version: 1, widgets: 0 }
 
+/**
+ * The catalogue the iii app draws (0 until its `init`), and whether the
+ * script asked for it (`iii.env.catalog`): one that asks can use a piece
+ * newer than it declares where the app draws it, and do without elsewhere.
+ */
+export const hostCatalog = { version: 0, asked: false }
+
 /** The catalogue that added widgets: what it added runs at a widget's catalogue. */
 const WIDGETS_SINCE = 4
 
@@ -142,12 +149,17 @@ export const declares = (since: number): boolean =>
  * still run the bundle, and draw a placeholder or ignore the prop. A node
  * can't tell a widget's view from a page, so in an app with widgets what
  * catalogue 4 or later added is checked against the widgets' catalogue (a
- * page that uses `Stat.chart` gets the older look on an older app).
+ * page that uses `Stat.chart` gets the older look on an older app). A script
+ * that asks what the app draws (`iii.env.catalog`) is warned only where it
+ * uses a piece all the same: in an app that doesn't draw it. What only a
+ * widget's view uses is no question of the catalogue, and always warned of.
  */
 export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
-  if (since !== undefined && !declares(since)) {
+  if (since === undefined || declares(since)) return
+  const forWidgets = WIDGET_ONLY.has(name)
+  if (forWidgets || !hostCatalog.asked || since > hostCatalog.version) {
     warnOnce(
-      WIDGET_ONLY.has(name)
+      forWidgets
         ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
         : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )

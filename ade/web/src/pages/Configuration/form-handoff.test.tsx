@@ -44,6 +44,7 @@ vi.mock('@/lib/ui-slots', () => ({
   useExtConfigForms: () => [{ configurationId: entry.id }],
   useExtConfigForm: () => ({ component: Form }),
   useUiAssetsStatus: () => 'ready',
+  useWorkerPagesOff: () => false,
   isExtConfigFormPending: () => false,
 }))
 
