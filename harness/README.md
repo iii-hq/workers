@@ -3214,9 +3214,11 @@ both, and asks for `fail_closed`. Give it a `priority` above 0, so that iii's ow
 targets here see the result first: `ide` keeps the history of changed files from it,
 and approval-gate asks about folders. These do not pass this point: calls the harness
 answers itself (`harness::ask`, `harness::todo`), sub-agent starts, results another
-worker delivers, `harness::function::call` in a session without a turn, and the tools
-another harness runs itself. When the target's worker is gone, its observer is gone
-with it, and results pass.
+worker delivers, `harness::function::call` in a session without a turn, the tools
+another harness runs itself, and what observers deliver. An agent's observer
+(`harness::observe`) of a function gets the function's own answer, so deny
+`harness::observe` too where nothing may pass unfiltered. When the target's worker is
+gone, its observer is gone with it, and results pass.
 
 An `on-post-call` target may move the session's working directory: it answers
 `{ "decision": "continue", "mutations": { "fs_scope": { "root": "/abs/path" } } }`.
