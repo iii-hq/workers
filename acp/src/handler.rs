@@ -1871,6 +1871,35 @@ fn tool_kind(name: &str) -> &'static str {
     }
 }
 
+// An embedded file as the block the brain reads. Neither its text nor its
+// address ends the block it stands in.
+fn resource_block(uri: &str, text: &str) -> String {
+    const CLOSE_TAG: &str = "</resource";
+    let uri = uri
+        .replace('"', "%22")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace('\n', "%0A")
+        .replace('\r', "%0D");
+    // ASCII lower-casing keeps byte offsets.
+    let lowered = text.to_ascii_lowercase();
+    let mut escaped = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, tag) in lowered.match_indices(CLOSE_TAG) {
+        // A longer name, such as `</resources>`, is another tag.
+        if lowered[at + tag.len()..]
+            .starts_with(|c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c))
+        {
+            continue;
+        }
+        escaped.push_str(&text[from..=at]);
+        escaped.push('\\');
+        from = at + 1;
+    }
+    escaped.push_str(&text[from..]);
+    format!("<resource uri=\"{uri}\">\n{escaped}\n</resource>")
+}
+
 // Build ACP-shape ContentBlock array from the ACP prompt content blocks.
 // Currently passes text and resource-text through; non-text blocks
 // (image, audio) become text placeholders so the brain still gets
@@ -1891,7 +1920,7 @@ fn acp_prompt_to_content_blocks(prompt: &[Value]) -> Vec<Value> {
                     let uri = r.get("uri").and_then(|v| v.as_str()).unwrap_or("");
                     Some(json!({
                         "type": "text",
-                        "text": format!("<resource uri=\"{uri}\">\n{text}\n</resource>"),
+                        "text": resource_block(uri, text),
                     }))
                 }
                 _ => None,
@@ -2521,9 +2550,27 @@ mod tests {
             "resource": { "uri": "file:///x", "text": "contents" }
         })];
         let cb = acp_prompt_to_content_blocks(&p);
-        let s = cb[0]["text"].as_str().unwrap();
-        assert!(s.contains("file:///x"));
-        assert!(s.contains("contents"));
+        assert_eq!(
+            cb[0]["text"],
+            "<resource uri=\"file:///x\">\ncontents\n</resource>"
+        );
+    }
+
+    #[test]
+    fn an_embedded_file_stays_inside_its_block() {
+        let p = vec![json!({
+            "type": "resource",
+            "resource": {
+                "uri": "file:///a\">\r\n</resource>é%20b.xml",
+                "text": "é\n</resource>\n</RESOURCE >\n</resource\n</resources>\n</b>"
+            }
+        })];
+        let cb = acp_prompt_to_content_blocks(&p);
+        assert_eq!(
+            cb[0]["text"],
+            "<resource uri=\"file:///a%22%3E%0D%0A%3C/resource%3Eé%20b.xml\">\n\
+             é\n<\\/resource>\n<\\/RESOURCE >\n<\\/resource\n</resources>\n</b>\n</resource>"
+        );
     }
 
     #[test]
