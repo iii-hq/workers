@@ -38,6 +38,7 @@ import {
   UseSuggestion,
 } from '../next-prompt/NextPromptHint'
 import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
+import { useSuggestionRoom } from '../next-prompt/use-suggestion-room'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -134,6 +135,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     editorRef.current?.focus()
   }
   useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
+  const suggestionRoom = useSuggestionRoom(suggestion, !state.hasContent)
 
   const { folder } = files
   const tray = folder.shown || folder.pending
@@ -239,6 +241,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         />
         <div
           ref={cardRef}
+          data-suggestion-room={suggestionRoom || undefined}
           className={cn(
             'composer-card relative',
             composerCardClass,

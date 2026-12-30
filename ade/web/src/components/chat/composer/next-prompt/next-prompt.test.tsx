@@ -171,6 +171,25 @@ describe.each([
     expect(field().textContent).toBe('')
   })
 
+  it('keeps its room while it is typed over, and never takes any beside a draft', async () => {
+    const room = () => document.querySelector('[data-suggestion-room]') !== null
+    const suggestion = { text: 'Now commit it.', dismiss }
+    await render({ suggestion: undefined })
+    expect(room()).toBe(false)
+    await render({ suggestion })
+    expect(room()).toBe(true)
+    await press('Tab')
+    expect(shown()).toBeNull()
+    expect(room()).toBe(true)
+    // Sent, or put away: the box is back at one line.
+    await render({ suggestion: undefined })
+    expect(room()).toBe(false)
+    // The next reply's comes while something is written.
+    await render({ suggestion: { text: 'And push it.', dismiss } })
+    expect(shown()).toBeNull()
+    expect(room()).toBe(false)
+  })
+
   it('leaves Tab alone without one, with Shift, and beside a draft', async () => {
     await render({ suggestion: undefined })
     expect((await press('Tab')).defaultPrevented).toBe(false)

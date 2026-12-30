@@ -95,6 +95,7 @@ import {
   UseSuggestion,
 } from './composer/next-prompt/NextPromptHint'
 import { useNextPromptKeys } from './composer/next-prompt/use-next-prompt-keys'
+import { useSuggestionRoom } from './composer/next-prompt/use-suggestion-room'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -1276,6 +1277,10 @@ export function Composer({
   // of a screenshot, lands here too, and the editor never gets to eat it.
   const shell = useRef<HTMLDivElement>(null)
   useNextPromptKeys(shell, suggestion, fillEmptyBox)
+  const suggestionRoom = useSuggestionRoom(
+    suggestion,
+    !hasText && attachments.length === 0,
+  )
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
@@ -1491,6 +1496,7 @@ export function Composer({
       ) : null}
       <div
         ref={card}
+        data-suggestion-room={suggestionRoom || undefined}
         className={cn(
           'composer-card relative',
           composerCardClass,

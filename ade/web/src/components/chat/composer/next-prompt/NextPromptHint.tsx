@@ -18,7 +18,7 @@ function NextPromptHint({
 }) {
   return (
     // Two lines at most, also where a placeholder has one: the narrow
-    // composer makes room for them (conversation-design.css).
+    // composer makes room for them (`use-suggestion-room.ts`).
     <span
       data-next-prompt=""
       className="flex min-w-0 items-start gap-2 whitespace-normal"

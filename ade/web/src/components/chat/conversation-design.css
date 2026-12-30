@@ -1109,7 +1109,8 @@
     min-height: 44px;
   }
 
-  .composer-shell .composer-card:has([data-next-prompt]) .composer-editor {
+  /* Two lines of a suggestion, also while the person types over it. */
+  .composer-shell .composer-card[data-suggestion-room] .composer-editor {
     min-height: 72px;
   }
 
