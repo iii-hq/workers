@@ -20,7 +20,7 @@ const isEmpty = ({ text, files }: DraftContent) =>
 
 /** Where a draft's files stand in its words. A draft saved from a browser says
  *  no place. */
-const placesOf = (files: readonly Attachment[]) =>
+export const placesOf = (files: readonly Attachment[]) =>
   files
     .filter(({ offset }) => offset !== undefined)
     .map(({ attachmentId, offset }) => `${attachmentId}@${offset}`)

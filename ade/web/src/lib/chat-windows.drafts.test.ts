@@ -461,6 +461,23 @@ describe('a chat that moves', () => {
     expect(server.saves).toEqual([])
   })
 
+  it('is back with a file where another device moved it in the same words', async () => {
+    land(A, 'make @attachment(id="f1") it  red', ['f1'])
+    const main = await page()
+    const here = main.composer(A)
+    await open(main)
+    land(A, 'make  it @attachment(id="f1") red', ['f1'])
+    main.windows.bringBack(A)
+    await settle()
+    await saved()
+    expect(here.words).toBe('make  it  red')
+    expect(here.files).toEqual(['f1'])
+    expect(main.api().getDraftAttachments(A)?.map((a) => a.offset)).toEqual([
+      'make  it '.length,
+    ])
+    expect(server.saves).toEqual([])
+  })
+
   it('shows what was unsent in a main window when it is opened by its address', async () => {
     const main = await page()
     main.composer(A).type('typed in the main window')
