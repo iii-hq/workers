@@ -323,6 +323,7 @@ fn meta_updated(meta: &SessionMeta, now: i64) -> EmittableEvent {
             description: meta.description.clone(),
             metadata: meta.metadata.clone(),
             harness: meta.harness.clone(),
+            earlier_harnesses: meta.earlier_harnesses.clone(),
             timestamp: now,
         }),
         session_metadata: meta.metadata.clone(),
