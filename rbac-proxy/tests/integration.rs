@@ -31,7 +31,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -152,6 +153,10 @@ fn register_support(engine_ws: &str) -> IIIClient {
             if input["headers"]["authorization"] == "Bearer pinned" {
                 session["registration_namespace"] = json!("laptop");
                 session["namespaces"] = json!({ "orders": ["api::echo"] });
+            }
+            // A session that may use `orders` only, and must declare it.
+            if input["headers"]["authorization"] == "Bearer scoped" {
+                session["namespaces"] = json!({ "orders": ["*"] });
             }
             // A pin the proxy cannot isolate: its session must be refused.
             if input["headers"]["authorization"] == "Bearer pinned-default" {
@@ -1392,6 +1397,385 @@ async fn pinned_sdk_child() {
             .any(|w| w["name"] == "rbac-proxy:laptop::pinned-sdk"),
         "{workers}"
     );
+}
+
+#[test]
+fn an_open_session_cannot_host_an_id_the_proxy_calls_or_skip_the_middleware() {
+    run_isolated_child("open_session_child");
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by an_open_session_cannot_host_an_id_the_proxy_calls_or_skip_the_middleware"]
+async fn open_session_child() {
+    let rbac_extra = "  on_function_registration_function_id: test::on-register\n";
+    let Some(h) = boot_pinned(rbac_extra).await else {
+        return;
+    };
+    let mut ws = raw_client(h.proxy_port).await;
+    // `billing` has no function of these ids: the engine would take them.
+    request(
+        &mut ws,
+        json!({ "type": "invokefunction", "function_id": "engine::workers::register",
+            "invocation_id": "55555555-5555-5555-5555-555555555555",
+            "data": { "namespace": "billing", "name": "open", "features": ["observe.v1"] } }),
+        |v| v["type"] == "invocationresult",
+    )
+    .await;
+    for id in [
+        "test::middleware",
+        "probe::evil", // the hook maps it onto the middleware
+        "test::on-register",
+        "test::auth",
+        "probe::ok",
+    ] {
+        ws.send(Message::text(
+            json!({ "type": "registerfunction", "id": id }).to_string(),
+        ))
+        .await
+        .unwrap();
+    }
+    let mut held = Vec::new();
+    for _ in 0..50 {
+        held = rows(&h.support, "probe::ok").await;
+        if !held.is_empty() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(held, ["billing"]);
+    for id in ["test::middleware", "test::on-register", "test::auth"] {
+        assert_eq!(rows(&h.support, id).await, ["default"], "{id}");
+    }
+
+    // An exposed target of another worker: its activations would skip the
+    // middleware. The session's own function is a valid one.
+    for (target, namespace, refused) in [
+        ("api::sink", "default", true),
+        ("probe::ok", "billing", false),
+    ] {
+        let answer = request(
+            &mut ws,
+            json!({ "type": "observe", "id": format!("o-{target}"),
+                "source": { "function_id": "api::echo" },
+                "target": { "function_id": target, "namespace": namespace } }),
+            |v| v["type"] == "observeresult",
+        )
+        .await;
+        assert_eq!(answer["state"] == "error", refused, "{answer}");
+    }
+}
+
+#[test]
+fn a_session_kept_out_of_default_never_registers_there() {
+    run_isolated_child("scoped_session_child");
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by a_session_kept_out_of_default_never_registers_there"]
+async fn scoped_session_child() {
+    let Some(h) = boot_pinned("").await else {
+        return;
+    };
+    // One declares nothing, one sends a declaration the engine cannot read.
+    let mut silent = raw_client_with(h.proxy_port, "Bearer scoped").await;
+    let mut garbled = raw_client_with(h.proxy_port, "Bearer scoped").await;
+    garbled
+        .send(Message::text(
+            json!({ "type": "invokefunction", "function_id": "engine::workers::register",
+                "data": { "namespace": "orders", "pid": "none" },
+                "action": { "type": "void" } })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    for (ws, id) in [
+        (&mut silent, "probe::silent"),
+        (&mut garbled, "probe::garbled"),
+    ] {
+        ws.send(Message::text(
+            json!({ "type": "registerfunction", "id": id }).to_string(),
+        ))
+        .await
+        .unwrap();
+    }
+
+    // An SDK worker, which declares `orders` in its own order, works.
+    let mut headers = HashMap::new();
+    headers.insert("authorization".to_string(), "Bearer scoped".to_string());
+    let sdk = register_worker(
+        &format!("ws://127.0.0.1:{}", h.proxy_port),
+        InitOptions {
+            headers: Some(headers),
+            namespace: Some("orders".to_string()),
+            ..InitOptions::default()
+        },
+    );
+    sdk.register_function(
+        "probe::hello",
+        RegisterFunction::new_async(|_input: Value| async move {
+            Ok::<Value, Error>(json!({ "hello": "orders" }))
+        }),
+    );
+    let mut answer = Err(Error::NotConnected);
+    for _ in 0..50 {
+        // Without the middleware: called on the engine itself.
+        answer = h
+            .support
+            .call(call("probe::hello", json!({})).namespace("orders"))
+            .await;
+        if answer.is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(answer.expect("probe::hello in orders")["hello"], "orders");
+
+    sleep(Duration::from_millis(2500)).await; // well past the grace window
+    for id in ["probe::silent", "probe::garbled"] {
+        assert!(rows(&h.support, id).await.is_empty(), "{id}");
+    }
+}
+
+/// Sends `frames` in one write, so none waits for the answer to another.
+async fn burst(ws: &mut RawClient, frames: &[Value]) {
+    for frame in frames {
+        ws.feed(Message::text(frame.to_string())).await.unwrap();
+    }
+    ws.flush().await.unwrap();
+}
+
+/// A call under a fresh id, and that id.
+fn raw_call(function_id: &str, namespace: &str, data: Value) -> (Value, String) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let frame = json!({ "type": "invokefunction", "invocation_id": id,
+        "function_id": function_id, "namespace": namespace, "data": data });
+    (frame, id)
+}
+
+/// The next frame `pick` takes, within 5 s.
+async fn next_frame(ws: &mut RawClient, pick: impl Fn(&Value) -> bool) -> Value {
+    timeout(Duration::from_secs(5), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Text(text) = message {
+                let frame: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                if pick(&frame) {
+                    return frame;
+                }
+            }
+        }
+        panic!("the connection closed");
+    })
+    .await
+    .expect("the frame did not arrive")
+}
+
+#[test]
+fn a_session_owns_only_what_the_engine_registered_for_it() {
+    run_isolated_child("ownership_child");
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by a_session_owns_only_what_the_engine_registered_for_it"]
+async fn ownership_child() {
+    if std::env::var_os("RBAC_PROXY_E2E_CHILD").is_none() {
+        eprintln!("skipping: runs only as an isolated child");
+        return;
+    }
+    let Some(h) = boot().await else {
+        return;
+    };
+    let register = |id: &str| json!({ "type": "registerfunction", "id": id });
+    let declaration = |data: Value| raw_call("engine::workers::register", "default", data);
+
+    // Another worker's function, asked for and called at once.
+    let mut ws = raw_client(h.proxy_port).await;
+    let (declare, _) =
+        declaration(json!({ "name": "owner", "features": ["observe.v1", "observe.v2"] }));
+    burst(&mut ws, &[declare]).await;
+    for attempt in 0..20 {
+        let (call, id) = raw_call("secret::echo", "default", json!({}));
+        burst(&mut ws, &[register("secret::echo"), call]).await;
+        let answer = next_frame(&mut ws, |v| v["invocation_id"] == id.as_str()).await;
+        assert_eq!(answer["error"]["code"], "FORBIDDEN", "{attempt}: {answer}");
+    }
+    // Its own works the same way.
+    let (call, _) = raw_call("probe::own", "default", json!({}));
+    burst(&mut ws, &[register("probe::own"), call]).await;
+    let dispatched = next_frame(&mut ws, |v| v["type"] == "invokefunction").await;
+    assert_eq!(dispatched["function_id"], "probe::own");
+
+    // The same id, registered where it is free. A declaration the engine
+    // refuses does not make the one in `default` this connection's.
+    let mut ws = raw_client(h.proxy_port).await;
+    let (declare, _) =
+        declaration(json!({ "namespace": "billing", "name": "mover", "features": ["observe.v1"] }));
+    burst(&mut ws, &[declare, register("secret::echo")]).await;
+    next_frame(&mut ws, |v| v["type"] == "functionregistered").await;
+    let (garbled, id) = declaration(json!({ "namespace": "default", "pid": "none" }));
+    burst(&mut ws, &[garbled]).await;
+    let answer = next_frame(&mut ws, |v| v["invocation_id"] == id.as_str()).await;
+    assert!(answer["error"].is_object(), "{answer}");
+    let (call, id) = raw_call("secret::echo", "default", json!({}));
+    burst(&mut ws, &[call]).await;
+    let answer = next_frame(&mut ws, |v| v["invocation_id"] == id.as_str()).await;
+    assert_eq!(answer["error"]["code"], "FORBIDDEN", "{answer}");
+
+    // A session that must declare: a call does not overtake the registration.
+    let mut ws = raw_client_with(h.proxy_port, "Bearer scoped").await;
+    let (call, _) = raw_call("probe::held", "orders", json!({}));
+    let (declare, _) =
+        declaration(json!({ "namespace": "orders", "name": "held", "features": ["observe.v1"] }));
+    burst(&mut ws, &[register("probe::held"), call, declare]).await;
+    let dispatched = next_frame(&mut ws, |v| v["type"] == "invokefunction").await;
+    assert_eq!(dispatched["function_id"], "probe::held");
+}
+
+#[test]
+fn a_reattach_brings_only_the_observers_the_session_may_create() {
+    run_isolated_child("reattach_child");
+}
+
+/// The ids of the engine's observers.
+async fn observer_ids(support: &IIIClient) -> Vec<String> {
+    let list = support
+        .call(call("engine::observers::list", json!({})))
+        .await
+        .expect("engine::observers::list");
+    list["observers"]
+        .as_array()
+        .expect("observers")
+        .iter()
+        .filter_map(|o| o["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by a_reattach_brings_only_the_observers_the_session_may_create"]
+async fn reattach_child() {
+    if std::env::var_os("RBAC_PROXY_E2E_CHILD").is_none() {
+        eprintln!("skipping: runs only as an isolated child");
+        return;
+    }
+    let Some(h) = boot().await else {
+        return;
+    };
+    let declaration = json!({ "name": "watcher", "features": ["observe.v1", "observe.v2"] });
+    let observe = |id: &str, target: &str| {
+        json!({ "type": "observe", "id": id, "source": { "function_id": "api::echo" },
+            "target": { "function_id": target } })
+    };
+
+    // An SDK worker with an observer of its own, which must survive all this.
+    let seen = Arc::new(AtomicUsize::new(0));
+    let sdk = downstream(h.proxy_port);
+    let count = seen.clone();
+    sdk.register_function(
+        "probe::seen",
+        RegisterFunction::new_async(move |_input: Value| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async move { Ok::<Value, Error>(Value::Null) }
+        }),
+    );
+    sdk.observe("api::echo", "probe::seen");
+
+    // Without a middleware an exposed function of another worker may be a target.
+    let mut ws = raw_client(h.proxy_port).await;
+    let (declare, _) = raw_call("engine::workers::register", "default", declaration.clone());
+    burst(&mut ws, &[declare]).await;
+    let registered = next_frame(&mut ws, |v| v["type"] == "workerregistered").await;
+    let own = json!({ "type": "registerfunction", "id": "probe::own" });
+    let observes = [
+        observe("o-foreign", "api::sink"),
+        observe("o-own", "probe::own"),
+    ];
+    burst(&mut ws, std::slice::from_ref(&own)).await;
+    burst(&mut ws, &observes).await;
+    for _ in &observes {
+        let answer = next_frame(&mut ws, |v| v["type"] == "observeresult").await;
+        assert_ne!(answer["state"], "error", "{answer}");
+    }
+    let ids = observer_ids(&h.support).await;
+    assert!(ids.contains(&"o-foreign".to_string()), "{ids:?}");
+
+    // The operator adds one. The proxy closes the sessions, which reconnect.
+    let mut value = h
+        .support
+        .call(call("configuration::get", json!({ "id": "rbac-proxy" })))
+        .await
+        .expect("configuration::get")["value"]
+        .clone();
+    value["middleware_function_id"] = json!("test::middleware");
+    h.support
+        .call(call(
+            "configuration::set",
+            json!({ "id": "rbac-proxy", "value": value }),
+        ))
+        .await
+        .expect("configuration::set");
+    let closed = timeout(Duration::from_secs(5), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if message.is_close() {
+                return;
+            }
+        }
+    });
+    closed.await.expect("the session stayed open");
+
+    let mut ws = raw_client(h.proxy_port).await;
+    let reattach = json!({ "type": "reattach",
+        "previous_worker_id": registered["worker_id"],
+        "reattach_token": registered["reattach_token"] });
+    let (declare, id) = raw_call("engine::workers::register", "default", declaration);
+    burst(
+        &mut ws,
+        &[reattach, declare, own, observe("o-own", "probe::own")],
+    )
+    .await;
+    next_frame(&mut ws, |v| v["invocation_id"] == id.as_str()).await;
+    // Not that the proxy disposed them: SDK 0.25 would forget the observer.
+    let answer = next_frame(&mut ws, |v| {
+        v["type"] == "observeresult" || v["state"] == "disposed"
+    })
+    .await;
+    assert_eq!(answer["type"], "observeresult", "{answer}");
+    assert_eq!(answer["id"], "o-own", "{answer}");
+    assert_ne!(answer["state"], "error", "{answer}");
+    let ids = observer_ids(&h.support).await;
+    assert!(ids.contains(&"o-own".to_string()), "{ids:?}");
+    assert!(!ids.contains(&"o-foreign".to_string()), "{ids:?}");
+
+    // Let go, the target is anybody's to register: the observer goes with it.
+    burst(
+        &mut ws,
+        &[json!({ "type": "unregisterfunction", "id": "probe::own" })],
+    )
+    .await;
+    let told = next_frame(&mut ws, |v| v["state"] == "disposed").await;
+    assert_eq!(told["id"], "o-own", "{told}");
+    let mut left = observer_ids(&h.support).await;
+    for _ in 0..50 {
+        if !left.contains(&"o-own".to_string()) {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        left = observer_ids(&h.support).await;
+    }
+    assert!(!left.contains(&"o-own".to_string()), "{left:?}");
+
+    // The SDK worker is back with its observer.
+    let before = seen.load(Ordering::Relaxed);
+    for _ in 0..100 {
+        let _ = h.support.call(call("api::echo", json!({}))).await;
+        sleep(Duration::from_millis(100)).await;
+        if seen.load(Ordering::Relaxed) > before {
+            break;
+        }
+    }
+    assert!(
+        seen.load(Ordering::Relaxed) > before,
+        "the observer is gone"
+    );
+    sdk.shutdown_async().await;
 }
 
 #[test]

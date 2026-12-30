@@ -24,8 +24,10 @@ use serde_json::{Map, Value, json};
 use crate::ask_store::Entry;
 use crate::bindings::Binding;
 use crate::call_card::{self, Always, CallCard, function_name};
+use crate::configuration::{chat_config_id, config_id};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::agents_never_call;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
@@ -120,23 +122,134 @@ fn allowed_here(each: bool, always: &[String], function_id: &str, namespace: &st
     !each && always.contains(&function_name(function_id, namespace))
 }
 
-/// The function of a state worker that `function_id` is, on whichever machine.
-fn state_function(function_id: &str) -> Option<&str> {
-    let (machine, function) = function_id.rsplit_once("state::")?;
+/// The function of `family` (`state::`) that `function_id` is, on whichever
+/// machine.
+fn function_of<'a>(family: &str, function_id: &'a str) -> Option<&'a str> {
+    let (machine, function) = function_id.rsplit_once(family)?;
     (machine.is_empty() || machine.ends_with("::")).then_some(function)
+}
+
+/// Whether `function_id` writes state.
+fn writes_state(function_id: &str) -> bool {
+    function_of("state::", function_id)
+        .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
+}
+
+/// Whether `function_id` changes files through the ide. One that is added there
+/// counts until it is listed here among those that only read.
+fn writes_files(function_id: &str) -> bool {
+    const CODER: [&str; 7] = [
+        "info",
+        "read-file",
+        "search",
+        "list-folder",
+        "tree",
+        "list-templates",
+        "change-diff",
+    ];
+    let is_not = |family: &str, reads: &[&str]| {
+        function_of(family, function_id).is_some_and(|function| !reads.contains(&function))
+    };
+    is_not("coder::", &CODER)
+        || is_not("shell::fs::", &["ls", "stat", "grep", "read"])
+        || function_of("shell::turns::", function_id) == Some("revert")
 }
 
 /// Why a call that would write what this harness and approval-gate keep of
 /// their conversations is refused, whatever the policy says: with it an agent
 /// writes itself another policy, or the person's yes.
-fn own_records(function_id: &str, payload: &Value) -> Option<&'static str> {
-    let function = state_function(function_id)?;
-    if ["get", "list", "list_keys", "entries"].contains(&function) {
-        return None;
-    }
+fn own_records(function_id: &str, payload: &Value) -> Option<String> {
     let scope = payload["scope"].as_str()?;
-    (scope.starts_with("harness_") || scope.starts_with("approval_"))
-        .then_some("That scope is what the engine keeps of its conversations: no agent writes it.")
+    (writes_state(function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_")))
+        .then(|| {
+            "That scope is what the engine keeps of its conversations: no agent writes it.".into()
+        })
+}
+
+/// Whether the settings entry `id` says what an agent may do: approval-gate's,
+/// a harness's or its Chat settings, by its name alone or after `<namespace>-`,
+/// also with the `-<16 hex digits>` of its older name, which Compose moves to
+/// the current one when the worker starts. The ide has the same rule for the
+/// files of `config/` (`ide/src/filesystem_access.rs`): keep both alike.
+fn is_permission_entry(id: &str) -> bool {
+    let id = id.trim().to_lowercase();
+    let id = match id.rsplit_once('-') {
+        Some((name, hash)) if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            name
+        }
+        _ => &id,
+    };
+    let own = [config_id(), chat_config_id()].map(str::to_lowercase);
+    let named = ["approval-gate", "harness", "harness-chat"];
+    own.iter().any(|own| own == id)
+        || named.iter().any(|entry| {
+            id.strip_suffix(entry)
+                .is_some_and(|namespace| namespace.is_empty() || namespace.ends_with('-'))
+        })
+}
+
+/// Why no agent makes this call, whatever its policy says and whoever would
+/// allow it: it changes what only a person changes, in the console. In every
+/// namespace: another one's harness answers to the same person. A payload that
+/// can't be read for that ([`judged::by_place`]) is refused too.
+fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
+    if judged::by_place(function_id, payload) {
+        return Some(format!(
+            "{function_id} was not called: write what it is given, and each call in it, as an \
+             object with its fields by name, not as a list."
+        ));
+    }
+    let is = |family: &str, functions: &[&str]| {
+        function_of(family, function_id).is_some_and(|function| functions.contains(&function))
+    };
+    let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
+    let what = if changes("harness::projects::") || changes("harness::folders::") {
+        "the chat projects".to_string()
+    } else if is("harness::chat-settings::", &["set"]) {
+        "the Chat settings".to_string()
+    } else if is("harness::filesystem::", &["grant"]) {
+        "the folders a chat may use".to_string()
+    } else if is("configuration::", &["set", "register", "ensure", "migrate"]) {
+        let ids = ["id", "from_id", "to_id"].map(|key| payload[key].as_str());
+        let id = ids
+            .into_iter()
+            .flatten()
+            .find(|id| is_permission_entry(id))?;
+        format!("the settings in `{id}`")
+    } else {
+        return own_records(function_id, payload);
+    };
+    Some(format!(
+        "{function_id} was not called: only a person changes {what}, in the console. No approval \
+         lets an agent do it, so don't try another way. Tell the person what to change there."
+    ))
+}
+
+/// [`persons_own`], of the call and of every call its payload names plainly.
+/// For each conversation, with limits or without.
+pub(crate) fn persons_only(function_id: &str, payload: &Value) -> Option<String> {
+    refused(function_id, payload, true)
+}
+
+/// [`persons_only`], of a call that carries no folder: a validator's, or one
+/// delivered for a conversation with no turn here.
+pub(crate) fn persons_only_without_folder(function_id: &str, payload: &Value) -> Option<String> {
+    refused(function_id, payload, false)
+}
+
+fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String> {
+    let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
+    let call = Called {
+        function_id,
+        namespace,
+        payload,
+    };
+    judged::persons_only(call, in_folder, 0)
+}
+
+/// What no agent calls, whatever it would give it.
+fn never_called(function_id: &str) -> bool {
+    agents_never_call(function_id) || persons_own(function_id, &Value::Null).is_some()
 }
 
 fn never(function_id: &str) -> String {
@@ -211,6 +324,7 @@ enum Asked {
     Nobody,
 }
 
+/// What only a person does is refused first, with no card. Then
 /// [`consulted::pre_call`] (the hooks, and a side chat's own judge before
 /// them), then these limits on the call as the hooks left it. `may_hold` is
 /// false where nothing could be shown to the person: what they would be asked
@@ -227,6 +341,9 @@ pub async fn pre_call(
     description: Option<&str>,
     may_hold: bool,
 ) -> PreCallOutcome {
+    if let Some(reason) = persons_only(function_id, arguments) {
+        return PreCallOutcome::Deny(reason);
+    }
     let hooked = consulted::pre_call(
         deps,
         record,

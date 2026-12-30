@@ -110,6 +110,17 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBe('same words')
   })
 
+  it('stays open while a chat picked before it is still being read', async () => {
+    await boot()
+    await act(async () => api.select('still-reading'))
+    expect(api.activeId).toBe('still-reading')
+    let id = ''
+    await act(async () => {
+      id = api.createNew()
+    })
+    expect(api.activeId).toBe(id)
+  })
+
   it('starts empty once what was typed was sent', async () => {
     await boot()
     const { id } = newChat()

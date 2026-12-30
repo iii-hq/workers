@@ -50,6 +50,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::secret::provide",
             "iii-cloud::secret::generate",
             "iii-cloud::deploy",
+            "iii-cloud::agents::allow",
             "iii-cloud::auto::deploy",
             "iii-cloud::auto::fill",
             "iii-cloud::auto::rollback",
