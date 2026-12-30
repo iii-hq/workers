@@ -1492,15 +1492,7 @@ async fn dispatch_tap(session: &Session, x: f64, y: f64, count: i64) -> Result<(
 async fn over_other_site(session: &Session, x: f64, y: f64) -> bool {
     let ask = async {
         let page = &session.page;
-        let metrics = page.execute(cdp_page::GetLayoutMetricsParams {}).await;
-        let view = metrics.ok()?.css_visual_viewport.clone();
-        // The deepest node there, in the page's own frames and shadow roots;
-        // it counts from the top of the document.
-        let found = cdp_dom::GetNodeForLocationParams::new(
-            (view.page_x + x) as i64,
-            (view.page_y + y) as i64,
-        );
-        let found = page.execute(found).await.ok()?.backend_node_id;
+        let found = crate::session::node_at(page, x, y).await.ok()?;
         let node = cdp_dom::DescribeNodeParams::builder().backend_node_id(found);
         let node = page.execute(node.build()).await.ok()?.node.clone();
         // An element with a frame, whose document is not in this process.
@@ -4005,18 +3997,10 @@ fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(miss);
                 };
-                let located = match session
-                    .page
-                    .execute(cdp_dom::GetNodeForLocationParams::new(
-                        req.x as i64,
-                        req.y as i64,
-                    ))
-                    .await
-                {
-                    Ok(node) => node,
+                let backend_id = match crate::session::node_at(&session.page, req.x, req.y).await {
+                    Ok(node) => *node.inner(),
                     Err(_) => return Ok::<_, Error>(miss),
                 };
-                let backend_id = *located.backend_node_id.inner();
 
                 // describeNode and getBoxModel both depend only on
                 // backend_id and not on each other; join them so a hint at
