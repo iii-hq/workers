@@ -1,11 +1,22 @@
 /**
  * What the compiler puts after a widget's own code: its component, as the app
- * mounts one. A place mounts the page `root` with `{ place, width? }`; a cell
- * of the Dashboard mounts the widget `main`.
+ * mounts one. In a conversation it is the message `main`, as a worker's own
+ * message is (catalogue 10); a cell of the Dashboard mounts the widget `main`,
+ * and the Context and a page mount the page `root` with `{ place, width? }`.
  */
-import { CATALOG_VERSION, defineApp, defineWidget, type JSX, useWidget, Widget } from '@iii-dev/native-ui'
-import { createComponent } from 'solid-js'
-import { iii } from './iii'
+import {
+  CATALOG_VERSION,
+  defineApp,
+  defineMessage,
+  defineWidget,
+  type JSX,
+  iii as sdk,
+  useMessage,
+  useWidget,
+  Widget,
+} from '@iii-dev/native-ui'
+import { catchError, createComponent } from 'solid-js'
+import { CALL, iii } from './iii'
 
 const PLACES = ['message', 'context', 'dashboard', 'page'] as const
 /** Where a widget is drawn. */
@@ -21,6 +32,8 @@ export interface MainProps {
 /** What `widgets::write` was told of it. */
 export interface About {
   title: string
+  /** The widget in words, for who can't see it. */
+  text?: string
 }
 
 export function show(main: unknown, about: About): void {
@@ -30,11 +43,34 @@ export function show(main: unknown, about: About): void {
     catalog: CATALOG_VERSION,
     pages: {
       root: ({ params }) => {
-        const place = PLACES.find((known) => known === params.place) ?? 'message'
+        const place = PLACES.find((known) => known === params.place) ?? 'page'
         const width = Number(params.width)
         return createComponent(draw, { place, width: () => (width > 0 ? width : iii.env.width) })
       },
     },
+    messages: [
+      defineMessage({
+        id: 'main',
+        // A message hangs on functions of its own worker, and this is the one
+        // that these scripts have. The app mounts it where the widget was
+        // written, with one call that says nothing.
+        of: [CALL],
+        // Whether a call needs a touch is the broker's to say, by the function.
+        reads: [CALL],
+        params: () => ({}),
+        text: () => about.text || about.title,
+        view: () => {
+          const { width } = useMessage()
+          // A message whose view fails leaves its words and goes on. This one
+          // is the whole of the script: the app stops it, keeps the last
+          // picture, and tells the agent.
+          return catchError(
+            () => createComponent(draw, { place: 'message', width }),
+            (error) => sdk.reportError(error, { fatal: true }),
+          ) as JSX.Element
+        },
+      }),
+    ],
     widgets: {
       main: defineWidget({
         title: about.title,

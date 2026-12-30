@@ -44,7 +44,7 @@ question.
 
 - A mistake comes back with its line and what to do; nothing is shown until it compiles.
 - Don't describe the widget in your answer: the person sees it. Say what it doesn't.
-- To change it, `widgets::write` with its `widget_id`, the `version` you read and the whole file. It changes in place.
+- To change it, `widgets::write` with its `widget_id`, the `version` you read and the whole file. The person sees the new one where you wrote it last.
 - If it fails on the person's screen you get a message that begins with `[widgets]`.
 
 `widgets::guide { "of": ["Chart", "useCall"] }` gives the props and the types; `["components"]`, `["icons"]` and

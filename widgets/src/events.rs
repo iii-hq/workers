@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{
+    AddedHook, CallAction, CallRequest, IIIClient, ObserveRejection, Observer, RegisterFunction,
+    RemovedHook,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +22,8 @@ const ABOUT: About = About {
     id: ON_CHANGE,
     title: "A widget changed",
     says: "One call each time a widget is written or removed. Observe it and filter on input.widget_id or \
-input.session_id, then open the widget again. Private: only the widgets worker calls it.",
+input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, \
+with args { draws }. Private: only the widgets worker calls it.",
     agents: false,
 };
 
@@ -33,6 +37,33 @@ pub struct Changed {
     pub removed: bool,
 }
 
+/// What an app that draws widgets says of itself as it observes this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Watching {
+    /// The latest catalogue of `@iii-dev/native-ui` that it draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draws: Option<u32>,
+}
+
+/// The apps there are, so that an agent knows whether anybody sees a widget.
+struct Apps(Arc<Worker>);
+
+impl AddedHook for Apps {
+    async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
+        let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();
+        if let Some(draws) = watching.draws {
+            self.0.app_came(observer.id(), draws);
+        }
+        Ok(())
+    }
+}
+
+impl RemovedHook for Apps {
+    async fn on_removed(&self, observer: Observer) {
+        self.0.app_left(observer.id());
+    }
+}
+
 pub fn specs() -> [Spec; 1] {
     [Spec::new::<Changed, Changed>(ABOUT)]
 }
@@ -40,11 +71,15 @@ pub fn specs() -> [Spec; 1] {
 /// Registers it, and tells of everything that changes from now on.
 pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) {
     let [spec] = specs();
+    // Its hooks first: they see every observer.
+    iii.on_observer_added_for(ON_CHANGE, Apps(worker.clone()));
+    iii.on_observer_removed_for(ON_CHANGE, Apps(worker.clone()));
     let function = iii.register_function(
         ON_CHANGE,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(ABOUT.says)
             .metadata(json!({ "title": ABOUT.title }))
+            .args_format::<Watching>()
             .request_format(json!(spec.request_schema))
             .response_format(json!(spec.response_schema))
             .private(),

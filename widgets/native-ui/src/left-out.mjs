@@ -9,8 +9,12 @@
 export const LEFT_OUT = {
   defineApp: 'End the file with the component: export default function Main() { … }',
   defineWidget: 'End the file with the component: export default function Main() { … }',
+  defineMessage: 'End the file with the component: export default function Main() { … }',
+  Message: 'The app draws the frame and the title: start with a Column.',
   Widget: 'The app draws the frame and the title: start with a Column.',
   useWidget: 'Main gets { place, width() } in its props.',
+  useMessage: 'Main gets { place, width() } in its props.',
+  useSurface: 'Main gets { place, width() } in its props.',
   usePage: 'Main gets { place, width() } in its props.',
   useNav: 'A widget is one page: show and hide parts of it with <Show>.',
   HtmlView: 'Draw with the components of the SDK.',

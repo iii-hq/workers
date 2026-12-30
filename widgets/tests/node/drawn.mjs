@@ -8,6 +8,9 @@ import { compile, createTestHost, finish, repository } from './kit.mjs'
 
 const SDK = readFileSync(join(repository, 'widgets/native-ui/dist/sdk.js'), 'utf8')
 const TITLE = 'A "widget"'
+const TEXT = 'What is in “it”'
+/** What the app mounts a widget with, in a conversation. */
+const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' }
 const ANSWERS = {
   'photos::progress': { moved: 1240, total: 4900, paused: false },
   'photos::pause': { moved: 1250, total: 4900, paused: true },
@@ -36,8 +39,9 @@ const touches = {
 
 async function drawn(bundle, touch) {
   const host = await createTestHost({ bundle, ns: 'widget', calls: { 'widget::call': answer } })
-  await host.mount('root', { place: 'message', width: 340 })
+  await host.mountMessage('main', [CALL], { w: 340 })
   await touch(host)
+  await host.mount('root', { place: 'page', width: 700 })
   await host.mountWidget('main', {}, { size: 'M', w: 358, h: 160 })
   host.dispose()
   return host.messages
@@ -51,8 +55,8 @@ for (const file of files) {
   const touch = touches[name] ?? touches.corner
   try {
     const { calls, observes } = lists(readFileSync(file, 'utf8'))
-    const options = { title: TITLE, calls, observes }
-    const theirs = await drawn(await build(file, TITLE), touch)
+    const options = { title: TITLE, text: TEXT, calls, observes }
+    const theirs = await drawn(await build(file, TITLE, TEXT), touch)
     const ours = await drawn(SDK + compile(readFileSync(file, 'utf8'), options).code, touch)
     messages += ours.length
     const at = theirs.findIndex((message, index) => message !== ours[index])

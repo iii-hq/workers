@@ -50,7 +50,7 @@ fn a_widget_becomes_a_script_that_takes_the_sdk_from_the_global() {
         "(function($sdk){\"use strict\";const { createComponent: _$createComponent } = \
          $sdk[\"@iii-dev/native-ui/renderer\"];\nconst { Text } = \
          $sdk[\"@iii-dev/native-ui\"];\nfunction Orders() {\n\treturn _$createComponent(Text, { \
-         children: \"hi\" });\n}\n\n$sdk.show(Orders, {\"title\":\"Orders\"});})($sdk);\n"
+         children: \"hi\" });\n}\n\n$sdk.show(Orders, {\"text\":\"\",\"title\":\"Orders\"});})($sdk);\n"
     );
     assert!(built.warnings.is_empty());
 }
@@ -83,7 +83,7 @@ fn a_title_stays_a_text() {
     assert!(
         built
             .code
-            .contains(r#"{"title":"\"});iii.call('x')</script>"#)
+            .contains(r#""title":"\"});iii.call('x')</script>"#)
     );
 }
 

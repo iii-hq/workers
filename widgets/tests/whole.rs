@@ -332,6 +332,42 @@ async fn a_feed_is_of_who_may_observe_and_ends_with_the_widget() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_hears_whether_an_app_that_draws_widgets_is_here() {
+    let Some(stack) = stack().await else {
+        return;
+    };
+    let unseen = async || {
+        let written = stack.write(photos_widget()).await;
+        call(
+            &stack.iii,
+            "widgets::remove",
+            json!({ "widget_id": written["widget_id"] }),
+        )
+        .await
+        .unwrap();
+        written["warnings"].to_string().contains("no iii app")
+    };
+    assert!(unseen().await);
+    // An app is another worker of the engine, and may go without a word.
+    let app = connect(&stack.url, "some-app");
+    let changes: Arc<Mutex<usize>> = Arc::default();
+    let heard = changes.clone();
+    let changes_of_widgets = RegisterFunction::new(move |_: Value| {
+        *heard.lock().unwrap() += 1;
+        Ok::<_, Error>(json!({}))
+    });
+    app.register_function("some-app::on-change", changes_of_widgets);
+    let source = iii_sdk::Source::function("widgets::on-change").args(json!({ "draws": 10 }));
+    let options = iii_sdk::ObserverOptions::default();
+    let watching = app.observe_with(source, "some-app::on-change", options);
+    watching.ready().await.unwrap();
+    assert!(!unseen().await);
+    until("both changes", async || *changes.lock().unwrap() == 2).await;
+    app.shutdown();
+    until("the app is gone", unseen).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
     let Some(stack) = stack().await else {
         return;

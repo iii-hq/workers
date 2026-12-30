@@ -133,6 +133,11 @@ The iii app's are in [the wire contract](#the-wire-contract).
 `{ widget_id, session_id, version, removed? }`. Filter on `input.widget_id` or
 `input.session_id`. It says nothing of what is in the widget: open it again.
 
+An app that draws widgets observes it for as long as it is connected, with args
+`{ draws }`, the catalogue it draws. That is how `widgets::write` knows whether
+anybody sees what an agent writes: with no such app, or only ones of before the
+widget's catalogue, its `warnings` say so.
+
 ## Limits
 
 | | |
@@ -224,7 +229,7 @@ card, two VMs) is for the tests of each host.
   "kept": false,
   "pass": "wp_…",
   "bundle": { "path": "widget/<sha256>.js", "hash": "<sha256>", "size": 102400 },
-  "catalog": 9,
+  "catalog": 10,
   "can": [{ "function_id": "photos::pause", "does": "changes", "title": "Pause the move", "here": true }]
 }
 ```
@@ -234,11 +239,15 @@ card, two VMs) is for the tests of each host.
   it, the same in each.
 - `catalog` higher than the app's: draw `text`, and say that a newer app shows
   the widget.
-- Mount the page `root` with `{ place, width }`: `place` is `message`, `context`,
-  `dashboard` or `page`, and `width` in dp. A cell of the Dashboard may mount the
-  widget `main` instead, by the sizes it has.
-- The app draws the title, the frame and the menu ("What it can do", from
-  `can`). A widget draws none of them.
+- In a conversation, mount the message `main` where `widgets::write` was called,
+  as a worker's own message is (catalogue 10): the root is a `Message`, with the
+  widget's `text`. It is about one call that says nothing: `params: { calls: [{
+  "fn": "widget::call", "input": {}, "output": null, "state": "done" }] }`.
+- A cell of the Dashboard mounts the widget `main`, by the sizes it has. The
+  Context and a page mount the page `root` with `{ place, width }`: `place` is
+  `context` or `page`, and `width` in dp.
+- The app draws the title, the frame with a margin of its own, and the menu
+  ("What it can do", from `can`). A widget draws none of them.
 - `not_found`: it was removed, or its conversation was deleted. Draw the `text`
   of the message.
 
@@ -324,12 +333,15 @@ is. Refusals are the codes above, with `too_often` for a ninth observer.
 
 ### When it changes, fails or is kept
 
-- `widgets::on-change`, filtered on `input.widget_id` of what is on the screen:
-  open it again. Keep the last picture until the new one draws.
-- A script that throws: stop it, draw `text` and "The widget stopped", and call
-  `widgets::report { widget_id, version, error }`. An agent that is at work is
-  told, once for a version. `{ told: false }`: it rests, so offer "Tell the
-  agent", which reports again with `tell: true` and starts its turn.
+- One observer of `widgets::on-change` for the app, with args `{ draws }`, for as
+  long as it is connected. A change of a widget that is on the screen: open it
+  again. Keep the last picture until the new one draws.
+- `reportError`, fatal or not, and a script that breaks a limit: call
+  `widgets::report { widget_id, version, error }`. After a fatal one, which is
+  also what a widget that can't be drawn says, stop it, keep its last picture
+  (its `text` when there is none) with a way to run it again. An agent that is
+  at work is told, once for a version. `{ told: false }`: it rests, so offer
+  "Tell the agent", which reports again with `tell: true` and starts its turn.
 - `widgets::keep { widget_id, where, kept }` when the person puts it on a
   Dashboard or takes it away. `where` is the app's own name for the place, the
   same for both.

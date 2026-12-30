@@ -8,11 +8,11 @@ const src = fileURLToPath(new URL('../src/', import.meta.url))
 const project = fileURLToPath(new URL('../', import.meta.url))
 
 /** The script of the widget in `file`, whose default export is its component. */
-export async function build(file, title = 'A widget') {
+export async function build(file, title = 'A widget', text = 'A widget in words') {
   const contents = `
 import Main from ${JSON.stringify(file)}
 import { show } from ${JSON.stringify(`${src}show.ts`)}
-show(Main, ${JSON.stringify({ title })})`
+show(Main, ${JSON.stringify({ title, text })})`
   /** What a widget imports is this project's SDK; what that one imports is the SDK's own. */
   const widgets = {
     name: 'widgets',

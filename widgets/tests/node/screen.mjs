@@ -39,13 +39,18 @@ function observed() {
   known = now
 }
 
+let message
 const does = {
-  mount: () => host.mount('root', { place: 'message', width: 340 }),
+  mount: async () => {
+    message = await host.mountMessage('main', [{ fn: 'widget::call', input: {}, output: null, state: 'done' }], { w: 340 })
+    // What is read where it isn't drawn.
+    return host.messageShows(message).text
+  },
   press: (text) => host.press({ type: 'Button', text }),
   /** What the app answered the call with. */
   answer: (call, value) => calls[call](value),
   event: (event) => host.emitObserved('widget::feed', event),
-  tree: () => host.tree(),
+  tree: () => host.tree(message),
   errors: () => host.errors.map(({ message }) => message),
   toasts: () => host.toasts.map(({ text }) => text),
   /** What the app would stop the script for. */

@@ -14,13 +14,21 @@ let host: TestHost
 /** What the broker answers, by function. */
 let answers: Record<string, Answer>
 let calls: unknown[]
+/** The message of `shown`. */
+let message: number
+
+const widgetOf = (name: string) => fileURLToPath(new URL(`./widgets/${name}.tsx`, import.meta.url))
 
 beforeAll(async () => {
-  bundle = await build(fileURLToPath(new URL('./widgets/orders.tsx', import.meta.url)), 'Orders')
+  bundle = await build(widgetOf('orders'), 'Orders', 'What was ordered')
 })
 afterEach(() => host?.dispose())
 
-async function shown(params: Record<string, unknown> = {}) {
+/** What the app mounts a widget with, in a conversation. */
+const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' } as const
+
+/** In a conversation, `w` wide. */
+async function shown(w = 340) {
   answers = { 'orders::count': { outcome: 'done', value: { count: 12 } } }
   calls = []
   const broker = (asked: unknown) => {
@@ -29,12 +37,12 @@ async function shown(params: Record<string, unknown> = {}) {
     return answers[fn] ?? { outcome: 'refused', code: 'not_listed', message: 'It is not in its list.' }
   }
   host = await createTestHost({ bundle, ns: 'widget', calls: { 'widget::call': broker } })
-  await host.mount('root', params as never)
+  message = await host.mountMessage('main', [CALL], { w })
 }
 
-/** The line of the widget that starts with `about: `. */
-const text = (about: string) => {
-  const lines = JSON.stringify(host.tree()).matchAll(/"text":"([^"]*)"/g)
+/** The line of the widget that starts with `about: `; in its message, unless said. */
+const text = (about: string, inst = message) => {
+  const lines = JSON.stringify(host.tree(inst)).matchAll(/"text":"([^"]*)"/g)
   return [...lines].map(([, line]) => line).find((line) => line?.startsWith(`${about}: `)) ?? ''
 }
 const press = (button: string) => host.press({ type: 'Button', text: button })
@@ -85,14 +93,38 @@ test('it observes the feed, and gets the event out of it', async () => {
   expect(text('event')).toContain('nothing')
 })
 
-test('it knows its place and how wide it is', async () => {
-  await shown({ place: 'context', width: 310 })
-  expect(text('place')).toMatch(/context.*310/)
-  host.dispose()
-  await shown({ place: 'somewhere else' })
-  expect(text('place')).toMatch(/message.*\d/)
+test('in a conversation it is a message: its words, and how wide it is', async () => {
+  await shown()
+  expect(host.ready?.messages).toEqual([{ id: 'main', of: ['widget::call'], when: 'done', catalog: 10, reads: ['widget::call'] }])
+  expect(host.messageShows(message)).toEqual({ shows: 'view', text: 'What was ordered', left: [] })
+  expect(text('place')).toMatch(/message.*340/)
+  await host.resizeMessage(message, 612)
+  expect(text('place')).toMatch(/message.*612/)
+})
+
+test('it knows its place elsewhere too', async () => {
+  await shown()
+  const context = await host.mount('root', { place: 'context', width: 310 })
+  expect(text('place', context)).toMatch(/context.*310/)
+  const page = await host.mount('root', { place: 'somewhere else' })
+  expect(text('place', page)).toMatch(/page.*\d/)
   await host.mountWidget('main', {}, { size: 'L', w: 358, h: 300 })
   expect(host.errors).toEqual([])
+})
+
+test('one that fails as it draws is stopped, and not left as its words', async () => {
+  host = await createTestHost({ bundle: await build(widgetOf('broken')), ns: 'widget', strict: false })
+  await expect(host.mountMessage('main', [CALL])).rejects.toThrow('no orders in the answer')
+  expect(host.errors).toMatchObject([{ fatal: true }])
+})
+
+test('one that fails at a touch says so, and stays', async () => {
+  host = await createTestHost({ bundle: await build(widgetOf('slips')), ns: 'widget', strict: false })
+  const inst = await host.mountMessage('main', [CALL])
+  await press('Slip')
+  expect(host.errors).toMatchObject([{ message: 'slipped' }])
+  expect(host.errors[0]?.fatal).toBeUndefined()
+  expect(host.messageShows(inst).shows).toBe('view')
 })
 
 test('what a widget doesn’t have is not in its SDK', async () => {

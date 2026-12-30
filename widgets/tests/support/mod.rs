@@ -174,9 +174,14 @@ impl Bench {
     }
 }
 
+/// The app of the bench, which draws widgets.
+pub const PHONE: &str = "phone";
+
 fn start(folder: &TempDir, fake: &Arc<Fake>) -> Arc<Worker> {
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
-    Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap()
+    let worker = Worker::new(folder.path().join("widgets"), compiler, fake.clone()).unwrap();
+    worker.app_came(PHONE, 10);
+    worker
 }
 
 pub fn bench() -> Bench {

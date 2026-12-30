@@ -118,6 +118,9 @@ pub struct Options {
     /// What people call the widget.
     #[serde(default)]
     pub title: String,
+    /// It in words.
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +213,7 @@ pub fn compile(source: &str, options: &Options) -> Result<Built, Vec<Diag>> {
     let code = match &linked.main {
         None => code,
         Some(main) => {
-            let about = json!({ "title": options.title });
+            let about = json!({ "title": options.title, "text": options.text });
             format!(
                 "(function($sdk){{\"use strict\";{code}\n$sdk.show({main}, {about});}})($sdk);\n"
             )

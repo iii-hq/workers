@@ -5,7 +5,7 @@ mod support;
 use iii_widgets::error::{Refusal, codes};
 use iii_widgets::others::Decision;
 use iii_widgets::worker::{Can, Does, Writing};
-use support::{Bench, TALK, bench, ids, source, writing};
+use support::{Bench, PHONE, TALK, bench, ids, source, writing};
 
 async fn refusal(bench: &Bench, writing: Writing) -> Refusal {
     match bench.worker.write(writing).await {
@@ -180,6 +180,27 @@ async fn a_request_has_limits() {
         let refused = refusal(&bench, draft).await;
         assert_eq!(refused.code, code, "{at}: {refused}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_hears_when_nobody_sees_what_it_writes() {
+    let bench = bench();
+    let unseen = async || {
+        let written = bench.worker.write(writing(&[])).await.ok().unwrap();
+        written
+            .warnings
+            .iter()
+            .any(|one| one.contains("no iii app"))
+    };
+    assert!(!unseen().await);
+    // One of before the catalogue of the widget draws its words.
+    bench.worker.app_came(PHONE, 9);
+    assert!(unseen().await);
+    bench.worker.app_came("computer", 11);
+    assert!(!unseen().await);
+    bench.worker.app_left("computer");
+    bench.worker.app_left(PHONE);
+    assert!(unseen().await);
 }
 
 #[tokio::test]

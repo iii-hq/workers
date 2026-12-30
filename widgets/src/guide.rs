@@ -199,7 +199,7 @@ mod tests {
                 calls: ids(example.calls),
                 observes: ids(example.observes),
                 title: example.title.to_string(),
-                modules: false,
+                ..Options::default()
             };
             match compile(example.source, &options) {
                 // A function in the lists that the file never names is one.

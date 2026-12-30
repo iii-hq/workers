@@ -1,7 +1,8 @@
 //! What the worker is made of, and what more than one of its functions does.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -14,6 +15,7 @@ use crate::error::{Res, bad, codes, not_found, refuse};
 use crate::events::Changed;
 use crate::lists::{is_an_id, never, only_reads};
 use crate::others::{Called, Decision, Others};
+use crate::sdk::TABLE;
 use crate::shelf::{Draft, Place, Shelf, Widget, now_ms};
 
 /// What an agent may write in one file.
@@ -33,6 +35,9 @@ pub struct Worker {
     others: Arc<dyn Others>,
     broker: Broker,
     changes: broadcast::Sender<Changed>,
+    /// The apps on the engine that draw widgets, by their observer, and the
+    /// catalogue each draws.
+    apps: Mutex<HashMap<String, u32>>,
 }
 
 /// What `widgets::write` was asked for. What is left out of a widget written
@@ -95,7 +100,31 @@ impl Worker {
             broker: Broker::new(others.clone()),
             others,
             changes: broadcast::channel(256).0,
+            apps: Mutex::default(),
         }))
+    }
+
+    fn apps(&self) -> MutexGuard<'_, HashMap<String, u32>> {
+        self.apps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An app that draws widgets of the catalogue `draws` is on the engine.
+    pub fn app_came(&self, observer: &str, draws: u32) {
+        self.apps().insert(observer.to_string(), draws);
+    }
+
+    pub fn app_left(&self, observer: &str) {
+        self.apps().remove(observer);
+    }
+
+    /// What an agent is told when nobody sees what it wrote.
+    fn unseen(&self) -> Option<String> {
+        let seen = self.apps().values().any(|draws| *draws >= TABLE.catalog);
+        (!seen).then(|| {
+            "no iii app that draws widgets is connected to this engine now. Whoever reads the conversation gets \
+the `text` of the widget until one is: say in your answer what they need to know."
+                .to_string()
+        })
     }
 
     pub fn changes(&self) -> broadcast::Receiver<Changed> {
@@ -137,6 +166,7 @@ impl Worker {
             calls: draft.calls.clone(),
             observes: draft.observes.clone(),
             title: draft.title.clone(),
+            text: draft.text.clone(),
             modules: false,
         };
         let built = self.compiler.compile(&draft.source, &options).await;
@@ -147,6 +177,7 @@ impl Worker {
         let mut warnings: Vec<String> = warnings.iter().map(|one| one.say(&draft.source)).collect();
         warnings.truncate(MISTAKES);
         warnings.extend(self.heard(&draft).await?);
+        warnings.extend(self.unseen());
         let draft = Draft { code, ..draft };
         let widget = self.shelf(move |shelf| shelf.write(draft)).await?;
         self.tell_change(&widget, false);

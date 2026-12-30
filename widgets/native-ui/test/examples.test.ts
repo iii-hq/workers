@@ -7,6 +7,9 @@ import { build } from './build.mjs'
 
 let host: TestHost
 let calls: number
+let message: number
+/** What the app mounts a widget with, in a conversation. */
+const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' } as const
 afterEach(() => host?.dispose())
 
 async function shown(name: string, answers: Record<string, unknown>) {
@@ -20,10 +23,10 @@ async function shown(name: string, answers: Record<string, unknown>) {
       : { outcome: 'refused', code: 'not_allowed', message: 'Not in this conversation.' }
   }
   host = await createTestHost({ bundle, ns: 'widget', calls: { 'widget::call': broker } })
-  await host.mount('root', { place: 'message', width: 340 })
+  message = await host.mountMessage('main', [CALL], { w: 340 })
 }
 
-const drawn = () => JSON.stringify(host.tree())
+const drawn = () => JSON.stringify(host.tree(message))
 
 test('photos: reads, observes, pauses and goes on', async () => {
   const answers: Record<string, unknown> = { 'photos::progress': { moved: 1240, total: 4900, paused: false } }
