@@ -1065,9 +1065,9 @@ function letGo(stream) {
   return all.length ? Promise.all(all) : undefined
 }
 
-/** What a person wrote is in the page within this long, or what comes after it
- * no longer waits. */
-const WRITTEN_MS = 250
+/** What a person wrote is in the page within this long after what was before
+ * it, or what comes next no longer waits. */
+const WRITTEN_MS = 1000
 
 /**
  * The input pump of one stream. Ordered events (buttons, keys, text) are
@@ -1458,8 +1458,14 @@ function inputPump(stream) {
     writing = 0
     while (after.length && !writing) take(after.shift())
   }
+  const wait = () => {
+    clearTimeout(patience)
+    patience = setTimeout(written, WRITTEN_MS)
+  }
   stream.applied = (batch) => {
-    if (writing && batch === writing) written()
+    if (!writing) return
+    if (batch === writing) written()
+    else wait()
   }
   /** The viewer is gone: what still waited would hold a key for good. */
   stream.forget = () => {
@@ -1468,8 +1474,7 @@ function inputPump(stream) {
   const write = ({ f: field, e: edits }) => {
     if (typeof field !== 'string' || !Array.isArray(edits)) return
     writing = ++batches
-    clearTimeout(patience)
-    patience = setTimeout(written, WRITTEN_MS)
+    wait()
     emit({ event: 'edit', stream_id: stream.id, batch: writing, field, edits })
   }
   const pressed = () => emit({ event: 'pressed', stream_id: stream.id })

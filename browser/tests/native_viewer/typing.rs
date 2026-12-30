@@ -910,7 +910,10 @@ async fn letters_over_the_video_are_there_before_the_next_key() {
     watch(&on.client, &watcher, &viewer).await;
     wait_for(&on.client, &watcher, "window.ch?.readyState === 'open'").await;
     on.page(
-        "window.order = []; addEventListener('input', () => order.push(mail.value), true);\
+        // The page takes its time over each letter, more over all of them than
+        // a key waits for one.
+        "window.order = []; addEventListener('input', () => { order.push(mail.value);\
+               for (const from = performance.now(); performance.now() - from < 80;); }, true);\
              addEventListener('keydown', (e) => e.isTrusted && order.push(e.key), true); true",
     )
     .await;
