@@ -64,13 +64,6 @@ function Panes() {
   )
 }
 
-async function run(action: () => void) {
-  await act(async () => action())
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 20))
-  })
-}
-
 /** Show the workspace on a phone or a desktop, without motion. */
 async function render(phone: boolean) {
   vi.stubGlobal('matchMedia', (query: string) =>
@@ -82,13 +75,14 @@ async function render(phone: boolean) {
           : !phone,
     }),
   )
-  await run(() =>
+  await act(async () =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
         <Panes />
       </QueryClientProvider>,
     ),
   )
+  await vi.waitFor(() => expect(workspace.layoutSource).toBe('server'))
 }
 
 const scrollTo = HTMLElement.prototype.scrollTo
@@ -287,7 +281,7 @@ it('marks the strip gap without moving tabs until the drop', async () => {
 it('offers only possible moves from the keyboard and follows a moved tab on touch', async () => {
   await split({ phone: true, several: true })
   expect(tab('tools').draggable).toBe(false)
-  await run(() => {
+  await act(async () => {
     tab('tools').dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'F10',
@@ -299,30 +293,36 @@ it('offers only possible moves from the keyboard and follows a moved tab on touc
   const items = () => [
     ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
   ]
-  expect(items().map((el) => el.textContent)).toEqual([
+  const expectMenu = (labels: string[]) =>
+    vi.waitFor(() => expect(items().map((el) => el.textContent)).toEqual(labels))
+  await expectMenu([
     'Move right',
     'Move to the pane on the left',
     'Move to a new pane on the right',
     'Move to a new pane below',
   ])
-  await run(() => items()[1].click())
-  expect(workspace.activeTab.screens).toEqual(['chat', 'workers', 'ext:ide'])
-  expect(mobilePanel).toBe(1)
-  await run(() =>
+  await act(async () => items()[1].click())
+  await vi.waitFor(() => {
+    expect(workspace.activeTab.screens).toEqual(['chat', 'workers', 'ext:ide'])
+    expect(mobilePanel).toBe(1)
+  })
+  await act(async () =>
     tab('tools').querySelector<HTMLButtonElement>('[data-tab-menu]')?.click(),
   )
-  expect(items().map((el) => el.textContent)).toEqual([
+  await expectMenu([
     'Move left',
     'Move to the pane on the right',
     'Move to a new pane on the right',
     'Move to a new pane below',
   ])
-  await run(() => items()[2].click())
-  expect(workspace.activeTab.screens).toEqual([
-    'chat',
-    'traces',
-    'workers',
-    'ext:ide',
-  ])
-  expect(mobilePanel).toBe(2)
+  await act(async () => items()[2].click())
+  await vi.waitFor(() => {
+    expect(workspace.activeTab.screens).toEqual([
+      'chat',
+      'traces',
+      'workers',
+      'ext:ide',
+    ])
+    expect(mobilePanel).toBe(2)
+  })
 })
