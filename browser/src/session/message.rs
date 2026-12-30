@@ -331,6 +331,51 @@ mod tests {
         assert!(said("away").await.is_err());
     }
 
+    // Prevents: the harness has a new word for what a turn does, and an agent is
+    // written to in the middle of one, or never hears.
+    #[tokio::test]
+    async fn every_word_that_the_harness_has_for_a_turn_is_known() {
+        let words = |file: &str, of: &str| -> Vec<String> {
+            let schema = std::fs::read_to_string(file).unwrap();
+            let schema: Value = serde_json::from_str(&schema).unwrap();
+            let words = &schema["response_schema"]["definitions"][of]["enum"];
+            serde_json::from_value(words.clone()).unwrap()
+        };
+        let known = [
+            ("running", Turn::Runs("s_1".into())),
+            ("awaiting_functions", Turn::Runs("s_1".into())),
+            ("completed", Turn::Over("s_1".into())),
+            ("cancelled", Turn::Stopped),
+            ("failed", Turn::Over("s_1".into())),
+        ];
+        let status = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/tests/golden/schemas/harness.status.json"
+        );
+        assert_eq!(
+            words(status, "TurnStatus"),
+            known.each_ref().map(|(word, _)| *word)
+        );
+        for (word, turn) in known {
+            let ask = |function, _| async move {
+                Ok(match function {
+                    "harness::status" => json!({ "status": word }),
+                    _ => json!({ "meta": { "metadata": {} } }),
+                })
+            };
+            assert_eq!(turn_of("s_1", ask).await.unwrap(), turn, "{word}");
+        }
+        // `Rests` listens for all but the one of a turn that goes on.
+        let changed = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../session-manager/tests/golden/schemas/session.on-status-changed.json"
+        );
+        assert_eq!(
+            words(changed, "SessionStatus"),
+            ["idle", "working", "done", "error"]
+        );
+    }
+
     // Prevents: a turn whose end was missed is never asked about again, as people
     // take other pages and give them back.
     #[tokio::test(start_paused = true)]
