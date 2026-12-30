@@ -1153,6 +1153,38 @@ describe('unsent text in a started chat', () => {
     await act(async () => close())
   })
 
+  it('has a file where the iii app put it, also in a draft read again', async () => {
+    const mark = '@attachment(id="shot")'
+    const held = (draft: string) => ({
+      ...session(draft),
+      draft_attachments: [parked('shot')],
+    })
+    const place = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await boot()
+    for (const [draft, text] of [
+      [`make ${mark} red`, 'make  red'],
+      // Written on over there: what is here is in it, so it is followed.
+      [`make ${mark} red, please`, 'make  red, please'],
+    ]) {
+      vi.mocked(getSession).mockResolvedValue(held(draft))
+      await act(async () => {
+        vi.mocked(subscribeSessionDirectory)
+          .mock.calls.at(-1)?.[1]
+          .onMetaUpdated?.({
+            session_id: 's_1',
+            title: 'Renamed',
+            description: '',
+            timestamp: Date.now(),
+          } as never)
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      })
+      expect(api.getDraftText('s_1')).toBe(text)
+      expect(place()).toEqual(['make '.length])
+    }
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
   it('keeps a file attached here that could not be saved with the draft', async () => {
     const old = { ...session(), draft_attachments: [parked('old')] }
     vi.mocked(listSessions).mockResolvedValue([old])
