@@ -282,10 +282,6 @@ async fn a_refused_key_is_stored_nowhere_and_the_words_do_not_repeat_it() {
         left.told.as_deref(),
         Some("The person put it off, so there is nothing to use yet.")
     );
-    assert_eq!(
-        code(fx.fill(&other, json!({ "key": KEY }), None).await),
-        form_codes::FORM_CLOSED
-    );
 }
 
 #[tokio::test]
@@ -515,10 +511,6 @@ async fn asking_again_takes_the_last_form_back_and_filling_it_replaces_the_value
 
     assert_eq!(fx.forms.remove(&second.form_id).await.unwrap().len(), 1);
     assert!(fx.forms.remove(&second.form_id).await.unwrap().is_empty());
-    assert_eq!(
-        code(fx.fill(&second, json!({ "key": KEY }), None).await),
-        form_codes::FORM_CLOSED
-    );
     assert!(fx.forms.list(false).await.unwrap().is_empty());
 }
 
@@ -543,6 +535,38 @@ async fn a_form_put_off_while_its_key_is_tried_stores_nothing() {
     let (filled, ()) = tokio::join!(filling, meanwhile);
     assert_eq!(code(filled), form_codes::FORM_CLOSED);
     assert!(!fx.on_disk().contains("ciphertext"));
+}
+
+#[tokio::test]
+async fn a_form_left_for_later_or_emptied_is_filled_later() {
+    let fx = Fixture::new();
+    let form = fx.ask(json!({})).await.unwrap();
+    fx.forms.close(&form.form_id, false).await.unwrap();
+    let (answer, _) = fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
+    assert_eq!(answer.state, FormState::Filled);
+    let now = async || fx.forms.get(&form.form_id).await.unwrap().unwrap();
+    let view = now().await;
+    assert!(view.kept && view.told.unwrap().contains("is there"));
+
+    fx.forms.remove(&form.form_id).await.unwrap();
+    let view = now().await;
+    assert_eq!((view.kept, view.gone_by), (false, Some(GoneBy::Removed)));
+    fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
+    let view = now().await;
+    assert_eq!((view.kept, view.gone_by, view.gone_at), (true, None, None));
+
+    // Used up or taken back, it takes nothing any more.
+    let once = json!({ "keep": "once", "name": "once" });
+    let once = fx.filled(once, json!({ "key": KEY })).await;
+    fx.forms.resolve("once", Some("payments")).await.unwrap();
+    let back = fx.ask(json!({ "name": "back" })).await.unwrap();
+    fx.forms.close(&back.form_id, true).await.unwrap();
+    for form in [once, back] {
+        assert_eq!(
+            code(fx.fill(&form, json!({ "key": KEY }), None).await),
+            form_codes::FORM_CLOSED
+        );
+    }
 }
 
 #[tokio::test]

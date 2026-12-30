@@ -232,7 +232,8 @@ impl Forms {
             Some(title) => plain("title", &title, MAX_TITLE)?,
             None => request.name.chars().take(MAX_TITLE).collect(),
         };
-        let fields = validate_fields(request.fields.unwrap_or_else(|| {
+        let wants = (!reader.fields.is_empty()).then(|| reader.fields.clone());
+        let fields = validate_fields(request.fields.or(wants).unwrap_or_else(|| {
             vec![Field {
                 id: "key".into(),
                 label: "Key or password".into(),
@@ -571,10 +572,11 @@ impl Forms {
         let mut state = self.state.lock().await;
         self.mark_all(&mut state).await?;
         let mut next = self.load(&mut state).await?.clone();
-        // The form may have been put off, or its conversation deleted, while
-        // the worker was asked: then nothing is stored.
+        // The form may have been put off, its values removed, or its
+        // conversation deleted, while the worker was asked: then nothing is
+        // stored.
         let current = next.forms.get(&asked.form_id).ok_or_else(not_found)?;
-        if !open_to_values(current) {
+        if (current.state, &current.gone_at) != (asked.state, &asked.gone_at) {
             return Err(closed());
         }
         let at = now();
@@ -601,7 +603,9 @@ impl Forms {
         form.checked = form.check.is_some();
         form.filled_at = Some(at.clone());
         form.last_used_at = None;
-        if form.state == FormState::Waiting {
+        form.gone_at = None;
+        form.gone_by = None;
+        if form.state != FormState::Filled {
             form.state = FormState::Filled;
             form.settled_at = Some(at.clone());
         }
@@ -798,9 +802,14 @@ struct Opened {
     commands: bool,
 }
 
-/// One that waits, or one whose values are stored and can be replaced.
+/// One that waits or was left for later, one whose values are stored and can
+/// be replaced, and one whose values the person removed and gives again.
 fn open_to_values(form: &FormRecord) -> bool {
-    form.state == FormState::Waiting || form.sealed.is_some()
+    match form.state {
+        FormState::Waiting | FormState::NotNow | FormState::Refused => true,
+        FormState::Filled => form.sealed.is_some() || form.gone_by == Some(GoneBy::Removed),
+        FormState::Withdrawn => false,
+    }
 }
 
 /// What `secrets::resolve` calls the value: the key, when the form has one

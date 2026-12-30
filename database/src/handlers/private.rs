@@ -33,6 +33,16 @@ const FIELDS: &str = "a database's form has the fields `server` (text, `host` or
      `mysql`) when it is not PostgreSQL";
 const CHECK_MS: u64 = 15_000;
 
+/// The form as an agent, or Settings, asks for it.
+fn fields() -> Value {
+    json!([
+        { "id": "server", "label": "Server", "kind": "text", "hint": "db.example.com or db.example.com:5432" },
+        { "id": "database", "label": "Database", "kind": "text" },
+        { "id": "user", "label": "User", "kind": "text" },
+        { "id": "password", "label": "Password", "kind": "secret" },
+    ])
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CheckReq {
     /// The form's fields, by id.
@@ -247,7 +257,10 @@ pub fn register(iii: &Arc<IIIClient>, state: &AppState) {
              the secrets worker.",
         )
         // A connection stays in the settings, so its password has to.
-        .metadata(iii_private_values::checks(&["until-removed"]))
+        .metadata(iii_private_values::wants(
+            iii_private_values::checks(&["until-removed"]),
+            fields(),
+        ))
         .observable(false),
     );
     let st = state.clone();

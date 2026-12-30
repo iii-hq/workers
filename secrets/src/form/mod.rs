@@ -239,7 +239,7 @@ pub struct AddRequest {
     #[serde(rename = "for")]
     pub reader: String,
     pub name: String,
-    /// Omitted: one `secret` field, `key`.
+    /// Omitted: the fields its worker wants, or one `secret` field, `key`.
     #[serde(default)]
     pub fields: Option<Vec<Field>>,
     #[serde(default)]

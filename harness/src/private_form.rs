@@ -418,14 +418,22 @@ async fn settle_now(
             .with(|inner| inner.waiting.remove(form_id));
         return Ok(None);
     };
-    if !entry.is_open() && entry.state != crate::ask_store::AskState::Answering {
+    let left = !entry.is_open() && entry.state != crate::ask_store::AskState::Answering;
+    if left {
         deps.private_forms
             .with(|inner| inner.waiting.remove(form_id));
-        return Ok(Some(entry));
+        if !entry.card.form.as_ref().is_some_and(left_for_later) {
+            return Ok(Some(entry));
+        }
     }
     let form = get(deps, form_id).await?;
     if form.as_ref().is_some_and(Form::waits) {
         return Ok(None);
+    }
+    // The agent was told that it was put off. It is told once more only when
+    // the person came back to it.
+    if left && !form.as_ref().is_some_and(|form| form.state == "filled") {
+        return Ok(Some(entry));
     }
     let (state, outcome) = match &form {
         Some(form) if form.session_id.as_deref().is_none_or(|id| id == session_id) => {
@@ -450,13 +458,22 @@ async fn settle_now(
     if state != "withdrawn"
         && let Some(outcome) = &outcome
     {
-        delivered = tell(deps, session_id, form_id, outcome).await?;
+        let id = format!("e_form_{form_id}{}", if left { "_later" } else { "" });
+        delivered = tell(deps, session_id, &id, outcome).await?;
     }
     let closed = crate::ask_store::close_form(deps, &entry, &state, outcome_of(&state), delivered);
     let closed = Box::pin(closed).await?;
     deps.private_forms
         .with(|inner| inner.waiting.remove(form_id));
     Ok(Some(closed))
+}
+
+/// A card that is closed and whose form the person can still fill.
+fn left_for_later(card: &Map<String, Value>) -> bool {
+    matches!(
+        card.get("state").and_then(Value::as_str),
+        Some("not_now" | "refused")
+    )
 }
 
 fn outcome_of(state: &str) -> Outcome {
@@ -471,7 +488,7 @@ fn outcome_of(state: &str) -> Outcome {
 async fn tell(
     deps: &Deps,
     session_id: &str,
-    form_id: &str,
+    entry_id: &str,
     outcome: &Value,
 ) -> Result<bool, HarnessError> {
     let session = deps.session().await;
@@ -481,13 +498,13 @@ async fn tell(
     let message = AgentMessage::user_text(format!("[notification] private form: {outcome}"));
     let origin = json!({
         "notification": true,
-        "private_form": { "form_id": form_id, "state": outcome["state"] },
+        "private_form": { "form_id": outcome["form_id"], "state": outcome["state"] },
     });
     let sent = Box::pin(crate::functions::send::inject(
         deps,
         session_id,
         message,
-        Some(&format!("e_form_{form_id}")),
+        Some(entry_id),
         Some(&origin),
     ))
     .await;

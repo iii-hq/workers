@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{ALL_KEEPS, HARNESS, Keep, form_codes};
+use super::{ALL_KEEPS, Field, HARNESS, Keep, form_codes, validate_fields};
 use crate::backend::Caller;
 use crate::error::{SecretsError, codes};
 
@@ -32,6 +32,9 @@ pub struct Reader {
     pub check: Option<String>,
     /// How long it can live with a value.
     pub keep: Vec<Keep>,
+    /// The fields it wants in a form, when it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -43,25 +46,33 @@ pub struct ReadersResponse {
 struct Declared {
     check: bool,
     keep: Vec<Keep>,
+    fields: Vec<Field>,
 }
 
-/// `true`, or `{ "check": true, "keep": ["until-removed"] }`. Anything else
-/// declares nothing.
+/// `true`, or `{ "check": true, "keep": ["until-removed"], "fields": [...] }`.
+/// Anything else declares nothing.
 fn declared(function: &Value) -> Option<Declared> {
     let said = function.get("metadata")?.get(PRIVATE_VALUES)?;
     match said {
         Value::Bool(true) => Some(Declared {
             check: false,
             keep: ALL_KEEPS.to_vec(),
+            fields: Vec::new(),
         }),
-        Value::Object(fields) => {
-            let keep = match fields.get("keep") {
+        Value::Object(said) => {
+            let keep = match said.get("keep") {
                 None => ALL_KEEPS.to_vec(),
                 Some(keep) => serde_json::from_value(keep.clone()).ok()?,
             };
+            // Fields no form could have are not declared.
+            let fields = said
+                .get("fields")
+                .and_then(|fields| serde_json::from_value(fields.clone()).ok())
+                .and_then(|fields| validate_fields(fields).ok());
             Some(Declared {
-                check: fields.get("check") == Some(&Value::Bool(true)),
+                check: said.get("check") == Some(&Value::Bool(true)),
                 keep,
+                fields: fields.unwrap_or_default(),
             })
         }
         _ => None,
@@ -96,6 +107,7 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
                 functions: Vec::new(),
                 check: None,
                 keep: ALL_KEEPS.to_vec(),
+                fields: Vec::new(),
             }));
             out.len() - 1
         });
@@ -114,6 +126,9 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
                 reader.check = Some(id.to_owned());
             }
             reader.keep.retain(|keep| declared.keep.contains(keep));
+            if reader.fields.is_empty() {
+                reader.fields = declared.fields;
+            }
         }
     }
     out
@@ -206,7 +221,8 @@ mod tests {
         watched.as_object_mut().unwrap().remove("observable");
         let list = json!({ "functions": [
             function("payments::charge", "payments", json!(true)),
-            function("payments::try", "payments", json!({ "check": true, "keep": ["until-removed", "conversation"] })),
+            function("payments::try", "payments", json!({ "check": true, "keep": ["until-removed", "conversation"],
+                "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }] })),
             { "function_id": "payments::list", "worker_name": "payments", "namespace": "default" },
             { "function_id": "todo::list", "worker_name": "todo", "namespace": "default", "metadata": { "private_values": "yes" } },
             watched,
@@ -217,12 +233,13 @@ mod tests {
         let found = parse(&list, "default");
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(
-            found[0],
-            Ok(Reader {
-                worker: "payments".into(),
-                functions: vec!["payments::charge".into(), "payments::try".into()],
-                check: Some("payments::try".into()),
-                keep: vec![Keep::UntilRemoved, Keep::Conversation],
+            serde_json::to_value(found[0].clone().unwrap()).unwrap(),
+            json!({
+                "worker": "payments",
+                "functions": ["payments::charge", "payments::try"],
+                "check": "payments::try",
+                "keep": ["until-removed", "conversation"],
+                "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }],
             })
         );
         let (worker, why) = found[1].clone().unwrap_err();

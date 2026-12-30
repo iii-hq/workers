@@ -38,6 +38,7 @@ const REFUSED: &str = "wrong_canary_55d1aa";
 const STREET: &str = "14 Quokka Canary Lane";
 const RECIPIENT: &str = "Leonora Canaryfield";
 const KEPT_HERE: &str = "qy_live_canary_conversation_b81e";
+const LATE: &str = "qy_live_canary_late_c40d9b";
 
 struct Stack {
     root: PathBuf,
@@ -761,6 +762,17 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     assert_eq!(told[1]["state"], "refused");
     assert!(told[1].get("ref").is_none());
     later.quiet().await;
+    // The person comes back to it, and the agent goes on.
+    model.will(&later.id, [Says::Text("Refunded.")]);
+    let filled = later.fill(&form, json!({ "key": LATE }), None).await;
+    assert_eq!(filled["state"], "filled", "{filled}");
+    let told = later.told(3).await;
+    assert_eq!(
+        (&told[2]["state"], &told[2]["ref"]),
+        (&json!("filled"), &json!("secret://later"))
+    );
+    later.quiet().await;
+    assert_eq!(later.card(&form).await["form"]["state"], "filled");
 
     // 3. An address, read one time by a worker that prints it back.
     let parcel = Chat {
@@ -951,7 +963,13 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         held[0]
     );
     chat.quiet().await;
-    later
+    // A conversation without a private value goes on.
+    let plain = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-plain".into(),
+    };
+    plain
         .say(
             "Go on.",
             [
@@ -960,13 +978,13 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
             ],
         )
         .await;
-    let passed = later.results("state::get", 1).await;
+    let passed = plain.results("state::get", 1).await;
     assert_ne!(
         passed[0]["details"]["error"], "private_value_check_failed",
         "{}",
         passed[0]
     );
-    later.quiet().await;
+    plain.quiet().await;
 
     // What the engine says it traced and logged, then every file.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1041,7 +1059,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         assert!(!found.is_empty(), "the search does not read {folder}");
     }
     let mut private = Vec::new();
-    for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE] {
+    for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE, LATE] {
         private.extend(spellings(value));
     }
     private.extend(password.iter().flat_map(|value| spellings(value)));

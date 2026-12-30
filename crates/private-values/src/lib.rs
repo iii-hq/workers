@@ -46,6 +46,14 @@ pub fn checks(keep: &[&str]) -> Value {
     json!({ PRIVATE_VALUES: { "check": true, "keep": keep } })
 }
 
+/// [`checks`] with the fields the worker wants in a form, as
+/// `secrets::form::ask` takes them. An agent reads them in
+/// `secrets::form::readers`, and a form started in Settings has them.
+pub fn wants(mut checks: Value, fields: Value) -> Value {
+    checks[PRIVATE_VALUES]["fields"] = fields;
+    checks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +64,11 @@ mod tests {
         assert_eq!(
             checks(&["conversation"]),
             json!({ "private_values": { "check": true, "keep": ["conversation"] } })
+        );
+        let key = json!([{ "id": "key", "label": "Secret key", "kind": "secret" }]);
+        assert_eq!(
+            wants(checks(&["once"]), key.clone()),
+            json!({ "private_values": { "check": true, "keep": ["once"], "fields": key } })
         );
     }
 }

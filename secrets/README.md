@@ -244,7 +244,7 @@ takes another form. A name that is in use is refused (`NAME_TAKEN`).
 | `secrets::form::ask` | Open a form, from a turn of the harness | the harness, for its agent |
 | `secrets::form::readers` | The workers that read private values, and how long each can keep one | anyone |
 | `secrets::form::get` / `list` | What to draw: the words, the state, whether it is kept, when it was used, and `told`, what the agent is told word for word. Never a value or a part of one | apps |
-| `secrets::form::fill` | The person's answer. The worker's check runs first; nothing is stored when it refuses, and `refused` has its words. On a form that is kept, replaces the values | manager token |
+| `secrets::form::fill` | The person's answer. The worker's check runs first; nothing is stored when it refuses, and `refused` has its words. On a form that is kept, replaces the values; one that was put off, or whose values were removed, can still be filled | manager token |
 | `secrets::form::not-now` | Put it off | manager token, or the harness |
 | `secrets::form::remove` | Erase the values | manager token |
 | `secrets::form::add` | A form that no agent asked for, from Settings | manager token |
@@ -270,7 +270,9 @@ that tries the values before they are stored:
   them. It gets `{ name, values: { <field>: "…" } }` and answers `{ ok: true }`,
   or `{ ok: false, message, field? }` with a short `message` for the person. It
   has 30 seconds. `keep` lists how long the worker can live with a value
-  (absent: any).
+  (absent: any). `fields`, as a form takes them, says what it wants to be
+  asked: the agent reads it in `secrets::form::readers`, and so does the form
+  a person starts in Settings.
 
 A function that says it and can be observed does not count
 (`READER_NOT_READY`).
