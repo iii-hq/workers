@@ -154,9 +154,16 @@ eachApp('what the agent did', () => {
   it('observes them before it reads them, and only this tab’s', async () => {
     const { host } = await opened([{ ...SHOP, holder: agent() }])
     expect(subsOf(host, 'browser::on-step')).toEqual([tabObserver('s1')])
-    const observed = host.requests.findIndex((r) => r.method === 'on' && r.args.fn === 'browser::on-step')
-    const read = host.requests.findIndex((r) => r.args.fn === 'browser::steps::read')
-    expect(read).toBeGreaterThan(observed)
+    // The read goes out once the host has answered that the observer is there.
+    const said = (dir: string, of: (entry: unknown[]) => boolean) =>
+      host.transcript.findIndex((m) => m.dir === dir && (JSON.parse(m.message) as unknown[][]).some(of))
+    const bound = host.requests.find((r) => r.method === 'on' && r.args.fn === 'browser::on-step')?.reqId
+    const read = host.requests.find((r) => r.args.fn === 'browser::steps::read')?.reqId
+    const answered = said('toVm', (e) => e[0] === 8 && e[1] === bound)
+    expect(answered).toBeGreaterThan(0)
+    expect(
+      said('fromVm', (e) => JSON.stringify(e).includes('browser::steps::read') && e.includes(read)),
+    ).toBeGreaterThan(answered)
     await host.env({ visible: false })
     expect(subsOf(host, 'browser::on-step')).toEqual([])
   })
