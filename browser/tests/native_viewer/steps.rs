@@ -330,7 +330,13 @@ async fn only_what_an_agent_does_is_a_step() {
     let row = shop.row(&shop.id).await;
     assert_eq!(row["holder"]["step"]["text"], "Pressed Tab", "{row}");
     sleep(Duration::from_millis(500)).await;
-    assert!(!first.is_empty());
+    // Whose page it is, without what they do in it.
+    let has = first.iter().filter(|event| event["holder"].is_object());
+    assert!(has.clone().count() > 0, "{first:?}");
+    assert!(
+        has.clone()
+            .all(|event| event["holder"].get("step").is_none())
+    );
     assert_eq!(all_of(&mut updated), [Value::Null; 0], "one for each step");
 
     shop.take().await;

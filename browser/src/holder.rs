@@ -60,7 +60,8 @@ pub struct Holder {
     /// `person`: the screen the page was taken on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_id: Option<String>,
-    /// `agent`: the newest of its steps. `browser::on-step` tells the next ones.
+    /// `agent`: the newest of its steps. `browser::on-step` tells the next ones, and
+    /// `browser::on-session-updated` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
 }

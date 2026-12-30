@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::holder::{Who, words};
 use crate::session::now_ms;
 
-/// Steps of a tab that are kept.
+/// Steps of a tab that are kept. More only while more than that are under way.
 pub const KEPT: usize = 50;
+/// Fields that one step has: the next write is a step of its own.
+const MAX_FIELDS: usize = 50;
 /// Characters of a name, or of an address.
 const MAX_NAME: usize = 40;
 /// One like the last one, this long after it, is a step of its own.
@@ -402,6 +404,7 @@ impl Entry {
             && self.step.kind == doing.kind()
             && self.step.ok == Some(true)
             && self.who == *who
+            && self.fields.len() < MAX_FIELDS
             && self.step.ended.is_some_and(lately)
     }
 
@@ -463,10 +466,17 @@ impl Steps {
         entry.does(act, doing);
         let step = entry.step.clone();
         self.0.push_back(entry);
-        if self.0.len() > KEPT {
-            self.0.pop_front();
-        }
+        self.forget();
         step
+    }
+
+    /// The oldest go, but none that is under way: its end is still to be told.
+    fn forget(&mut self) {
+        while self.0.len() > KEPT
+            && let Some(over) = self.0.iter().position(|entry| entry.step.ended.is_some())
+        {
+            self.0.remove(over);
+        }
     }
 
     /// An act is over: the steps that changed. One that fails after others like
@@ -480,7 +490,9 @@ impl Steps {
         let before = entry.before.take().filter(|_| !ok);
         let Some(before) = before else {
             entry.tell();
-            return vec![entry.step.clone()];
+            let ended = entry.step.clone();
+            self.forget();
+            return vec![ended];
         };
         let (doing, who) = (entry.doing.clone(), entry.who.clone());
         entry.fields.truncate(before.fields);
@@ -788,5 +800,45 @@ mod tests {
             ("Went back", "Pressed Tab")
         );
         assert!(all.windows(2).all(|pair| pair[0].id > pair[1].id));
+    }
+
+    // Prevents: a page that is slow to open is "Opening …" for good, for whoever
+    // watches, as its step is gone when it ends.
+    #[test]
+    fn a_step_under_way_is_not_forgotten() {
+        let mut steps = Steps::default();
+        let opens = || Doing::Navigate("https://shop.example/".to_string());
+        let (slow, first) = steps.begins(opens(), &None, 0);
+        for _ in 0..KEPT {
+            done(&mut steps, Doing::Back, 0);
+        }
+        let all = steps.all();
+        assert_eq!((all.len(), all[KEPT - 1].id), (KEPT, first.id));
+        let ended = steps.ends(slow, true, 9).remove(0);
+        assert_eq!(
+            (ended.id, ended.text.as_str()),
+            (first.id, "Opened shop.example")
+        );
+        // More are kept while more are under way, and no longer.
+        let acts: Vec<ActId> = (0..=KEPT)
+            .map(|_| steps.begins(opens(), &None, 10).0)
+            .collect();
+        assert_eq!(steps.all().len(), KEPT + 1);
+        for act in acts {
+            assert_eq!(steps.ends(act, true, 11).len(), 1);
+        }
+        assert_eq!(steps.all().len(), KEPT);
+    }
+
+    // Prevents: an agent that fills forms all day has one step that never ends, and
+    // each write takes longer than the one before.
+    #[test]
+    fn so_many_fields_are_one_step_and_no_more() {
+        let mut steps = Steps::default();
+        for n in 0..MAX_FIELDS + 2 {
+            done(&mut steps, field(&format!("Field {n}")), 0);
+        }
+        let all = "Wrote in “Field 50” and “Field 51”";
+        assert_eq!(texts(&steps), [all, "Wrote in 50 fields"]);
     }
 }

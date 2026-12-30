@@ -1983,8 +1983,9 @@ call itself a person.
 For the person who watches, the worker says in a few words what an agent does
 in a tab. Nobody passes them: they are made from the act itself.
 `browser::steps::read { session_id }` has the last 50, the newest first,
-`browser::on-step` tells each as it begins and as it ends, and `holder` has the
-newest one of the agent that has the page, in `step`:
+`browser::on-step` tells each as it begins and as it ends, and `holder` in
+`browser::sessions::list` has the newest one of the agent that has the page, in
+`step` (`browser::on-session-updated` has none):
 
 ```json
 { "id": 1798642675605, "rev": 1798642675606, "kind": "write",
@@ -2011,7 +2012,8 @@ newest one of the agent that has the page, in `step`:
   a name are told without it: that is what somebody chose or wrote.
 - **In a row**, writes are one step ("Wrote in “Email” and “Full name”", then
   "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
-  whoever shows it changes the line that is there.
+  whoever shows it changes the line that is there. After 50 fields the next write
+  is a step of its own.
 - **To follow them**, observe first, then read, and go by `rev`: it rises with
   each change of a step, and events may overtake one another on their way. Of two
   with one `id` the higher `rev` is so, whether an event brought it or

@@ -3543,9 +3543,8 @@ impl Sessions {
 
     pub(crate) async fn emit_updated(&self, tab: &Tab) {
         let mut told = self.holding.telling.lock().await;
-        let holder = self.holder(&tab.id);
-        let asks = self.asks(&tab.id);
-        let shown = holds::Shown::new(holder.as_ref(), asks);
+        let shown = self.shown(&tab.id);
+        let (holder, asks) = (shown.holder.clone(), shown.asks);
         told.insert(tab.id.clone(), shown);
         // As of now: its turn may have been long in coming.
         let session = self.get(&tab.id);

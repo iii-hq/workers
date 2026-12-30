@@ -123,7 +123,7 @@
             "format": "int64"
           },
           "step": {
-            "description": "`agent`: the newest of its steps. `browser::on-step` tells the next ones.",
+            "description": "`agent`: the newest of its steps. `browser::on-step` tells the next ones, and `browser::on-session-updated` has none.",
             "anyOf": [
               {
                 "$ref": "#/definitions/Step"
