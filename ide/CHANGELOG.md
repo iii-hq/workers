@@ -4,6 +4,23 @@
 
 ### Added
 
+- **The person sees and stops what an agent left running** (chat-activity D8).
+  `shell::background::list|read|stop|on-changed` (internal) give the harness a
+  session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
+  any byte offset while it runs, how it ended, and a stop that ends its whole
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). What a finished
+  command left running in that group (`npm run dev &`) stays there to see and to
+  stop, and `shell::kill` and `harness::stop` end it too; the agent hears of its
+  command's end as before. `shell::exec_bg`
+  takes an optional `description` ("Dev server"). A job's record and its
+  `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
+  `agent`, `timeout`), and, when the person did, a `note` that it did not fail
+  and is not to be started again unless they ask. Agents cannot call the four.
+  A command line still never appears in `shell::list`. Whose Chat shows a job comes
+  from the harness alone (1.13.0 or later, by the call's metadata). With an older
+  one these four show nothing, and `harness::stop` ends the session's jobs as
+  before: the two workers update in any order.
+
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -188,18 +205,29 @@
 
 ### Changed
 
-- **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
-  changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
-  split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
-  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
-- The counts above a diff agree with it when more than some 200 lines changed. They counted
-  everything between the first and the last change.
+- **An agent's file calls leave the permission settings and the chat projects
+  alone.** Only a person changes them, in the console. Every `coder::*` and
+  `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
+  an agent, whatever folders its chat was granted: in `config/` the entries
+  `approval-gate`, `harness` and `harness-chat` (by file name or by the `id`
+  inside), and in `data/` the chat projects, the saved folders, `state/`,
+  `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
+  chmod of `config/`, `data/` or the whole project folder is refused as well,
+  and a recursive `sed` that would reach one of them changes nothing and asks for
+  a narrower `path` or an `include_glob`. The answer is `C220`/`S220`, opens no
+  card and tells the agent what to ask the person.
+  Other settings files, reads and what a person does in the IDE page stay as
+  they were.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
   matches one, tell the person why." An agent refused an env file went looking
   for the path instead of saying the file is protected. Both cases still read
   byte-identically, and the code stays `C211`.
+- **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
+  changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
+  split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
+  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
 - **A `shell::status` or `shell::kill` `S211` says where the job went.** After
   `no such job: <id>` the message adds that job records live in this worker's
   memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
@@ -230,6 +258,8 @@
   `on-turn-completed`, and calls every function with `iii.call`. The console
   page observes the same functions and renders `shell::*` calls through
   `host.functionCalls`.
+- The counts above a diff agree with it when more than some 200 lines changed. They counted
+  everything between the first and the last change.
 - **Dot entries show in the explorer by default** (`.github`, `.gitignore`,
   `.cargo`…), as in other IDEs; the eye in the header still hides them, and
   git's own `.git` folder stays out. The choice is saved as `hideDotfiles`;
@@ -278,6 +308,28 @@
 
 ### Fixed
 
+- **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
+  The job stayed `running` for up to 10 s after its command ended, while the kill
+  answered `killed: true` and signalled nothing. The process group is signalled
+  now, and a kill that reaches nothing says `killed: false`.
+- **A git read in a folder runs git and nothing else.** The page's status,
+  diff, log and file reads, the turn snapshots, the file watch's check of what
+  is ignored and the templates cache no longer start the file watcher, hooks,
+  filters, merge drivers, diff tools or signature programs set up in a
+  repository, and no longer fetch the objects a partial clone lacks. A turn
+  snapshot still records a repository inside the folder at its commit, and no
+  longer runs git in there. Staging, committing, checking out, merging and
+  pushing work as before. So a Git LFS file can show as changed until an
+  ordinary `git status` has run in the folder; the page sees to that itself
+  after its own checkouts, merges and rollbacks and in a new worktree, which
+  can take a second. Changes inside a submodule do not mark it, and a partial
+  clone shows git's own message for an object it does not have. A diff has a
+  file with a filter as it is on disk, so Generate gives the model only its
+  name, and Copy as patch and Create patch ask to leave it out. All three take
+  a selected name as it is, so `[id].tsx` no longer brings in an edited
+  `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
+  into the old one. The file watch goes on after ten seconds when git does not
+  say what is ignored.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,

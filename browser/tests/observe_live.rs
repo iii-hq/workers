@@ -33,9 +33,15 @@ use tokio::time::{Instant, sleep, timeout};
 mod required;
 
 /// What carries credentials, or somebody's documents.
-const CLOSED: [&str; 3] = [
+const CLOSED: [&str; 9] = [
+    "browser::ask::answer",
+    "browser::ask::file",
+    "browser::ask::get",
     "browser::cookies::list",
     "browser::cookies::set",
+    "browser::field::edit",
+    "browser::field::get",
+    "browser::field::step",
     "browser::render-html",
 ];
 
@@ -283,7 +289,7 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
             Duration::from_secs(10),
             client.call(CallRequest {
                 function_id: "engine::functions::list".into(),
-                payload: json!({}),
+                payload: json!({ "include_internal": true }),
                 action: None,
                 timeout_ms: Some(10_000),
             }),
@@ -292,10 +298,8 @@ async fn functions_with_secrets_or_documents_refuse_observers() {
         .expect("functions list in time")
         .expect("functions list");
         let functions = listed["functions"].as_array().cloned().unwrap_or_default();
-        if functions
-            .iter()
-            .any(|f| f["function_id"] == "browser::cookies::set")
-        {
+        let there = |id: &&str| functions.iter().any(|f| f["function_id"] == **id);
+        if CLOSED.iter().all(there) {
             break functions;
         }
         assert!(Instant::now() < deadline, "the worker registered nothing");
