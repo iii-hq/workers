@@ -85,6 +85,11 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=allow
 iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny reason="not on prod"
 ```
 
+A call can be held again under the same ids, for example for a folder. Send the
+`pending_at` of the record the person was shown and the answer settles that hold
+only: when the call is held at another time by then, it changes nothing and
+returns `resolved: false`. Without `pending_at` it settles the hold there is.
+
 ## Permission model
 
 Per-session mode plus two allow-lists, under a deployment floor no mode

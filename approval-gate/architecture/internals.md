@@ -154,8 +154,10 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
      fields are omitted on any failure. With nothing left, the call is
      denied (`gate_unavailable`) and no record is written.
    - Record written **synchronously before returning hold** — write failure
-     → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
-     on the write means a concurrent duplicate won the race: skip emission.
+     → deny (`gate_unavailable`), never hold blind. The write is a
+     `state::compare-and-set` against what the backstop read: one that finds
+     another value means a concurrent duplicate won the race. Its record
+     stays, with the `pending_at` people answer with: skip emission.
    - `approval::on-pending-created` is called via `tokio::spawn` **after**
      the hook returns — the notification call never blocks the hook's hot
      path.
@@ -187,8 +189,9 @@ Why not `state::delete` alone? The engine's delete handler is get-then-delete
 (non-atomic at the worker layer) — two racing deleters could both read the
 live value and double-emit.
 
-Resolve order: read the record, then the approval mark (an `allow` on a
-`function` record only), then `harness::function::resolve`, then delete,
+Resolve order: read the record, compare its `pending_at` with the one the
+answer names, if any (another one ends it here: `resolved: false`, nothing
+written), then the approval mark (an `allow` on a `function` record only), then `harness::function::resolve`, then delete,
 then emit. An `allow` the floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that

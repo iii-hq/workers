@@ -15,7 +15,10 @@ use crate::functions::bindings::message_added::BindingAck;
 use crate::kv;
 use crate::preferences::{self, parse_thinking_level, parse_verbosity, thinking_level_wire};
 use crate::telemetry;
-use crate::types::{ChatFsm, HttpRequest, PendingApprovalRecord, ResolveDecision, TelegramUpdate};
+use crate::types::{
+    ApprovalCallbackData, ChatFsm, HttpRequest, PendingApprovalRecord, ResolveDecision,
+    TelegramUpdate,
+};
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WebhookResponse {
@@ -478,68 +481,101 @@ async fn handle_callback(
         return Ok(());
     }
 
-    if let Some(token) = data.strip_prefix("a:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved")).await?;
-        return Ok(());
-    }
-    if let Some(token) = data.strip_prefix("d:") {
-        resolve_callback(deps, token, ResolveDecision::Deny, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Rejected")).await?;
-        return Ok(());
-    }
-    if let Some(token) = data.strip_prefix("w:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, true, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved always")).await?;
-        return Ok(());
-    }
-
-    telegram::answer_callback_query(deps, &cb.id, None).await?;
+    let answer = match data.split_once(':') {
+        Some(("a", token)) => Some((token, ResolveDecision::Allow, false)),
+        Some(("d", token)) => Some((token, ResolveDecision::Deny, false)),
+        Some(("w", token)) => Some((token, ResolveDecision::Allow, true)),
+        _ => None,
+    };
+    let told = match answer {
+        Some((token, decision, always)) => {
+            Some(resolve_callback(deps, token, decision, always, &cfg).await?)
+        }
+        None => None,
+    };
+    telegram::answer_callback_query(deps, &cb.id, told).await?;
     Ok(())
 }
 
-async fn resolve_callback(
+const NOT_WAITING: &str = "Nothing was decided: this request is not waiting any more";
+
+/// Answer the hold the buttons `token` were sent for. Returns what to tell the
+/// person.
+pub async fn resolve_callback(
     deps: &Deps,
     token: &str,
     decision: ResolveDecision,
     approve_always: bool,
     cfg: &WorkerConfig,
-) -> Result<(), Error> {
+) -> Result<&'static str, Error> {
     if !deps.approval_gate.is_available() {
-        return Ok(());
+        return Ok("Nothing was decided: approvals are not available now");
     }
     let Some(data) = kv::load_approval_callback(deps, token).await else {
-        return Ok(());
+        return Ok(NOT_WAITING);
     };
-    if approve_always {
-        approval::approve_always(
-            &deps.iii,
-            &data.session_id,
-            &data.function_id,
-            data.namespace.as_deref(),
-            cfg.timeout_ms,
-        )
-        .await?;
-    }
-    let reason = if decision == ResolveDecision::Deny {
-        Some("rejected via telegram".into())
-    } else {
-        None
-    };
-    approval::resolve(
+    let allow = decision == ResolveDecision::Allow;
+    let answer = approval::resolve(
         &deps.iii,
         approval::ResolveRequest {
-            session_id: data.session_id,
-            function_call_id: data.function_call_id,
+            session_id: data.session_id.clone(),
+            function_call_id: data.function_call_id.clone(),
             decision,
-            reason,
-            namespace: data.namespace,
+            reason: (!allow).then(|| "rejected via telegram".into()),
+            namespace: data.namespace.clone(),
+            pending_at: data.pending_at,
         },
         cfg.timeout_ms,
     )
-    .await?;
+    .await;
+    let settled = match answer {
+        Ok(answer) => answer.resolved,
+        // The gate answers an approval when the call it let run is over.
+        Err(error) if allow && timed_out(&error) => {
+            if !runs(deps, &data, cfg).await {
+                return Err(error);
+            }
+            true
+        }
+        Err(error) => return Err(error),
+    };
     kv::delete_approval_callback(deps, token).await;
-    Ok(())
+    if !settled {
+        return Ok(NOT_WAITING);
+    }
+    if !approve_always {
+        return Ok(if allow { "Approved" } else { "Rejected" });
+    }
+    // Only now: buttons that are too late must leave no rule.
+    let rule = approval::approve_always(
+        &deps.iii,
+        &data.session_id,
+        &data.function_id,
+        data.namespace.as_deref(),
+        cfg.timeout_ms,
+    );
+    Ok(match rule.await {
+        Ok(()) => "Approved always",
+        Err(error) => {
+            tracing::warn!(%error, "approve always failed");
+            "Approved once: the rule was not saved"
+        }
+    })
+}
+
+/// Also when it was the gate that waited: its error tells only in words.
+fn timed_out(error: &Error) -> bool {
+    matches!(error, Error::Timeout) || error.to_string().contains("timed out")
+}
+
+/// Whether the hold of these buttons was approved, and its call runs.
+async fn runs(deps: &Deps, data: &ApprovalCallbackData, cfg: &WorkerConfig) -> bool {
+    let pending = approval::list_pending(&deps.iii, &data.session_id, cfg.timeout_ms).await;
+    pending.unwrap_or_default().iter().any(|held| {
+        held.approved
+            && held.function_call_id == data.function_call_id
+            && (data.pending_at.is_none() || held.pending_at == data.pending_at)
+    })
 }
 
 pub async fn send_user_message(

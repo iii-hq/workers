@@ -244,21 +244,11 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
             );
             HookOutput::Continue
         }
-        Ok(Some(prior)) => {
-            // A generic pre-call approval can transition into this
-            // filesystem approval while approval::resolve is still running.
-            // put() has already replaced it atomically; emit the new request
-            // so the UI explains why the call remains paused. Same-kind
-            // duplicates were returned by evaluate() before reaching here.
-            if pending::parse_record(&prior).is_some_and(|prior| prior.kind != record.kind) {
-                let sink = deps.sink.clone();
-                tokio::spawn(async move {
-                    sink.pending_created(&record).await;
-                });
-            }
-            HookOutput::Hold
-        }
-        Ok(None) => {
+        // put() may have replaced a record: the generic approval that
+        // approval::resolve is still running, or one a concurrent duplicate
+        // wrote. The new one is told either way, since an answer names its
+        // `pending_at`.
+        Ok(()) => {
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
@@ -275,7 +265,8 @@ mod tests {
     use super::*;
     use crate::pending::PENDING_SCOPE;
     use crate::testkit::{
-        BootOpts, TestStack, log_snapshot, settle, state_get, state_set, with_stack,
+        BootOpts, SLOW_SESSION_ID, TestStack, log_snapshot, settle, state_get, state_set,
+        with_stack,
     };
 
     fn jail_message(requested_root: &str) -> String {
@@ -632,6 +623,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -665,6 +657,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: namespace.map(str::to_string),
+                pending_at: None,
             };
             let old = crate::functions::resolve::handle(&stack.deps, allow(None)).await;
             assert!(
@@ -727,6 +720,47 @@ mod tests {
 
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// Two copies of one step at once: whoever writes last is held, so people
+    /// are told about that record and answer with its `pending_at`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_hold_written_over_another_is_told() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            // The session read keeps this copy between its check and its write.
+            let deps = stack.deps.clone();
+            let late = tokio::spawn(async move {
+                handle(&deps, jail_input(SLOW_SESSION_ID, "c_1", "/a/b")).await
+            });
+            tokio::time::sleep(crate::functions::gate::SESSION_CONTEXT_BUDGET / 2).await;
+            let key = format!("{SLOW_SESSION_ID}/c_1");
+            state_set(
+                &stack.iii,
+                PENDING_SCOPE,
+                &key,
+                json!({
+                    "session_id": SLOW_SESSION_ID,
+                    "turn_id": "t_1",
+                    "function_call_id": "c_1",
+                    "function_id": "shell::fs::read",
+                    "kind": "filesystem_access",
+                    "arguments_excerpt": {},
+                    "pending_at": 100,
+                    "depth": 0,
+                }),
+            )
+            .await;
+
+            assert_eq!(late.await.unwrap().unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, &key).await;
+            assert_ne!(held["pending_at"], json!(100));
+            settle().await;
+            let created = log_snapshot(&stack.created);
+            assert_eq!(created.len(), 1, "{created:?}");
+            assert_eq!(created[0]["pending_at"], held["pending_at"]);
         })
         .await;
     }
@@ -799,6 +833,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -827,6 +862,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
 
             // Generic-record arm: held for (default, default).

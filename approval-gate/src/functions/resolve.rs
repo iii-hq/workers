@@ -21,6 +21,10 @@
 //! `filesystem_access` records are never marked: their `allow` ignores the
 //! `approved` field.
 //!
+//! An answer may name the hold it is for with `pending_at`. It is compared
+//! with the record read, before anything else: when they differ, the answer
+//! is `resolved: false` and nothing is written.
+//!
 //! Crash ordering: `harness::function::resolve` FIRST, then delete, then
 //! emit — a crash between the first two leaks one record until turn/session
 //! cleanup; it can never lose a decision.
@@ -81,6 +85,19 @@ async fn resolve_record(
     stored: Value,
 ) -> Result<ResolveResponse, ApprovalError> {
     let iii = deps.iii.as_ref();
+
+    if req.pending_at.is_some_and(|at| at != record.pending_at) {
+        tracing::info!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            pending_at = record.pending_at,
+            "answer ignored: it names another hold of this call"
+        );
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed: None,
+        });
+    }
 
     // An old surface shows no namespace, so it may not allow a call held in
     // another one. `deny` is always safe.
@@ -700,6 +717,7 @@ mod tests {
             reason: reason.map(str::to_string),
             access_duration: None,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -1290,6 +1308,49 @@ mod tests {
         .await;
     }
 
+    /// An answer to the hold of `pending_at`; the seeded records are held at
+    /// 100.
+    fn answer(decision: ResolveDecision, pending_at: i64) -> ResolveRequest {
+        ResolveRequest {
+            pending_at: Some(pending_at),
+            ..req(decision, None)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_for_another_hold_changes_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                let res = handle(&stack.deps, answer(decision, 99)).await.unwrap();
+                assert!(!res.resolved, "{decision:?}");
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    held,
+                    "{decision:?}"
+                );
+            }
+            settle().await;
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            assert!(log_snapshot(&stack.resolved).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_for_this_hold_settles_it() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                seed_record(&stack.iii).await;
+                let res = handle(&stack.deps, answer(decision, 100)).await.unwrap();
+                assert!(res.resolved, "{decision:?}");
+            }
+            assert_eq!(log_snapshot(&stack.harness_calls).len(), 2);
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn unknown_call_returns_resolved_false() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -1314,6 +1375,7 @@ mod tests {
                     reason: None,
                     access_duration: None,
                     namespace: None,
+                    pending_at: None,
                 },
             )
             .await
@@ -1367,6 +1429,7 @@ mod tests {
             reason: None,
             access_duration: scope,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -1434,6 +1497,28 @@ mod tests {
             assert_eq!(harness.len(), 1, "{harness:?}");
             assert_eq!(harness[0]["action"], json!("execute"));
             assert_eq!(harness[0]["fs_scope"]["grants"], json!(["/a/b"]));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_answer_for_another_hold_grants_and_remembers_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_filesystem_access_record(&stack.iii, "/a/b").await;
+            register_filesystem_grant_fake(&stack, false);
+
+            let allow = ResolveRequest {
+                pending_at: Some(99),
+                ..grant_req(Some(AccessDuration::Session))
+            };
+            assert!(!handle(&stack.deps, allow).await.unwrap().resolved);
+            let deny = answer(ResolveDecision::Deny, 99);
+            assert!(!handle(&stack.deps, deny).await.unwrap().resolved);
+
+            let harness = log_snapshot(&stack.harness_calls);
+            assert!(harness.is_empty(), "{harness:?}");
+            let denied = state_get(&stack.iii, filesystem_access_state::DENIED_SCOPE, "s_1").await;
+            assert!(denied.is_null(), "{denied}");
         })
         .await;
     }
@@ -1715,6 +1800,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 
@@ -1743,6 +1829,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 
