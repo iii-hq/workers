@@ -384,6 +384,24 @@ pub(crate) fn no_answer(agent: &AgentProcess, mut error: String) -> Failure {
 mod tests {
     use super::*;
 
+    /// Nobody asks for the key of an agent that needs none.
+    struct NoHost;
+
+    #[async_trait::async_trait]
+    impl Host for NoHost {
+        fn register(
+            &self,
+            _: &crate::host::FunctionDef,
+            _: crate::host::Handler,
+        ) -> Box<dyn crate::host::Registration> {
+            unreachable!()
+        }
+
+        async fn call(&self, id: &str, _: Value, _: u64) -> Result<Value, String> {
+            Err(format!("no {id} here"))
+        }
+    }
+
     /// The probe's folder is empty, but the temporary folder may lie in a project.
     #[tokio::test]
     async fn a_probe_below_a_project_with_codex_settings_opens_no_session_on_an_old_adapter() {
@@ -408,12 +426,14 @@ mod tests {
             cwd: None,
             disabled: false,
             builtin: false,
+            installed: None,
             protocol: 1,
         };
         let path = std::env::var("PATH").ok();
         let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
         let (path, cwd) = (path.as_deref(), at("tmp"));
-        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        let (status, detail) =
+            run(&NoHost, &entry, None, &[], path, &timings, &cwd, &mut cache).await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

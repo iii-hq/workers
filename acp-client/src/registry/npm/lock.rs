@@ -27,8 +27,10 @@ pub(super) struct Brings {
     /// The folder of each package npm downloads for this computer, the
     /// package's own among them.
     pub(super) comes: Vec<String>,
-    /// How many of them want to run something while they are installed.
-    pub(super) scripts: usize,
+    /// Includes dependencies bundled inside another package.
+    pub(super) manifests: Vec<String>,
+    pub(super) bin: BTreeMap<String, String>,
+    pub(super) scripts: BTreeSet<String>,
     /// The names of optional packages they ask for that the list doesn't
     /// have. npm leaves one it can't get out of it without a word.
     pub(super) missing: BTreeSet<String>,
@@ -111,9 +113,12 @@ pub(super) fn read(lock: &str, package: &Package, here: &Computer) -> Result<Bri
     Ok(Brings {
         address: own.resolved.clone().unwrap_or_default(),
         command,
+        manifests: comes.iter().map(|at| at.to_string()).collect(),
+        bin: own.bin.clone(),
         scripts: (comes.iter())
             .filter(|at| is(at, |entry| entry.has_install_script))
-            .count(),
+            .map(|at| at.to_string())
+            .collect(),
         comes: (comes.iter())
             .filter(|at| !is(at, |entry| entry.in_bundle))
             .map(|at| at.to_string())
@@ -335,7 +340,12 @@ mod tests {
                 "node_modules/@made/agent".into(),
                 "node_modules/@made/agent/node_modules/dep".into(),
             ],
-            scripts: 1,
+            manifests: vec![
+                "node_modules/@made/agent".into(),
+                "node_modules/@made/agent/node_modules/dep".into(),
+            ],
+            bin: BTreeMap::from([("made".into(), "index.js".into())]),
+            scripts: BTreeSet::from(["node_modules/@made/agent/node_modules/dep".into()]),
             missing: BTreeSet::new(),
         };
         assert_eq!(brings, expected);
@@ -381,7 +391,7 @@ mod tests {
         );
         let came: Vec<&str> = brings.comes.iter().map(|at| &at[FOLDER.len()..]).collect();
         assert_eq!(came, ["@made/agent", "dep", "not-arm", "peer"]);
-        assert_eq!(brings.scripts, 0);
+        assert_eq!(brings.scripts.len(), 0);
         let mac = Computer {
             os: "darwin".into(),
             cpu: "arm64".into(),
@@ -393,7 +403,7 @@ mod tests {
             came,
             ["@made/agent", "dep", "mac", "needs-mac", "only-mac", "peer"]
         );
-        assert_eq!(brings.scripts, 1);
+        assert_eq!(brings.scripts.len(), 1);
         // The agent itself is for another one.
         let mut own = own;
         own["os"] = json!(["win32"]);

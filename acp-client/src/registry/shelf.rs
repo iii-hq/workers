@@ -1,5 +1,5 @@
 //! The list as the worker holds it: fetched when a person looks, kept on
-//! disk for when there is no network, and never fetched on its own.
+//! disk for when there is no network. Automatic updates need a live list.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use super::npm::{Locked, Npm};
 use super::own::{self, Own};
 use super::page::{Asked, Page, Way, page};
 use super::record::PREFIX;
+use super::signature::Signed;
 use super::{Agent, MAX_LIST, Package, Platform, Registry};
 use crate::manager::Manager;
 use crate::writer::now_ms;
@@ -52,7 +53,7 @@ pub struct Place {
 
 /// Who signed the program at a path. None: nobody.
 pub type Signer = Arc<
-    dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
+    dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Result<Option<Signed>, String>> + Send>>
         + Send
         + Sync,
 >;
@@ -71,6 +72,7 @@ pub(crate) struct Shelf {
 #[derive(Clone)]
 struct Held {
     registry: Arc<Registry>,
+    live: bool,
     read_at_ms: i64,
 }
 
@@ -153,6 +155,9 @@ impl Manager {
     /// The agents of the public list that fit the words.
     pub async fn registry_list(&self, req: ListRequest) -> Result<List, String> {
         let (held, problem) = self.shelf.list(&self.options.registry).await?;
+        if problem.is_none() && held.live {
+            self.note_updates(&held.registry, None).await;
+        }
         let limit = req.limit.unwrap_or(50).clamp(1, MAX_ROWS);
         let found = held.registry.search(&req.search, limit);
         let here = Platform::here();
@@ -176,25 +181,44 @@ impl Manager {
     /// that agent.
     pub async fn registry_show(&self, req: ShowRequest) -> Result<Page, String> {
         let place = &self.options.registry;
-        let agent = match own::find(place.own, &req.id) {
+        if let Some(own) = own::find(place.own, &req.id) {
             // It needs no list.
-            Some(own) => own.agent(),
-            None => {
-                let (held, _) = self.shelf.list(place).await?;
-                let agent = held.registry.agent(&req.id).cloned();
-                agent.ok_or("The registry has no such agent, or not any more.")?
-            }
-        };
+            return Ok(self.page_for(&own.agent(), false).await);
+        }
+        let (held, problem) = self.shelf.list(place).await?;
+        let agent = held.registry.agent(&req.id);
+        let agent = agent.ok_or("The registry has no such agent, or not any more.")?;
+        let page = self.page_for(agent, false).await;
+        if problem.is_none() && held.live {
+            self.note_updates(&held.registry, Some(&page)).await;
+        }
+        Ok(page)
+    }
+
+    async fn note_updates(&self, list: &Registry, page: Option<&Page>) {
+        if let Err(error) = self.observe_updates(list, page).await {
+            tracing::warn!(%error, "could not save when an agent update was seen");
+        }
+    }
+
+    pub(super) async fn update_page(&self, agent: &Agent) -> Page {
+        self.page_for(agent, true).await
+    }
+
+    async fn page_for(&self, agent: &Agent, automatic: bool) -> Page {
+        let place = &self.options.registry;
         let here = Platform::here();
         let asked = match (agent.way(here), &place.fetch) {
             (Ok(Way::Download(download)), Some(fetch)) => {
                 Some(Asked::Publisher(fetch.look(&download.address).await))
             }
-            (Ok(Way::Npm(package)), _) => Some(Asked::Npm(self.brings(&agent, package).await)),
+            (Ok(Way::Npm(package)), _) => {
+                Some(Asked::Npm(self.brings(agent, package, automatic).await))
+            }
             _ => None,
         };
         let folder = place.folder.as_deref().unwrap_or(Path::new(""));
-        Ok(page(&agent, here, asked.as_ref(), folder, computer()))
+        page(agent, here, asked.as_ref(), folder, computer(), automatic)
     }
 
     /// The npm of this computer.
@@ -203,11 +227,16 @@ impl Manager {
         npm.ok_or("It comes from npm, and there is no npm on this computer.".into())
     }
 
-    async fn brings(&self, agent: &Agent, package: &Package) -> Result<Arc<Locked>, String> {
+    async fn brings(
+        &self,
+        agent: &Agent,
+        package: &Package,
+        automatic: bool,
+    ) -> Result<Arc<Locked>, String> {
         if let Some(own) = agent.own {
             own.fits(self.agent_path().as_deref()).await?;
         }
-        self.locked(&agent.id, package).await
+        self.locked(&agent.id, package, automatic).await
     }
 
     /// The agent, when it is iii's own or the list was read before.
@@ -219,12 +248,17 @@ impl Manager {
     }
 
     /// What `package` brings: as npm wrote it down lately, or asks npm.
-    async fn locked(&self, id: &str, package: &Package) -> Result<Arc<Locked>, String> {
-        if let Some(held) = self.shelf.locked(id, package) {
+    async fn locked(
+        &self,
+        id: &str,
+        package: &Package,
+        refresh: bool,
+    ) -> Result<Arc<Locked>, String> {
+        if !refresh && let Some(held) = self.shelf.locked(id, package) {
             return Ok(held);
         }
         let _one = self.shelf.locking.lock().await;
-        if let Some(held) = self.shelf.locked(id, package) {
+        if !refresh && let Some(held) = self.shelf.locked(id, package) {
             return Ok(held);
         }
         let locked = Arc::new(self.npm()?.lock(package).await?);
@@ -282,6 +316,17 @@ impl Shelf {
             self.hold(kept.clone());
             return Ok(kept);
         }
+        self.download(place).await
+    }
+
+    pub(super) async fn current(&self, place: &Place) -> Option<Arc<Registry>> {
+        let mut failed = self.fetching.lock().await;
+        let held = self.download(place).await.ok()?;
+        *failed = None;
+        Some(held.registry)
+    }
+
+    async fn download(&self, place: &Place) -> Result<Held, String> {
         let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
         let text = timeout(WHOLE, fetch.get(ADDRESS, MAX_LIST)).await;
         let text = text.map_err(|_| "The registry took too long.")??;
@@ -293,6 +338,7 @@ impl Shelf {
         }
         let held = Held {
             registry: Arc::new(registry.with(place.own)),
+            live: true,
             read_at_ms: now_ms(),
         };
         self.hold(held.clone());
@@ -353,6 +399,7 @@ async fn read(place: &Place) -> Option<Held> {
     let registry = Registry::read(kept.list.as_bytes()).ok()?;
     Some(Held {
         registry: Arc::new(registry.with(place.own)),
+        live: false,
         read_at_ms: kept.read_at_ms,
     })
 }

@@ -29,6 +29,7 @@ mod search;
 pub mod shelf;
 pub mod signature;
 mod unpack;
+mod updates;
 
 pub use platform::Platform;
 pub use search::Found;

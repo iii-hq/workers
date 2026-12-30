@@ -18,6 +18,7 @@ use acp_client::registry::fetch::{Fetch, Seen};
 use acp_client::registry::install::{Latest, Progress, Step, Yes};
 use acp_client::registry::own::Own;
 use acp_client::registry::shelf::{Place, ShowRequest, Signer};
+use acp_client::registry::signature::Signed;
 use iii_sdk::protocol::Caller;
 use iii_sdk::{InvocationCtx, scope};
 use serde_json::{Value, json};
@@ -25,6 +26,9 @@ use sha2::{Digest, Sha256};
 use support::fake_agent::Scripted;
 use support::{FakeHost, eventually, fast_run, options};
 use tokio::sync::mpsc;
+
+#[path = "registry/updates.rs"]
+mod updates;
 
 const HARNESS: &str = "acp-reg-made-up::harness::describe";
 const PLATFORMS: [&str; 6] = [
@@ -63,6 +67,10 @@ const MADE_UP: Own = Own {
 /// A publisher that has one version of one agent, a program with no archive.
 struct Publisher {
     now: Mutex<(String, Vec<u8>)>,
+    offline: AtomicBool,
+    looks: std::sync::atomic::AtomicUsize,
+    change: Mutex<Value>,
+    pause: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     /// What it sends instead of what the list says.
     sends: Mutex<Option<Vec<u8>>>,
     /// Its downloads begin and don't end.
@@ -74,6 +82,10 @@ struct Publisher {
 #[async_trait::async_trait]
 impl Fetch for Publisher {
     async fn get(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        if self.offline.load(Ordering::SeqCst) {
+            return Err("Offline".into());
+        }
         let (version, body) = self.now.lock().unwrap().clone();
         if self.npm.load(Ordering::SeqCst) {
             let npx = json!({"package": format!("made-up@{version}")});
@@ -81,8 +93,14 @@ impl Fetch for Publisher {
                 "distribution": {"npx": npx}});
             return Ok(json!({"agents": [agent]}).to_string().into_bytes());
         }
-        let file = json!({"archive": "https://example.com/made-up", "cmd": "./made-up",
+        let mut file = json!({"archive": "https://example.com/made-up", "cmd": "./made-up",
             "sha256": format!("{:x}", Sha256::digest(body))});
+        let change = self.change.lock().unwrap();
+        if let Some(fields) = change.as_object() {
+            for (field, value) in fields {
+                file[field] = value.clone();
+            }
+        }
         let files = PLATFORMS.map(|platform| (platform.to_string(), file.clone()));
         let files: serde_json::Map<String, Value> = files.into_iter().collect();
         let agent = json!({"id": "made-up", "name": "Made Up", "version": version,
@@ -104,6 +122,11 @@ impl Fetch for Publisher {
         to: mpsc::Sender<Vec<u8>>,
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<Seen, String> {
+        let pause = self.pause.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.wait().await;
+            pause.wait().await;
+        }
         if self.hangs.load(Ordering::SeqCst) {
             to.send(b"#!".to_vec()).await.map_err(|e| e.to_string())?;
             progress(2);
@@ -141,6 +164,10 @@ impl Desk {
             publisher: Arc::new(Publisher {
                 now: Mutex::new((String::new(), Vec::new())),
                 sends: Mutex::default(),
+                looks: Default::default(),
+                offline: AtomicBool::new(false),
+                change: Mutex::default(),
+                pause: Mutex::default(),
                 hangs: AtomicBool::new(false),
                 npm: AtomicBool::new(false),
             }),
@@ -168,9 +195,14 @@ impl Desk {
         self.publisher.npm.store(true, Ordering::SeqCst);
         let at = self.npm.path().display();
         let script = format!(
-            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\necho '{{}}' > node_modules/needed/package.json ;;\nesac\n"
+            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\ncp '{at}/needed.json' node_modules/needed/package.json ;;\nesac\n"
         );
         std::fs::write(self.npm.path().join("npm"), script).unwrap();
+        std::fs::write(
+            self.npm.path().join("needed.json"),
+            r#"{"scripts":{"install":"one"}}"#,
+        )
+        .unwrap();
         self.agent.wrapper(self.npm.path(), "agent");
         let runs = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(self.npm.path().join("npm"), runs).unwrap();
@@ -200,12 +232,13 @@ impl Desk {
             json!({"version": version, "integrity": sum, "bin": {"made-up": "agent"},
                 "resolved": format!("https://registry.npmjs.org/{name}/-/{name}-{version}.tgz")})
         };
-        let mut agent = package("made-up", "1.0.0");
+        let version = self.publisher.now.lock().unwrap().0.clone();
+        let mut agent = package("made-up", &version);
         agent["dependencies"] = json!({"needed": "^1.0.0"});
         let mut needed = package("needed", needs);
         needed["hasInstallScript"] = json!(true);
         let lock = json!({"lockfileVersion": 3, "packages": {
-            "": {"dependencies": {"made-up": "1.0.0"}},
+            "": {"dependencies": {"made-up": version}},
             "node_modules/made-up": agent,
             "node_modules/needed": needed}});
         std::fs::write(self.npm.path().join("lock"), lock.to_string()).unwrap();
@@ -473,7 +506,12 @@ async fn a_program_nobody_signed_waits_for_a_second_yes() {
     // One somebody signed needs none, and says who.
     let mut desk = Desk::new();
     desk.signer = Some(Arc::new(|_| {
-        Box::pin(async { Ok(Some("Example Inc.".to_string())) })
+        Box::pin(async {
+            Ok(Some(Signed {
+                name: "Example Inc.".into(),
+                team: None,
+            }))
+        })
     }));
     let worker = desk.worker().await;
     install(&worker).await;
@@ -969,7 +1007,10 @@ async fn a_program_changed_before_it_is_put_in_place_is_refused() {
             let open = std::fs::Permissions::from_mode(0o700);
             std::fs::set_permissions(&program, open).unwrap();
             std::fs::write(&program, "#!/bin/sh\necho made up\n").unwrap();
-            Ok(Some("Example Inc.".to_string()))
+            Ok(Some(Signed {
+                name: "Example Inc.".into(),
+                team: None,
+            }))
         })
     }));
     let worker = desk.worker().await;
@@ -1197,6 +1238,10 @@ async fn an_agent_of_iii_s_own_loads_the_library_a_person_said_yes_to() {
 
     let kept = env["III_MADE_UP_KEEPS"].as_str().unwrap();
     assert!(kept.ends_with("/.kept/made-up"), "{kept}");
+    // Only the version this iii was made for is of use, so none comes by itself.
+    let wish = json!({"id": "made-up", "fingerprint": page.fingerprint, "enabled": true});
+    let refused = worker.registry_updates(request(wish)).await.unwrap_err();
+    assert!(refused.contains("doesn't update by itself"), "{refused}");
 
     // What starts is what this worker brought, whatever lies in its place.
     let adapters = std::fs::read_dir(desk.data.path().join(".adapters"));

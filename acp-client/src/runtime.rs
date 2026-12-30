@@ -695,6 +695,7 @@ impl Manager {
     }
 
     async fn accept(self: &Arc<Self>, key: &str, req: TurnRequest) -> Result<TurnResponse, String> {
+        let _using = self.installs.using(key).await;
         let entry = self
             .entry(key)
             .await
@@ -915,6 +916,7 @@ impl Manager {
     /// Before a chat's first turn, names the agent session, started outside
     /// this worker, that the turn resumes.
     pub async fn adopt(&self, key: &str, req: AdoptRequest) -> Result<AdoptResponse, String> {
+        let _using = self.installs.using(key).await;
         let entry = self
             .entry(key)
             .await

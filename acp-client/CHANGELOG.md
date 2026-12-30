@@ -134,10 +134,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   removed.** `acp-client::registry::install` brings exactly what the person
   said yes to: another checksum or address ends it. It is started once, on a
   Mac only after a second yes when nobody signed it, and chats can use it
-  once the person has seen it. No update comes by itself. Before each start
+  once the person has seen it. Updates are off by default. Before each start
   its files are compared with what was installed.
   How an install goes on is told through `acp-client::registry::on-changed`,
   and each version keeps from which connection the yes to it came.
+- **Update by itself** lets one installed agent take a newer release while
+  idle, after three days with the same checksum. Going back or a failed
+  first start turns it off. This works for downloads and npm packages.
 - **Agents of the registry that come from npm can be installed too.** The
   page is made of npm's own list of all packages and their checksums, and
   that list is what gets installed, but for optional packages for other

@@ -87,6 +87,7 @@ pub(super) fn page(
     asked: Option<&Asked>,
     folder: &Path,
     computer: Option<String>,
+    automatic: bool,
 ) -> Page {
     let refusal = agent.refusal(here).or_else(|| match asked {
         Some(Asked::Publisher(Err(error))) => {
@@ -97,7 +98,7 @@ pub(super) fn page(
     });
     let program = match (agent.way(here), asked) {
         (Ok(Way::Npm(package)), Some(Asked::Npm(Ok(locked)))) => {
-            Some(npm_program(agent, package, locked, folder))
+            Some(npm_program(agent, package, locked, folder, automatic))
         }
         (Ok(Way::Npm(_)), _) => None,
         // One that can't be installed is shown all the same.
@@ -106,7 +107,7 @@ pub(super) fn page(
                 Some(Asked::Publisher(Ok(seen))) => Some(seen),
                 _ => None,
             };
-            program(agent, download, seen, folder)
+            program(agent, download, seen, folder, automatic)
         }),
     };
     let mut notes = Vec::new();
@@ -175,14 +176,20 @@ fn missing(names: &[&str]) -> Option<String> {
     })
 }
 
-fn npm_program(agent: &Agent, package: &Package, locked: &Locked, folder: &Path) -> Program {
+fn npm_program(
+    agent: &Agent,
+    package: &Package,
+    locked: &Locked,
+    folder: &Path,
+    automatic: bool,
+) -> Program {
     let npm = locked.shown();
     Program {
         address: locked.address().to_string(),
         ends_at: None,
         size: None,
         sha256: None,
-        folder: folder_for(agent, &npm.list, folder),
+        folder: folder_for(agent, &npm.list, folder, automatic),
         npm: Some(npm),
         command: (locked.command())
             .map(|program| command(program, &package.launch))
@@ -192,8 +199,10 @@ fn npm_program(agent: &Agent, package: &Package, locked: &Locked, folder: &Path)
 }
 
 /// A folder nobody has yet, for this version with this checksum.
-fn folder_for(agent: &Agent, sum: &str, folder: &Path) -> String {
-    let version = format!("{}-{}", agent.version, sum.get(..12).unwrap_or(sum));
+fn folder_for(agent: &Agent, sum: &str, folder: &Path, automatic: bool) -> String {
+    // A trial must not change the fingerprint of a page opened during it.
+    let suffix = if automatic { "-update" } else { "" };
+    let version = format!("{}-{}{suffix}", agent.version, sum.get(..12).unwrap_or(sum));
     let folder = free_folder(folder, &agent.id, &version);
     folder.display().to_string()
 }
@@ -203,7 +212,13 @@ fn command(program: &str, launch: &Launch) -> Vec<String> {
     program.chain(launch.args.iter().cloned()).collect()
 }
 
-fn program(agent: &Agent, download: &Download, seen: Option<&Seen>, folder: &Path) -> Program {
+fn program(
+    agent: &Agent,
+    download: &Download,
+    seen: Option<&Seen>,
+    folder: &Path,
+    automatic: bool,
+) -> Program {
     let sum = download.sha256.as_deref().unwrap_or("unchecked");
     Program {
         address: download.address.clone(),
@@ -211,7 +226,7 @@ fn program(agent: &Agent, download: &Download, seen: Option<&Seen>, folder: &Pat
         size: seen.and_then(|seen| seen.size),
         sha256: download.sha256.clone(),
         npm: None,
-        folder: folder_for(agent, sum, folder),
+        folder: folder_for(agent, sum, folder, automatic),
         command: command(&download.command, &download.launch),
         env: download.launch.env.clone(),
     }

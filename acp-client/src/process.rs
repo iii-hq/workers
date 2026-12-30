@@ -719,6 +719,7 @@ mod tests {
                 path: None,
                 cwd: Path::new("/"),
                 also: &[],
+                checked: &Checked::unlooked(),
             })
             .0;
             let named = env.into_iter().filter(|(k, _)| k == "KILO_CLIENT");

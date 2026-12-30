@@ -4,7 +4,7 @@
 //! none of the person's own settings, so none of their tokens either, and
 //! gets to npm's registry only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -88,11 +88,51 @@ impl Locked {
         self.brings.missing.iter().map(String::as_str)
     }
 
+    pub(super) fn identity(&self) -> super::updates::NpmIdentity {
+        super::updates::NpmIdentity {
+            bin: self.brings.bin.clone(),
+            scripts: self.brings.scripts.clone(),
+            hooks: None,
+        }
+    }
+
+    /// The lock only counts packages. A package that already has an
+    /// install script can add a second one. Read them without running them.
+    pub(super) async fn hooks(&self, files: PathBuf) -> Option<BTreeSet<String>> {
+        let manifests = self.brings.manifests.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut hooks = BTreeSet::new();
+            let root = files.canonicalize().ok()?;
+            for at in manifests {
+                let file = root.join(&at).join("package.json").canonicalize().ok()?;
+                if !file.starts_with(&root) || !file.is_file() {
+                    return None;
+                }
+                let text = read(&file, lock::MAX_LOCK).ok()?;
+                let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+                let package = package.as_object()?;
+                let Some(scripts) = package.get("scripts") else {
+                    continue;
+                };
+                let scripts = scripts.as_object()?;
+                for name in ["preinstall", "install", "postinstall"] {
+                    if let Some(script) = scripts.get(name) {
+                        let value = serde_json::to_vec(&(&at, name, script.as_str()?)).ok()?;
+                        hooks.insert(format!("{:x}", Sha256::digest(value)));
+                    }
+                }
+            }
+            Some(hooks)
+        })
+        .await
+        .ok()?
+    }
+
     pub(super) fn shown(&self) -> FromNpm {
         FromNpm {
             package: format!("{}@{}", self.package.name, self.package.version),
             packages: self.brings.comes.len(),
-            scripts: self.brings.scripts,
+            scripts: self.brings.scripts.len(),
             list: format!("{:x}", Sha256::digest(&self.text)),
         }
     }
