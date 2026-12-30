@@ -2261,11 +2261,12 @@ ran. One that wrote nothing and failed for a passing reason (no connection, a
 busy provider, another harness's agent that says so or whose worker didn't
 answer in time) may have reached the provider, and an expired sign-in can look
 the same: that uses up a `step`, and after the last one the failure stands. The
-harness also looks again every minute, and starts nothing, while the chat is
-archived or a question, a permission or a held call is open, or approval-gate
-has not said since the harness started what it holds (without a gate, for the
-harness's first 30 seconds); after a closed card or a worker that comes back it
-usually looks sooner. A chat stops waiting when it would go on with another account
+harness also looks again every minute, and starts nothing, while the chat or a
+conversation above it is archived (a sub-agent that a person told to `carry-on`
+goes by its own archive alone) or a question, a permission or a held call is
+open, or approval-gate has not said since the harness started what it holds
+(without a gate, for the harness's first 30 seconds); after a closed card or a
+worker that comes back it usually looks sooner. A chat stops waiting when it would go on with another account
 by then, picked for the chat, its project or as the default. Should that be
 picked between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
@@ -2304,6 +2305,18 @@ A sub-agent waits like any chat. Its parent is not told of a failure while it
 waits, and hears once: the result, or the failure when it no longer waits. A
 report still expires after six hours: when the wait outlasts that, the parent
 hears that none came.
+
+When the wait has more than five minutes to go, the parent gets a notification
+that says so, once for each limit: until when, or that the provider named no time,
+that the sub-agent goes on by itself, and how to stop it. A later time for the same
+limit isn't told again; a limit after 15 minutes of work or more is a new one. It is
+no report: that one stays owed, and what is parked on it stays parked. Only a parent
+that is owed a report gets it, one that hears only of failures while it still waits.
+It is dropped for a parent that is stopped, archived or being deleted, that would run
+into the same limit, or that a limit of its own holds back. While a turn of another
+harness runs in the parent, the harness looks again every minute. The wait's record
+keeps that it was told, before it is sent, so a restart repeats nothing; a delivery
+that fails is tried three times within seconds.
 
 `carry-on` is refused with `limit_changed` when `turn_id` is not the wait's (or
 there is none), `limit_is_back` when `resets_at_ms` has passed or is unknown,

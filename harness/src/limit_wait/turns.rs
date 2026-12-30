@@ -80,6 +80,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
             asked_by_send: asked,
+            parent: crate::child_report::report_parent(record).map(str::to_string),
             why: record.result_error.clone(),
             worked: false,
             known_since: None,
@@ -188,6 +189,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
             asked_by_send: record.carry_on,
+            parent: record.parent_session_id.clone(),
             why: record.reason.clone(),
             worked: false,
             known_since: None,
@@ -402,7 +404,8 @@ pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) {
 
 /// Whether the chat still waits, so its failure is not told to the
 /// conversation that started it as a sub-agent: it hears the end, or that the
-/// chat no longer waits ([`crate::child_report::tell_held_end`]).
+/// chat no longer waits ([`crate::child_report::tell_held_end`]). That it waits,
+/// it hears from [`super::tell`].
 pub(crate) async fn holds_report(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     if !deps.limit_waits.has(session_id) {
         return Ok(false);

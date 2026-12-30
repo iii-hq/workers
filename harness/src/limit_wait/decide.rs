@@ -32,6 +32,8 @@ pub(super) const LOOK_AGAIN_MS: i64 = MINUTE_MS;
 /// How often a chat looks before its time, at most. Several accounts behind one can
 /// answer one chat and refuse the next.
 const EARLY_EVERY_MS: i64 = 30 * MINUTE_MS;
+/// A wait that is over within this is not worth a word to the conversation above.
+const TELL_FROM_MS: i64 = 5 * MINUTE_MS;
 
 /// The chat's record after a turn of it `ended`: `None` when it stands at no
 /// limit, and waits for nothing else. `carry_on` is the Chat setting.
@@ -53,6 +55,7 @@ pub(super) fn next(
     if let Some(wait) = previous.and_then(|wait| too_early(wait, ended, now)) {
         return Some(wait);
     }
+    let told = previous.and_then(|wait| told_of(wait, ended));
     // What the chat did about an earlier message is not what this one's send asked for.
     let previous = previous.filter(|wait| !ended.asked_by_send || waits_for_send(wait));
     if ended.asked_by_send || previous.is_some_and(|wait| waits_for_send(&wait)) {
@@ -69,7 +72,11 @@ pub(super) fn next(
             Some(wait) if !ended.worked || wait.person_said_no || wait.asked_meanwhile => {
                 refused(wait.clone(), ended, limit, now)
             }
-            _ => first_hit(ended, limit, carry_on, now),
+            _ => {
+                let mut wait = first_hit(ended, limit, carry_on, now);
+                keep_told(&mut wait, ended, told);
+                wait
+            }
         }),
         How::Unreached => unreached(previous?.clone(), ended, now),
         How::Unclear | How::Unexplained => unclear(previous?.clone(), ended, now),
@@ -89,14 +96,10 @@ pub(super) fn next(
 fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let was = wait.early?;
     let shown = &wait.shown;
-    let the_same = shown.harness == ended.harness
-        && shown.provider == ended.provider
-        && shown.model == ended.model
-        && shown.account == ended.account;
     let by_harness = shown.trying == Some(Trier::Harness);
     let by_send = shown.by == AskedBy::Send;
     // Another limit, or a new message whose own send asked to be carried on.
-    if !the_same || ended.asked_by_send && !by_send && !by_harness {
+    if !is_same(shown, ended) || ended.asked_by_send && !by_send && !by_harness {
         return None;
     }
     let limit = match &ended.how {
@@ -201,7 +204,30 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         untimed_since_ms: None,
         room_at_ms: None,
         early: None,
+        to_tell: None,
+        told: None,
     }
+}
+
+/// Whether the turn `ended` on what the chat stands at its limit with.
+fn is_same(shown: &LimitWait, ended: &Ended) -> bool {
+    shown.harness == ended.harness
+        && shown.provider == ended.provider
+        && shown.model == ended.model
+        && shown.account == ended.account
+}
+
+/// Who has heard of the limit the turn `ended` at, when it is still the same one.
+fn told_of(wait: &Wait, ended: &Ended) -> Option<String> {
+    let told = wait.told.clone();
+    told.filter(|_| !ended.worked && is_same(&wait.shown, ended))
+}
+
+/// The conversation above is to hear of the wait, unless it has (`told`).
+fn keep_told(wait: &mut Wait, ended: &Ended, told: Option<String>) {
+    let parent = ended.parent.clone();
+    wait.to_tell = parent.filter(|parent| told.as_ref() != Some(parent));
+    wait.told = told;
 }
 
 fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
@@ -290,12 +316,9 @@ fn unclear(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
 
 /// What the ended turn and its failure say, whatever follows from it.
 fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
+    let told = told_of(wait, ended);
     let shown = &mut wait.shown;
-    if shown.harness != ended.harness
-        || shown.provider != ended.provider
-        || shown.model != ended.model
-        || shown.account != ended.account
-    {
+    if !is_same(shown, ended) {
         // Another limit: what was said about the last one is not about it.
         (shown.window, shown.resets_at_ms) = (None, None);
     }
@@ -318,6 +341,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         .or(shown.resets_at_ms.filter(ahead));
     wait.picked = ended.account.clone();
     wait.met_at_ms = ended.known_since.or(Some(now));
+    keep_told(wait, ended, told);
 }
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {
@@ -416,6 +440,25 @@ pub(super) fn look_at(wait: &Wait, now: i64) -> Option<i64> {
     // A try ahead of the clock says the clock was set back: it counts for nothing.
     let tried = wait.shown.last_tried_at_ms.filter(|at| *at <= now);
     Some(tried.map_or(due, |at| due.max(at + LOOK_AGAIN_MS)))
+}
+
+/// The conversation that is to hear now that the chat, its sub-agent, waits for its
+/// usage limit.
+pub(super) fn to_tell(wait: &Wait, now: i64) -> Option<&str> {
+    let shown = &wait.shown;
+    if shown.state != WaitState::Waiting || shown.trying.is_some() || !shown.reason.is_limit() {
+        return None;
+    }
+    let long = shown.due_at_ms.is_some_and(|due| due - now > TELL_FROM_MS);
+    wait.to_tell.as_deref().filter(|_| long)
+}
+
+/// That conversation is `told`, or the news is dropped until the limit is met again.
+pub(super) fn heard(wait: &mut Wait, told: bool) {
+    let parent = wait.to_tell.take();
+    if told {
+        wait.told = parent;
+    }
 }
 
 pub(super) fn is_due(wait: &Wait, now: i64) -> bool {

@@ -128,6 +128,41 @@ async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
     assert_eq!(stack.calls(TURN).len(), 2);
 }
 
+// Prevents: a sub-agent that goes on by itself though its conversation was put away, and
+// one that a person told to carry on and that doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_of_an_archived_chat_starts_only_if_a_person_asked_it_to() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    let put = |id: &str, metadata: Value| {
+        let row = json!({ "session_id": id, "harness": "agent", "metadata": metadata });
+        stack.data.lock().unwrap().sessions.insert(id.into(), row);
+    };
+    // Not the one right above it, but the next.
+    put("s1", json!({ "parent_session_id": "above" }));
+    put("above", json!({ "parent_session_id": "root" }));
+    put("root", json!({ "archived_at": 1 }));
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.shown.by = AskedBy::Person;
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+    let own = json!({ "parent_session_id": "above", "archived_at": 1 });
+    put("s1", own);
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1, "its own archive counts");
+    put("s1", json!({ "parent_session_id": "above" }));
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
 // Prevents: a chat that stands for another minute after its question was answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_card_wakes_the_chat_it_held() {
