@@ -101,3 +101,41 @@ or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, and
 - Also public: `DESCRIPTOR_VERSION` (1), `UNKNOWN_ASSET`,
   `MAX_BUNDLE_BYTES` (1 MiB), `sha256_hex(&str)`, and the handler's
   `NativeUiInput {path}` and `NativeUiContent {content, hash, size}`.
+
+## Whose conversation
+
+A widget beside a conversation needs to know what that conversation did, and a
+function learns which one calls it in one of two ways.
+
+- **iii's own agent.** The harness marks each call it runs with the
+  conversation of the turn, in the call's baggage (`iii.session.id`). There is
+  nothing to declare.
+- **An agent with a shell of its own** (Claude Code, Codex) calls with
+  `iii call`, and nothing of its turn comes with it. The function takes the
+  conversation in a field of its payload, and says which in its metadata:
+
+  ```rust
+  RegisterFunction::new_async(move_ticket)
+      .description("Move a ticket. …")
+      .metadata(json!({ "title": "Move a ticket", "caller_session_field": "session_id" }))
+  ```
+
+  When such an agent starts, the worker that runs it (`provider-claude-code`,
+  `acp-client`) puts in its environment, in `III_CALL_DEFAULTS`, that field
+  with the conversation's id for every function that declares it, and `iii
+  call` (iii 0.27 or later) sends it. The agent does nothing for it. What the
+  call says itself wins, and so do defaults the person set.
+
+`caller_session_field` means "the caller's own conversation goes here", for
+anybody's worker. Declare it only where that is what the field is: not where it
+names whichever conversation the function should act on. `harness::…`,
+`session::…` and `engine::…` never get it, whatever they declare.
+
+- **It is no proof.** The agent could always write the field itself, and can
+  still write another conversation's: trust it as much as anything else in the
+  payload. When a call has the harness's mark, take that one.
+- **A conversation that already runs doesn't get it.** The functions are read
+  when its agent starts, so a worker added afterwards is covered from the next
+  start on. Until then, and when the engine doesn't answer that list within a
+  second, the agent says the field itself or the call has no conversation:
+  the function has to work without it.
