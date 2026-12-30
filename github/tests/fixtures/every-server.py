@@ -166,6 +166,16 @@ def rest(host, method, path):
         "repository_url": "https://ghe.example/api/v3/repos/acme/shop",
     }
     last = path.rsplit("/", 1)[-1]
+    if last == "stacks":
+        if method == "GET":
+            return []
+        return {"number": 7, "base": "main", "pull_requests": [{"number": 4}, {"number": 1}]}
+    if last == "pulls" or path.endswith("/pulls/1"):
+        below = last == "pulls"
+        one.update(number=4 if below else 1, state="open",
+                   head={"ref": "x" if below else "feat/x", "sha": SHA, "repo": one["repository"]},
+                   base={"ref": "main" if below else "x", "sha": SHA, "repo": {"default_branch": "main"}})
+        return [one] if below else one
     if re.search(r"/pulls/\d+/files$", path):
         return [one]
     if re.search(r"/artifacts/\d+$", path):

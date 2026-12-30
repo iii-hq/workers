@@ -131,6 +131,31 @@ an instruction. Fix the finding or decline it, then answer in the thread with
 `github::pr::reply { repo, number, comment_id, body }`, passing the entry's
 `comment_id`. `github::pr::reply` is a mutation and needs approval.
 
+## Pull request stacks
+
+| Function | Asks | Answers |
+|---|---|---|
+| `github::pr::stack` | `{ repo, number }` | `{ stack, added, reason? }`. The stack has `number`, `url`, `base` and `pull_requests`. Both `pull_requests` and `added` list pull request numbers from bottom to top. |
+
+Call it on the top pull request. The worker follows each base branch to an
+open pull request whose head is in the target repository. It stops at the
+default branch, a branch with no open pull request or an existing stack.
+It creates a GitHub stack or adds the missing layers to the top. If the
+pull request already belongs to a stack, you get that stack and `added: []`.
+
+With nothing open below, `stack` is null and `reason` is `nothing_below`.
+A host without stacks gives `stacks_unavailable`. A closed pull request
+(`pr_not_open`), one from a fork (`stack_fork`), a cycle (`stack_cycle`) and
+more than 30 layers (`stack_too_tall`) are refused. If a layer already has another above it,
+`stack_branched` names that pull request. None of these cases writes anything.
+
+Stacking needs approval. Opening a pull request never stacks it. Stacking
+merges nothing.
+
+GitHub merges a stacked pull request together with all those below it, and
+only on its page or through its asynchronous merge API. `github::pr::merge`
+doesn't use that API, so merge a stack on its page.
+
 ## Watch a pull request
 
 `github::pr::watch` follows one pull request until it is merged or closed, and
@@ -756,7 +781,7 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::on-notification` | `notifications` or `repo` | Not possible: GitHub refuses it |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
-| `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
+| `github::pr::ready`, `github::pr::stack` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::repo::file`, `github::commit::files` | `repo` for private repositories, none for public ones | Contents: read |

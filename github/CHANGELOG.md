@@ -35,6 +35,9 @@
 - `watch_id` in `github::pr::merge`: your own watch of the pull request ends with
   the merge and tells no event about it. What it had found and nobody was told is
   in the answer.
+- `github::pr::stack` puts an open pull request in a GitHub stack with the
+  open pull requests below it. It returns the stack and which ones it added.
+  Nothing is merged, and Home asks each time an agent wants it.
 - Working on a pull request and on comments, reading files and commits, and
   lists for a page: see the README.
 - `job_id` in `github::run::failed-log` and `github::run::rerun`, in place of

@@ -767,6 +767,312 @@ async fn install_plan_warns_local_global_and_builtin_collisions() {
     assert!(plan.workers.is_empty());
 }
 
+const MINE: &str = "---\nname: Mine\n---\nwritten here\n";
+
+fn choice(path: &str, d: Decision) -> BTreeMap<String, DecisionInput> {
+    BTreeMap::from([(path.to_string(), DecisionInput::Choice(d))])
+}
+
+/// What a person wrote is never replaced without them saying so: a profile or
+/// skill file of their own, a worker's or another kit's profile they edited.
+#[tokio::test]
+async fn replacing_what_a_person_wrote_needs_an_answer() {
+    let p = project();
+    p.registry.publish(
+        "1.0.0",
+        &[
+            ("agents/mine.md", REVIEWER),
+            ("agents/planner.md", PLANNER_V1),
+            ("agents/reviewer.md", REVIEWER),
+            ("skills/tickets/flow.md", FLOW_V1),
+            // Nothing of theirs is lost here: `glob` and `default` are only
+            // shadowed, and nobody edited `shipped`.
+            ("agents/default.md", REVIEWER),
+            ("agents/glob.md", REVIEWER),
+            ("agents/shipped.md", REVIEWER),
+        ],
+        &[("kanban", "^1.4", "1.6.1")],
+    );
+    let agent = |id: &str| p.env.agents_folder.join(format!("{id}.md"));
+    write(&agent("mine"), MINE);
+    write(
+        &p.env.skills_folder.join("acme/team/tickets/flow.md"),
+        "my flow\n",
+    );
+    kanban_shipped_reviewer(&p, "---\nname: Reviewer\n---\nReview the kanban way.\n");
+    write(&agent("reviewer"), MINE);
+    write(&p.root.join("home-agents/glob.md"), MINE);
+    write(&agent("planner"), MINE);
+    write(&agent("shipped"), PLANNER_V2);
+    let record = |text: &str| super::lock::LockedFile {
+        sha256: sha256_hex(text.as_bytes()),
+        skipped: false,
+    };
+    let mut lock = KitsLock::default();
+    lock.kits.insert(
+        "other/kit".into(),
+        super::lock::LockedKit {
+            requested: "latest".into(),
+            version: "2.0.0".into(),
+            installed_at: String::new(),
+            workers: BTreeMap::new(),
+            files: BTreeMap::from([
+                ("agents/planner.md".into(), record(PLANNER_V1)),
+                ("agents/shipped.md".into(), record(PLANNER_V2)),
+            ]),
+            ignored_versions: vec![],
+        },
+    );
+    lock.write(&p.env.lock_path).unwrap();
+
+    let out = download(&p, KIT, true).await;
+    assert_eq!(out.status, PlanStatus::Planned, "never by itself");
+    assert!(
+        out.message.contains(
+            "4 decision(s) required: agents/mine.md (overwrite | keep), agents/planner.md (overwrite"
+        ),
+        "{}",
+        out.message
+    );
+    let plan = out.plan.unwrap();
+    let theirs = [
+        ("agents/mine.md", "replacing it loses that profile"),
+        (
+            "agents/planner.md",
+            "belongs to kit other/kit 2.0.0 and was edited in this project",
+        ),
+        (
+            "agents/reviewer.md",
+            "was edited in this project; replacing it loses those edits",
+        ),
+        (
+            "skills/acme/team/tickets/flow.md",
+            "already exists in this project",
+        ),
+    ];
+    for f in &plan.files {
+        assert_eq!(
+            f.options,
+            vec![Decision::Overwrite, Decision::Keep],
+            "{}",
+            f.path
+        );
+        let own = theirs.iter().any(|(path, _)| *path == f.path);
+        assert_eq!(
+            f.default,
+            (!own).then_some(Decision::Overwrite),
+            "{}",
+            f.path
+        );
+    }
+    assert_eq!(plan.counts.decisions_required, theirs.len());
+    for (path, words) in theirs {
+        let w = plan
+            .warnings
+            .iter()
+            .find(|w| w.path.as_deref() == Some(path));
+        assert!(w.unwrap().message.contains(words), "{w:?}");
+    }
+
+    // No answer, or one short of all: refused by name, and nothing is done.
+    let before = std::fs::read(&p.env.lock_path).unwrap();
+    let mut answers = BTreeMap::new();
+    for (path, _) in theirs {
+        let e = apply(&p, &plan.plan_id, answers.clone()).await.unwrap_err();
+        assert!(e.starts_with("D513 invalid_input: "), "{e}");
+        assert!(
+            e.contains(&format!("{path} needs a decision (overwrite | keep)")),
+            "{e}"
+        );
+        answers.extend(choice(path, Decision::Keep));
+    }
+    assert!(p.log.lock().unwrap().is_empty(), "no download, no worker");
+    assert_eq!(std::fs::read(&p.env.lock_path).unwrap(), before);
+    assert!(!agent("default").exists());
+
+    // The same plan takes the answers.
+    answers.extend(choice("agents/reviewer.md", Decision::Overwrite));
+    apply(&p, &plan.plan_id, answers).await.unwrap();
+    assert_eq!(read(&agent("mine")), MINE);
+    assert_eq!(read(&agent("planner")), MINE);
+    assert_eq!(read(&agent("reviewer")), REVIEWER);
+    assert_eq!(read(&agent("shipped")), REVIEWER);
+    assert_eq!(read(&p.root.join("home-agents/glob.md")), MINE);
+    assert_eq!(
+        read(&p.env.skills_folder.join("acme/team/tickets/flow.md")),
+        "my flow\n"
+    );
+    let kit = &lock_of(&p).kits[KIT];
+    assert!(kit.files["agents/mine.md"].skipped && !kit.files["agents/reviewer.md"].skipped);
+}
+
+/// A plan an earlier version saved, whose default was to replace the person's
+/// profile, asks too once this version reads it.
+#[tokio::test]
+async fn a_plan_saved_by_an_earlier_version_asks_too() {
+    let p = project();
+    publish_v1(&p);
+    compose_declares(&p, "^1.4", "1.6.1");
+    let mine = p.env.agents_folder.join("planner.md");
+    write(&mine, MINE);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let mut record = store::load(&p.env.plans_dir, &plan.plan_id)
+        .unwrap()
+        .unwrap();
+    let saved = |f: &&mut super::plan::PlanFile| f.path == "agents/planner.md";
+    record.plan.files.iter_mut().find(saved).unwrap().default = Some(Decision::Overwrite);
+    record.plan.counts.decisions_required = 0;
+    // Its apply replaced the profile and died; the person put theirs back.
+    let mut progress = super::store::ApplyProgress::default();
+    progress.written.insert(
+        "agents/planner.md".into(),
+        sha256_hex(PLANNER_V1.as_bytes()),
+    );
+    record.progress = Some(progress);
+    store::save(&p.env.plans_dir, &record).unwrap();
+
+    let listed = store::for_kit(&p.env.plans_dir, KIT, chrono::Utc::now());
+    assert_eq!(file_of(&listed[0].plan, "agents/planner.md").default, None);
+    assert_eq!(listed[0].plan.counts.decisions_required, 1);
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(e.contains("agents/planner.md needs a decision"), "{e}");
+    assert_eq!(read(&mine), MINE);
+    let keep = choice("agents/planner.md", Decision::Keep);
+    apply(&p, &plan.plan_id, keep).await.unwrap();
+    assert_eq!(read(&mine), MINE);
+}
+
+/// An update that adds a file asks the same.
+#[tokio::test]
+async fn an_update_asks_before_it_replaces_a_persons_file() {
+    let p = project();
+    installed_v1(&p).await;
+    p.registry.publish(
+        "1.1.0",
+        &[
+            ("agents/planner.md", PLANNER_V2),
+            ("agents/reviewer.md", REVIEWER),
+            ("agents/researcher.md", REVIEWER),
+        ],
+        &[],
+    );
+    let mine = p.env.agents_folder.join("researcher.md");
+    write(&mine, MINE);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let f = file_of(&plan, "agents/researcher.md");
+    assert_eq!((f.change, f.default), (Change::Added, None));
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(e.contains("agents/researcher.md needs a decision"), "{e}");
+    assert_eq!(read(&mine), MINE);
+    assert_eq!(read(&p.env.agents_folder.join("planner.md")), PLANNER_V1);
+    let keep = choice("agents/researcher.md", Decision::Keep);
+    apply(&p, &plan.plan_id, keep).await.unwrap();
+    assert_eq!(read(&mine), MINE);
+    assert_eq!(read(&p.env.agents_folder.join("planner.md")), PLANNER_V2);
+}
+
+/// A merged profile or skill the next scan would leave out is not written.
+#[tokio::test]
+async fn a_merged_text_that_would_not_load_is_refused() {
+    let p = project();
+    installed_v1(&p).await;
+    publish_v2(&p);
+    let planner = p.env.agents_folder.join("planner.md");
+    let mine = PLANNER_V1.replace("sonnet", "haiku");
+    write(&planner, &mine);
+    let flow = p.env.skills_folder.join("acme/team/tickets/flow.md");
+    write(&flow, &FLOW_V1.replace("Step two.", "Step two (mine)."));
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let flow_path = "skills/acme/team/tickets/flow.md";
+    let merged = |agent: &str, skill: &str| {
+        let text = |content: &str| DecisionInput::Detailed {
+            choice: Decision::Merged,
+            content: Some(content.into()),
+        };
+        BTreeMap::from([
+            ("agents/planner.md".to_string(), text(agent)),
+            (flow_path.to_string(), text(skill)),
+        ])
+    };
+    let good = "---\nname: Planner\nmodel: haiku\n---\nPlan features.\nOpen PRs.\n";
+    for (agent, skill, path, why) in [
+        (
+            "---\nmodel: haiku\n---\nPlan.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "non-empty `name`",
+        ),
+        (
+            "Plan features.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "missing YAML frontmatter",
+        ),
+        (
+            "---\nname: Planner\nicon: rocket-ship\n---\nPlan.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "`icon`",
+        ),
+        (good, "---\nname: flow\n---\n", flow_path, "empty body"),
+    ] {
+        let e = apply(&p, &plan.plan_id, merged(agent, skill))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("D513 invalid_input: "), "{e}");
+        assert!(e.contains(path) && e.contains(why), "{e}");
+        assert_eq!(read(&planner), mine);
+    }
+    assert!(p.log.lock().unwrap().is_empty());
+    apply(&p, &plan.plan_id, merged(good, FLOW_V2))
+        .await
+        .unwrap();
+    assert_eq!(read(&planner), good);
+    assert_eq!(read(&flow), FLOW_V2);
+}
+
+/// Nor is the worker's own merge, when both sides wrote the same field in
+/// different places and the profile would be gone.
+#[tokio::test]
+async fn a_clean_merge_that_would_not_load_is_refused() {
+    let p = project();
+    let v = |head: &str, tail: &str| {
+        format!(
+            "---\nname: Planner\n{head}color: blue\nicon: search\nmodel: sonnet\n{tail}---\nPlan.\n"
+        )
+    };
+    p.registry
+        .publish("1.0.0", &[("agents/planner.md", &v("", ""))], &[]);
+    let plan = plan_download(&p, "acme/team@^1").await.plan.unwrap();
+    apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    p.registry.publish(
+        "1.1.0",
+        &[("agents/planner.md", &v("hidden: true\n", ""))],
+        &[],
+    );
+    let planner = p.env.agents_folder.join("planner.md");
+    let mine = v("", "hidden: false\n");
+    write(&planner, &mine);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let f = file_of(&plan, "agents/planner.md");
+    assert_eq!(f.default, Some(Decision::Merged));
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(
+        e.starts_with("D513 invalid_input: agents/planner.md"),
+        "{e}"
+    );
+    assert!(e.contains("duplicate"), "{e}");
+    assert_eq!(read(&planner), mine);
+    apply(
+        &p,
+        &plan.plan_id,
+        choice("agents/planner.md", Decision::Mine),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&planner), mine);
+}
+
 #[tokio::test]
 async fn install_plan_blocks_without_compose_and_when_deprecated() {
     let mut p = project();
@@ -4400,6 +4706,36 @@ async fn installing_by_itself_keeps_what_is_already_there() {
     );
     assert!(auto_round(&p).await.is_empty(), "decided once");
 
+    // The same for any other profile of the kit's with a name of theirs, and
+    // the report says what was not written.
+    let r = base_project();
+    r.registry.publish(
+        "0.2.0",
+        &[
+            ("agents/default.md", DEFAULT_MD),
+            ("agents/researcher.md", REVIEWER),
+        ],
+        &[],
+    );
+    let mine = r.env.agents_folder.join("researcher.md");
+    write(&mine, MINE);
+    let out = match auto::run(&r.env, &r.registry, &r.compose, &auto::Job::Base, timing()).await {
+        Ok(auto::Outcome::Done(out)) => out.report.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(read(&mine), MINE);
+    assert_eq!(read(&r.env.agents_folder.join("default.md")), DEFAULT_MD);
+    assert_eq!(out.files_kept, vec!["agents/researcher.md"]);
+    assert_eq!(out.warnings.len(), 1);
+    assert_eq!(out.warnings[0].code, "existing_file_kept");
+    assert_eq!(
+        out.warnings[0].message,
+        "iii/base's agents/researcher.md was not written: one is already here (created in this \
+         project), and it stays."
+    );
+    assert!(lock_of(&r).kits[auto::BASE_KIT].files["agents/researcher.md"].skipped);
+    assert!(auto_round(&r).await.is_empty(), "decided once");
+
     let q = base_project();
     write(&q.env.global_agent_roots[0].join("default.md"), "global\n");
     auto_round(&q).await;
@@ -4452,7 +4788,13 @@ async fn what_cannot_be_read_is_never_replaced() {
     std::fs::create_dir_all(&taken).unwrap();
     let plan = download(&q, auto::BASE_KIT, false).await.plan.unwrap();
     assert_eq!(plan.warnings[0].code, "agent_overwrite_local");
-    let e = apply(&q, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    let e = apply(
+        &q,
+        &plan.plan_id,
+        choice("agents/default.md", Decision::Overwrite),
+    )
+    .await
+    .unwrap_err();
     assert!(e.contains("agents/default.md cannot be read"), "{e}");
     assert!(taken.is_dir());
 

@@ -2,8 +2,8 @@
 # Spec: docs/sops/new-worker.md § 7. First-match-wins.
 #
 # Read-only queries (list/view/diff/checks/attention/search) are safe reads and
-# allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/reopen/ready/update-branch/reviewers/leave-queue/resolve/comment
+# allowed without approval. Mutations (create/edit/merge/stack/comment/reply/
+# review/close/reopen/ready/update-branch/reviewers/leave-queue/resolve/comment
 # edit/delete/react/rerun/cancel/workflow run/release create/branch
 # create/commit create)
 # and both escape hatches (github::exec runs arbitrary gh commands; github::api
