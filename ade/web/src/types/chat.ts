@@ -136,6 +136,8 @@ export interface Attachment {
   attachmentId?: string
   /** How a sent recording reached the model (`lib/attachments/audio.ts`). */
   reachedAs?: 'recording' | 'transcript' | 'none'
+  /** Why it has no transcript, a code of the harness's. */
+  reachedWhy?: string
   /**
    * Where the chip sits in its message's text, as a UTF-16 index: the
    * composer records it on send, and a transcript read takes it back from

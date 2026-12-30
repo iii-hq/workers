@@ -201,6 +201,11 @@ pub(super) fn written_down_elsewhere() -> ScenarioFixture {
         anyhow::ensure!(!kept.contains("on Friday"), "its words were kept");
         expect_asked_once(run)?;
         expect_handled(run, &["none"])?;
+        let why = run
+            .transcript
+            .iter()
+            .find_map(|item| item["custom"]["data"]["why"].as_str());
+        anyhow::ensure!(why == Some("service"), "the chat says why: {why:?}");
         run.expect_append_only_requests()?;
         run.expect_no_duplicate_messages()
     })

@@ -25,6 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clients::engine::invocation_outcome_unknown;
 use crate::clients::session::{LoadedEntry, SessionClient};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -67,6 +68,25 @@ pub enum SentAs {
     None,
 }
 
+/// Why a recording has no transcript. An error's own words are never kept: they
+/// may repeat what was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// `voice` is not there, or older than the `agreed` it is asked with.
+    NoVoice,
+    /// `voice` has no model on this machine that could write it down.
+    NoModel,
+    /// Only a service would write it down, or did.
+    Service,
+    /// `voice` did not take the file: its format, its length.
+    Refused,
+    NoWords,
+    TooSlow,
+    /// No answer. The same file may work the next time.
+    Failed,
+}
+
 /// The data of a [`RECORDING`] entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Handled {
@@ -79,6 +99,9 @@ pub struct Handled {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<Transcript>,
+    /// With [`SentAs::None`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,44 +343,35 @@ impl Recordings {
                     note: recording.note(&record.session_id),
                     blocks: audio_blocks(&recording.name, sent_type, &data),
                 });
-                this.store(
-                    session,
-                    record,
-                    step,
-                    &id,
-                    &entry_id,
-                    SentAs::Recording,
-                    None,
-                )
-                .await?;
+                this.store(session, record, step, &id, &entry_id, None)
+                    .await?;
                 continue;
             }
-            // Made once: a turn on another model finds the text it left, or
-            // that there is none.
-            if this
-                .handled
-                .get(&id)
-                .is_some_and(|h| h.sent_as != SentAs::Recording)
-            {
+            // Made once: a turn on another model finds the text it left. That
+            // there is none counts for this turn alone.
+            if this.handled.get(&id).is_some_and(|h| match h.sent_as {
+                SentAs::Recording => false,
+                SentAs::Transcript => true,
+                SentAs::None => h.turn_id == record.turn_id,
+            }) {
                 continue;
             }
             let transcript = tokio::select! {
                 made = transcribe(deps, session, record, &id) => made,
-                _ = tokio::time::sleep_until(deadline) => None,
+                _ = tokio::time::sleep_until(deadline) => Err(Why::TooSlow),
                 // Nothing is decided: the step ends at its next check.
                 _ = stopped(deps, &record.turn_id) => return Ok(this),
             };
-            let sent_as = match transcript {
-                Some(_) => SentAs::Transcript,
-                None => SentAs::None,
-            };
-            this.store(session, record, step, &id, &entry_id, sent_as, transcript)
+            if let Err(why) = transcript {
+                tracing::warn!(session_id = %record.session_id, attachment_id = %id, ?why, "a recording has no transcript");
+            }
+            this.store(session, record, step, &id, &entry_id, Some(transcript))
                 .await?;
         }
         Ok(this)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `transcript` is `None` when the model got the recording itself.
     async fn store(
         &mut self,
         session: &SessionClient,
@@ -365,9 +379,13 @@ impl Recordings {
         step: u64,
         attachment_id: &str,
         entry_id: &str,
-        sent_as: SentAs,
-        transcript: Option<Transcript>,
+        transcript: Option<Result<Transcript, Why>>,
     ) -> Result<(), HarnessError> {
+        let (sent_as, transcript, why) = match transcript {
+            None => (SentAs::Recording, None, None),
+            Some(Ok(text)) => (SentAs::Transcript, Some(text), None),
+            Some(Err(why)) => (SentAs::None, None, Some(why)),
+        };
         // A text made earlier stays: the messages before this one hold it.
         let before = self.handled.get(attachment_id);
         let handled = Handled {
@@ -377,6 +395,7 @@ impl Recordings {
             turn_id: record.turn_id.clone(),
             model: record.options.model.clone(),
             transcript: transcript.or_else(|| before?.transcript.clone()),
+            why,
         };
         if before == Some(&handled) {
             return Ok(());
@@ -511,14 +530,47 @@ async fn bytes(
     }
 }
 
-async fn call(deps: &Deps, function_id: &str, payload: Value, timeout_ms: u64) -> Option<Value> {
+async fn call(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, Why> {
     let request = CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
         timeout_ms: Some(timeout_ms),
     };
-    deps.iii.call(request).await.ok()
+    deps.iii.call(request).await.map_err(|error| why(&error))
+}
+
+/// What a failed call to `voice` means for the file. Of its message only the
+/// code is read: it answers with one JSON object where a person can do
+/// something about it.
+fn why(error: &iii_sdk::errors::Error) -> Why {
+    use iii_sdk::errors::Error;
+    if matches!(error, Error::Timeout) {
+        return Why::TooSlow;
+    }
+    if invocation_outcome_unknown(error) {
+        return Why::Failed;
+    }
+    let Error::Remote { code, message, .. } = error else {
+        return Why::Failed;
+    };
+    if code.eq_ignore_ascii_case("function_not_found") {
+        return Why::NoVoice;
+    }
+    let problem = message
+        .find('{')
+        .and_then(|at| serde_json::from_str::<Value>(&message[at..]).ok())
+        .unwrap_or_default();
+    match problem["code"].as_str() {
+        Some("not_agreed" | "stays_on_engine") => Why::Service,
+        Some("model_missing") => Why::NoModel,
+        _ => Why::Refused,
+    }
 }
 
 /// Resolves once the turn is asked to stop.
@@ -538,14 +590,25 @@ async fn transcribe(
     session: &SessionClient,
     record: &TurnRecord,
     attachment_id: &str,
-) -> Option<Transcript> {
+) -> Result<Transcript, Why> {
     let info = json!({ "function_id": TRANSCRIBE_FN });
-    let info = call(deps, "engine::functions::info", info, 5_000).await?;
-    let schema = info
-        .get("request_schema")
-        .or_else(|| info.get("request_format"))?;
-    schema.get("properties")?.get("agreed")?;
-    let (data, _) = bytes(session, record, attachment_id).await?;
+    let info = call(deps, "engine::functions::info", info, 5_000)
+        .await
+        // The engine answers at once; what it refuses is a function it lacks.
+        .map_err(|why| match why {
+            Why::Refused => Why::NoVoice,
+            Why::TooSlow => Why::Failed,
+            why => why,
+        })?;
+    let takes_agreed = ["request_schema", "request_format"]
+        .iter()
+        .any(|schema| !info[*schema]["properties"]["agreed"].is_null());
+    if !takes_agreed {
+        return Err(Why::NoVoice);
+    }
+    let (data, _) = bytes(session, record, attachment_id)
+        .await
+        .ok_or(Why::Failed)?;
     let request = json!({ "audio_base64": data, "agreed": [] });
     let said = call(
         deps,
@@ -554,8 +617,10 @@ async fn transcribe(
         TRANSCRIBE_LIMIT.as_millis() as u64,
     )
     .await?;
-    let on_this_machine = matches!(said["backend"].as_str(), Some("local" | "whisper_cpp"));
-    on_this_machine.then(|| cut(&said))?
+    match said["backend"].as_str() {
+        Some("local" | "whisper_cpp") => cut(&said).ok_or(Why::NoWords),
+        _ => Err(Why::Service),
+    }
 }
 
 /// The transcript in `said`, up to [`MAX_TRANSCRIPT_CHARS`]: whole segments,
@@ -704,6 +769,33 @@ mod tests {
             [pair("u2", "a2")],
             "one file goes out once"
         );
+    }
+
+    #[test]
+    fn a_failed_transcription_says_why_and_repeats_nothing() {
+        use iii_sdk::errors::Error;
+        let remote = |code: &str, message: &str| Error::Remote {
+            code: code.into(),
+            message: message.into(),
+            stacktrace: None,
+        };
+        let problem = |code: &str| {
+            let said = json!({ "code": code, "message": "c2VjcmV0", "ways_out": [] });
+            remote("invocation_failed", &format!("handler error: {said}"))
+        };
+        for (error, want) in [
+            (Error::Timeout, Why::TooSlow),
+            (Error::NotConnected, Why::Failed),
+            (remote("invocation_stopped", ""), Why::Failed),
+            (remote("function_not_found", ""), Why::NoVoice),
+            (remote("invocation_failed", "not a WAV {"), Why::Refused),
+            (problem("not_agreed"), Why::Service),
+            (problem("stays_on_engine"), Why::Service),
+            (problem("model_missing"), Why::NoModel),
+            (problem("anything_new"), Why::Refused),
+        ] {
+            assert_eq!(why(&error), want, "{error:?}");
+        }
     }
 
     #[test]

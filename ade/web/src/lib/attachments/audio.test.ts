@@ -5,7 +5,7 @@ import {
 } from '@/lib/sessions/entry-mapper'
 import type { TranscriptItem } from '@/lib/sessions/types'
 import type { Attachment, Message } from '@/types/chat'
-import { isAudioAttachment, reachedLabel } from './audio'
+import { isAudioAttachment, reachedLabel, reachedReason } from './audio'
 import { classifyAttachment, expandAttachments } from './index'
 
 function attachment(name: string, type: string, attachmentId?: string) {
@@ -38,10 +38,18 @@ const message: TranscriptItem = {
   },
 } as TranscriptItem
 
-const entry = (id: string, attachment_id: unknown, sent_as: unknown) =>
+const entry = (
+  id: string,
+  attachment_id: unknown,
+  sent_as: unknown,
+  why?: unknown,
+) =>
   ({
     entry_id: id,
-    custom: { custom_type: 'recording', data: { attachment_id, sent_as } },
+    custom: {
+      custom_type: 'recording',
+      data: { attachment_id, sent_as, why },
+    },
   }) as TranscriptItem
 
 const labels = (messages: Message[]) =>
@@ -81,6 +89,23 @@ describe('a recording', () => {
     const later = applyEntryUpsert(read, entry('e_4', 'a_1', 'transcript'))
     const again = applyEntryUpsert(later, message)
     expect(labels(again)).toEqual([['Sent as a transcript', 'Not transcribed']])
+  })
+
+  it('says why there is no transcript, and only for a reason it knows', () => {
+    const reasons = (messages: Message[]) =>
+      messages.map((m) => m.role === 'user' && m.attachments?.map(reachedReason))
+    const read = transcriptToMessages([
+      message,
+      entry('e_2', 'a_1', 'none', 'no_words'),
+      entry('e_3', 'a_2', 'none', 'toString'),
+    ])
+    const words = 'No words were heard in it.'
+    expect(reasons(read)).toEqual([[words, undefined]])
+    expect(reasons(applyEntryUpsert(read, message))).toEqual([
+      [words, undefined],
+    ])
+    const later = applyEntryUpsert(read, entry('e_4', 'a_1', 'transcript'))
+    expect(reasons(later)).toEqual([[undefined, undefined]])
   })
 
   it('draws nothing for an entry it cannot place or read', () => {

@@ -1818,7 +1818,8 @@ of three ways, and the chat says which on the file:
   `voice::transcribe` can write down with a model on this machine. The harness
   calls it with `agreed: []`, so voice refuses any service. The transcript stays
   in the conversation as quoted material, after the file's note.
-- **Not at all:** the model gets the note that names the file.
+- **Not at all:** the model gets the note that names the file, and the chip says
+  why there is no transcript. A later turn that has the file again tries again.
 
 Only the turn's own record says what a person attached. A file in an agent's
 message or a function result, or an entry in the session, sends nothing out. A

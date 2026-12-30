@@ -24,7 +24,7 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
-import { reachedLabel } from '@/lib/attachments/audio'
+import { reachedLabel, reachedReason } from '@/lib/attachments/audio'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
@@ -279,7 +279,11 @@ export function AttachmentChip({
       <span className="truncate min-w-0" title={attachment.name}>
         {chipName(attachment)}
       </span>
-      {reached ? <span className="shrink-0">· {reached}</span> : null}
+      {reached ? (
+        <span className="shrink-0" title={reachedReason(attachment)}>
+          · {reached}
+        </span>
+      ) : null}
       <span className="text-ink-ghost tabular-nums shrink-0">
         {formatSize(attachment.size)}
       </span>

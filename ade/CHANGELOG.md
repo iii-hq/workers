@@ -57,7 +57,7 @@
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
 - **An audio file says how it reached the model.** Its chip reads "Sent as a recording", "Sent as a
-  transcript" or "Not transcribed".
+  transcript" or "Not transcribed", which says why when you point at it.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
