@@ -1789,7 +1789,11 @@ async function openStream(options) {
     stream.control.onmessage = onMessage
     stream.hover.onmessage = onMessage
     stream.control.onopen = () => sendSize(stream)
-    stream.control.onclose = () => letGo(stream)
+    // `hover` may be open yet, and what it holds back would be held for good.
+    stream.control.onclose = () => {
+      stream.inputAllowed = false
+      letGo(stream)
+    }
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState
       emit({ event: 'state', stream_id: id, state })

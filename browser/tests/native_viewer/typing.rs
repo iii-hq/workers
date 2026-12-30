@@ -133,7 +133,7 @@ impl Typing {
     }
 
     async fn send(&self, field: &Value, edits: Value) -> Value {
-        let edit = json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field, "edits": edits });
+        let edit = json!({ "session_id": self.id, "viewer_id": VIEWER_ID, "field": field, "secret_edits": edits });
         call(&self.client, "browser::field::edit", edit).await
     }
 
@@ -570,7 +570,7 @@ async fn an_edit_lands_once_and_only_where_it_was_made() {
 
     // Another viewer counts for itself, and is told of only while it is there.
     let who = json!({ "session_id": on.id, "viewer_id": "tablet", "field": id,
-        "edits": [{ "n": 1, "from": 2, "to": 2, "text": "c" }] });
+        "secret_edits": [{ "n": 1, "from": 2, "to": 2, "text": "c" }] });
     let state = call(&on.client, "browser::field::edit", who).await;
     assert_eq!(state["ack"], json!({ VIEWER_ID: 7, "tablet": 1 }));
     assert_eq!(state["field"]["value"], "abc");
@@ -600,14 +600,6 @@ async fn a_password_never_leaves_its_page() {
         )
         .await;
     assert_eq!(on.page("word.value").await, "openSesame");
-    on.n += 1;
-    let secret = json!([{ "n": on.n, "rev": word["rev"], "from": 10, "to": 10, "text": "" }]);
-    let edit = json!({ "session_id": on.id, "viewer_id": VIEWER_ID, "field": word["field"]["id"], "secret_edits": secret });
-    let taken = call(&on.client, "browser::field::edit", edit).await;
-    assert_eq!(
-        (&taken["ack"], &taken["refused"]),
-        (&on.ack(), &Value::Null)
-    );
     assert_eq!(
         (&state["field"]["value"], &state["field"]["length"]),
         (&Value::Null, &json!(10))
@@ -1020,5 +1012,21 @@ async fn letters_over_the_video_are_there_before_the_next_key() {
         .await;
     assert!(refused["ack"]["video"].as_u64() >= Some(17), "{refused}");
     wait_for(&on.client, &on.id, "mail.value === 'ana@acme.examples'").await;
+
+    // With the channel of the keys gone, one that comes over the other would
+    // be held for good.
+    on.page("order = []; true").await;
+    let key = |key: &str, channel: &str| {
+        format!(
+            "{channel}.send(JSON.stringify({{ t: 'k', type: 'down', key: '{key}', code: '{key}', kc: 36 }})); true"
+        )
+    };
+    evaluate(&on.client, &watcher, &key("Home", "hover")).await;
+    wait_for(&on.client, &on.id, "order.includes('Home')").await;
+    evaluate(&on.client, &watcher, "ch.close(); true").await;
+    sleep(Duration::from_millis(500)).await;
+    evaluate(&on.client, &watcher, &key("End", "hover")).await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(on.page("order").await, json!(["Home"]));
     on.client.shutdown_async().await;
 }

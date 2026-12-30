@@ -1735,6 +1735,7 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         video.requestVideoFrameCallback(count)
     }
     pc.ondatachannel = (event) => {
+        window[event.channel.label] = event.channel
         if (event.channel.label !== 'input') return
         window.ch = event.channel
         event.channel.onmessage = (message) => window.said.push(JSON.parse(message.data))

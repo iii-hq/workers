@@ -4322,12 +4322,12 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let tab = get_tab(&sx, &req.session_id)?;
                 let viewer = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 let Some(session) = sx.get(&req.session_id) else {
-                    return Ok(tab.asleep(Some(&viewer), &req.edits));
+                    return Ok(tab.asleep(Some(&viewer), &req.secret_edits));
                 };
                 ensure_writable(&session, "browser::field::edit")?;
                 session.touch();
                 session
-                    .edit_field(&sx.emitter, viewer, req.field, req.edits)
+                    .edit_field(&sx.emitter, viewer, req.field, req.secret_edits)
                     .await
                     .map_err(handler_err)
             }
@@ -4343,6 +4343,9 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: field::FieldStepInput| {
             let sx = sx.clone();
             async move {
+                if !field::is_step(req.step) {
+                    return Err(handler_err(field::STEPS));
+                }
                 let tab = get_tab(&sx, &req.session_id)?;
                 let viewer = viewer_name(req.viewer_id.as_deref())?;
                 let Some(session) = sx.get(&req.session_id) else {
@@ -4351,7 +4354,7 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 ensure_writable(&session, "browser::field::step")?;
                 session.touch();
                 session
-                    .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step.signum())
+                    .step_field(&sx.emitter, viewer.as_deref(), req.field, req.step)
                     .await
                     .map_err(handler_err)
             }

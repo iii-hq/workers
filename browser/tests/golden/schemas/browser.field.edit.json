@@ -6,22 +6,22 @@
     "title": "FieldEditInput",
     "type": "object",
     "required": [
-      "edits",
       "field",
+      "secret_edits",
       "session_id",
       "viewer_id"
     ],
     "properties": {
-      "edits": {
-        "description": "In the order they were made (at most 1000). Also by the name `secret_edits`: the engine's traces keep no value of that name.",
+      "field": {
+        "description": "The `id` of the field they were made in. When another has the focus they are refused: none lands in another field.",
+        "type": "string"
+      },
+      "secret_edits": {
+        "description": "In the order they were made (at most 1000). Named so because the engine's traces keep no value with `secret` in its name, and a person writes passwords too.",
         "type": "array",
         "items": {
           "$ref": "#/definitions/Edit"
         }
-      },
-      "field": {
-        "description": "The `id` of the field they were made in. When another has the focus they are refused: none lands in another field.",
-        "type": "string"
       },
       "session_id": {
         "type": "string"

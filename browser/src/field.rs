@@ -65,7 +65,7 @@ const MAX_VIEWERS: usize = 64;
 /// Refused edits still named for each viewer once an event had them, and
 /// before one did.
 const MAX_REFUSED: usize = 64;
-const MAX_UNSAID: usize = 1_000;
+const MAX_UNSAID: usize = 10_000;
 /// Events remembered, for the edits that were made on what they said.
 const MAX_SAID: usize = 64;
 /// Edits that wait for their turn.
@@ -1152,7 +1152,7 @@ impl Fields {
             (doc.clone(), edits)
         };
         if let Some(way) = run[0].step {
-            return match self.walk(Some(field), way.signum()).await {
+            return match self.walk(Some(field), way).await {
                 Ok(()) => Vec::new(),
                 Err(_) => all(),
             };

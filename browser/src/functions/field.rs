@@ -27,11 +27,12 @@ pub struct FieldEditInput {
     /// The `id` of the field they were made in. When another has the focus
     /// they are refused: none lands in another field.
     pub field: String,
-    /// In the order they were made (at most 1000). Also by the name
-    /// `secret_edits`: the engine's traces keep no value of that name.
-    #[serde(alias = "secret_edits", deserialize_with = "edits")]
+    /// In the order they were made (at most 1000). Named so because the
+    /// engine's traces keep no value with `secret` in its name, and a person
+    /// writes passwords too.
+    #[serde(deserialize_with = "edits")]
     #[schemars(with = "Vec<Edit>")]
-    pub edits: Vec<Edit>,
+    pub secret_edits: Vec<Edit>,
 }
 
 /// One thing the keyboard did: a stretch replaced (`from`, `to`, `text`), the
@@ -72,6 +73,13 @@ impl Edit {
     }
 }
 
+/// What a `step` may be, for whoever sent another.
+pub const STEPS: &str = "`step` is 1 (next), -1 (previous) or 0 (leaves the field)";
+
+pub fn is_step(step: i32) -> bool {
+    (-1..=1).contains(&step)
+}
+
 /// What is written stays out of the error, which goes in logs.
 fn edits<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Edit>, D::Error> {
     let refused = |why: &str| serde::de::Error::custom(format!("edits: {why}"));
@@ -85,6 +93,12 @@ fn edits<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Edit>, D::Error> {
         })?;
     if edits.len() > MAX_EDITS {
         return Err(refused("at most 1000 in a call"));
+    }
+    if edits
+        .iter()
+        .any(|edit| edit.step.is_some_and(|step| !is_step(step)))
+    {
+        return Err(refused(STEPS));
     }
     let text = |edit: &Edit| edit.text.as_ref().map_or(0, String::len);
     if edits.iter().map(text).sum::<usize>() > MAX_TEXT {
@@ -127,7 +141,7 @@ mod tests {
 
     fn input(edits: Value) -> Result<FieldEditInput, serde_json::Error> {
         serde_json::from_value(
-            json!({ "session_id": "b1", "viewer_id": "v", "field": "f1-1", "edits": edits }),
+            json!({ "session_id": "b1", "viewer_id": "v", "field": "f1-1", "secret_edits": edits }),
         )
     }
 
@@ -139,11 +153,24 @@ mod tests {
             json!("opensesame"),
             json!([{ "n": 1, "select": "opensesame" }]),
             json!([{ "n": 1, "text": "opensesame".repeat(20_001) }]),
+            json!([{ "n": 1, "text": "opensesame" }, { "n": 2, "step": 5 }]),
         ] {
             let error = input(wrong).err().expect("refused").to_string();
             assert!(error.starts_with("edits: "), "{error}");
             assert!(!error.contains("opensesame"), "{error}");
         }
+    }
+
+    /// A trace would keep it under any other name.
+    #[test]
+    fn what_is_written_has_one_name() {
+        let edits = json!([{ "n": 1, "text": "opensesame" }]);
+        let other =
+            json!({ "session_id": "b1", "viewer_id": "v", "field": "f1-1", "edits": edits });
+        let error = serde_json::from_value::<FieldEditInput>(other).err();
+        let error = error.expect("refused").to_string();
+        assert!(error.contains("`secret_edits`"), "{error}");
+        assert!(!error.contains("opensesame"), "{error}");
     }
 
     #[test]
@@ -161,7 +188,7 @@ mod tests {
     #[test]
     fn what_an_edit_brings_more_is_ignored() {
         let more = json!([{ "n": 3, "rev": 4, "select": [1, 2], "composing": true, "new": {} }]);
-        let edits = input(more).unwrap().edits;
+        let edits = input(more).unwrap().secret_edits;
         assert_eq!(edits.len(), 1);
         assert_eq!(
             (edits[0].n, edits[0].rev, edits[0].select),
