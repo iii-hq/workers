@@ -408,6 +408,7 @@ async fn a_deleted_conversation_takes_what_was_to_stay_as_long_as_it() {
     }
     let stays = fx.forms.get(&stays.form_id).await.unwrap().unwrap();
     assert!(stays.kept && stays.session_id.is_none());
+    assert_eq!(stays.keep_options, [Keep::UntilRemoved, Keep::Once]);
     assert!(fx.forms.get(&elsewhere.form_id).await.unwrap().is_some());
     assert_eq!(fx.on_disk().matches("ciphertext").count(), 1);
     assert_eq!(fx.forms.forget(&["s1".into()]).await.unwrap().0, 0);

@@ -682,6 +682,8 @@ impl Forms {
             }
             if form.sealed.is_some() && form.keep == Keep::UntilRemoved {
                 form.session_id = None;
+                // Nothing would erase what is put in its place for as long.
+                form.keep_options.retain(|keep| *keep != Keep::Conversation);
                 notices.push(notice(form, None, &at));
                 return true;
             }
