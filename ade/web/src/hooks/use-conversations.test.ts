@@ -2853,6 +2853,17 @@ describe('blankDraft', () => {
     expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
   })
 
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
+  })
+
   it('never hands back a real session or a draft mid-send', () => {
     expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
