@@ -8,6 +8,7 @@
 
 import { uid } from '@/hooks/use-conversations'
 import type { Attachment } from '@/types/chat'
+import { imageMimeOf, isImageAttachment } from './images'
 import { audioType } from './recording'
 
 /** Largest file read for a chip preview. Beyond this the chip shows an icon. */
@@ -47,11 +48,22 @@ export async function attachmentsFromFiles(
       id: uid(),
       name: nameOf(file),
       size: file.size,
-      type: audioType(file) || 'application/octet-stream',
+      type: typeOf(file),
       dataUrl: await readPreview(file),
       file,
     })),
   )
+}
+
+/** A picture dragged out of an archive has no type; its name still says it. */
+function typeOf(file: File): string {
+  const { name } = file
+  const type = audioType(file)
+  if (type) return type
+  const nameless = { id: '', name, size: 0, type }
+  return isImageAttachment(nameless)
+    ? imageMimeOf(nameless)
+    : 'application/octet-stream'
 }
 
 /**

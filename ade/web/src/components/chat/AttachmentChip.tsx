@@ -26,7 +26,8 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
-import { isRecording } from '@/lib/attachments/recording'
+import { audioType, isRecording } from '@/lib/attachments/recording'
+import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
@@ -56,17 +57,12 @@ interface AttachmentChipProps {
    */
   sessionId?: string
   /**
-   * `composer` is the chip in the draft: a glyph tile, a hairline, the
-   * name, and the remove button — no size, so a row of them reads like
-   * words in the message. `default` is the transcript chip with its
+   * `composer` is the chip in a sentence, in the draft and after sending: the
+   * picture small, or a glyph, a hairline, the name, and the remove button — no
+   * size, so a row of them reads like words in the message. `default` is the transcript chip with its
    * thumbnail, size and download.
    */
   appearance?: 'default' | 'composer'
-  /**
-   * What the composer chip reads instead of the file name: a picture is
-   * `Image #2`, its full name kept for the viewer and the hover title.
-   */
-  label?: string
   /**
    * The send is still storing this file: a light sweeps across the chip
    * until it lands (transcript chips only).
@@ -107,7 +103,6 @@ export function AttachmentChip({
   onRemove,
   sessionId,
   appearance = 'default',
-  label,
   uploading = false,
   className,
 }: AttachmentChipProps) {
@@ -129,24 +124,55 @@ export function AttachmentChip({
     if (thumbnail) viewer.show()
     else stored.request()
   }
+  // In the sentence the whole chip opens the picture, as soon as its bytes are
+  // here or could not be had.
+  const [wanted, setWanted] = useState(false)
+  const waiting = lazy && !thumbnail && !failed
+  const onChipClick = () => {
+    if (lazy && !thumbnail) stored.request()
+    const again = stored.state.phase === 'failed' && stored.state.retryable
+    if (waiting || (lazy && again)) setWanted(true)
+    else viewer.show()
+  }
   const thumbnailTitle =
     stored.state.phase === 'failed'
       ? `could not load ${attachment.name} — ${stored.state.reason}${stored.state.retryable ? '; click to retry' : ''}`
       : attachment.name
+  const image = attachment.type.startsWith('image/')
+  const drawn = useSmallPicture(
+    appearance === 'composer' && image && !thumbnail
+      ? attachment.file
+      : undefined,
+  )
+  const [broken, setBroken] = useState<string>()
   if (appearance === 'composer') {
-    const image = attachment.type.startsWith('image/')
-    const glyph = image ? (
-      <ImageIcon size={16} aria-hidden className="text-ok" />
-    ) : (
-      <Icon size={16} aria-hidden className="text-ink-faint" />
-    )
+    const small = image ? (thumbnail ?? drawn) : undefined
+    // The same tile either way: nothing moves when the picture comes.
+    const glyph =
+      small && small !== broken ? (
+        <img
+          src={small}
+          alt=""
+          draggable={false}
+          onError={() => setBroken(small)}
+          // Its own edge, since it lies over the chip's.
+          className="size-full rounded-l-md object-cover outline -outline-offset-1 outline-foreground/15"
+        />
+      ) : image ? (
+        <ImageIcon size={16} aria-hidden className="text-ok" />
+      ) : (
+        <Icon size={16} aria-hidden className="text-ink-faint" />
+      )
     return (
-      <div
+      <span
+        ref={lazy ? stored.ref : undefined}
         data-attachment-chip="composer"
         className={cn(
-          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          'inline-flex h-8 max-w-[min(28rem,100%)] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          (uploading || (wanted && waiting)) && 'upload-shine',
           className,
         )}
+        {...(uploading ? { 'data-uploading': '', 'aria-busy': true } : {})}
       >
         {viewable ? (
           <>
@@ -155,23 +181,31 @@ export function AttachmentChip({
                 hover preview. */}
             <ImageThumbnailButton
               title={thumbnailTitle}
-              onClick={onThumbnailClick}
+              onClick={onChipClick}
               className="h-full min-w-0 justify-start rounded-none"
             >
               <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
                 {glyph}
               </span>
               <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-                {label ?? chipName(attachment)}
+                {chipName(attachment)}
               </span>
             </ImageThumbnailButton>
             <ImageViewer
-              open={viewer.open}
-              onOpenChange={viewer.setOpen}
+              open={viewer.open || (wanted && !waiting)}
+              onOpenChange={(open) => {
+                setWanted(false)
+                viewer.setOpen(open)
+              }}
               src={src}
               alt={attachment.name}
               title={attachment.name}
               description={`${attachment.type.replace('image/', '')} · ${formatSize(attachment.size)}`}
+              unavailableReason={
+                stored.state.phase === 'failed'
+                  ? `could not load the picture: ${stored.state.reason}`
+                  : undefined
+              }
             />
           </>
         ) : (
@@ -180,7 +214,7 @@ export function AttachmentChip({
               {glyph}
             </span>
             <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-              {label ?? chipName(attachment)}
+              {chipName(attachment)}
             </span>
           </>
         )}
@@ -193,11 +227,11 @@ export function AttachmentChip({
             <X size={16} aria-hidden />
           </Pressable>
         ) : null}
-      </div>
+      </span>
     )
   }
   return (
-    <div
+    <span
       ref={lazy ? stored.ref : undefined}
       className={cn(
         'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-65',
@@ -271,7 +305,7 @@ export function AttachmentChip({
           <X size={16} aria-hidden />
         </Pressable>
       ) : null}
-    </div>
+    </span>
   )
 }
 
@@ -423,7 +457,9 @@ function PlayButton({
         setState({ phase: 'busy' })
         const stored = await loadAttachment(sessionId, attachmentId)
         if (gone.current) return
-        const blob = base64ToBlob(stored.data, stored.attachment.mime)
+        // One stored before its type was known has it in its name.
+        const type = audioType({ name, type: stored.attachment.mime })
+        const blob = base64ToBlob(stored.data, type)
         const player = new Audio(URL.createObjectURL(blob))
         player.onplay = () => {
           // One recording at a time.
@@ -433,6 +469,12 @@ function PlayButton({
         }
         player.onpause = () => setState({ phase: 'idle' })
         player.onended = () => setState({ phase: 'idle' })
+        player.onerror = () => {
+          setState({
+            phase: 'failed',
+            reason: player.error?.message || 'the browser cannot read it',
+          })
+        }
         audio.current = player
       }
       await audio.current.play()
