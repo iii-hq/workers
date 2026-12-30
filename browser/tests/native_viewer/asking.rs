@@ -517,6 +517,27 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.nothing().await;
     assert_eq!(on.page("late.value").await, "Green");
 
+    // Two of the same words, drawn anew: the one that was meant, by its group
+    // and its place in it.
+    let twins = "<option>Any<optgroup label=Tea><option value=t1>Other</optgroup>\
+        <optgroup label=Coffee><option value=c1>Other<option value=c2>Other</optgroup>";
+    let draw = format!("late.innerHTML = '{twins}', true");
+    for (at, value) in [(1, "t1"), (2, "c1"), (3, "c2")] {
+        on.page(&draw).await;
+        on.tap("late").await;
+        let ask = on.ask("list").await;
+        on.page(&draw).await;
+        let picked = ask["options"][at]["i"].clone();
+        assert!(
+            on.answer(&ask, json!({ "ok": true, "picked": [picked] }))
+                .await
+        );
+        on.nothing().await;
+        assert_eq!(on.page("late.value").await, value, "{ask}");
+    }
+    on.page("late.innerHTML = '<option>None<option>Red<option selected>Green', true")
+        .await;
+
     // An option that comes from another list is one of this list's, whatever
     // its number was there.
     on.tap("country").await;
