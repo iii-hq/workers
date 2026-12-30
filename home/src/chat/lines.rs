@@ -481,7 +481,6 @@ const EACH_TIME: &[&str] = &[
     "workflow::resume",
     "queue::publish",
     "queue::enqueue",
-    "queue::replace",
     "queue::define",
     "engine::queue::enqueue",
     "iii::durable::publish",
@@ -566,6 +565,8 @@ const DENIED: &[&str] = &[
     "harness::projects::upsert",
     "harness::projects::delete",
     "harness::projects::assign",
+    // The harness refuses it to every agent: it queues a corrected message.
+    "queue::replace",
     // The chats as they are written down.
     "session::store::*",
     "session::append*",
@@ -880,6 +881,7 @@ mod tests {
                 "session::append-many",
                 "session::store::get-entries",
                 "voice::talk::start",
+                "queue::replace",
                 // kanban refuses these to a call made in an agent's turn: a
                 // card for one asks for a yes that does nothing.
                 "kanban::project::agents",

@@ -21,9 +21,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{HookBinding, HookPoint, HookRegistry, ordered};
+use super::gate::GATE_AWAY;
+use super::{APPROVAL_GATE_ID, HookBinding, HookPoint, HookRegistry, ordered};
 use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capture_mode};
 use crate::clients::session::LoadedEntry;
+use crate::deps::Deps;
 use crate::filesystem_scope::is_scoped_function;
 use crate::types::content::ContentBlock;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
@@ -250,20 +252,26 @@ impl HookRegistry {
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
     async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
-        self.call_point_with(point, input, None).await
+        let observers = self.iii.observers(point.function_id());
+        self.call_point_with(point, input, observers, None, None)
+            .await
     }
 
-    /// [`Self::call_point`] for the turn loop's pre_generate call, which hands
-    /// the Memory hook the transcript the step already loaded and the Memory
-    /// ownership its turn already proved.
+    /// [`Self::call_point`] over the `observers` the caller read, and for the
+    /// turn loop's pre_generate call, which hands the Memory hook the
+    /// transcript the step already loaded and the Memory ownership its turn
+    /// already proved, and for its post_turn call, whose `deps` say what an
+    /// agent's validator may do.
     async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
+        observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
+        deps: Option<&Deps>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
-        if !self.iii.is_observed(function_id) {
+        if observers.is_empty() {
             return None;
         }
         // A hook function returns its input, so the call a filter sees has
@@ -274,12 +282,11 @@ impl HookRegistry {
             output: Some(input),
             ..Call::default()
         };
-        let observers = self.iii.observers(function_id);
         // The span the engine used to open for the call: it groups the
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted)
+            deliver_outcome(self.iii.clone(), point, call, observers, trusted, deps)
         });
         let failure =
             match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
@@ -339,8 +346,15 @@ impl HookRegistry {
                 .map(|functions| functions.expose)
                 .unwrap_or_default(),
         });
+        let observers = self.iii.observers(HookPoint::PreGenerate.function_id());
         match self
-            .call_point_with(HookPoint::PreGenerate, input, Some(entries))
+            .call_point_with(
+                HookPoint::PreGenerate,
+                input,
+                observers,
+                Some(entries),
+                None,
+            )
             .await
         {
             None => PreGenerateOutcome::Continue {
@@ -376,9 +390,10 @@ impl HookRegistry {
     /// `function::resolve`): the chain resumes AFTER the named holder (see
     /// [`chain_slice`]), over the checkpointed arguments it already mutated.
     /// `description` is the `agent_call` wrapper's display-only description,
-    /// sent as `call.description` when present.
+    /// sent as `call.description` when present. A `gated` call is refused when
+    /// the approval gate is not among the observers this chain runs.
     #[allow(clippy::too_many_arguments)]
-    pub async fn run_pre_call(
+    pub(crate) async fn pre_call_chain(
         &self,
         record: &TurnRecord,
         step: u64,
@@ -388,7 +403,12 @@ impl HookRegistry {
         arguments: &Value,
         description: Option<&str>,
         resume_after: Option<&str>,
+        gated: bool,
     ) -> PreCallOutcome {
+        let observers = self.iii.observers(HookPoint::PreCall.function_id());
+        if gated && !observers.iter().any(|o| o.target() == APPROVAL_GATE_ID) {
+            return PreCallOutcome::Deny(GATE_AWAY.to_string());
+        }
         let mut input = self.call_hook_input(
             HookPoint::PreCall,
             record,
@@ -405,7 +425,8 @@ impl HookRegistry {
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let Some(outcome) = self.call_point(HookPoint::PreCall, input).await else {
+        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, None);
+        let Some(outcome) = chain.await else {
             return PreCallOutcome::Continue {
                 arguments: arguments.clone(),
                 annotations: Map::new(),
@@ -502,13 +523,16 @@ impl HookRegistry {
     /// verbatim.
     pub async fn run_post_turn(
         &self,
+        deps: &Deps,
         record: &TurnRecord,
         step: u64,
         result: &Value,
     ) -> Result<(), PostTurnDeny> {
         let mut input = self.envelope(HookPoint::PostTurn, record, step);
         input["result"] = result.clone();
-        match self.call_point(HookPoint::PostTurn, input).await {
+        let observers = self.iii.observers(HookPoint::PostTurn.function_id());
+        let outcome = self.call_point_with(HookPoint::PostTurn, input, observers, None, Some(deps));
+        match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome
                     .reason
@@ -554,6 +578,9 @@ struct ThroughObservers<'a> {
     /// [`HookRegistry::run_pre_generate`], never by the public deliver hook:
     /// externally delivered hook calls can never project or record proof.
     trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+    /// The validators made through `harness::observe`, by observer id, with the
+    /// session that made each: it is judged as that session's call.
+    agents: HashMap<String, (&'a Deps, String)>,
     /// Registry ownership of the Memory hook, asked at most once per chain.
     memory_owned: tokio::sync::OnceCell<bool>,
 }
@@ -563,11 +590,13 @@ impl<'a> ThroughObservers<'a> {
         iii: Arc<IIIClient>,
         observers: HashMap<String, Observer>,
         trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+        agents: HashMap<String, (&'a Deps, String)>,
     ) -> Self {
         Self {
             iii,
             observers,
             trusted,
+            agents,
             memory_owned: tokio::sync::OnceCell::new(),
         }
     }
@@ -656,6 +685,37 @@ async fn spend<T>(budget: &mut Duration, fut: impl std::future::Future<Output = 
     out
 }
 
+/// Make `payload` what validator `target` is called with, or say why it is not
+/// called. It is judged as the session that made it, `session_id`, which is the
+/// parent when a child's turn ends.
+async fn as_its_sessions_call(
+    deps: &Deps,
+    session_id: &str,
+    target: &str,
+    payload: &mut Value,
+) -> Result<(), String> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(turn) = turn else {
+        return Err(format!(
+            "validator {target} was not called: session {session_id}, which made it, has not run \
+             a turn yet, so what it may call is not known"
+        ));
+    };
+    crate::functions::observer_deliver::as_agents_call(
+        deps,
+        session_id,
+        Some(&turn.options),
+        turn.options.functions.as_ref(),
+        target,
+        payload,
+        crate::functions::observe::VALIDATOR_ADVICE,
+    )
+    .await
+}
+
 #[async_trait]
 impl HookInvoker for ThroughObservers<'_> {
     async fn invoke_with_source(
@@ -699,7 +759,21 @@ impl HookInvoker for ThroughObservers<'_> {
         // The registry lookup, the ledger read and the acknowledgement share
         // one timeout: a degraded state discards proof, never holds the step
         // for more than one timeout on top of the Memory call.
-        let mut budget = Duration::from_millis(binding.timeout_ms);
+        let mut timeout_ms = binding.timeout_ms;
+        let mut budget = Duration::from_millis(timeout_ms);
+        if let Some((deps, session_id)) = self.agents.get(&binding.observer_id) {
+            // The turn waits for this too, so the call gets the time it leaves.
+            let asked = as_its_sessions_call(deps, session_id, &binding.target, &mut payload);
+            spend(&mut budget, asked).await.unwrap_or_else(|| {
+                Err(format!(
+                    "whether validator {} may run was not known within its timeout_ms ({timeout_ms})",
+                    binding.target
+                ))
+            })?;
+            timeout_ms = u64::try_from(budget.as_millis())
+                .unwrap_or(timeout_ms)
+                .max(1);
+        }
         let memory_entries = spend(&mut budget, self.memory_call(binding, point, &payload))
             .await
             .flatten();
@@ -716,14 +790,12 @@ impl HookInvoker for ThroughObservers<'_> {
         let source_input =
             memory_entries.map(|entries| (super::recall::acknowledgement_input(&payload), entries));
         let baggage = [("iii.tag.kind", "harness.hook"), ("iii.hook.point", point)];
-        let request = CallRequest::observer(observer, payload)
-            .timeout(Duration::from_millis(binding.timeout_ms));
+        let request =
+            CallRequest::observer(observer, payload).timeout(Duration::from_millis(timeout_ms));
         let fut = iii_helpers::observability::run_with_baggage(&baggage, self.iii.call(request));
-        let bounded = tokio::time::timeout(
-            Duration::from_millis(binding.timeout_ms.saturating_add(1_000)),
-            fut,
-        )
-        .await;
+        let bounded =
+            tokio::time::timeout(Duration::from_millis(timeout_ms.saturating_add(1_000)), fut)
+                .await;
         match bounded {
             Ok(Ok(value)) => {
                 if let Some((input, entries)) = source_input {
@@ -796,6 +868,7 @@ pub(crate) async fn test_memory_invocation(
                 .collect()
         },
         Some((&[], &proven)),
+        HashMap::new(),
     );
     let _ = invoker
         .invoke_with_source(&binding, point.input_name(), input)
@@ -835,13 +908,13 @@ async fn memory_target_owned(iii: &IIIClient, timeout_ms: u64) -> bool {
 
 /// The deliver hook of every hook function: run `point`'s chain over the
 /// observers whose filters match the call, and return the merged outcome.
-pub(super) async fn deliver(
+pub(crate) async fn deliver(
     iii: Arc<IIIClient>,
     point: HookPoint,
     call: Call,
     observers: Vec<Observer>,
 ) -> Value {
-    serde_json::to_value(deliver_outcome(iii, point, call, observers, None).await)
+    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None).await)
         .unwrap_or(Value::Null)
 }
 
@@ -851,10 +924,26 @@ async fn deliver_outcome(
     call: Call,
     observers: Vec<Observer>,
     trusted: Option<(&[LoadedEntry], &MemoryOwnership)>,
+    deps: Option<&Deps>,
 ) -> HookChainOutcome {
+    let mut agents = HashMap::new();
     let matched: Vec<Observer> = observers
         .into_iter()
         .filter(|obs| obs.matches(&call))
+        .filter(|obs| {
+            let id = obs.id();
+            if !crate::ids::is_agents_validator(id) {
+                return true;
+            }
+            // It runs for this harness's own turns, while its session has it:
+            // one being removed is already gone from there.
+            let Some(deps) = deps else { return false };
+            let Some(session_id) = deps.hooks.owner_of(id) else {
+                return false;
+            };
+            agents.insert(id.to_string(), (deps, session_id));
+            true
+        })
         .collect();
     let bindings = ordered(
         matched
@@ -875,6 +964,7 @@ async fn deliver_outcome(
             .map(|obs| (obs.id().to_string(), obs))
             .collect(),
         trusted,
+        agents,
     );
     run_chain(point, &invoker, bindings, call.input).await
 }
@@ -1356,8 +1446,9 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// first matched binding and keeps every later binding, the holder's own
 /// included: each is a hook of its own. A later `approval::gate` lets the
 /// released call pass because its record is marked approved. If the
-/// holder no longer observes the point, nothing runs: the chain shape changed
-/// under the hold and the safe resume point is unknowable.
+/// holder does not observe the point (any more), the safe resume point is
+/// unknowable: only `approval::gate` runs, which may not have judged the call,
+/// unless one of its own cards held it.
 fn chain_slice(
     bindings: Vec<HookBinding>,
     namespace: &str,
@@ -1373,7 +1464,11 @@ fn chain_slice(
     };
     match matched.iter().position(|b| b.target == holder) {
         Some(i) => matched.split_off(i + 1),
-        None => Vec::new(),
+        None if super::gate::held_by_gate(holder) => Vec::new(),
+        None => {
+            matched.retain(|b| b.target == super::APPROVAL_GATE_ID);
+            matched
+        }
     }
 }
 
@@ -1716,6 +1811,20 @@ mod tests {
     fn chain_slice_runs_nothing_when_the_holder_was_unbound() {
         let chain = vec![binding("mutate", 10), binding("audit", 30)];
         assert!(chain_slice(chain, "default", "shell::run", Some("gone")).is_empty());
+    }
+
+    #[test]
+    fn chain_slice_keeps_only_the_approval_gate_when_the_holder_was_unbound() {
+        use crate::filesystem_scope::FILESYSTEM_ACCESS_WATCH_ID;
+        use crate::hooks::APPROVAL_GATE_ID;
+        let left = |holder| {
+            let gate = binding(APPROVAL_GATE_ID, 20);
+            let chain = vec![binding("mutate", 10), gate, binding("audit", 30)];
+            chain_slice(chain, "default", "shell::run", Some(holder))
+        };
+        assert_eq!(ids(&left("gone")), [APPROVAL_GATE_ID]);
+        // It holds a call after the run the gate let it have.
+        assert!(left(FILESYSTEM_ACCESS_WATCH_ID).is_empty());
     }
 
     #[test]
@@ -2298,6 +2407,8 @@ mod tests {
             ("configuration::set", Some(&gate), "/value", &empty, 0),
             ("configuration::set", Some(&empty), "", &gate, 0),
             ("state::set", Some(&empty), "", &scope, 0),
+            ("queue::replace", Some(&empty), "/changes", &json!([]), 0),
+            ("queue::discard", Some(&empty), "/value", &empty, 1),
             ("coder::create-file", Some(&file), "/value", &empty, 0),
             ("fp::pipe", Some(&pipe), "", &json!([[]]), 0),
             ("fp::pipe", Some(&pipe), "/value", &json!([]), 1),

@@ -3,6 +3,7 @@
 //! surface. The binary (`src/main.rs`) is a thin boot sequence; everything
 //! testable lives here.
 
+pub mod caller;
 pub mod chromium;
 pub mod config;
 pub mod configuration;
@@ -10,6 +11,7 @@ pub mod deadline;
 pub mod events;
 pub mod field;
 pub mod functions;
+pub mod holder;
 pub mod html_render;
 pub mod judge;
 pub mod live;

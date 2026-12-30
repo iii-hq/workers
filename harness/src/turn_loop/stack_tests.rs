@@ -7,6 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+mod agent_validator;
+mod gate_away;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -4770,6 +4773,43 @@ fn observed_hook_points(hooks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The observers of hook point `id`, as `hook` describes them. `observers` gives
+/// them as they are: a call through one is recorded and answered under its
+/// target, unless its id starts with `o_`.
+fn observers_of(id: &str, hook: &Value) -> Vec<Value> {
+    if let Some(observers) = hook["observers"].as_array() {
+        return observers.clone();
+    }
+    // `targets` observes the point once per target, in chain order.
+    match hook["targets"].as_array() {
+        Some(targets) => targets
+            .iter()
+            .map(|t| json!({"id": format!("o_{id}#{}", t.as_str().unwrap()), "target": t}))
+            .collect(),
+        None => {
+            let target = hook["target"].as_str().unwrap_or("test::gate");
+            vec![json!({"id": format!("o_{id}"), "target": target})]
+        }
+    }
+}
+
+/// `frames_before`: what the engine sends before it answers a function, such as
+/// an observer that comes or goes.
+async fn send_frames(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    frames: &Value,
+) {
+    let Some(frames) = frames.as_array() else {
+        return;
+    };
+    for frame in frames {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        socket.send(frame).await.unwrap();
+    }
+    // The SDK takes an observer in or out in a task of its own.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
 /// The error a refused engine call answers unless a test names another.
 fn store_busy() -> Value {
     json!({"code": "UNAVAILABLE", "message": "store busy"})
@@ -4885,17 +4925,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if message["type"] == "registerfunction" {
                 let id = message["id"].as_str().unwrap();
                 if !hooks[id].is_null() {
-                    let target = hooks[id]["target"].as_str().unwrap_or("test::gate");
-                    // `targets` observes the point once per target, in chain order.
-                    let observers: Vec<Value> = match hooks[id]["targets"].as_array() {
-                        Some(targets) => targets
-                            .iter()
-                            .map(|t| json!({"id": format!("o_{id}#{}", t.as_str().unwrap()), "target": t}))
-                            .collect(),
-                        None => vec![json!({"id": format!("o_{id}"), "target": target})],
-                    };
                     let registered = json!({"type": "functionregistered", "id": id, "revision": 1,
-                        "observers": observers});
+                        "observers": observers_of(id, &hooks[id])});
                     let frame = tokio_tungstenite::tungstenite::Message::Text(
                         registered.to_string().into(),
                     );
@@ -4941,6 +4972,11 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn[field] = value.clone();
                 }
             }
+            // `never_answers`: a function whose worker hangs.
+            if hooks["never_answers"] == function {
+                continue;
+            }
+            Box::pin(send_frames(&mut socket, &hooks["frames_before"][&function])).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -4959,8 +4995,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             let result = match function.as_str() {
                 hook if !hooks[hook].is_null() => hooks[hook].clone(),
                 "engine::workers::register" => json!({"success": true}),
+                // `other_turns`: the turn records of other sessions, by session.
                 "state::get" | "harness::state::get" if data["scope"] == "harness_turn" => {
-                    stored_turn.lock().unwrap().clone()
+                    let other = hooks["other_turns"].get(data["key"].as_str().unwrap());
+                    other.map_or_else(|| stored_turn.lock().unwrap().clone(), Value::clone)
                 }
                 "state::get"
                     if data["scope"] == crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE =>

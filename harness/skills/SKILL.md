@@ -181,7 +181,11 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 functions, and no approval changes that. The same for
 `harness::filesystem::grant` and for `configuration::set` (`register`,
 `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
-`harness-chat`: tell the person what to change in the console. Write files with
+`harness-chat`: tell the person what to change in the console. The same for
+`queue::replace` (queue a corrected message with `engine::queue::enqueue` and
+discard the old one with `queue::discard`, or ask the person), for a worker's
+private state (`<worker>::state::get`, `list`, `compare-and-set`) and for state
+writes in the scopes `harness_*`, `approval_*` and workflow's own. Write files with
 your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
 `fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
 shell it is refused.
@@ -208,7 +212,7 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
   boundary").
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
-`workspace` only while approval-gate's access watch is bound; `workspace` or
+`workspace` only in a project that has approval-gate; `workspace` or
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
@@ -452,4 +456,5 @@ targets receive; the harness gets back the chain's merged outcome. These are for
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
 hooks. An agent may observe `on-post-turn` for its own session or for the
 children it names under the `<session_id>-` prefix, with a validator as the
-target.
+target. On an engine with approval-gate, the validator must be a function the gate
+allows without asking.

@@ -21,6 +21,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "native_viewer/asking.rs"]
 mod asking;
+#[path = "native_viewer/holder.rs"]
+mod holder;
 #[path = "support/page_ratio.rs"]
 mod page_ratio;
 #[path = "native_viewer/previews.rs"]
@@ -125,17 +127,37 @@ async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
         .ok()?;
     sleep(Duration::from_millis(800)).await;
 
+    let worker = match worker_cmd(&engine_ws, &data_dir, env).spawn() {
+        Ok(worker) => worker,
+        Err(_) => {
+            let _ = iii.kill();
+            let _ = iii.wait();
+            let _ = std::fs::remove_file(config_path);
+            return None;
+        }
+    };
+    sleep(Duration::from_millis(3000)).await;
+    Some(Harness {
+        iii,
+        worker,
+        engine_ws,
+        config_path,
+        data_dir,
+    })
+}
+
+fn worker_cmd(engine_ws: &str, data_dir: &std::path::Path, env: &[(&str, &str)]) -> Command {
     let worker_log = std::env::var_os("BROWSER_TEST_WORKER_LOG")
         .and_then(|path| std::fs::File::create(path).ok());
     let mut worker_cmd = Command::new(env!("CARGO_BIN_EXE_browser"));
     worker_cmd
         .arg("--url")
-        .arg(&engine_ws)
+        .arg(engine_ws)
         .arg("--config")
-        .arg(&seed_path)
-        .env("III_COMPOSE_DIR", &data_dir)
+        .arg(data_dir.join("browser-seed.yaml"))
+        .env("III_COMPOSE_DIR", data_dir)
         // The worker writes its `iii ps` marker under $HOME/.iii/run.
-        .env("HOME", &data_dir)
+        .env("HOME", data_dir)
         .envs(env.iter().copied());
     match worker_log {
         Some(file) => {
@@ -155,23 +177,7 @@ async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
         }
         None => worker_cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
-    let worker = match worker_cmd.spawn() {
-        Ok(worker) => worker,
-        Err(_) => {
-            let _ = iii.kill();
-            let _ = iii.wait();
-            let _ = std::fs::remove_file(config_path);
-            return None;
-        }
-    };
-    sleep(Duration::from_millis(3000)).await;
-    Some(Harness {
-        iii,
-        worker,
-        engine_ws,
-        config_path,
-        data_dir,
-    })
+    worker_cmd
 }
 
 async fn connect(h: &Harness) -> IIIClient {
@@ -1442,7 +1448,7 @@ async fn measure_scroll_to_frame() {
             &client,
             "browser::act",
             json!({ "session_id": id, "action": "scroll", "x": 220,
-            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "ghost_cursor": false }),
+            "y": 400, "delta_y": if round % 10 < 5 { 300 } else { -300 }, "by": "person" }),
         )
         .await;
         acted.push(t0.elapsed().as_millis() as u64);
@@ -3261,8 +3267,7 @@ async fn an_act_waits_for_the_page_a_viewer_woke() {
     let began = Instant::now();
     let viewer = json!({ "session_id": id, "viewer_id": "phone" });
     call(&client, "browser::screencast::start", viewer).await;
-    let tap =
-        json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "ghost_cursor": false });
+    let tap = json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "by": "person" });
     call(&client, "browser::act", tap).await;
     assert!(
         began.elapsed() < takes,
