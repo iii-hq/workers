@@ -519,6 +519,7 @@
       if (el.type === 'number') text = pointed(text, head + tail)
       carets.set(el, from + text.length)
       text = head + text + tail
+      if (el.type === 'email' && el.maxLength >= 0) text = text.slice(0, el.maxLength)
       making = { el }
       el.select()
     } else {
@@ -558,11 +559,8 @@
     const there = () => el && focused() === el && ids.get(el) === id && kindOf(el)
     if (there() && el !== field) look()
     const { texts, ghosts } = el ? writtenIn(el) : {}
-    for (const { n, rev, base, from, to, text, select } of edits) {
-      if (!there() || !(isInput(el) || isArea(el))) {
-        refuse(n)
-        continue
-      }
+    const make = ({ rev, base, from, to, text, select }) => {
+      if (!there() || !(isInput(el) || isArea(el))) return false
       const now = textOf(el)
       const ghost = ghosts.get(viewer)
       const heard = () => (base === null ? null : texts.findLast(({ seq }) => seq <= base))
@@ -573,14 +571,21 @@
         if (isWhole(el)) carets.set(el, b)
         else el.setSelectionRange(Math.min(a, b), Math.max(a, b))
         ghosts.set(viewer, { rev, text: had })
-        continue
+        return true
       }
       const [a, b] = [Math.min(from, to), Math.max(from, to)]
-      if ((a !== b || text) && !write(el, at(a), at(b), text)) {
-        refuse(n)
-        continue
-      }
+      if ((a !== b || text) && !write(el, at(a), at(b), text)) return false
       ghosts.set(viewer, { rev, text: had.slice(0, a) + text + had.slice(b) })
+      return true
+    }
+    for (const one of edits) {
+      try {
+        if (!make(one)) refuse(one.n)
+      } catch {
+        // The page made another thing of it on the way: a date has no caret.
+        making = null
+        refuse(one.n)
+      }
     }
     look()
     return { refused, ...answer() }

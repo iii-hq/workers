@@ -27,8 +27,10 @@ pub struct FieldEditInput {
     /// The `id` of the field they were made in. When another has the focus
     /// they are refused: none lands in another field.
     pub field: String,
-    /// In the order they were made (at most 1000).
-    #[serde(deserialize_with = "edits")]
+    /// In the order they were made (at most 1000). Those of a `secret` field
+    /// go as `secret_edits` instead: the engine's traces keep no value of
+    /// that name.
+    #[serde(alias = "secret_edits", deserialize_with = "edits")]
     #[schemars(with = "Vec<Edit>")]
     pub edits: Vec<Edit>,
 }

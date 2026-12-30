@@ -1359,6 +1359,8 @@ pub struct Session {
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The page went and its tasks with it: one that comes later ends at once.
+    ended: AtomicBool,
 }
 
 impl Session {
@@ -1369,6 +1371,9 @@ impl Session {
     /// Tasks that end with the page.
     pub fn keep(&self, more: Vec<tokio::task::JoinHandle<()>>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        if self.ended.load(Ordering::Relaxed) {
+            return more.iter().for_each(|task| task.abort());
+        }
         tasks.extend(more);
     }
 
@@ -2179,13 +2184,10 @@ impl Session {
         {
             tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
-        for task in self
-            .tasks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
         {
-            task.abort();
+            let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+            self.ended.store(true, Ordering::Relaxed);
+            tasks.drain(..).for_each(|task| task.abort());
         }
         for dir in self
             .upload_dirs
@@ -2848,6 +2850,7 @@ impl Sessions {
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             tasks: Mutex::new(Vec::new()),
+            ended: AtomicBool::new(false),
         });
 
         // Waking is using the tab: the new page's idle timer (started with
@@ -3397,6 +3400,7 @@ impl Sessions {
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             tasks: Mutex::new(vec![handler_task]),
+            ended: AtomicBool::new(false),
         });
 
         let pumps =
@@ -5629,8 +5633,7 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
             // Somebody began to watch it just then.
             if still_this_page() {
                 let timer = spawn_idle_timer(sessions.clone(), session.clone());
-                let mut tasks = session.tasks.lock().unwrap_or_else(|p| p.into_inner());
-                tasks.push(timer);
+                session.keep(vec![timer]);
             }
         });
     })
