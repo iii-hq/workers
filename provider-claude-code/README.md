@@ -245,7 +245,9 @@ What the Chat gets:
   authority in the harness's folder, trusted only by the `claude` processes the
   harness starts) reads the replies as Claude Code receives them; the
   transcript fills in anything it missed. Nothing is logged: no header, body or
-  token.
+  token. What a conversation's commands open through it to other hosts
+  passes unread. When one side has finished, such a connection ends after a
+  minute without a byte.
 - **Cards.** AskUserQuestion becomes a question card, and a permission Claude
   Code would ask for in the terminal a permission card (below). A card can be
   answered on the card or by the next message; a message that names one of the
@@ -1547,6 +1549,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a turn fails with `The Claude Code account … is signed out …` or `Claude Code refused the sign-in of the Claude Code account … again …` | Claude Code refused its sign-in, and the account has none where it runs (or refused it again after a restart on it) | sign the account in from Claude Code accounts in the iii app or the ADE, then retry the conversation |
 | a turn fails with `Claude Code refused the sign-in in …, the folder the worker's harness.config_dir names …` | `harness.config_dir` names a folder of its own, where the conversations on the global account run; its sign-in is not one of tmux's accounts, and Claude Code refused it | point `harness.config_dir` at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
+| Claude Code asks about every call, in every conversation, even with Skip permission prompts on, for the reason `The rule (the gate's file could not be read) …` | the worker cannot read its permission rules, most often because it has no open files left (`os error 24` in its log) | on Linux, `prlimit --pid <pid> --nofile=65536:` ends it at once with nothing restarted, where the hard limit allows that; restarting the worker does too. `ls /proc/<pid>/fd \| wc -l` counts its open files |
 | a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
 | a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |
 | `claude attach <id>` says there is no such session | the conversation runs in a Claude Code account's folder, whose background service is its own | use the command `claude-code::sessions::list` gives (`env CLAUDE_CONFIG_DIR=… claude attach <id>`) |
