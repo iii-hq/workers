@@ -58,6 +58,8 @@ impl Clock for FakeClock {
 pub struct FakeModelResolver {
     pub models: Mutex<HashMap<String, Model>>,
     pub unavailable: AtomicBool,
+    /// Its limits are the ones a router gave before.
+    pub remembered: AtomicBool,
     /// Recorded `(provider, id)` lookups.
     pub calls: Mutex<Vec<(Option<String>, String)>>,
     /// The provider bills this many times the heuristic estimate; `None`
@@ -76,6 +78,7 @@ impl FakeModelResolver {
         Self {
             models: Mutex::new(HashMap::new()),
             unavailable: AtomicBool::new(false),
+            remembered: AtomicBool::new(false),
             calls: Mutex::new(Vec::new()),
             billed_per_estimate: Mutex::new(None),
             counts: AtomicI64::new(0),
@@ -126,6 +129,7 @@ impl ModelResolver for FakeModelResolver {
             .map(|model| ModelBudget {
                 effective_max_output_tokens: model.max_output_tokens,
                 model,
+                remembered: self.remembered.load(Ordering::SeqCst),
             }))
     }
 

@@ -21,17 +21,20 @@ import {
 } from '../src/asks'
 import { doneMeans } from '../src/checklist'
 import { type Around, follow } from '../src/follow'
-import { at, COLUMNS, card, comment, entry, said, ticket } from './pure'
+import { stagesOf } from '../src/stages'
+import { at, BOARD, COLUMNS, card, comment, entry, said, ticket } from './pure'
 
 const around: Around = {
   done: 'done',
   canceled: 'canceled',
+  stages: stagesOf(BOARD),
   card: (id) => (id === 'p' ? card('p', 'todo', 1) : undefined),
 }
 
 /** An event carries the card alone, never the ticket's words. */
 function event(name: string, t: Ticket, fields: Partial<ChangeEvent> = {}): ChangeEvent {
-  const { description, created_by, parent, children, progress, comments, activity, activity_total, ...summary } = t
+  const { description, created_by, parent, children, progress, comments, activity, activity_total, ...rest } = t
+  const { waited_by, waited_more, ...summary } = rest
   return { event: name, ticket: summary, comment: null, activity: null, from: null, at: t.updated_at, ...fields }
 }
 
@@ -146,6 +149,7 @@ describe('the conversation', () => {
   const who: Who = {
     name: (id) => (id === 'user' ? 'You' : 'Tech Lead'),
     hue: () => 'purple',
+    person: () => false,
     asker: () => 'Backend Engineer',
   }
   const talk = (t: Ticket, unfolded: string[] = []) => conversation(t, COLUMNS, who, true, new Set(unfolded))

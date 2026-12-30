@@ -104,6 +104,7 @@ impl ModelResolver for RouterModelResolver {
                 return Ok(Some(ModelBudget {
                     effective_max_output_tokens: model.max_output_tokens,
                     model,
+                    remembered: false,
                 }));
             }
             Err(err) => return Err(err.to_string()),
@@ -131,6 +132,7 @@ impl ModelResolver for RouterModelResolver {
                 Some(ModelBudget {
                     model,
                     effective_max_output_tokens,
+                    remembered: false,
                 })
             })
             .map_err(|e| format!("router::models::budget returned an unparseable model: {e}"))

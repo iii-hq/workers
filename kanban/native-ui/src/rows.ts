@@ -15,6 +15,7 @@ import { faceHue, type Place } from './look'
 import type { Milestone, Need, PlanCount, Working } from './overview'
 import { blocksOf, milestoneSaid, needTitle, type When } from './progress'
 import { blockOf, isOpen, type Stage, squareOf } from './stages'
+import { afterWords } from './ties'
 
 export interface TicketRow {
   /** The ticket's id: the List key, and what a drop names. */
@@ -33,7 +34,7 @@ export interface TicketRow {
   lineTone: string
   hasLine: boolean
   hasLineIcon: boolean
-  /** The mark of what waits, in a list. */
+  /** The mark of what waits, or comes after another, in a list. */
   nowIcon: string
   hasNowIcon: boolean
   /** Somebody is at work on it: the mark turns. */
@@ -114,7 +115,8 @@ export interface TicketRow {
 }
 
 export interface RowContext {
-  agents: ReadonlyMap<string, { name: string; color: string | null }>
+  /** Agents and, on a team's board, its people. */
+  agents: ReadonlyMap<string, { name: string; color: string | null; person?: boolean }>
   projects: ReadonlyMap<string, { name: string; color: string | null }>
   columns: ReadonlyMap<string, string>
   stages: ReadonlyMap<string, Stage>
@@ -135,6 +137,8 @@ export interface RowContext {
   /** Parent id → its subtasks; null while the board is partial (the counts would be short). */
   subs: ReadonlyMap<string, { done: number; total: number }> | null
   asks: ReadonlyMap<string, readonly OpenAsk[]>
+  /** Ticket id → how many of its open questions wait for somebody else of the team. */
+  others?: ReadonlyMap<string, number>
   /** Ticket id → what waits for the person in it, besides a question; and who is at work on it. */
   needs: ReadonlyMap<string, Need>
   work: ReadonlyMap<string, Working>
@@ -255,30 +259,35 @@ export function planBlocks({ done, total, doing }: PlanCount): Block[] {
 export const planWords = ({ done, total }: PlanCount) =>
   done < total ? `Step ${done + 1} of ${total}` : `${total === 1 ? '1 step' : `All ${total} steps`} done`
 
-/** What the row says is going on, before what it is part of: who waits for whom, and who works. */
-function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, today: number) {
+/** What the row says is going on, before what it is part of: what waits for the person, who works, what it comes after. */
+function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, today: number, open: boolean) {
   if (need?.kind === 'ready')
     return { words: `Ready for you, ${t.met.met} of ${t.met.total} met`, icon: 'circle-check', at: need.at }
   if (need) return { words: needTitle(need, '', today), icon: 'flag', at: 0 }
   if (work) return { words: work.doing || t.plan?.doing || 'Being worked on', icon: '', at: work.since ?? 0 }
-  return null
+  const after = open && afterWords(t.after)
+  return after ? { words: after, icon: 'corner-down-right', at: 0 } : null
 }
 
 export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const ask = ctx.asks.get(t.id)?.[0]
-  const asks = !!ask || t.open_questions > 0
+  const asks = !!ask || t.open_questions > (ctx.others?.get(t.id) ?? 0)
   const need = asks ? undefined : ctx.needs.get(t.id)
   const work = ctx.work.get(t.id)
-  const going = asks ? null : goingOn(t, need, work, ctx.today)
-  const waits = asks || !!need
   const stage = ctx.stages.get(t.status)
+  const going = asks ? null : goingOn(t, need, work, ctx.today, isOpen(stage))
+  const waits = asks || !!need
   const column = ctx.columns.get(t.status) ?? t.status
   const project = t.project_id ? ctx.projects.get(t.project_id) : undefined
   const hue = projectHue(project?.color)
   const rank = priorityRank(t.priority, ctx.priorities)
   const agent = t.assignee ? ctx.agents.get(t.assignee) : undefined
   const mine = t.assignee === 'user'
-  const who = mine ? 'You' : (agent?.name ?? t.assignee ?? '')
+  const name = agent?.name ?? t.assignee ?? ''
+  const owner = t.assignee_owner
+  // Two of a team can have an agent of the same name.
+  const theirs = owner && owner !== 'user' && owner !== t.assignee ? ` · ${ctx.agents.get(owner)?.name ?? owner}` : ''
+  const who = mine ? 'You' : `${name}${theirs}`
   const parent = t.parent_id ? ctx.keys.get(t.parent_id) : undefined
   const subs = ctx.subs?.get(t.id)
   const question = going?.words ?? (ask ? cut(headline(ask), 200) : WAITS)
@@ -307,7 +316,7 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     hasLine: says || !!calm,
     hasLineIcon: !!going?.icon || (!says && !!calm),
     nowIcon: going?.icon || 'hand',
-    hasNowIcon: waits,
+    hasNowIcon: waits || !!going?.icon,
     busy: !!going && !going.icon,
     ready: need?.kind === 'ready',
     plan: t.plan ? planBlocks(t.plan).map((b) => (hue === 'none' ? b : { ...b, hue })) : [],
@@ -342,8 +351,8 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     who: who || 'Nobody yet',
     // An Avatar with a name and no colour picks one from it: the person's stays plain.
     whoName: mine ? '' : who,
-    whoIcon: mine ? 'user-round' : 'bot',
-    whoHue: mine ? 'none' : faceHue(who, agent?.color),
+    whoIcon: mine || agent?.person ? 'user-round' : 'bot',
+    whoHue: mine ? 'none' : faceHue(name, agent?.color),
     nobody: !t.assignee,
     somebody: !!t.assignee,
     project: project?.name ?? '',
@@ -407,6 +416,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     total: number
     titled: boolean | undefined
     acts: boolean | undefined
+    others: number
     row: TicketRow
   }
   const cache = new Map<string, Entry>()
@@ -425,6 +435,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     const chosen = ctx.chosen.size > 0 && ctx.chosen.has(id)
     const picking = ctx.picking === true
     const { titled, acts } = ctx
+    const others = ctx.others?.get(id) ?? 0
     const hit = cache.get(id)
     if (
       !hit ||
@@ -438,10 +449,11 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
       hit.done !== done ||
       hit.total !== total ||
       hit.titled !== titled ||
-      hit.acts !== acts
+      hit.acts !== acts ||
+      hit.others !== others
     ) {
       const row = ticketRow(ticket, ctx)
-      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, row })
+      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, others, row })
       return row
     }
     // Only a mark on it changed: all of them can at once (choose all), so the words aren't worked out again.

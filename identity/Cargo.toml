@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-identity"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Who is on a team, for the workers that serve one: members, invites and tokens, with or without an account elsewhere"
 license = "Apache-2.0"
@@ -35,6 +35,8 @@ clap = { version = "4", features = ["derive", "env"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+# Which letters pass for others, in a name somebody gives themselves.
+unicode-security = "0.1"
 
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
