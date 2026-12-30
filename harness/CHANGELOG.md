@@ -152,6 +152,25 @@
 - **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
 - **A message that comes out of a queue answers no question card.** A queued `harness::send`
   doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
+- **Agents' calls wait for the project's approval gate while it is away.** In a project that has
+  approval-gate they wait for it, all together for about 10 seconds, and are then refused until it
+  is back; the agent reads why. The same for what an observer and its conditions call, and for a
+  sub-agent in another harness. A project has the gate when its compose file declares it or when
+  the harness saw it run; one that never had it sees no change. What to know:
+  - To go on without approvals, remove approval-gate from the project (`compose::remove`), and the
+    next call runs. Stopping it is not enough. A gate that is still being installed, or fails to
+    start, counts too.
+  - A gate run by hand is expected until the harness restarts.
+  - A one-shot observer whose target is refused while the gate is away is used up, and its event is
+    lost.
+  - A call that another hook or a side chat's card held is refused when the person allows it while
+    the gate is away. One allowed on the gate's own card runs, but `harness::observe` with a target
+    or conditions, and `coder::scaffold-worker` for the start of its worker, ask the gate once more.
+  - A released call is judged by the gate when the hook that held it does not observe `pre_call`
+    (any more).
+  - Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
+    also while the gate is away: a call that waited for it is held to the chat's folder.
+  - An observer's target is refused under an approval-gate too old to have `approval::evaluate`.
 
 ### Changed
 

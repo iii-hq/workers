@@ -1749,6 +1749,36 @@ that starts such a conversation calls `approval::let-through { session_id, limit
 and the gate leaves what only its mode would hold to these limits. Releasing a call these
 limits held runs no hook again, for all of them ran before it was held.
 
+**While approval-gate is away** (it crashed, is being updated or was stopped), the calls of
+agents in a project that has it wait for it, all together for about 10 seconds, and are then
+refused at once until it is back. The agent reads why, and what the person can do. A project
+has the gate when its compose file declares it (a container named `approval-gate`, or one
+whose `worker` is that package or a folder of that name), or when this harness saw it
+observe the `pre_call` hook. A project that never had one does not wait, and its calls go by
+the function policy.
+
+- Stopping approval-gate does not turn approvals off. To go on without them, remove it from
+  the project (`compose::remove`): the next call runs, with no restart.
+- The gate counts from the moment it is in the compose file, so also while it is installed or
+  built, and when it fails to start.
+- A gate run by hand, which the compose file does not declare, is expected until the harness
+  restarts. So is one declared under another name with a `worker` that does not name it
+  (`path://.`), once it ran.
+- What an observer calls is refused too, and so are the functions of its conditions. A one-shot
+  observer whose target is refused, or one at its last fire, is used up and its event is lost;
+  a fire that stops at a condition is only skipped. A notification to the chat still arrives.
+- A call the person allows on the gate's own card runs, whether the gate is there or not. Two
+  ask the gate once more as they run, and get no yes while it is away: `harness::observe` with
+  a target or conditions, and `coder::scaffold-worker` for the start of its worker.
+- A call that another hook or a side chat's card held is refused when the gate is away as the
+  person allows it: the agent has to make it again. When the hook that held it does not
+  observe `pre_call` (any more), the gate judges the call before it runs.
+- Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
+  also while the gate is away. So a call that waited for it is held to the chat's folder.
+- A call is also refused when the gate leaves while the hooks judge it, even if the gate had
+  just let it go on.
+- Stopping the turn ends the wait of its call, but not the one of those two that ask again.
+
 **The policy stays.** One that has `ask` (even an empty list) or `ask_each` is the
 conversation's from the message that brings it on, for the turn that is running too. A later
 send whose policy does not ask (a chat client's `allow: ["*"]`), a notification and a queued
@@ -2839,7 +2869,8 @@ every mode and past an allow rule, a trust entry, an "approve always" grant
 or its policy function's allow (a `never` pattern, a deny rule or the
 policy's deny still denies it), and where the gate observes the
 pre-call hook the harness starts one only when the gate's hold released it.
-Without approval-gate, delegation follows the engine's trust like every
+While the project's gate is away no sub-agent starts, like any other call. In a
+project without approval-gate, delegation follows the engine's trust like every
 other agent call: the spawn starts with no approval. Either way, every other
 guard here stands, and the child's permission questions come to the person
 as Chat cards. The task is typed into the agent's terminal as a message: it
