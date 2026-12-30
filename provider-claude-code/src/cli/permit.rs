@@ -2291,12 +2291,22 @@ esac
     #[tokio::test]
     async fn a_file_in_a_linked_folder_gets_no_second_card() {
         let rule = "\u{254C}".repeat(40);
-        for (path, second) in [("/w/src/billing.ts", false), ("/w/src/retry.ts", true)] {
+        let outside =
+            "This will modify /srv/shared/billing.ts (outside working directory) via a symlink";
+        for (note, path, second) in [
+            (
+                "Symlink target: /w/shared/billing.ts",
+                "/w/src/billing.ts",
+                false,
+            ),
+            (outside, "/w/src/billing.ts", false),
+            (outside, "/w/src/retry.ts", true),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path();
             let w = worker(root);
             let shown = format!(
-                "Edit file\r\n src/billing.ts\r\n Symlink target: /srv/shared/billing.ts\r\n{rule}\r\n 1 +const A = 5;\r\n{rule}"
+                "Edit file\r\n src/billing.ts\r\n {note}\r\n{rule}\r\n 1 +const A = 5;\r\n{rule}"
             );
             std::fs::write(root.join("held"), shown).unwrap();
             attached(&w).await;
@@ -2317,7 +2327,7 @@ esac
                 tokio::time::sleep(Duration::from_millis(TERM_AFTER_MS / 4)).await;
             }
             let opened = w.with("c1", |s| s.term_card.is_some());
-            assert_eq!(opened, Some(second), "{path}");
+            assert_eq!(opened, Some(second), "{path}, {note}");
             w.stop();
         }
     }

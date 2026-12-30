@@ -216,7 +216,8 @@
   dialog whose hook failed also gets its card while the others wait, when it is
   surely about none of them.
 - **A file in a linked folder gets one card.** Claude Code writes where such a
-  file really is under its path, and the worker read both lines as one path: the
+  file really is under its path, inside or outside its working folder, or that it
+  can't tell, and the worker read both lines as one path: the
   dialog counted as another call's, and a second card could open for it.
 - **An answer Claude Code took is not said refused.** "Claude Code didn't take
   your answer" came when another call's dialog was on the screen right after
