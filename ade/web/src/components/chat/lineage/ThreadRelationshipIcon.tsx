@@ -62,9 +62,8 @@ export function ThreadRelationshipIcon({
             ? 'bg-accent'
             : status === 'failed'
               ? 'bg-alert'
-              : status === 'completed'
-                ? 'bg-ok'
-                : 'bg-ink-ghost',
+              : // Also one that is done: a green dot would read as at work.
+                'bg-ink-ghost',
         )}
         aria-hidden="true"
       />

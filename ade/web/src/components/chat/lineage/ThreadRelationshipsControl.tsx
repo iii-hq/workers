@@ -205,7 +205,12 @@ export function ThreadRelationshipsPanel({
   const listRef = useRef<HTMLDivElement>(null)
   const stop = useStopSubagent(graph)
   const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
-  const { places, holdProps, update } = useHeldPlaces(rows, listRef)
+  const { places, holding, holdProps, update } = useHeldPlaces(rows, listRef)
+  // A line that comes or goes moves every row under it: not while the list is
+  // in use. What it says stays live.
+  const summary = useMemo(() => helperSummary(lineage), [lineage])
+  const [summed, setSummed] = useState(summary !== null)
+  if (!holding && summed !== (summary !== null)) setSummed(summary !== null)
 
   // The rows keep one object of actions, which calls what is current.
   const latest = useRef({ onOpenConversation, sideChats, showEntries })
@@ -298,7 +303,6 @@ export function ThreadRelationshipsPanel({
   }
 
   const { current, previous } = placeRows(rows, places)
-  const summary = helperSummary(lineage)
   const arrived = lineageRows(rows).filter(
     ({ threadId }) => !places.has(threadId),
   ).length
@@ -306,9 +310,12 @@ export function ThreadRelationshipsPanel({
     current.filter((row) => kinds.includes(lineageRowKind(lineage, row)))
   return (
     <div ref={listRef} className="flex min-w-0 flex-col" {...holdProps}>
-      {summary ? (
-        <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-          {summary}
+      {summed ? (
+        <p
+          className="truncate px-2 py-1.5 font-inter text-xs text-ink-faint"
+          title={summary ?? undefined}
+        >
+          {summary ?? '\u00a0'}
         </p>
       ) : null}
       <ThreadLineageGroup

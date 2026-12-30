@@ -82,6 +82,8 @@ export function useHeldPlaces(
   }
   return {
     places: held ?? wanted,
+    /** The list is in use: nothing in it may move a row. */
+    holding: held !== null,
     holdProps,
     /** Take the order the tree asks for now, held or not. */
     update: () => setHeld((places) => places && wantedRef.current),

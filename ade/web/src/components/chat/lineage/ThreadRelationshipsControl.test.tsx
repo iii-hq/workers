@@ -217,6 +217,25 @@ describe('the helpers summary', () => {
     expect(ids()).toEqual(['a1', 'a2'])
   })
 
+  // Prevents: a line that comes in above the rows and puts another agent's Stop
+  // button under the pointer.
+  it('neither comes nor goes while the list is in use', () => {
+    draw({ a1: 'working' })
+    pointer('pointerover', row('a1'))
+    draw({ a1: 'working', a2: 'working' })
+    expect(host.querySelector('p')).toBeNull()
+    pointer('pointerout', row('a1'))
+    wait(300)
+    expect(summary()).toBe('2 helpers: 2 at work')
+
+    pointer('pointerover', row('a1'))
+    draw({ a1: 'working' })
+    expect(summary()).toBe('\u00a0')
+    pointer('pointerout', row('a1'))
+    wait(300)
+    expect(host.querySelector('p')).toBeNull()
+  })
+
   it('shows no summary for one helper', () => {
     draw({ a1: 'working' })
     expect(host.querySelector('p')).toBeNull()

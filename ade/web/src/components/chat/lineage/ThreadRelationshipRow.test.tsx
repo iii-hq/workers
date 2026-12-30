@@ -131,6 +131,14 @@ describe('the end of a row', () => {
     expect(end()).toBe('Idle')
   })
 
+  // iii's QA, 16 November 2026: green on a finished agent read as "active".
+  it('marks a finished agent with a quiet dot, never a green one', () => {
+    draw({ thread: thread(), status: 'completed' })
+    const dot = host.querySelector('[data-status-dot="completed"]')
+    expect(dot?.className).toContain('bg-ink-ghost')
+    expect(host.querySelector('.bg-ok')).toBeNull()
+  })
+
   it('shows the logo of the harness with the state on it', () => {
     draw({ status: 'running', harness: { id: 'iii', name: 'iii' } })
     expect(host.querySelector('[data-logo="iii"]')).not.toBeNull()
