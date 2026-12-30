@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { claudeCodePermissions } from '@/lib/chat-permissions'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import {
   getMentionRuntime,
@@ -189,7 +190,7 @@ const compose = (step: 'start' | 'end') =>
 
 it('leaves a press to the pickers, and to a phone its caret', async () => {
   const press = (target: Element) => {
-    const event = new Event('pointerdown', { bubbles: true, cancelable: true })
+    const event = new Event('mousedown', { bubbles: true, cancelable: true })
     target.dispatchEvent(event)
     return event.defaultPrevented
   }
@@ -821,4 +822,16 @@ it('sends an answer alone that comes right after text for the draft', async () =
     attachments: [],
   })
   expect(onTextChange).toHaveBeenLastCalledWith('a pick')
+})
+
+it("shows Claude Code's own mode in place of iii's", async () => {
+  await render()
+  expect(button('approval mode')).not.toBeNull()
+  await render({
+    permissionNote: claudeCodePermissions('bypassPermissions', null),
+  })
+  expect(button('approval mode')).toBeNull()
+  expect(
+    document.querySelector('[aria-label^="Permissions: Skips prompts"]'),
+  ).not.toBeNull()
 })

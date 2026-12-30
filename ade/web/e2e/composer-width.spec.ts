@@ -17,17 +17,19 @@ test.beforeAll(async () => {
   files = await buildFixture('composer-width')
 })
 
-async function show(page: Page, width: number) {
+async function show(page: Page, width: number, full = false) {
   await page.setViewportSize({ width: 1200, height: 600 })
   await serveFixture(page, ADE, files)
   await page.goto(`${ADE}/`)
   await page.waitForFunction(() => 'showComposer' in window)
   await page.evaluate(
-    (w) =>
-      (window as unknown as { showComposer(width: number): void }).showComposer(
-        w,
-      ),
-    width,
+    ([w, all]) =>
+      (
+        window as unknown as {
+          showComposer(width: number, full: boolean): void
+        }
+      ).showComposer(w, all),
+    [width, full] as const,
   )
   await page.evaluate(() => document.fonts.ready)
   return page.locator('.composer-desktop-toolbar')
@@ -47,11 +49,20 @@ const cutOff = (page: Page, selector: string) =>
       ),
     )
 
-for (const width of [760, 560, 430]) {
-  test(`the model's name is whole in a composer of ${width} px`, async ({
+for (const [width, full] of [
+  [760, false],
+  [560, false],
+  [430, false],
+  [760, true],
+  [660, true],
+  [600, true],
+  [520, true],
+] as const) {
+  const what = full ? 'with a memory and Auto' : 'at its defaults'
+  test(`the model's name is whole in a composer of ${width} px, ${what}`, async ({
     page,
   }) => {
-    const toolbar = await show(page, width)
+    const toolbar = await show(page, width, full)
     const name = toolbar.locator('[data-model-picker-name]')
     await expect(name).toBeVisible()
     expect((await name.boundingBox())?.width).toBeGreaterThan(40)

@@ -8,8 +8,8 @@ import {
 } from '@/lib/ui-slots'
 
 /**
- * The ADE shows a stand-in mic until the voice worker registers its own.
- * Only a click on the stand-in requests installation and dictation.
+ * Without the voice worker there is no mic. "Dictate" behind the message box's
+ * "+" installs it and starts dictation; the ADE's stand-in mic shows how that goes.
  */
 export const VOICE_WORKER = 'voice'
 /** The voice worker's composer action (`voice/ui`, `createVoiceComposerAction`). */

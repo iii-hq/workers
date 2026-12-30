@@ -59,6 +59,18 @@ async function mount(
 const desktopBar = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.composer-desktop-toolbar')
 
+/** What the desktop's "+" lists. */
+async function listed(bar: HTMLElement | null): Promise<string> {
+  await act(async () =>
+    bar?.querySelector<HTMLElement>('[data-chat-options-trigger]')?.click(),
+  )
+  const list = document.querySelector(
+    '[role="dialog"][aria-label="Files and chat options"]',
+  )
+  if (!list) throw new Error('"+" opened nothing')
+  return list.textContent ?? ''
+}
+
 describe('the composer’s controls follow the harness (chat harnesses D10)', () => {
   it('has one button for the harness and the model', async () => {
     const bar = desktopBar(await mount())
@@ -71,7 +83,7 @@ describe('the composer’s controls follow the harness (chat harnesses D10)', ()
     const container = await mount(ALL_HARNESS_CAPABILITIES)
     const bar = desktopBar(container)
     expect(bar?.querySelector('[aria-label^="model"]')).toBeTruthy()
-    expect(bar?.querySelector('[aria-label="attach files"]')).toBeTruthy()
+    expect(await listed(bar)).toContain('Attach files')
   })
 
   it('names a harness that takes no model, with no attach button', async () => {
@@ -84,7 +96,7 @@ describe('the composer’s controls follow the harness (chat harnesses D10)', ()
     expect(
       bar?.querySelector('[data-model-picker-trigger="iii"]')?.textContent,
     ).toBe('iii')
-    expect(bar?.querySelector('[aria-label="attach files"]')).toBeNull()
+    expect(await listed(bar)).not.toContain('Attach files')
   })
 
   it('opens to look during a turn, and says why nothing can be picked', async () => {

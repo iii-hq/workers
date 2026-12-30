@@ -22,10 +22,12 @@ export function shouldShowFolderRow(input: {
   folderProblem: boolean
   /** It is gone: `MissingFolderNotice` asks, and one of the two is enough. */
   folderMissing: boolean
+  /** "Keep folder and branch above the message box" (`lib/message-bar.ts`). */
+  keep?: boolean
 }): boolean {
   const { chat } = input
   if (input.folderMissing) return false
-  if (input.folderProblem) return true
+  if (input.folderProblem || input.keep) return true
   // A notice is no message: a refused first message leaves one behind.
   const hasMessages = chat.messages.some((m) => m.role !== 'system')
   if (chat.draft) return !hasMessages

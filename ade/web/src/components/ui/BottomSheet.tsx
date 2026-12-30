@@ -235,7 +235,12 @@ export const BottomSheetContent = React.forwardRef<
                   : null
               return closeButtonRef.current
             }}
-            finalFocus={() => returnFocusRef.current}
+            // Nothing had it: whatever took it meanwhile keeps it.
+            finalFocus={() =>
+              returnFocusRef.current === document.body
+                ? false
+                : returnFocusRef.current
+            }
             {...pageAria}
             {...props}
           >

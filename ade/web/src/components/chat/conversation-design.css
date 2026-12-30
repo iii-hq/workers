@@ -872,6 +872,20 @@
   container-type: inline-size;
 }
 
+/* What a fold holds may draw nothing (the default agent, a worker's control
+   with nothing to say): no gap for it either. */
+.composer-shell .composer-fold:not(:has(> :not([data-iii-ui]:empty))) {
+  display: none;
+}
+
+/* Nor for controls that are all in the menu, at their default. */
+.composer-shell
+.composer-fold:has(> [data-composer-control]):not(
+  :has(> [data-composer-control]:not([hidden]) > :not([data-iii-ui]:empty))
+) {
+  display: none;
+}
+
 /* What is in the model's button never runs over the next one: a level that goes
    is cut first and the name after it, a level that stays the other way round. */
 .composer-desktop-toolbar [data-model-picker-trigger]
@@ -904,30 +918,25 @@
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
    choice stays in each trigger's accessible name. The widths are the row's
-   own, 20px less than the composer's 760 at most; with every control there
-   the name keeps some 70px at each of them. Order: the judge and memory
-   (from the start: unfolded they leave the name nothing at 760), the
-   permissions and the ACP agent's mode, the agent, then the effort. The
-   judge worker's own rule folds its picker at 36rem, too late for this row. */
+   own, 20px less than the composer's 760 at most, for a row with every
+   control in it. Order: the judge, the ACP agent's mode and the permissions,
+   the agent and the memory, then what the model's button says beside the name.
+   The judge worker's own rule folds its picker at 36rem, too late for a full
+   row. */
 @container (max-width: 48rem) {
   .composer-fold[data-fold="controls"]
     :is(
       .composer-fold-label,
       .judge-ui-session-trigger-label,
       .judge-ui-session-trigger > svg:last-child
-    ),
-  .composer-fold[data-fold="memory"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    ) {
     display: none;
   }
 }
 
 @container (max-width: 44rem) {
   .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
-    display: none;
-  }
-
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
   .composer-fold[data-fold="agent-options"]
     :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
     display: none;
@@ -949,10 +958,143 @@
   }
 }
 
+/* Until they fold, a long agent or mode is cut before the model's name is. */
+@container (min-width: 44.01rem) {
+  .composer-shell[data-composer="rich"]
+    .composer-fold[data-fold="agent-options"] {
+    flex-shrink: 100;
+    min-width: 4.5rem;
+  }
+}
+
+@container (min-width: 40.01rem) {
+  .composer-shell[data-composer="rich"]
+    .composer-fold[data-fold="agent"]:has(.composer-agent-trigger) {
+    flex-shrink: 100;
+    min-width: 4.5rem;
+  }
+}
+
+/* The word before the memory's goes first, then its name, the permissions'
+   last. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="memory"] [data-memory-word] {
+    display: none;
+  }
+}
+
+@container (max-width: 40rem) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 30rem) {
+  .composer-desktop-toolbar
+    .composer-fold[data-fold="permissions"]
+    [data-slot="select-chevron"] {
+    display: none;
+  }
+
+  /* Said by a screen reader still, as below. */
+  .composer-desktop-toolbar .composer-fold[data-fold="permissions"]
+    [data-slot="select-label"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* At its default a control is its icon, however much room there is. */
+.composer-fold[data-quiet] [data-slot="select-chevron"] {
+  display: none;
+}
+
+/* Out of sight, and still what a screen reader says it is set to. */
+.composer-fold[data-quiet] [data-slot="select-label"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The microphone and Send share one place. Without a microphone Send stays,
+   and one that records keeps its button: letting go of it ends the recording. */
+.composer-end:not([data-sends], [data-stops]):has(
+  :is(.voice-composer-btn, [data-voice-setup])
+)
+.composer-send,
+.composer-end[data-sends]
+  .voice-composer-action:not([data-recording])
+  .voice-composer-btn {
+  display: none;
+}
+
+/* A phone's message box while nobody writes: "+", the words and the end of the
+   row on one line. The row's own box is gone, so that its buttons stand to the
+   left and right of the text without leaving their place in the page. */
+.composer-one-line {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  padding: 0.25rem;
+}
+
+.composer-one-line > .composer-mobile-toolbar {
+  display: contents;
+}
+
+.composer-one-line > .composer-editor-slot {
+  order: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+/* Right behind "+", whose button is wider than what it shows. */
+.composer-shell .composer-card
+  .composer-one-line
+  > .composer-editor-slot
+  :is(.composer-editor, .composer-placeholder) {
+  padding-inline-start: 0;
+}
+
+/* Each stands in the middle of the last line, and "+" as lightly as they do. */
+.composer-one-line [data-permission-button] {
+  min-height: 44px;
+}
+
+.composer-one-line > .composer-mobile-toolbar > :first-child {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.composer-one-line .composer-end {
+  order: 2;
+  min-height: 44px;
+  padding-inline-end: 0.25rem;
+}
+
+/* A finger gets 44px for whatever stands in the row. */
+@media (pointer: coarse) {
+  .composer-mobile-toolbar button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
 @container (max-width: 36rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
+  .composer-desktop-toolbar
+    .composer-fold[data-fold="permission-note"]
+    .composer-fold-label {
     display: none;
   }
 
@@ -984,6 +1126,23 @@
 
 /* Two chats side by side: only icons are left, so they close up. */
 @container (max-width: 30rem) {
+  .composer-shell .composer-desktop-toolbar > * {
+    gap: 0;
+  }
+
+  /* The rich composer has its icons in the row itself, which can't ask for its
+     own width: they take its gap back. The last one stands at the far end. */
+  .composer-shell[data-composer="rich"] .composer-desktop-toolbar
+    > :not(:first-child, :last-child) {
+    margin-inline-start: -0.25rem;
+  }
+
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
   /* The model's logo takes the place of the harness's, which the chat's header
      has too: it says the model however short its name is cut, and stays. */
   .composer-desktop-toolbar [data-model-picker-trigger]:has(
@@ -1006,10 +1165,6 @@
   .composer-desktop-toolbar:has([data-model-picker-level-stays])
   [data-auto-allowlist] {
     display: none;
-  }
-
-  .composer-shell .composer-desktop-toolbar > * {
-    gap: 0;
   }
 }
 
@@ -1078,6 +1233,23 @@
   }
 }
 
+/* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+   chat's header has it, for any harness but iii. */
+@container (max-width: 21rem) {
+  .composer-mobile-toolbar [data-model-picker-trigger-icon] {
+    display: none;
+  }
+}
+
+/* No room for every button of the new composer: the agent and the memory are
+   under "Chat options" too. */
+@container (max-width: 20rem) {
+  .composer-shell[data-composer="rich"]
+    :is(.composer-agent-trigger, .composer-fold[data-fold="memory"]) {
+    display: none;
+  }
+}
+
 /* On a phone the logo takes the name's place beside a level that stays; with the
    agent's button in the row that is so earlier. */
 @container (max-width: 26rem) {
@@ -1118,17 +1290,10 @@
 }
 
 /* The voice worker's recording bar takes over the toolbar row while you
-   dictate; the toolbar is its containing block, inset by its padding. */
+   dictate; the toolbar is its containing block, inset by its padding. On a
+   phone's one line that is the line. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
-}
-
-/* What holds for permissions, where iii's mode does not decide, keeps its word
-   longer than the pickers; its icon tells "asks nothing" from the rest. */
-@container (max-width: 30rem) {
-  .composer-fold[data-fold="permission-note"] .composer-fold-label {
-    display: none;
-  }
 }
 
 .composer-shell
@@ -1243,10 +1408,7 @@
 }
 
 @container (max-width: 480px) {
-  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
-     chat's header has it, for any harness but iii. */
-  .composer-mobile-toolbar
-  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
+  .composer-mobile-toolbar [data-composer-secondary-trait] {
     display: none;
   }
 
@@ -1274,6 +1436,13 @@
    model first (the + menu has it), then the agent. Mic and send stay. */
 @container (max-width: 340px) {
   .composer-shell .composer-mobile-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
+/* An agent of its own beside it leaves too little for the model's name. */
+@container (max-width: 480px) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger) .composer-model-effort {
     display: none;
   }
 }
@@ -1448,4 +1617,23 @@
 .side-panel-safe-area {
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Folded, a phone's message box is empty: one line, whatever it was before and
+   however long a suggestion for the next message is. A tap opens it. */
+.composer-shell[data-composer-folded] .composer-card .composer-editor {
+  height: 44px;
+  min-height: 44px;
+  overflow: hidden;
+}
+
+.composer-shell[data-composer-folded] .composer-card [data-next-prompt] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-shell[data-composer-folded] [data-use-suggestion] {
+  display: none;
 }

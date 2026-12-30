@@ -99,12 +99,14 @@ export function useDraftState(
 
   // The queued message in the editor; `null` = the person's own draft.
   const browsedRef = useRef<string | null>(null)
+  const [editsQueued, setEditsQueued] = useState(false)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
   const browse = useCallback(
     (id: string | null) => {
       browseCount.current += 1
       browsedRef.current = id
+      setEditsQueued(id !== null)
       setWaiting(null)
       hostRef.current.onBrowseQueued(id)
     },
@@ -651,6 +653,8 @@ export function useDraftState(
   return {
     files,
     hasContent: hasText || files.length > 0,
+    /** The box has a message of the queue: emptied, Send removes that one. */
+    editsQueued,
     blocked,
     canSend,
     waits,

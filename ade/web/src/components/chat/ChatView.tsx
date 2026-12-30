@@ -190,6 +190,7 @@ import {
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
+import { keepsFolderRow, useMessageBar } from '@/lib/message-bar'
 import {
   type ProviderListEntry,
   preferredStartingModel,
@@ -232,7 +233,7 @@ import {
   useExtSessionTurnSummaries,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import { VOICE_ACTION_ID } from '@/lib/voice-setup'
+import { installVoice, useVoiceSetup, VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
@@ -339,6 +340,7 @@ import { HarnessMark } from './HarnessMark'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import { MissingFolderNotice } from './MissingFolderNotice'
 import {
   chosenOptions,
   effortOn,
@@ -348,7 +350,6 @@ import {
 import { modelOptionsForSend } from './model-picker/lib/iii-options'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
-import { MissingFolderNotice } from './MissingFolderNotice'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { OpenFolderPicker } from './OpenFolderPicker'
@@ -663,6 +664,7 @@ export function ChatView({
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState<
     number | undefined
   >(undefined)
+  const [chatOptionsRequest, setChatOptionsRequest] = useState<number>()
   const handleOpenModelPicker = useCallback(() => {
     if (readOnly) return
     setModelPickerOpenRequest((current) => (current ?? 0) + 1)
@@ -2406,10 +2408,16 @@ export function ChatView({
     if (!setSessionMetadata) return null
     // The judge worker's picker appears only once its hub runs; until then
     // the Judge row offers to set one up, so there is always a way in.
+    // Only iii's own turns ask it: another harness's chat has it only where
+    // somebody chose one, to take that back.
+    const judged =
+      harnessId === DEFAULT_HARNESS_ID ||
+      conversation.sessionMetadata?.judge_provider !== undefined
     const controls: ComposerControlRegistration[] = [
       ...[...extComposerControls].sort(compareChips),
-    ]
+    ].filter((control) => judged || control.id !== JUDGE_CONTROL_ID)
     if (
+      judged &&
       backend.id === 'real' &&
       !controls.some((control) => control.id === JUDGE_CONTROL_ID)
     ) {
@@ -2443,6 +2451,7 @@ export function ChatView({
     streamingIndicator,
     harnessBlocked,
     hasAgentPicker,
+    harnessId,
   ])
 
   const extComposerActions = useExtComposerActions()
@@ -2458,8 +2467,23 @@ export function ChatView({
     return commands.register(rows)
   }, [commands, extComposerActions])
 
-  /* The mic is always there: until the voice worker's own registers (a new
-   * stack has no voice worker), the ADE's stand-in offers to set voice up. */
+  /* Without the voice worker there is no mic: "+" offers to install it, and
+   * the ADE's stand-in is here only while that runs, or says why it failed.
+   * One that is there but has not put its action here yet is no reason to. */
+  const voiceMissing = conversationsCtx?.voiceMissing === true
+  const voiceAction = extComposerActions.find(
+    ({ id }) => id === VOICE_ACTION_ID,
+  )
+  const voiceSetup = useVoiceSetup().phase
+  const dictate = useMemo(() => {
+    if (voiceAction)
+      return voiceAction.command
+        ? { run: voiceAction.command.run, installs: false }
+        : undefined
+    return voiceMissing && voiceSetup !== 'installing'
+      ? { run: () => void installVoice(), installs: true }
+      : undefined
+  }, [voiceAction, voiceSetup, voiceMissing])
   const composerActions = useMemo(() => {
     const nodes = [...extComposerActions].sort(compareChips).map((action) => {
       const Action = action.render
@@ -2471,11 +2495,17 @@ export function ChatView({
         />
       )
     })
-    if (!extComposerActions.some((action) => action.id === VOICE_ACTION_ID)) {
+    if (!voiceAction && voiceSetup !== 'idle') {
       nodes.unshift(<VoiceSetupMic key="voice-setup" />)
     }
     return nodes
-  }, [extComposerActions, conversation.id, streamingIndicator])
+  }, [
+    extComposerActions,
+    conversation.id,
+    streamingIndicator,
+    voiceAction,
+    voiceSetup,
+  ])
 
   /* Shared live region: SR announcements for auto-accept, stop-reason
    * notices, and compaction markers route through this hook. Sighted
@@ -4933,6 +4963,7 @@ export function ChatView({
       transcriptLoadFailed,
     folderProblem: folderError !== null,
     folderMissing,
+    keep: keepsFolderRow(useMessageBar()),
   })
   const hiddenSections = useHiddenSections()
   const folderInPane = asideEnabled && !hiddenSections.has('project')
@@ -4945,6 +4976,14 @@ export function ChatView({
     !folderMissing &&
     !!projectControls &&
     (folderRow || folderInPane)
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const offersAgent =
+    conversationsCtx !== null && !side && harnessControls.profiles
+  const offersMemory =
+    !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
+  // Behind the message box's "+", in every chat but a side chat.
+  const offersOptions = !side && !readOnly
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
@@ -5174,6 +5213,18 @@ export function ChatView({
         keywords: ['provider', 'picker', 'llm', 'switch'],
         run: handleOpenModelPicker,
       },
+      ...(offersOptions
+        ? [
+            {
+              id: 'options',
+              title: 'Chat options',
+              enabled: () => !readOnly,
+              detail: "Files, and this chat's agent, memory and other choices",
+              keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
+              run: () => setChatOptionsRequest((n = 0) => n + 1),
+            },
+          ]
+        : []),
       ...(offersFolder
         ? [
             {
@@ -5259,6 +5310,7 @@ export function ChatView({
     commands,
     composerId,
     handleOpenModelPicker,
+    offersOptions,
     offersFolder,
     offersBranch,
     folderLocked,
@@ -5476,29 +5528,31 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  // Profiles and kits hold only on iii (D2): a harness without them has no
-  // profile picker.
-  const agentPicker =
-    conversationsCtx && !side && harnessControls.profiles ? (
-      <>
-        <AgentProfilePicker
-          key={conversation.id}
-          systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
-          agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-          selectionLocked={selectionLocked}
-          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
-        />
-        {handoffDialog}
-        {composerControls?.agent}
-      </>
-    ) : undefined
+  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
+    ? (inMenu) => (
+        <>
+          <AgentProfilePicker
+            key={conversation.id}
+            systemPrompt={effectiveSystemPrompt}
+            onSystemPromptChange={(next) =>
+              conversationsCtx.setSystemPrompt(conversation.id, next)
+            }
+            agentProfile={conversation.agentProfile}
+            onAgentProfileChange={(next, options) =>
+              conversationsCtx.setAgentProfile(conversation.id, next, options)
+            }
+            preselectDefaultAgent={
+              conversation.draft === true && !harnessBlocked
+            }
+            selectionLocked={selectionLocked}
+            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+            inMenu={inMenu}
+          />
+          {handoffDialog}
+          {composerControls?.agent}
+        </>
+      )
+    : undefined
 
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
@@ -5629,6 +5683,7 @@ export function ChatView({
     onBrowseQueued: setBrowsedQueuedId,
     editQueuedRequest,
     options: {
+      menu: { shown: offersOptions, openRequest: chatOptionsRequest },
       permissions: {
         shown: approvalEnabled,
         mode: approvalSettings.settings.mode,
@@ -5637,10 +5692,7 @@ export function ChatView({
         onChange: (next) => void approvalSettings.setMode(next),
       },
       memory: {
-        shown:
-          !side &&
-          backend.id === 'real' &&
-          (conversationsCtx?.memoryAvailable ?? false),
+        shown: offersMemory,
         bank: conversation.memoryBank ?? null,
         onChange: (next) =>
           conversationsCtx?.setMemoryBank(conversation.id, next),
@@ -5655,7 +5707,10 @@ export function ChatView({
     },
     workers: {
       actions: composerActions,
-      controls: composerControls?.footer,
+      dictate,
+      controls: composerControls?.footer.length
+        ? composerControls.footer
+        : undefined,
       projectControls,
     },
   }

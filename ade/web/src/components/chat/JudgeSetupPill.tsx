@@ -60,11 +60,13 @@ const PICKER_WAIT_MS = 20_000
 const HANDOFF_WAIT_MS = 5_000
 /** The judge worker's picker button, once its UI has taken the pill's place. */
 const JUDGE_PICKER_TRIGGER = '[data-iii-ui="judge"] [aria-haspopup]'
+/** The menu that lists the picker while it is at its default. */
+const CHAT_OPTIONS_TRIGGER = '[data-chat-options-trigger]'
 
 /**
  * The pill gave way to the judge's own picker while it held focus (the add
  * it ran just finished): focus moves on to that picker's button in the same
- * composer, never to the top of the page. Base UI may first return focus
+ * composer, or to the menu that lists it, never to the top of the page. Base UI may first return focus
  * from the closing popover to whatever was focused before it; that is
  * overridden too, but nothing the person moved to since.
  */
@@ -80,7 +82,11 @@ function handFocusToPicker(composer: Element) {
       return
     const picker = composer.querySelector<HTMLElement>(JUDGE_PICKER_TRIGGER)
     if (picker) {
-      picker.focus({ preventScroll: true })
+      const inMenu = picker.closest('[hidden]') !== null
+      const next = inMenu
+        ? composer.querySelector<HTMLElement>(CHAT_OPTIONS_TRIGGER)
+        : picker
+      next?.focus({ preventScroll: true })
       return
     }
     if (performance.now() - started < HANDOFF_WAIT_MS)

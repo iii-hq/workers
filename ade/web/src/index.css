@@ -2290,11 +2290,12 @@
   user-select: none;
 }
 
-/* The phone composer looks the same focused or blurred. It used to fold
+/* The phone composer doesn't change on blur. It used to fold
    to a one-line field on blur (toolbar hidden, editor clamped), but iOS
    blurs the editor on the tap that lands on a toolbar button: the card
    folded under the finger and the model, agent, mic and send taps landed on
-   nothing. Nothing on the card may move when focus does. */
+   nothing. So nothing on the card moves when focus does: it folds with a
+   finished tap somewhere else (`composer/use-phone-fold`). */
 /* viewport: phone chrome — the phone composer */
 @media (max-width: 639px) {
   .composer-editor[data-composer-height-ready] {

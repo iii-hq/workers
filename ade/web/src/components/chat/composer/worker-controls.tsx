@@ -3,6 +3,7 @@ import type {
   ComposerControlProps,
   ComposerControlRegistration,
 } from '@/types/injectable-ui'
+import { useQuietControl } from './quiet-controls'
 
 /**
  * Injected composer controls (`host.chat.registerComposerControl`) rendered
@@ -29,12 +30,36 @@ export function composerControlNodes(
     } else {
       nodes.footer.push(
         <ComposerPickerRow key={id} label={label}>
-          <Control {...props} />
+          <FooterControl id={id} label={label} render={Control} props={props} />
         </ComposerPickerRow>,
       )
     }
   }
   return nodes
+}
+
+/** Out of the toolbar while the menu lists it, but never unmounted: it holds state. */
+function FooterControl({
+  id,
+  label,
+  render: Control,
+  props,
+}: Pick<ComposerControlRegistration, 'id' | 'label' | 'render'> & {
+  props: ComposerControlProps
+}) {
+  const quiet = useQuietControl({ id, label, render: Control })
+  if (!quiet) return <Control {...props} />
+  return (
+    <span
+      data-composer-control={id}
+      className="contents"
+      hidden={quiet.hidden}
+      onFocusCapture={quiet.keep}
+      onPointerDownCapture={quiet.keep}
+    >
+      <Control {...props} reportAtDefault={quiet.reportAtDefault} />
+    </span>
+  )
 }
 
 /**

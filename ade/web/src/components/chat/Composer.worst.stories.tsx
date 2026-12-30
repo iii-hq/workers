@@ -261,7 +261,7 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
         },
         onOpen: () => {},
       }}
-      agentPicker={
+      agentPicker={() => (
         <AgentProfilePicker
           systemPrompt={PROMPT}
           onSystemPromptChange={() => {}}
@@ -270,7 +270,7 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
           onAgentProfileChange={setProfile}
           kitUpdates={[]}
         />
-      }
+      )}
     />
   )
 }

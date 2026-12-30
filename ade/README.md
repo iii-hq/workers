@@ -65,7 +65,7 @@ iii call compose::add worker=harness
 
 For human approval of tool calls, add [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) separately. The console works without `harness`; the chat offers **Add harness** when it is missing and waits for the worker to connect before enabling messages.
 
-Dictation is optional. Opening the console does not install `voice`. Click the microphone in the composer to install it through Compose and start dictating once the microphone is ready.
+Dictation is optional. Opening the console does not install `voice`. Without it the message box has no microphone; "Dictate" behind its "+" installs `voice` through Compose and starts dictating once the microphone is ready.
 
 ### Connect a model: the setup wizard
 

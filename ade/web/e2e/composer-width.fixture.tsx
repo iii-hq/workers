@@ -6,19 +6,19 @@ import '../src/index.css'
 const noop = () => {}
 const MODEL = 'anthropic::claude-sonnet-5-6'
 
-/** A started chat's composer with everything it can hold in its own line. */
-function StartedChat() {
+/** A started chat's composer; `full`: with all it can have changed, by name. */
+function StartedChat({ full }: { full: boolean }) {
   return (
     <Composer
       model={MODEL}
       modelOptions={[{ id: MODEL, label: 'Claude Sonnet 5.6' }]}
-      permissionMode="manual"
+      permissionMode={full ? 'auto' : 'manual'}
       thinkingLevel="default"
       showWorkingDir
       workingDir="/work/repo"
       folderRow={false}
       showMemoryBank
-      memoryBank={null}
+      memoryBank={full ? 'personal' : null}
       onMemoryBankChange={noop}
       composerControls={
         <button type="button" className="flex items-center gap-1 px-2">
@@ -37,11 +37,11 @@ function StartedChat() {
 
 const root = createRoot(document.getElementById('root') as HTMLElement)
 Object.assign(window, {
-  showComposer: (width: number) =>
+  showComposer: (width: number, full = false) =>
     root.render(
       <TooltipProvider>
         <div className="conversation-surface" style={{ width }}>
-          <StartedChat />
+          <StartedChat full={full} />
         </div>
       </TooltipProvider>,
     ),

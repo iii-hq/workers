@@ -64,7 +64,7 @@
   },
   "src/components/chat/ChatSettingsSheet.tsx": {
     "shadcn/no-restyle": {
-      "count": 9
+      "count": 8
     }
   },
   "src/components/chat/ChatView.tsx": {

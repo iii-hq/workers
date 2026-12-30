@@ -76,6 +76,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { MessageBarRows } from './MessageBarRows'
 import { ModelPickerRow } from './ModelPickerRow'
 import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -575,6 +576,7 @@ export function ConsoleSettingsTab({
               />
             }
           />
+          <MessageBarRows />
         </SettingsList>
       </SettingsSection>
 

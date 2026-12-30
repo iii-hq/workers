@@ -349,7 +349,7 @@ describe('the composer', () => {
   }
 
   it('puts the pill after the memory picker, folding to its icon', async () => {
-    const container = await composer({})
+    const container = await composer({ memoryBank: 'work' })
     const bar = container.querySelector('.composer-desktop-toolbar')
     const pill = bar?.querySelector('button[aria-label^="Agent mode"]')
     const memory = bar?.querySelector('[aria-label="memory bank"]')

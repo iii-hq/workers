@@ -23,7 +23,13 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
     },
     commands: {},
     files: {
-      folder: { shown: true, pending: false, value: '/a', onChange: vi.fn() },
+      folder: {
+        shown: true,
+        pending: false,
+        value: '/a',
+        row: true,
+        onChange: vi.fn(),
+      },
     },
     send: {
       submit: vi.fn(),
@@ -41,6 +47,7 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
     },
     onBrowseQueued: vi.fn(),
     options: {
+      menu: { shown: true },
       permissions: {
         shown: true,
         mode: 'manual',

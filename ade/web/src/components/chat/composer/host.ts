@@ -50,6 +50,7 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import type { AgentInMenu } from '../AgentProfilePicker'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { FolderRequest } from '../folder-request'
@@ -259,6 +260,16 @@ export interface ComposerQueueHost {
 
 /** The per-chat choices beside the model. */
 export interface ComposerOptionsHost {
+  /** "Chat options", where a composer has them. */
+  menu: {
+    /**
+     * False: only files and commands are behind "+" (a side chat has its model
+     * and its permissions, no more).
+     */
+    shown: boolean
+    /** Increment to open them from elsewhere. */
+    openRequest?: number
+  }
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
@@ -278,15 +289,23 @@ export interface ComposerOptionsHost {
   agent?: AgentOptionsHandle | null
   /**
    * The agent picker and the workers' `agent` controls. It also applies the
-   * chat's default agent, so mount it once and keep it mounted.
+   * chat's default agent, so mount it once and keep it mounted. With
+   * `inMenu` the chat's options list the agent too, and the picker's own
+   * button goes while there is nothing to choose.
    */
-  agentPicker?: ReactNode
+  agentPicker?: (inMenu?: AgentInMenu) => ReactNode
 }
 
 /** What workers add (`host.chat.registerComposerAction` / `…Control`). */
 export interface ComposerWorkersHost {
   /** Buttons beside send. They hold state (a microphone): mount each once. */
   actions?: ReactNode
+  /**
+   * Starts dictation at the caret, by the voice worker's own command; absent
+   * while it is switched off or nobody listens. Without that worker it offers
+   * to install it (`installs`), the only way there: the box has no microphone.
+   */
+  dictate?: { run: () => void; installs: boolean }
   /** Controls beside the model picker. */
   controls?: ReactNode
   /** Controls that belong to the folder (its branch). */

@@ -8,7 +8,7 @@ type LexicalComposerProps = ComponentProps<typeof Composer>
  * Props the chat has never passed: they are for stories, tests and embedded
  * uses. Named here so that every other prop has to be mapped below.
  */
-type NotFromTheChat = 'initialContent' | 'workingDirError'
+type NotFromTheChat = 'initialContent'
 
 /** Every prop as a required key, so one that is forgotten fails to compile. */
 type MappedProps = {
@@ -48,6 +48,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     catalogLoading: models.loading,
     modelProviders: models.providers,
     modelPickerOpenRequest: models.openRequest,
+    settingsRequest: host.options.menu.openRequest,
     modelPickerOpenQuery: models.openQuery,
     modelLocked: models.locked,
     lockedModel: models.fixed,
@@ -114,6 +115,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     agentPicker: host.options.agentPicker,
 
     composerActions: host.workers.actions,
+    onDictate: host.workers.dictate,
     composerControls: host.workers.controls,
     projectControls: host.workers.projectControls,
   }

@@ -50,7 +50,11 @@ export function PermissionModePicker({
       {/* One pill like the model and agent beside it: icon, label, chevron,
           quiet until hovered. Auto carries a gear to the allowlist that
           decides what it runs. */}
-      <span className="inline-flex min-w-0 shrink-0 items-center">
+      <span
+        className="inline-flex min-w-0 shrink-0 items-center"
+        // Manual is its icon alone.
+        title={`Permissions: ${loading ? 'loading' : `${value[0].toUpperCase()}${value.slice(1)}`}`}
+      >
         <Select<PermissionMode>
           value={value}
           onChange={handleSelect}

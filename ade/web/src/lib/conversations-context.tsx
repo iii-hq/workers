@@ -64,6 +64,7 @@ import {
 } from '@/lib/models-catalog'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
+import { VOICE_WORKER } from '@/lib/voice-setup'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
 
@@ -133,6 +134,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * backend.
    */
   memoryAvailable: boolean
+  /** The engine has said that no voice worker is connected. */
+  voiceMissing?: boolean
   /**
    * Whether the optional `github` worker is connected. Gates the pull
    * requests in the chat's side panel.
@@ -206,6 +209,12 @@ export function ConversationsProvider({
       enabled: backend.id === 'real',
     }),
   )
+  const voice = useWorkerPresence({
+    workerName: VOICE_WORKER,
+    watchFnId: 'ade::voice-watch',
+    enabled: backend.id === 'real',
+  })
+  const voiceMissing = voice.answered && !voice.present
   const {
     modelOptions,
     catalogKeys,
@@ -471,6 +480,7 @@ export function ConversationsProvider({
     shellLoading: shellStatus.loading,
     worktreeAvailable,
     memoryAvailable,
+    voiceMissing,
     githubAvailable,
     kanbanAvailable,
     openConversationInPanel,

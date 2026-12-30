@@ -228,6 +228,8 @@
   `no such job: <id>` the message adds that job records live in this worker's
   memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
   default), and every record is forgotten when the worker restarts.
+- **"Create repository" is a row in the folder's menu,** and in a started chat in the Context pane.
+  With an older console, which has no place for it there, the button stays beside the folder.
 - **iii observe v2 (iii-sdk 0.26.0).** The worker's event sources are
   private functions whose handler returns the event, observed with
   `iii.observe` (agents use `harness::observe`): `shell::on-changed` (args

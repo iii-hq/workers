@@ -14,6 +14,20 @@
   the model doesn't say which level is its default, the button says nothing; the picker still says
   "Default". Who serves the model and how it is paid for has no button of its own beside it any
   more: it is the picker's last line.
+- **You choose which buttons the message box has.** Right-click them, open "Edit buttons" behind the
+  "+", or go to Settings › Chat. Decision model, agent, memory, mode, permissions and the controls
+  workers add can each be taken out; the model always stays. What you take out is behind the "+",
+  and comes back by itself while it isn't at its default, so a chat that runs on Full still says so.
+  Nothing is taken out until you do it. The choice is one entry in `configuration`
+  (`console-message-bar`), so every device follows.
+- **The message box is calmer, on a phone most of all.** The microphone and Send share one place:
+  the microphone while there is nothing to send, Send once there is. On a phone the box is one line
+  until you tap it, with the permissions in sight when they let more through than asking. The "+" is
+  a list on a desktop too: files, commands, dictation and what the chat's other choices are set to.
+  The palette opens it as "Chat options". Both message boxes have it.
+- **"Create repository" is in the folder's menu.** It stood beside the folder above the message box,
+  where it took the room of the branch. In a started chat it is in the Context pane, under Project.
+  A worker can put a row of its own there: `host.chat.registerFolderAction`.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
@@ -103,6 +117,8 @@
   `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Keep folder and branch above the composer,** in Settings › Chat. A started chat has them in the
+  Context pane; with this they stay above the message box as well. Off at first.
 - **A star on every model.** A click on it puts the model among the starred ones, or takes it out.
   There is no limit of five any more. A star belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
@@ -178,6 +194,8 @@
   line above the buttons says which function "approve always" allows, and in which chat.
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
+- **A tap in the phone composer's row gets its click in every browser.** The composer kept the keyboard
+  open in a way that made some browsers drop the click of the same tap, on "+", the model or Send.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
   keeps waiting. A call of the open chat was approved once and announced as approved always.
