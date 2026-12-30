@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+// Changed for ADE.
+
 import { Slice } from '@tiptap/pm/model'
 import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { buildDocJson } from '@/lib/composer-editor/from-markdown'
 import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
@@ -1068,3 +1072,147 @@ it('keeps a file before the words it stood at when an indent is tidied', async (
     chips: [{ id: 'a', offset: '- a\n  '.length }],
   })
 })
+
+// regression: #55105 pasting lines into an empty item kept only the first pasted line in the list
+it.each([
+  ['- a\n- b\n- c', '- a\n- b\n- c'],
+  ['- a\n- b\n', '- a\n- b\n- '],
+  ['- a\n- b\n\n', '- a\n- b\n- \n- '],
+  ['  + a\n    * nested\n  * b\n', '- a\n  * nested\n- b\n- '],
+  [
+    'First example line.\nSecond example line.\nThird example line.\nFourth example line.',
+    '- First example line.\n- Second example line.\n- Third example line.\n- Fourth example line.',
+  ],
+])(
+  'pastes %j into an empty list item as separate items',
+  async (pasted, items) => {
+    const handle = await open('- test\n- test\n- \n- test')
+    const editor = handle.editor()!
+    let emptyItemAt = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        emptyItemAt === -1 &&
+        node.type.name === 'paragraph' &&
+        node.content.size === 0
+      ) {
+        emptyItemAt = pos + 1
+      }
+    })
+    expect(emptyItemAt).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(emptyItemAt)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(`- test\n- test\n${items}\n- test`)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  ['* a\n* [x] b', '- a\n* [x] b', ''],
+  ['* a\n  - [x', '- a\n  * [x] b', '] b'],
+])(
+  'keeps pasted marker when normalizing %j would change item type',
+  async (pasted, items, target) => {
+    const handle = await open(`- test\n- ${target}\n- test`)
+    const editor = handle.editor()!
+    let at = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        at === -1 &&
+        node.type.name === 'paragraph' &&
+        node.textContent === target
+      )
+        at = pos + 1
+    })
+    expect(at).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(at)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(`- test\n${items}\n- test`)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  [
+    '1. a\n2. b\n   - c',
+    '8. x\n9. \n10. y\n    - z',
+    '8. x\n9. a\n10. b\n    - c\n11. y\n    - z',
+  ],
+  [
+    '1. a\n2. b\n   - c\n3. d',
+    '8. x\n9. \n10. y\n    - z',
+    '8. x\n9. a\n10. b\n    - c\n11. d\n12. y\n    - z',
+  ],
+  [
+    '  1. parent\n     - child',
+    '9. x\n10. \n11. y',
+    '9. x\n10. parent\n    - child\n11. y',
+  ],
+  [
+    '    * a\n      + a1\n  + b',
+    '- parent\n  - \n  - after',
+    '- parent\n  - a\n    + a1\n  - b\n  - after',
+  ],
+])(
+  'pastes %j into %j keeping nested items aligned',
+  async (pasted, initial, expected) => {
+    const handle = await open(initial)
+    const editor = handle.editor()!
+    let emptyItemAt = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        emptyItemAt === -1 &&
+        node.type.name === 'paragraph' &&
+        node.content.size === 0
+      ) {
+        emptyItemAt = pos + 1
+      }
+    })
+    await act(async () => {
+      editor.commands.setTextSelection(emptyItemAt)
+    })
+    await paste(pasted)
+    const serialized = serializeEditorDoc(editor.state.doc).value
+    expect(serialized).toBe(expected)
+    const rebuilt = editor.schema.nodeFromJSON(buildDocJson(serialized))
+    expect(editor.state.doc.toString()).toBe(rebuilt.toString())
+  },
+)
+
+it.each([
+  [
+    '- verbose\n- -help\n- version',
+    '-help',
+    '-',
+    '- verbose\n- --help\n- version',
+  ],
+  ['1. Intro\n2. May', 'May', '2026. ', '1. Intro\n2. 2026. May'],
+])(
+  'pastes one line at the start of a list item as text',
+  async (initial, target, pasted, result) => {
+    const handle = await open(initial)
+    const editor = handle.editor()!
+    let at = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (
+        at === -1 &&
+        node.type.name === 'paragraph' &&
+        node.textContent === target
+      )
+        at = pos + 1
+    })
+    expect(at).toBeGreaterThan(0)
+    await act(async () => {
+      editor.commands.setTextSelection(at)
+    })
+    await paste(pasted)
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(result)
+  },
+)

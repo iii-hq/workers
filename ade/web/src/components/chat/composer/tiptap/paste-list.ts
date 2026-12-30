@@ -2,7 +2,17 @@
 // Changed for ADE.
 
 import type { JSONContent } from '@tiptap/core'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Fragment, type Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
+import type { Transaction } from '@tiptap/pm/state'
+
+import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
+import {
+  LIST_ITEM_NODE_NAMES,
+  LIST_NODE_NAMES,
+} from '@/lib/composer-editor/line-syntax'
+import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
+import { joinCompatibleLists } from '@/lib/composer-editor/list-normalization'
+import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 
 /**
  * Several lines pasted at the start of a list item continue its list: a pasted list of the same
@@ -21,51 +31,151 @@ export function listToPaste(
         : item.attrs,
     content: [paragraph],
   })
-  const [first, ...lines] = blocks
-  let pasted: JSONContent | undefined
+  const indent = String(item.attrs.indent ?? '')
+  const listEnd = blocks.findIndex((block) => block.type !== list.type.name)
+  // Lists that differ only in their bullets parse as separate blocks.
+  const lists = listEnd === -1 ? blocks : blocks.slice(0, listEnd)
+  const lines = blocks.slice(lists.length)
+  let items: JSONContent[]
   // Final newlines parse as empty lines after the list; each becomes an item, as after plain lines.
   if (
-    first?.type === list.type.name &&
+    lists.length > 0 &&
     lines.every((line) => line.type === 'paragraph' && !line.content?.length)
   ) {
-    const items =
-      indentListItems(first, String(item.attrs.indent ?? '')).content ?? []
-    pasted = {
-      ...first,
-      content: [...items, ...lines.map((line, i) => lineItem(line, i + 1))],
-    }
+    items = [
+      ...lists.flatMap((block) => moveListItems(block, indent).content ?? []),
+      ...lines.map((line, index) => lineItem(line, index + 1)),
+    ]
   } else if (blocks.every((block) => block.type === 'paragraph')) {
-    pasted = { type: list.type.name, content: blocks.map(lineItem) }
+    items = blocks.map(lineItem)
+  } else {
+    return undefined
   }
-  if (!pasted?.content || pasted.content.length < 2) return undefined
-  if (list.type.name !== 'orderedList') return pasted
+  const [head, ...rest] = items
+  if (!head || (rest.length === 0 && (head.content?.length ?? 0) < 2))
+    return undefined
+  if (list.type.name !== 'orderedList')
+    return { type: list.type.name, content: items }
   // The first item joins the caret's item; the paste numbers the rest and moves their nested items.
-  const [head, ...rest] = pasted.content
+  const marker = String(item.attrs.marker ?? '')
+  const shift = marker.length - String(head.attrs?.marker ?? '').length
+  const children = head.content?.map((child) =>
+    shift > 0
+      ? moveListItems(child, indent + ' '.repeat(shift), indent)
+      : child,
+  )
   return {
-    ...pasted,
+    type: list.type.name,
     content: [
-      { ...head, attrs: { ...head?.attrs, marker: item.attrs.marker } },
+      { ...head, attrs: { ...head.attrs, marker }, content: children ?? [] },
       ...rest,
     ],
   }
 }
 
-/** Item indents are absolute source whitespace, so items pasted into a nested list take its indent. */
-function indentListItems(node: JSONContent, indent: string): JSONContent {
-  if (!indent) return node
-  const isItem = node.type === 'listItem' || node.type === 'taskItem'
+/** Item indents are absolute source whitespace. Without `from`, each top item gives its own. */
+function moveListItems(
+  node: JSONContent,
+  to: string,
+  from?: string,
+): JSONContent {
+  const isItem = LIST_ITEM_NODE_NAMES.has(node.type ?? '')
+  if (!isItem && !LIST_NODE_NAMES.has(node.type ?? '')) return node
+  const indent = String(node.attrs?.indent ?? '')
+  const base = isItem ? (from ?? indent) : from
+  const content = (node.content ?? []).map((child) =>
+    moveListItems(child, to, base),
+  )
+  if (!isItem) return { ...node, content }
+  const nested = indent.startsWith(base ?? '')
+    ? indent.slice(base?.length)
+    : indent
   return {
     ...node,
-    ...(isItem
-      ? {
-          attrs: {
-            ...node.attrs,
-            indent: `${indent}${node.attrs?.indent ?? ''}`,
-          },
-        }
-      : {}),
-    ...(node.content
-      ? { content: node.content.map((child) => indentListItems(child, indent)) }
-      : {}),
+    attrs: { ...node.attrs, indent: `${to}${nested}` },
+    content,
   }
+}
+
+/** Replace the selection, at the start of a list item, with a list from `listToPaste`. */
+export function pasteList(tr: Transaction, pastedList: JSONContent): void {
+  const { $from, $to } = tr.selection
+  const joinsText = $to.parentOffset < $to.parent.content.size
+  const listPos = $from.before(-2)
+  const index = $from.index(-2)
+  const marker = String($from.node(-1).attrs.marker ?? '-')
+  const pasted = tr.doc.type.schema.nodeFromJSON(pastedList)
+  // Open edges join the first item to the caret's item and the last to the rest of it.
+  tr.replaceSelection(Slice.maxOpen(Fragment.from(pasted)))
+  if (pasted.type.name === 'orderedList') {
+    // Number pasted items too: a wider marker (`10.`) moves their nested items.
+    renumberFollowingItems(tr, listPos, index, marker)
+  } else if (pasted.type.name === 'bulletList') {
+    tr.doc.nodeAt(listPos)?.forEach((child, offset, childIndex) => {
+      const source = pasted.maybeChild(childIndex - index)
+      if (!source) return
+      const next = staysBulletItem(child, marker) ? marker : source.attrs.marker
+      if (child.attrs.marker === next) return
+      tr.setNodeMarkup(listPos + 1 + offset, undefined, {
+        ...child.attrs,
+        marker: next,
+      })
+    })
+    splitListByBullet(tr, listPos)
+  }
+  // The caret's item may already have nested items, which now follow the pasted ones.
+  const { $from: $end } = tr.selection
+  const following = tr.doc.resolve($end.after(-2)).nodeAfter?.firstChild
+  if (following?.attrs.indent === $end.node(-1).attrs.indent) {
+    joinCompatibleLists(tr, $end.after(-2))
+  }
+  if (joinsText) keepJoinedItemLiteral(tr)
+}
+
+/** Whether the item reads back as a bullet with `marker`: `* [x] a` is text, `- [x] a` a task. */
+function staysBulletItem(item: ProseMirrorNode, marker: string): boolean {
+  const paragraph = item.firstChild
+  if (!paragraph || !/^[ \t]*\[|^[-* \t]*$/.test(paragraph.textContent))
+    return true
+  const { nodes } = item.type.schema
+  const probe = nodes.doc!.create(
+    null,
+    nodes.bulletList!.create(
+      null,
+      item.type.create({ ...item.attrs, marker }, paragraph),
+    ),
+  )
+  return (
+    buildTiptapContent(serializeEditorDoc(probe).value)[0]?.type ===
+    'bulletList'
+  )
+}
+
+/** Text after the caret can complete a checkbox or rule in the last pasted item. */
+function keepJoinedItemLiteral(tr: Transaction): void {
+  const { $from } = tr.selection
+  if ($from.depth < 3 || $from.node(-2).type.name !== 'bulletList') return
+  const item = $from.node(-1)
+  const marker = [item.attrs.marker ?? '-', '*', '+'].find((next) =>
+    staysBulletItem(item, next),
+  )
+  if (marker === (item.attrs.marker ?? '-')) return
+  const listPos = $from.before(-2)
+  tr.setNodeMarkup($from.before(-1), undefined, { ...item.attrs, marker })
+  splitListByBullet(tr, listPos)
+}
+
+/** Markdown starts a new list where the bullet changes, so the document must as well. */
+function splitListByBullet(tr: Transaction, listPos: number): void {
+  const list = tr.doc.nodeAt(listPos)!
+  let end = listPos + list.nodeSize
+  let itemPos = end - 1
+  for (let i = list.childCount - 1; i > 0; i -= 1) {
+    itemPos -= list.child(i).nodeSize
+    if (list.child(i).attrs.marker === list.child(i - 1).attrs.marker) continue
+    tr.split(itemPos)
+    end += 2
+  }
+  joinCompatibleLists(tr, end)
+  joinCompatibleLists(tr, listPos)
 }
