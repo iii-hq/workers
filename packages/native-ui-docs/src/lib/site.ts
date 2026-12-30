@@ -1,4 +1,4 @@
-/** Where the site lives: behind the iii.dev proxy at /components (next.config.ts basePath). */
+/** Where the site lives: iii.dev/components (next.config.ts basePath). */
 export const BASE_PATH = '/components'
 
 /** The canonical origin (agent routes print absolute URLs). */

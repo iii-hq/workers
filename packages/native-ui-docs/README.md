@@ -13,9 +13,23 @@ Private to this repository (not published).
 pnpm --filter @iii-dev/native-ui-docs build   # builds every example with buildNativeUi, then next build
 pnpm --filter @iii-dev/native-ui-docs start   # http://127.0.0.1:4920/components (PORT and HOST override)
 pnpm --filter @iii-dev/native-ui-docs dev     # the same address, with hot reload
+pnpm --filter @iii-dev/native-ui-docs build:static   # what iii.dev serves, in dist/
 pnpm --filter @iii-dev/native-ui-docs typecheck
 pnpm --filter @iii-dev/native-ui-docs test
 ```
+
+## How it is published
+
+iii.dev/components is static files, like the rest of iii.dev and its docs: the same S3 bucket, behind the same
+CloudFront. Nothing here runs on a server.
+
+- A push to `main` that changes the site and passes its CI job starts `deploy-website.yml` of iii-hq/iii
+  (`native-ui-docs-publish` in `ci.yml`). That workflow runs `build:static` on this repository's `main` and uploads
+  `dist/`.
+- iii.dev's edge maps `/components/<page>` to `components/<page>.html`, and sends the Content-Security-Policy of
+  `/components/playground` and `/components/lab/*`. Both are in `infra/terraform/website` of iii-hq/iii. **A change to a
+  header or a rewrite in `next.config.ts` has to be made there too.**
+- Vercel builds a preview for each pull request, and serves no visitor.
 
 ## How it is made
 
