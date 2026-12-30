@@ -5026,10 +5026,11 @@ async fn a_tab_whose_recording_broke_makes_room() {
     client.shutdown_async().await;
 }
 
-/// A page asks for addresses that carry sign-in values: one is answered, one
-/// can't be reached. The page's own request goes out unchanged.
+/// The list hides the secrets in two addresses, one that is answered and one that
+/// can't be reached, and leaves a link's signature. Both can be read whole, and
+/// the page's own request goes out unchanged.
 #[tokio::test]
-async fn request_addresses_are_kept_without_sign_in_values() {
+async fn request_addresses_are_listed_without_secrets_and_can_be_read_whole() {
     let Some(h) = boot().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
@@ -5058,8 +5059,8 @@ async fn request_addresses_are_kept_without_sign_in_values() {
         listener.local_addr().expect("local addr")
     };
     let script = format!(
-        "fetch('{site}?code=made-up-1&next=home', {{ mode: 'no-cors' }}).catch(() => 0); \
-         fetch('http://{closed}/ping?token=made-up-2&n=1').catch(() => 0); 1"
+        "fetch('{site}?password=made-up-1&signature=ab&next=home', {{ mode: 'no-cors' }}).catch(() => 0); \
+         fetch('http://{closed}/ping?access_token=made-up-2&n=1').catch(() => 0); 1"
     );
     call(
         "browser::evaluate",
@@ -5080,11 +5081,20 @@ async fn request_addresses_are_kept_without_sign_in_values() {
         sleep(Duration::from_millis(100)).await;
     };
     assert!(
-        addresses.contains("build.tar.gz?code=REDACTED&next=home"),
+        addresses.contains("build.tar.gz?password=REDACTED&signature=ab&next=home"),
         "{addresses}"
     );
-    assert!(addresses.contains("ping?token=REDACTED&n=1"), "{addresses}");
+    assert!(
+        addresses.contains("ping?access_token=REDACTED&n=1"),
+        "{addresses}"
+    );
     assert!(!addresses.contains("made-up"), "{addresses}");
+    let whole = json!({ "session_id": id, "pattern": "build|ping", "whole": true });
+    let whole = call("browser::network::read", whole).await.to_string();
+    assert!(
+        whole.contains("password=made-up-1") && whole.contains("access_token=made-up-2"),
+        "{whole}"
+    );
     let seen = seen.lock().unwrap().join("\n");
-    assert!(seen.contains("code=made-up-1"), "{seen}");
+    assert!(seen.contains("password=made-up-1"), "{seen}");
 }

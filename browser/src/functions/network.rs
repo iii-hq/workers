@@ -8,7 +8,7 @@ use crate::session::NetworkEntry;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NetworkReadInput {
     pub session_id: String,
-    /// Regex applied to the request URL as `entries` shows it, sign-in values REDACTED.
+    /// Regex applied to the request URL.
     #[serde(default)]
     pub pattern: Option<String>,
     /// Only failed requests (network error or status >= 400).
@@ -20,6 +20,12 @@ pub struct NetworkReadInput {
     /// Maximum entries returned, newest kept (default 100).
     #[serde(default)]
     pub limit: Option<u64>,
+    /// Addresses as the page asked for them. Without it the values of names that
+    /// are always secrets, such as `password` and `client_secret`, read
+    /// REDACTED. For one entry, give the `seq` before it as `since_seq`, and a
+    /// `pattern`.
+    #[serde(default)]
+    pub whole: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

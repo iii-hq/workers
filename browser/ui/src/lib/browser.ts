@@ -738,6 +738,7 @@ export async function readBrowserNetwork(
 ): Promise<BrowserNetworkRead | null> {
   const res = await iii.call<unknown>(BROWSER_NETWORK_READ_FUNCTION_ID, {
     session_id: sessionId,
+    whole: true,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.failedOnly ? { failed_only: true } : {}),
     ...(options.sinceSeq != null ? { since_seq: options.sinceSeq } : {}),
