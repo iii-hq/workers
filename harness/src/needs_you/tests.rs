@@ -28,7 +28,7 @@ fn tree(root: &str) -> Tree {
     }
 }
 
-fn item(id: &str, root: &str, since_ms: i64) -> Item {
+pub(super) fn item(id: &str, root: &str, since_ms: i64) -> Item {
     let mut item = finish(
         ask_draft(&entry(json!({"session_id": root, "question_id": id})), None).unwrap(),
         &tree(root),
