@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import {
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
@@ -224,11 +224,9 @@ export function useDraftAfterBreak(drafts: {
           return
         }
         const mine = { ...since.shown, ...written(id) }
-        const theirs = draftAttachmentsFromMeta(meta) ?? []
-        const there = {
-          text: meta.draft ?? '',
-          files: draftAttachmentIds(theirs),
-        }
+        const { draftText = '', draftAttachments: theirs = [] } =
+          draftFromMeta(meta)
+        const there = { text: draftText, files: draftAttachmentIds(theirs) }
         const facts = {
           here: contentOf(mine),
           confirmed: since.confirmed,
