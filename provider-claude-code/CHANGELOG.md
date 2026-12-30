@@ -188,6 +188,9 @@
   Claude read the two as one, or the shell ran them. The worker now erases what
   was put back, when nothing of the person's stands beside it, and such a Stop
   ends the turn at once, not after 8 s.
+- **A stopped `/command` with a long text leaves nothing behind.** Stopped before it was
+  sent, only its text was erased from Claude Code's prompt. Its name stayed there, and
+  the next message ran as that command.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
