@@ -21,6 +21,7 @@ export interface FakeTab {
   handoffs?: Payload[]
   holder?: Payload | null
   asks?: number
+  conversation?: Payload
   last_used_ms?: number
 }
 

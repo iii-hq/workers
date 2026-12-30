@@ -294,7 +294,10 @@ export function select(id: string | null): void {
       const info = sessionOf(id)
       const tab = openTab(id)
       tab.setWaking(info?.active === false)
-      if (info?.active === false) tab.lastUsed = info.last_used_ms
+      if (info?.active === false) {
+        tab.lastUsed = info.last_used_ms
+        tab.anew = true
+      }
       // The tab becomes a phone the size of the view when RemoteScreen
       // resizes it; a page loaded before that keeps the desktop user agent.
       if (tab.waking() || !seen.has(id)) watchMode(id)
@@ -603,6 +606,8 @@ export interface OpenTab {
   setWaking: Setter<boolean>
   /** Of one opened asleep: when it was last used, in ms. */
   lastUsed?: number
+  /** Its page loads as this app wakes it: nobody did anything there since. */
+  anew?: boolean
   /** navigate calls of this app in flight. */
   navigating: number
   /** A new tab that has somewhere to go: called once it has its size. */
@@ -803,6 +808,7 @@ function updated(tab: OpenTab, p: SessionUpdated): void {
     // Asleep: it wakes as a desktop, and the live view makes it a phone again.
     tab.setWaking(true)
     tab.lastUsed = sessionOf(tab.id)?.last_used_ms
+    tab.anew = true
     watchMode(tab.id)
   }
   if (tab.settleTimer !== undefined) settle(tab)
@@ -846,6 +852,7 @@ export function framed(tab: OpenTab, width: number, modeChanged?: unknown): void
     modeWatch.delete(tab.id)
     if (tab.sized) tab.sized()
     else if (modeChanged) reloadForMode(tab)
+    else tab.anew = false
     return
   }
   if (!modeWatch.has(tab.id) || typeof width !== 'number') return
@@ -857,6 +864,17 @@ export function framed(tab: OpenTab, width: number, modeChanged?: unknown): void
   }
 }
 
+/**
+ * Whether an agent works in the page. To look at it from a phone takes nothing
+ * from the agent, and to load it again would: what it wrote there. Its next
+ * page is a phone's anyway. One that just woke has nothing to lose.
+ */
+function agentsPage(tab: OpenTab): boolean {
+  const info = sessionOf(tab.id)
+  const holder = info?.holder?.kind
+  return holder === 'agent' || holder === 'asked' || (info?.conversation != null && !tab.anew)
+}
+
 function reloadForMode(tab: OpenTab): void {
   if (tab.closed()) return
   if (tab.navigating > 0) {
@@ -864,7 +882,8 @@ function reloadForMode(tab: OpenTab): void {
     return
   }
   // A blank page has nothing to reload: its next navigation carries the phone user agent.
-  if (isBlank(tab.url())) return
+  if (isBlank(tab.url()) || agentsPage(tab)) return
+  tab.anew = false
   tab.setLoading(true)
   browser
     .history(tab.id, 'reload')

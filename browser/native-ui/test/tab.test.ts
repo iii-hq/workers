@@ -9,6 +9,7 @@ import {
   eachApp,
   exists,
   FakeBrowser,
+  type FakeTab,
   ids,
   openTab,
   shown,
@@ -486,6 +487,30 @@ eachApp('the mobile user agent (design §9.3)', () => {
     await host.emit('screen', 'frame', [412, 780])
     expect(callsOf(host, 'browser::history')).toEqual([{ session_id: 't2', action: 'reload' }])
     await host.emit('screen', 'frame', [400, 780])
+    expect(callsOf(host, 'browser::history')).toHaveLength(1)
+  })
+
+  it('never reloads the page of an agent for being looked at: what it wrote there would go', async () => {
+    const conversation = { id: 'c1', name: 'Checkout redesign' }
+    const tabs: FakeTab[] = [
+      ...TABS,
+      { session_id: 'has', url: 'https://shop.acme.example/checkout', holder: { kind: 'agent', conversation } },
+      { session_id: 'asks', url: 'https://admin.acme.example/', holder: { kind: 'asked', conversation } },
+      { session_id: 'did', url: 'https://shop.acme.example/pay', conversation, holder: null },
+      { session_id: 'slept', url: 'https://shop.acme.example/lamp', conversation, active: false },
+    ]
+    const { host } = await start({ tabs })
+    for (const id of ['has', 'asks', 'did']) {
+      await openTab(host, id)
+      await host.emit('screen', 'frame', [412, 780, true])
+      expect(callsOf(host, 'browser::history')).toEqual([])
+    }
+    // One that slept loads its page anew: nothing is there to lose.
+    await openTab(host, 'slept')
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([{ session_id: 'slept', action: 'reload' }])
+    // Once it has its size, what an agent does there counts again.
+    await host.emit('screen', 'frame', [412, 780, true])
     expect(callsOf(host, 'browser::history')).toHaveLength(1)
   })
 

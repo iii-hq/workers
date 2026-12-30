@@ -198,14 +198,20 @@ export interface Step {
   ok: boolean | null
 }
 
+/** One of the Chat, which may have no name yet. */
+export interface Conversation {
+  id: string
+  name?: string
+}
+
 /**
  * Who has a tab's page: an agent that acts there, nobody but the person it
  * asked (`asked`), or a person who took it for themselves.
  */
 export interface Holder {
   kind: 'agent' | 'asked' | 'person'
-  /** Whose agent it is; a conversation may have no name. */
-  conversation?: { id: string; name?: string }
+  /** Whose agent it is. */
+  conversation?: Conversation
   /** In ms. */
   since?: number
   /** What the agent asked, while nobody did it. */
@@ -234,6 +240,8 @@ export interface SessionInfo {
   handoffs?: readonly WaitingHandoff[]
   /** How many questions of the page's own wait for an answer (an alert, a list to choose from…). */
   asks?: number
+  /** Whose agent opened the tab. */
+  conversation?: Conversation
   /** Null: nobody has the page. */
   holder?: Holder | null
   /** Something here waits for a person: see {@link waitsFor}. */
@@ -520,6 +528,7 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     if (isNumber(e.last_used_ms)) s.last_used_ms = e.last_used_ms
     s.asks = isNumber(e.asks) ? e.asks : 0
+    s.conversation = conversationOf(e.conversation)
     s.holder = holderOf(e.holder)
     s.waits = waitsFor(s)
     byId.delete(id)
@@ -533,15 +542,19 @@ const isWaitingHandoff = (h: unknown): h is WaitingHandoff =>
 
 const isNumber = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
 
+function conversationOf(raw: unknown): Conversation | undefined {
+  const c = raw as { id?: unknown; name?: unknown } | null | undefined
+  if (typeof c?.id !== 'string') return undefined
+  return typeof c.name === 'string' && c.name ? { id: c.id, name: c.name } : { id: c.id }
+}
+
 /** Who has a page, as the worker says it; null for nobody, and for what this app doesn't know. */
 export function holderOf(raw: unknown): Holder | null {
   const h = raw as Record<string, unknown> | null
   if (!h || typeof h !== 'object' || (h.kind !== 'agent' && h.kind !== 'asked' && h.kind !== 'person')) return null
   const holder: Holder = { kind: h.kind }
-  const who = h.conversation as { id?: unknown; name?: unknown } | null | undefined
-  if (typeof who?.id === 'string') {
-    holder.conversation = typeof who.name === 'string' && who.name ? { id: who.id, name: who.name } : { id: who.id }
-  }
+  const whose = conversationOf(h.conversation)
+  if (whose) holder.conversation = whose
   if (isNumber(h.since)) holder.since = h.since
   if (isWaitingHandoff(h.request)) holder.request = h.request
   const step = stepOf(h.step)
