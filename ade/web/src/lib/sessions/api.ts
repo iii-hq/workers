@@ -42,25 +42,39 @@ export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
 const LIST_PAGE_LIMIT = 200
 
 /**
- * Where the sidebar's list ends, as the last page's `next_cursor`; null once
- * every session is listed. While it is set, counts made from the list are
+ * The sidebar's list is read in two parts, a page of each at a time: what
+ * people start, and what automations and test runs do. Those come by the
+ * hundred, and in one list they pushed every chat off the page.
+ */
+const LIST_PARTS: readonly (readonly SessionKind[])[] = [
+  ['user'],
+  ['automation', 'e2e'],
+]
+
+/**
+ * Where each part of the list ends, as its last page's `next_cursor`; null
+ * once all of it is listed. While one is set, counts made from the list are
  * lower bounds ("12+").
  */
-let listEnd: string | null = null
+type ListEnds = readonly (string | null)[]
+const ALL_LISTED: ListEnds = LIST_PARTS.map(() => null)
+let listEnds = ALL_LISTED
 /** Reads of the list's top asked for so far, and the newest of them that was
- *  answered: its page is the list that `listEnd` ends. */
+ *  answered: its page is the list that `listEnds` ends. */
 let topReads = 0
 let listRead = 0
 const listHasMoreListeners = new Set<() => void>()
 
-function setListEnd(next: string | null): void {
-  const flipped = (next === null) !== (listEnd === null)
-  listEnd = next
+const isPartLeft = (ends: ListEnds) => ends.some((end) => end !== null)
+
+function setListEnds(next: ListEnds): void {
+  const flipped = isPartLeft(next) !== isPartLeft(listEnds)
+  listEnds = next
   if (flipped) for (const listener of listHasMoreListeners) listener()
 }
 
 export function sessionListHasMore(): boolean {
-  return listEnd !== null
+  return isPartLeft(listEnds)
 }
 
 export function subscribeSessionListHasMore(listener: () => void): () => void {
@@ -72,7 +86,7 @@ export function subscribeSessionListHasMore(listener: () => void): () => void {
 
 /** Tests and stories: say whether the list stopped at its page. */
 export function setSessionListHasMoreForTests(next: boolean): void {
-  setListEnd(next ? 'more' : null)
+  setListEnds(next ? LIST_PARTS.map(() => 'more') : ALL_LISTED)
 }
 
 /**
@@ -89,11 +103,11 @@ export function setSessionListHasMoreForTests(next: boolean): void {
 export async function listSessions(): Promise<SessionMeta[]> {
   topReads += 1
   const read = topReads
-  const page = await readListPage()
+  const page = await readListPages(LIST_PARTS.map(() => undefined))
   // One that a later read overtook says where an older list ended.
   if (read > listRead) {
     listRead = read
-    setListEnd(page.end)
+    setListEnds(page.ends)
   }
   return page.sessions
 }
@@ -109,15 +123,39 @@ export function sessionListRead(): number {
  * no longer follows its end.
  */
 export async function listOlderSessions(): Promise<SessionMeta[]> {
-  if (listEnd === null) return []
+  if (!isPartLeft(listEnds)) return []
   const list = listRead
-  const page = await readListPage(listEnd)
+  const page = await readListPages(listEnds)
   if (list !== listRead) return []
-  setListEnd(page.end)
+  setListEnds(page.ends)
   return page.sessions
 }
 
+/** A page of each part from its cursor on, `undefined` for its top; none of a
+ *  part that ended (`null`). */
+async function readListPages(
+  cursors: readonly (string | null | undefined)[],
+): Promise<{ sessions: SessionMeta[]; ends: ListEnds }> {
+  const pages = await Promise.all(
+    LIST_PARTS.map((kinds, part) => {
+      const cursor = cursors[part]
+      return cursor === null
+        ? { sessions: [], end: null }
+        : readListPage(kinds, cursor)
+    }),
+  )
+  // A session-manager from before kinds answers every part with all of them.
+  const byId = new Map<string, SessionMeta>()
+  for (const page of pages)
+    for (const meta of page.sessions) byId.set(meta.session_id, meta)
+  return {
+    sessions: [...byId.values()].sort((a, b) => b.updated_at - a.updated_at),
+    ends: pages.map((page) => page.end),
+  }
+}
+
 async function readListPage(
+  kinds: readonly SessionKind[],
   cursor?: string,
 ): Promise<{ sessions: SessionMeta[]; end: string | null }> {
   const client = await getIiiClient()
@@ -130,6 +168,7 @@ async function readListPage(
       limit: LIST_PAGE_LIMIT,
       order: 'updated_desc',
       archived: 'exclude',
+      kinds,
       ...(cursor ? { cursor } : {}),
     },
     { timeoutMs: 10_000 },

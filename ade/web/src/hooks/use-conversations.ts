@@ -2781,8 +2781,19 @@ export function useConversations(
     },
     [beginSessionRead],
   )
-  const { older: olderConversations, restart: restartOlderConversations } =
-    useOlderConversations(readOlderSessions, readSingleSession)
+  const {
+    older: olderConversations,
+    restart: restartOlderConversations,
+    forget: forgetOlderConversation,
+  } = useOlderConversations(readOlderSessions, readSingleSession)
+  // One that a page or an event brought after all is not missed any more, also
+  // when it is hidden later.
+  const unreadConversations = olderConversations.unread
+  useEffect(() => {
+    for (const id of unreadConversations)
+      if (conversations.some((conversation) => conversation.id === id))
+        forgetOlderConversation(id)
+  }, [unreadConversations, conversations, forgetOlderConversation])
 
   /** chat-archive §7: an unarchived conversation's tree. Its records never
    * left (the sidebar only hid them), so the sessions it showed come back by
@@ -3352,6 +3363,7 @@ export function useConversations(
             rememberParentLink(archive, event.session_id, event.metadata)
           setArchiveVersion(archive.version)
           if (archiveChanged && !archived) showUnarchived(event.session_id)
+          if (archived) forgetOlderConversation(event.session_id)
           // A session of an archived conversation this client does not hold
           // (a sub-agent, a side chat, the root): no record, no read.
           if (
@@ -3451,6 +3463,7 @@ export function useConversations(
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
           deletesRef.current.at.set(event.session_id, deletesRef.current.count)
+          forgetOlderConversation(event.session_id)
           markConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           pendingCompletionBellRef.current.delete(event.session_id)
@@ -3498,6 +3511,7 @@ export function useConversations(
     lookupSessionMeta,
     readUpdatedAt,
     restoreArchivedTree,
+    forgetOlderConversation,
   ])
 
   /* ── Visible-session transcripts: live reconcile + hydration ──────────── */
@@ -4430,6 +4444,7 @@ export function useConversations(
         tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
+        forgetOlderConversation(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)
         pendingCompletionBellRef.current.delete(deletedId)
@@ -4471,6 +4486,7 @@ export function useConversations(
       invalidateSessionMetaLookup,
       markConversationMissing,
       letUnsentGo,
+      forgetOlderConversation,
     ],
   )
 
