@@ -24,11 +24,11 @@ import {
 import { Button } from '@/components/shadcn/button'
 import {
   Popover,
+  PopoverContent,
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
-import { AgentProfilePickerContent } from '@/components/ui/AgentProfilePickerParts'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -810,19 +810,19 @@ export function AgentProfilePicker({
       }}
     >
       <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
-      <AgentProfilePickerContent
+      <PopoverContent
         keepMounted
         align="start"
         side="top"
         sideOffset={8}
-        className="max-h-[min(32rem,var(--available-height))] w-[23rem] max-w-[calc(100vw-2rem)] overflow-hidden"
+        className="max-h-[min(32rem,var(--available-height))] w-[23rem] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
       >
         <div className="flex min-h-12 shrink-0 items-center justify-between gap-3 px-4 py-3">
           <PopoverTitle>Choose an agent</PopoverTitle>
           {lockNote}
         </div>
         {body}
-      </AgentProfilePickerContent>
+      </PopoverContent>
     </Popover>
   )
 }
