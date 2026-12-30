@@ -49,6 +49,7 @@ impl World {
         Moment {
             calendar: Calendar::new(self.now, zone(name).unwrap()),
             workers: who_works(&self.board, &context, &self.sessions),
+            person: Default::default(),
         }
     }
 

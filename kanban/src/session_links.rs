@@ -50,8 +50,12 @@ pub fn caller() -> Option<Caller> {
 /// The session as the harness tells it, which an agent cannot change.
 fn known() -> Option<Caller> {
     let call = iii_sdk::current_invocation()?;
-    call.baggage.as_deref().and_then(parse_baggage).or_else(|| {
-        let session_id = call.metadata?[STAMP].as_str()?.to_string();
+    told(call.baggage.as_deref(), call.metadata)
+}
+
+fn told(baggage: Option<&str>, metadata: Option<serde_json::Value>) -> Option<Caller> {
+    baggage.and_then(parse_baggage).or_else(|| {
+        let session_id = metadata?[STAMP].as_str()?.to_string();
         Some(Caller {
             session_id,
             turn_id: None,
@@ -67,11 +71,14 @@ pub async fn serve<T>(
 ) -> Result<T, Error> {
     let said = match known() {
         Some(_) => None,
-        None => parse_said(session_id).map_err(|message| Error::Remote {
-            code: "invalid_request".to_string(),
-            message,
-            stacktrace: None,
-        })?,
+        // One that says nothing keeps what the call around it said.
+        None => parse_said(session_id)
+            .map_err(|message| Error::Remote {
+                code: "invalid_request".to_string(),
+                message,
+                stacktrace: None,
+            })?
+            .or_else(caller),
     };
     SAID.scope(said, work).await
 }
@@ -104,6 +111,12 @@ pub struct Said<I> {
     /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
     #[serde(default)]
     pub session_id: Option<String>,
+}
+
+/// Whether an agent's turn is behind this call, through another worker too: the baggage goes along from call to
+/// call, and the harness marks the calls it makes itself. A command that an agent runs in a shell has neither.
+pub fn by_agent() -> bool {
+    known().is_some()
 }
 
 /// `iii.session.id` / `iii.message.id` from a W3C baggage header
@@ -271,6 +284,25 @@ pub fn links(board: &Board, filter: &LinksFilter) -> Vec<SessionLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_turn_is_known_by_its_baggage_or_the_harness_mark() {
+        let session = |baggage: Option<&str>, metadata: Option<serde_json::Value>| {
+            told(baggage, metadata).map(|caller| caller.session_id)
+        };
+        let mark = serde_json::json!({ "__harness_session": "s-1" });
+        assert_eq!(
+            session(Some("a=b,iii.session.id=s-1"), None).as_deref(),
+            Some("s-1")
+        );
+        assert_eq!(session(None, Some(mark)).as_deref(), Some("s-1"));
+        assert_eq!(session(None, None), None);
+        let other = serde_json::json!({ "other": 1 });
+        assert_eq!(
+            session(Some("iii.session.id=,x=iii.session.id"), Some(other)),
+            None
+        );
+    }
 
     #[test]
     fn reads_the_session_and_turn_from_w3c_baggage() {

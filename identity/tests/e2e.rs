@@ -65,9 +65,9 @@ fn free_ports<const N: usize>() -> [u16; N] {
 }
 
 async fn until(what: &str, mut holds: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !holds().await {
-        assert!(Instant::now() < deadline, "not within 20 s: {what}");
+        assert!(Instant::now() < deadline, "not within 30 s: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -128,7 +128,8 @@ async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Valu
         function_id: function_id.into(),
         payload,
         action: None,
-        timeout_ms: Some(20_000),
+        // A machine that was removed and comes back is turned away twice, 10 s each.
+        timeout_ms: Some(30_000),
     })
     .await
 }
@@ -235,7 +236,7 @@ impl Machine {
         std::fs::write(
             machine.folder.path().join("proxy.yaml"),
             format!(
-                "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n",
+                "host: 127.0.0.1\nport: {port}\nengine_url: {}\npage_function_id: identity::invite-page\nrbac:\n  auth_function_id: identity::authenticate\n",
                 machine.url
             ),
         )
@@ -400,7 +401,7 @@ async fn a_member_gets_in_with_an_invite_and_reaches_only_the_teams_doors() {
     heard(&there, "member.joined", "name", "ana").await;
     heard(&here, "server.joined", "server", host).await;
     let list = ana.get("identity::servers::list", json!({})).await;
-    assert_eq!(list, json!({ "servers": [joined] }));
+    assert_eq!(list["servers"], json!([joined]));
 
     // The token goes to the workers that connect to a team, and nobody else.
     let refused = ana.ask("identity::token", json!({ "server": host })).await;
@@ -761,15 +762,16 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
     };
     let ((server, address), bia, ana, nobody) = tokio::join!(
         Machine::server(&binaries, "acme"),
-        // No secrets worker: there is nothing to keep.
-        Machine::boot(&binaries, "acme"),
+        // No secrets worker: there is nothing to keep. And no setting: the account that is here is the one.
+        Machine::boot(&binaries, ""),
         Machine::member(&binaries, ""),
         Machine::boot(&binaries, "acme"),
     );
     let host = address.trim_start_matches("ws://");
     let changes = server.changes().await;
     let without = bia.ask("identity::join", json!({ "url": address })).await;
-    assert_eq!(code(without), "IDENTITY_UNAVAILABLE", "no provider yet");
+    let without = without.unwrap_err().to_string();
+    assert!(without.contains("no account to come with"), "{without}");
     let _there = provider(&server, "");
     let _here = provider(&bia, "bia");
     let _signed_out = provider(&nobody, "");
@@ -804,6 +806,14 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
     let invite = server.invite("ana", false).await;
     ana.get("identity::join", json!({ "invite": invite })).await;
     let roster = server.get("identity::team::get", json!({})).await;
+    assert_eq!(roster["accounts"], "acme");
+    let there = bia
+        .get("identity::team::get", json!({ "server": host }))
+        .await;
+    assert_eq!(
+        there["accounts"], "acme",
+        "a member may pass the address on"
+    );
     let providers: Vec<_> = roster["members"]
         .as_array()
         .unwrap()
@@ -822,4 +832,147 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
         .ask("identity::verify", json!({ "token": token }))
         .await;
     assert_eq!(code(refused), "NOT_A_MEMBER", "whatever acme says");
+}
+
+/// A plain request of a browser, and what it gets.
+async fn browse(address: &str, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host = address.trim_start_matches("ws://");
+    let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(ask.as_bytes()).await.unwrap();
+    let mut page = String::new();
+    stream.read_to_string(&mut page).await.unwrap();
+    page
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_link_lets_in_everybody_who_has_it_each_under_a_new_name() {
+    let Some(binaries) = binaries().map(Arc::new) else {
+        return;
+    };
+    let ((server, address), ana, bia) = tokio::join!(
+        Machine::server(&binaries, ""),
+        Machine::member(&binaries, ""),
+        Machine::member(&binaries, "")
+    );
+    let host = address.trim_start_matches("ws://");
+    let there = server.changes().await;
+
+    // What a browser gets at the same address, and nothing more than that.
+    let page = browse(&address, "/").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("content-security-policy: default-src 'none'"));
+    assert!(page.contains("Join clara\u{2019}s board"));
+    assert!(browse(&address, "/other").await.starts_with("HTTP/1.1 404"));
+
+    let invited = server.get("identity::member::invite", json!({})).await;
+    assert_eq!(
+        (&invited["name"], &invited["link"]),
+        (&json!(""), &Value::Null)
+    );
+    let invite = invited["invite"].as_str().unwrap();
+    let join = |name: &str| json!({ "invite": invite, "name": name });
+    let (one, other) = tokio::join!(
+        ana.get("identity::join", join("ana")),
+        bia.ask("identity::join", join("clara")),
+    );
+    assert_eq!(
+        (&one["name"], &one["host"]),
+        (&json!("ana"), &json!("clara"))
+    );
+    // Refused by name, the link is still good.
+    assert_eq!(code(other), "NAME_REFUSED");
+    let refused = bia.ask("identity::join", join("Ana")).await;
+    assert_eq!(code(refused), "NAME_REFUSED");
+    let joined = bia.get("identity::join", join("bia")).await;
+    assert_eq!(joined["name"], "bia");
+    heard(&there, "member.joined", "name", "bia").await;
+    let again = bia.ask("identity::join", join("bia-2")).await;
+    assert_eq!(code(again), "ALREADY_JOINED");
+
+    let roster = server.get("identity::team::get", json!({})).await;
+    let open = &roster["invites"][0];
+    assert_eq!((&open["anyone"], &open["used"]), (&json!(true), &json!(2)));
+
+    // She is no admin: she cannot make such a link, and taking her off ends the one there is.
+    let ask = json!({ "server": host });
+    let refused = bia.ask("identity::member::invite", ask).await;
+    assert_eq!(code(refused), "NOT_ALLOWED");
+    server
+        .get("identity::member::remove", json!({ "who": "bia" }))
+        .await;
+    let refused = bia.ask("identity::join", join("bia-2")).await;
+    assert_eq!(code(refused), "IDENTITY_UNAVAILABLE", "the door is closed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_that_the_settings_name_is_kept_open_and_makes_invites_links() {
+    let Some(binaries) = binaries().map(Arc::new) else {
+        return;
+    };
+    let (server, _) = Machine::server(&binaries, "").await;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let open = Arc::new(AtomicBool::new(false));
+    let tunnel = client(&server.url, "tunnel", None);
+    for (id, answer) in [
+        ("tunnel::acquire", json!({ "lease_id": "lease-1" })),
+        ("tunnel::release", json!({ "released": true })),
+    ] {
+        let asked = asked.clone();
+        tunnel.register_function(
+            id,
+            RegisterFunction::new(move |mut ask: Value| {
+                ask["function"] = json!(id);
+                asked.lock().unwrap().push(ask);
+                Ok::<_, Error>(answer.clone())
+            }),
+        );
+    }
+    let now = open.clone();
+    tunnel.register_function(
+        "tunnel::status",
+        RegisterFunction::new(move |ask: Value| {
+            assert_eq!(ask["tunnel_id"], "team");
+            Ok::<_, Error>(match now.load(Ordering::SeqCst) {
+                true => json!({ "status": "ready", "public_url": "https://a1.b2.example", "provider": "opentunnel" }),
+                false => json!({ "status": "starting", "public_url": null, "provider": "opentunnel" }),
+            })
+        }),
+    );
+    let set = |door: &str| json!({ "id": "identity", "value": { "data_path": server.folder.path().join("data"), "invite_door": door } });
+    server.get("configuration::set", set("tunnel:team")).await;
+    let was = |id: &str| {
+        let asked = asked.lock().unwrap();
+        asked.iter().find(|ask| ask["function"] == id).cloned()
+    };
+    until("the tunnel is asked for", async || {
+        was("tunnel::acquire").is_some()
+    })
+    .await;
+    let lease = was("tunnel::acquire").unwrap();
+    assert_eq!(
+        (&lease["consumer_id"], &lease["tunnel_id"]),
+        (&json!("identity"), &json!("team"))
+    );
+
+    // An invite with an address that nobody can open is worse than none.
+    let refused = server.ask("identity::member::invite", json!({})).await;
+    assert_eq!(code(refused), "IDENTITY_UNAVAILABLE");
+    open.store(true, Ordering::SeqCst);
+    let invited = server.get("identity::member::invite", json!({})).await;
+    let (link, invite) = (&invited["link"], &invited["invite"]);
+    let (page, secret) = link.as_str().unwrap().split_once("/#").unwrap();
+    assert_eq!(page, "https://a1.b2.example");
+    assert_eq!(*invite, format!("wss://a1.b2.example#{secret}"));
+    let own = server
+        .ask("identity::join", json!({ "invite": link }))
+        .await;
+    assert!(own.unwrap_err().to_string().contains("is on this machine"));
+
+    server.get("configuration::set", set("")).await;
+    until("the tunnel is given back", async || {
+        was("tunnel::release").is_some_and(|ask| ask["lease_id"] == "lease-1")
+    })
+    .await;
 }
