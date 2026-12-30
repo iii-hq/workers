@@ -115,6 +115,16 @@ describe('where the engine keeps the pins', () => {
     expect(currentUndo()).toBeNull()
     expect(failure).toBe('The chat was not unpinned: offline')
   })
+
+  it('says no longer that it failed once it is tried again', async () => {
+    const set = vi.fn<Pinning['set']>(async () => ({}))
+    set.mockResolvedValueOnce({ error: new Error('offline') })
+    await show(set)
+    await act(async () => list.pin('b'))
+    expect(failure).toContain('offline')
+    await act(async () => list.pin('b'))
+    expect(failure).toBeNull()
+  })
 })
 
 describe('where the engine keeps the archive', () => {
