@@ -9,6 +9,7 @@ import type { Conversation } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   ctx: {} as Record<string, unknown>,
   select: vi.fn(),
+  openConversationInPanel: vi.fn(),
   call: vi.fn(),
   live: undefined as unknown,
   local: undefined as unknown,
@@ -51,6 +52,7 @@ function render(conversations: Conversation[], open = false) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
+    openConversationInPanel: mocks.openConversationInPanel,
     createNew: () => 'fresh',
     active: null,
     backend: { id: 'real' },
@@ -148,6 +150,61 @@ it('lists chats and not their sub-agents', () => {
   expect(ids).toEqual(['chat:busy', 'chat:other'])
 })
 
+// Prevents: an archived chat that only scrolling through the archive finds.
+it('finds archived chats too, says so, and opens one in its own panel', async () => {
+  render([chat('new')])
+  const hit = (id: string, extra: object = {}) => ({
+    session_id: id,
+    root_session_id: id,
+    title: id,
+    updated_at: 1,
+    matched_in: 'title',
+    title_ranges: [],
+    ...extra,
+  })
+  // Newer ones that are no chat of their own must not use up its places.
+  const beside = Array.from({ length: 12 }, (_, at) =>
+    hit(`beside-${at}`, { relation: 'side_chat', parent_session_id: 'put' }),
+  )
+  mocks.call.mockImplementation(async (id: string, input) => {
+    if (id !== 'session::search')
+      return { meta: { metadata: { side_chat_of: 'put' } } }
+    // One from before the archive leaves `archived` unread and answers with all.
+    return input.archived === 'only'
+      ? { results: [hit('old'), ...beside, hit('put')] }
+      : { results: [hit('old')] }
+  })
+  const { entries: rows, more } = await search('older')
+  expect(rows.map((row) => row.title)).toEqual(['old'])
+  expect(rows[0].meta).not.toContain('Archived')
+  const archived = (await more)?.entries ?? []
+  expect(archived.map((row) => row.title)).toEqual(['put'])
+  expect(archived[0].meta).toMatch(/^Archived · /)
+  expect(archived[0].icon).toBeDefined()
+  archived[0].run()
+  expect(mocks.openConversationInPanel).toHaveBeenCalledWith('put')
+  expect(mocks.select).not.toHaveBeenCalled()
+})
+
+// "No results" for a chat in the archive, with nothing that says why.
+it('says that the archive could not be searched, and logs it unless it was typed past', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  render([chat('new')])
+  mocks.call.mockImplementation(async (_: string, input) => {
+    if (input.archived === 'only') throw new Error('offline')
+    return { results: [] }
+  })
+  const missed = 'Couldn’t search the archive.'
+  expect(await (await search('older')).more).toMatchObject({ missed })
+  expect(warn).toHaveBeenCalledTimes(1)
+  const typedPast = new AbortController()
+  const { more } = await search('older', typedPast.signal)
+  typedPast.abort()
+  await more
+  expect(warn).toHaveBeenCalledTimes(1)
+  warn.mockRestore()
+})
+
 it('does not start the search over while a chat streams', () => {
   render([chat('new')])
   const before = mocks.live
@@ -235,7 +292,7 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
     late?.abort()
     throw new Error('offline')
   })
-  expect(await search('older')).toEqual({ entries: [], unread: 1 })
+  expect(await search('older')).toMatchObject({ entries: [], unread: 1 })
   expect(warn).toHaveBeenCalledTimes(1)
   late = typedPast
   await search('older', typedPast.signal)

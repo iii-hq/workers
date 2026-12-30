@@ -8,6 +8,7 @@
  * the title-only row and lands in recents like any chat.
  */
 
+import { Archive } from '@iii-workers/icons'
 import { formatRelative } from '@/lib/relative-age'
 import type { SessionSearchHit, TextRange } from '@/lib/sessions/api'
 import type { MatchRange, PaletteEntry } from './sources'
@@ -64,18 +65,23 @@ export function chatSearchEntries(
   hits: readonly SessionSearchHit[],
   chats: ReadonlyMap<string, SearchableChat>,
   open: (id: string) => void,
+  /** They are in the archive, which the row then says. */
+  archived = false,
 ): PaletteEntry[] {
   const rows: PaletteEntry[] = []
   for (const hit of hits) {
     const chat = chats.get(hit.session_id)
     if (!chat) continue
     const title = chat.title || 'untitled chat'
+    const age = formatRelative(chat.updatedAt)
     rows.push({
       id: `chat:${chat.id}`,
       kind: 'chat',
       title,
       // Two chats can share a title; their ages tell them apart.
-      meta: formatRelative(chat.updatedAt),
+      meta: archived ? `Archived · ${age}` : age,
+      // A phone has no room for the tag.
+      icon: archived ? Archive : undefined,
       // The sidebar may show a title the server has not stored yet; its
       // ranges only fit the title they were measured on.
       titleRanges: title === hit.title ? hit.title_ranges : undefined,

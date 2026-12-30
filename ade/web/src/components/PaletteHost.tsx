@@ -61,7 +61,11 @@ import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
-import { getSession, searchSessions } from '@/lib/sessions/api'
+import {
+  getSession,
+  type SessionSearchHit,
+  searchSessions,
+} from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
   providerIdForRegistryWorker,
@@ -142,6 +146,8 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
+/** The best few of the archive, which stand below every other chat. */
+const ARCHIVED_ROWS = 10
 
 /** The chats this client holds, and which of them search may show. */
 function heldChats(conversations: readonly Conversation[]): HeldChats {
@@ -201,6 +207,7 @@ export function PaletteHost({
   const {
     conversations,
     select,
+    openConversationInPanel,
     createNew,
     active,
     backend,
@@ -261,22 +268,63 @@ export function PaletteHost({
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal, onRows }) => {
       if (!live) return { entries: [], unread: 0 }
+      const rows = async (
+        hits: SessionSearchHit[],
+        open: (id: string) => void,
+        archived = false,
+      ) => {
+        if (signal.aborted) return { entries: [], unread: 0 }
+        const held = heldChats(conversationsRef.current)
+        const { chats, unread } = await withUnlistedChats(
+          hits,
+          held,
+          readsRef.current,
+          {
+            signal,
+            onKnown: archived
+              ? undefined
+              : (chats) => onRows?.(chatSearchEntries(hits, chats, open)),
+          },
+        )
+        return {
+          entries: chatSearchEntries(hits, chats, open, archived),
+          unread,
+        }
+      }
       const hits = await searchSessions(text, { limit: CHAT_HITS })
-      if (signal.aborted) return { entries: [], unread: 0 }
-      const held = heldChats(conversationsRef.current)
-      const { chats, unread } = await withUnlistedChats(
-        hits,
-        held,
-        readsRef.current,
-        {
-          signal,
-          onKnown: (chats) =>
-            onRows?.(chatSearchEntries(hits, chats, openChat)),
-        },
-      )
-      return { entries: chatSearchEntries(hits, chats, openChat), unread }
+      const found = await rows(hits, openChat)
+      if (signal.aborted) return found
+      const inArchive = async () => {
+        const all = await searchSessions(text, {
+          limit: CHAT_HITS,
+          archived: 'only',
+        })
+        // A session-manager from before the archive answers with every chat.
+        const known = new Set(hits.map((hit) => hit.session_id))
+        for (const { id } of conversationsRef.current) known.add(id)
+        const { entries, unread } = await rows(
+          all.filter((hit) => !known.has(hit.session_id)),
+          // As a link to one opens it. The chat in front stays there.
+          openConversationInPanel,
+          true,
+        )
+        return { entries: entries.slice(0, ARCHIVED_ROWS), unread }
+      }
+      return {
+        ...found,
+        more: inArchive().catch((err) => {
+          // Nobody waits for the answer to a query that was typed past.
+          if (!signal.aborted)
+            console.warn('[palette] could not search the archive', err)
+          return {
+            entries: [],
+            unread: 0,
+            missed: 'Couldn’t search the archive.',
+          }
+        }),
+      }
     },
-    [live, openChat],
+    [live, openChat, openConversationInPanel],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.

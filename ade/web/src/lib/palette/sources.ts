@@ -134,12 +134,20 @@ export interface PaletteEntry {
  * server's richer answer wins over the title-only one. `unread` counts the
  * matching chats that could not be loaded and have no row for that reason.
  * `onRows` takes the rows that are known before the whole answer is.
+ * `more` is what takes longer and nobody should wait for: it goes below.
  */
 export type PaletteLiveSearch = (input: {
   text: string
   signal: AbortSignal
   onRows?: (entries: PaletteEntry[]) => void
-}) => Promise<{ entries: PaletteEntry[]; unread: number }>
+}) => Promise<PaletteLiveAnswer & { more?: Promise<PaletteLiveAnswer> }>
+
+export interface PaletteLiveAnswer {
+  entries: PaletteEntry[]
+  unread: number
+  /** A sentence about what could not be searched. */
+  missed?: string
+}
 
 export interface EngineSnapshot {
   workers: Array<{

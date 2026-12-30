@@ -27,6 +27,8 @@
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The palette's search finds archived chats.** The best ten stand below the other chats and say
+  "Archived". One opens in a panel of its own and stays in the archive.
 - **The palette's search finds chats, not their sub-agents.** They repeat their chat's words, and
   many of them pushed the chat itself out of the list. They open from their chat, as before.
 - **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
@@ -160,9 +162,6 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
-- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
-  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
-  chat picked before is still being read.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

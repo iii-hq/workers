@@ -260,6 +260,63 @@ describe('CommandPalette row tags', () => {
     expect(lit[0].textContent).toContain('Chat known')
   })
 
+  // Prevents: every chat found late, or not at all, because the archive is
+  // slow or can't be read.
+  it('shows what is found first, and puts what takes longer below', async () => {
+    const row = (id: string): PaletteEntry => ({
+      id: `chat:${id}`,
+      kind: 'chat',
+      title: id,
+      run: () => {},
+    })
+    const titles = () =>
+      [...document.querySelectorAll('[data-palette-index]')].map(
+        (shown) => shown.textContent,
+      )
+    for (const answers of [true, false]) {
+      let finish = (_: { entries: PaletteEntry[]; unread: number }) => {}
+      let fail = (_: Error) => {}
+      const more = new Promise<{ entries: PaletteEntry[]; unread: number }>(
+        (resolve, reject) => {
+          finish = resolve
+          fail = reject
+        },
+      )
+      await act(async () => {
+        root.render(
+          <CommandPalette
+            key={String(answers)}
+            open
+            onClose={() => {}}
+            localEntries={[]}
+            onOpenWorker={() => {}}
+            onOpenFunction={() => {}}
+            readInventory={readInventory}
+            liveSearch={async () => ({
+              entries: [row('Harbour')],
+              unread: 0,
+              more,
+            })}
+            initialQuery="@lighthouse"
+          />,
+        )
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      })
+      expect(titles()).toEqual([expect.stringContaining('Harbour')])
+      await act(async () => {
+        if (answers) finish({ entries: [row('Storm')], unread: 0 })
+        else fail(new Error('offline'))
+      })
+      expect(titles()).toEqual(
+        ['Harbour', ...(answers ? ['Storm'] : [])].map((title) =>
+          expect.stringContaining(title),
+        ),
+      )
+    }
+  })
+
   it('does not ask the live search for a one-letter query', async () => {
     const asked: string[] = []
     const liveSearch = async ({ text }: { text: string }) => {
@@ -302,6 +359,14 @@ describe('CommandPalette row tags', () => {
             liveSearch={async ({ text }) => ({
               entries: [],
               unread: text === 'one' ? 1 : 2,
+              more:
+                text === 'stormy'
+                  ? Promise.resolve({
+                      entries: [],
+                      unread: 0,
+                      missed: 'Couldn’t search the archive.',
+                    })
+                  : undefined,
             })}
             initialQuery={initialQuery}
           />,
@@ -314,6 +379,9 @@ describe('CommandPalette row tags', () => {
     }
     const heard = () => document.querySelector('[role=status]')?.textContent
     expect(await show('@one')).toBe('Couldn’t load a matching chat.')
+    expect(await show('stormy')).toBe(
+      'Couldn’t load 2 matching chats. Couldn’t search the archive.',
+    )
     expect(await show('other')).toBe('Couldn’t load 2 matching chats.')
     // A screen reader hears it once nobody types any more.
     expect(heard()).toBe('')
