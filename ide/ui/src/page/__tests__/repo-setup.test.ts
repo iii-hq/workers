@@ -124,15 +124,25 @@ describe('ghCreateRepository', () => {
     ])
   })
 
-  it('reports a created repository whose push failed', async () => {
-    const { host } = hostWith((command, args) => {
-      if (command === 'gh') return fail('failed to run git: remote rejected')
-      if (args[0] === 'remote' && args[1] === 'get-url') return ok('git@github.com:ada/app.git\n')
-      if (args[0] === 'remote') return ok('origin\n')
-      return ok('abc')
+  it.each([
+    ['on GitHub', { repository: 'ada/app', host: 'github.com' }, 'https://github.com/ada/app'],
+    ['elsewhere', { repository: 'ada/app', host: 'github.com.example.com' }, null],
+    ['without a remote it can name', { repository: null, host: null }, null],
+    ['with a worker that names no host', { repository: 'ada/app' }, null],
+    ['with a worker that has no such function', new Error('function_not_found'), null],
+  ])('reports a created repository whose push failed, %s', async (_case, origin, url) => {
+    const call = vi.fn(async (fn: string, payload: { command?: string; args?: string[] }) => {
+      if (fn === 'shell::scm::repository') {
+        if (origin instanceof Error) throw origin
+        return origin
+      }
+      if (payload.command === 'gh') return fail('failed to run git: remote rejected')
+      return ok(payload.args?.[0] === 'remote' ? 'origin\n' : 'abc')
     })
-    const result = await ghCreateRepository(host, '/p', { name: 'app', description: '', visibility: 'public' })
-    expect(result).toEqual({ url: 'https://github.com/ada/app', pushError: 'failed to run git: remote rejected' })
+    const result = await ghCreateRepository({ iii: { call } } as never, '/p', { name: 'app', description: '', visibility: 'public' })
+    expect(result).toEqual({ url, pushError: 'failed to run git: remote rejected' })
+    // The remote's address never reaches the page.
+    expect(call.mock.calls.some(([, payload]) => payload.args?.includes('get-url'))).toBe(false)
   })
 
   it('says so when the name is taken', async () => {

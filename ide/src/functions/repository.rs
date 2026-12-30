@@ -1,6 +1,6 @@
 //! `shell::scm::repository` — which repository a folder belongs to, as
-//! `owner/name`. The address of a remote can hold a password or a token, so
-//! it stays in here: no answer, error or log has it.
+//! `owner/name` and the host it is on. The address of a remote can hold a
+//! password or a token, so it stays in here: no answer, error or log has it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -29,6 +29,9 @@ pub struct RepositoryResponse {
     /// `owner/name` of the remote `origin`, with every group for GitLab. Null
     /// without such a remote, or when it is a folder.
     pub repository: Option<String>,
+    /// Where it is, in small letters and without a port, like `github.com`. An
+    /// alias from the ssh settings stays the alias. Null when `repository` is.
+    pub host: Option<String>,
 }
 
 pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
@@ -51,34 +54,44 @@ pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
         }
         Err(_) => return Err(fail(CODE_GIT_FAILED, "git took too long")),
     };
-    let repository = match out.status.code() {
+    let found = match out.status.code() {
         Some(0) => repository_of(String::from_utf8_lossy(&out.stdout).trim()),
         // There is no such remote.
         Some(1) => None,
         Some(code) => return Err(fail(CODE_GIT_FAILED, format!("git ended with {code}"))),
         None => return Err(fail(CODE_GIT_FAILED, "git was stopped")),
     };
-    Ok(RepositoryResponse { repository })
+    let (host, repository) = found.unzip();
+    Ok(RepositoryResponse { repository, host })
 }
 
-/// `owner/name` of `https://host/owner/name.git` or `git@host:owner/name`.
-fn repository_of(address: &str) -> Option<String> {
-    let path = match address.split_once("://") {
+/// The host and `owner/name` of `https://host/owner/name.git` or
+/// `git@host:owner/name`. Both or neither: the front of an address that can't
+/// be read to its end may be a part of the login.
+fn repository_of(address: &str) -> Option<(String, String)> {
+    let (host, path) = match address.split_once("://") {
         Some((scheme, rest)) => {
             let known = ["https", "http", "ssh", "git"];
             if !known.contains(&scheme.to_ascii_lowercase().as_str()) {
                 return None;
             }
-            rest.split_once('/')?.1
+            let (server, path) = rest.split_once('/')?;
+            let server = behind_login(server);
+            let host = match server.split_once(':') {
+                Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+                Some(_) => return None,
+                None => server,
+            };
+            (host, path)
         }
         None => {
             let (login, path) = address.split_once(':')?;
-            let host = login.rsplit('@').next().unwrap_or(login);
+            let host = behind_login(login);
             // One letter is a drive of Windows.
             if login.contains('/') || host.len() < 2 || path.starts_with('\\') {
                 return None;
             }
-            path
+            (host, path)
         }
     };
     let path = path.trim_matches('/');
@@ -89,7 +102,16 @@ fn repository_of(address: &str) -> Option<String> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.~-".contains(&b))
     };
-    (path.contains('/') && path.split('/').all(is_name)).then(|| path.to_string())
+    let is_host = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+    (is_host && path.contains('/') && path.split('/').all(is_name))
+        .then(|| (host.to_ascii_lowercase(), path.to_string()))
+}
+
+fn behind_login(server: &str) -> &str {
+    server.rsplit('@').next().unwrap_or(server)
 }
 
 #[cfg(test)]
@@ -97,26 +119,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_address_gives_its_owner_and_name_and_nothing_else() {
-        for address in [
-            "https://github.com/ada/app.git",
-            "https://github.com/ada/app/",
-            "https://ada:made-up-password@github.com/ada/app.git",
-            "HTTPS://github.com/ada/app",
-            "ssh://git@github.com:22/ada/app.git",
-            "git@github.com:ada/app.git",
-            "work:ada/app",
+    fn an_address_gives_its_host_owner_and_name_and_nothing_else() {
+        for (address, host, repository) in [
+            ("https://github.com/ada/app.git", "github.com", "ada/app"),
+            ("https://github.com/ada/app/", "github.com", "ada/app"),
+            (
+                "https://ada:made-up-password@github.com/ada/app.git",
+                "github.com",
+                "ada/app",
+            ),
+            (
+                "https://ada:pw@github.com:8443/ada/app",
+                "github.com",
+                "ada/app",
+            ),
+            ("HTTPS://GitHub.com/ada/app", "github.com", "ada/app"),
+            (
+                "ssh://git@github.com:22/ada/app.git",
+                "github.com",
+                "ada/app",
+            ),
+            ("git@github.com:ada/app.git", "github.com", "ada/app"),
+            ("work:ada/app", "work", "ada/app"),
+            ("git@my_work:ada/app", "my_work", "ada/app"),
+            (
+                "git@gitlab.com:group/team/app.git",
+                "gitlab.com",
+                "group/team/app",
+            ),
+            // Not GitHub, though its name is in there.
+            (
+                "https://github.com@example.com/ada/app",
+                "example.com",
+                "ada/app",
+            ),
+            (
+                "https://github.com.example.com/ada/app",
+                "github.com.example.com",
+                "ada/app",
+            ),
         ] {
             assert_eq!(
-                repository_of(address).as_deref(),
-                Some("ada/app"),
+                repository_of(address),
+                Some((host.to_string(), repository.to_string())),
                 "{address}"
             );
         }
-        assert_eq!(
-            repository_of("git@gitlab.com:group/team/app.git").as_deref(),
-            Some("group/team/app")
-        );
     }
 
     #[test]
@@ -132,6 +180,12 @@ mod tests {
             "https://github.com/ada/app?token=made-up",
             "https://ada:made/up@github.com/ada/app.git",
             "ada:made-up@github.com:ada/app.git",
+            "https://a-token/x@github.com/ada/app",
+            "https://ada:made-up/ada/app",
+            "https:///ada/app",
+            "https://[::1]/ada/app",
+            "https://[::1]:8443/ada/app",
+            "git@[::1]:ada/app",
             "ext::sh -c x",
         ] {
             assert_eq!(repository_of(address), None, "{address}");
@@ -152,11 +206,11 @@ mod tests {
         };
         git(&["init", "-q"]);
         let none = repository(dir.path()).await.unwrap();
-        assert_eq!(none.repository, None);
+        assert_eq!((none.repository, none.host), (None, None));
         let address = "https://ada:made-up-password@github.com/ada/app.git";
         git(&["remote", "add", "origin", address]);
         let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
-        assert_eq!(answer, r#"{"repository":"ada/app"}"#);
+        assert_eq!(answer, r#"{"repository":"ada/app","host":"github.com"}"#);
     }
 
     #[tokio::test]
