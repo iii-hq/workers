@@ -1,7 +1,10 @@
+import { type SshHost, sshHostText } from './ssh-host'
+
 /**
  * Links that open a file or a folder in an editor on the computer the
- * BROWSER runs on (`vscode://file/...`). There is deliberately no backend
- * involvement: the engine's machine may have no screen at all.
+ * BROWSER runs on: `vscode://file/...` for its own files, or over SSH for
+ * another machine's. There is deliberately no backend involvement: the
+ * engine's machine may have no screen at all.
  */
 
 export type EditorId = 'cursor' | 'vscode' | 'zed'
@@ -42,7 +45,11 @@ export function editorLabel(id: EditorId): string {
 export function isOpenablePath(path: string): boolean {
   return (
     /^(\/(?![\\/])|[A-Za-z]:[\\/])/.test(path) &&
-    !path.split(/[\\/]/).some((segment) => segment === '.' || segment === '..')
+    !path
+      .split(/[\\/]/)
+      .some((segment) => segment === '.' || segment === '..') &&
+    // Half of a character pair, which no URL can hold.
+    !/\p{Surrogate}/u.test(path)
   )
 }
 
@@ -60,7 +67,45 @@ function positiveLine(line: number | undefined): number | null {
   return line !== undefined && Number.isInteger(line) && line > 0 ? line : null
 }
 
-export function editorUrl(id: EditorId, target: EditorTarget): string {
+/**
+ * The machine as VS Code's SSH extension names it in a link. VS Code
+ * lowercases that part and the extension splits it on "+", so a name with
+ * either, or with a port, goes in the extension's own hex form. So does one
+ * that starts like that form (`{` or a space before it, in hex): a reader
+ * would use what is in it, which `parseSshHost` never saw.
+ */
+function remoteAuthority(ssh: SshHost): string {
+  const plain = sshHostText(ssh)
+  if (ssh.port === undefined && !/[A-Z+]|^(?:7b|20|09|0a|0d)/.test(plain)) {
+    return encodeURIComponent(plain)
+  }
+  const json = JSON.stringify({
+    hostName: ssh.host,
+    user: ssh.user,
+    port: ssh.port,
+  })
+  // `parseSshHost` lets only ASCII through, so every character is two digits.
+  return [...json].map((char) => char.charCodeAt(0).toString(16)).join('')
+}
+
+function remoteUrl(id: EditorId, target: EditorTarget, ssh: SshHost): string {
+  const path = urlPath(target.path)
+  const line = target.kind === 'file' ? positiveLine(target.line) : null
+  if (id === 'zed') {
+    return `zed://ssh/${sshHostText(ssh)}${path}${line === null ? '' : `:${line}`}`
+  }
+  // A remote path with no position opens as a folder, even when it is a file.
+  const end = target.kind === 'folder' ? '?windowId=_blank' : `:${line ?? 1}:1`
+  return `${id}://vscode-remote/ssh-remote+${remoteAuthority(ssh)}${path}${end}`
+}
+
+/** The link for `target` on this computer, or on `ssh`'s machine. */
+export function editorUrl(
+  id: EditorId,
+  target: EditorTarget,
+  ssh?: SshHost | null,
+): string {
+  if (ssh) return remoteUrl(id, target, ssh)
   const path = urlPath(target.path)
   if (target.kind === 'folder') {
     // Without windowId, VS Code and Cursor put the folder in the window last
