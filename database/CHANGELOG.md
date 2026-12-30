@@ -16,6 +16,12 @@ Update if you use PostgreSQL.
 
 ### Added
 
+- `database::addPrivateConnection`: a connection from a private form
+  (`secrets`). The person types the password, and the server, database and user
+  with it. It is tried before it is kept, and stays out of the configuration,
+  the answers, the errors and the traces. The agent gives the form's reference
+  and the connection's name, and nothing else.
+
 - `pool.statement_cache` (Postgres, off by default): how many statements each
   connection keeps prepared, so that the server does not parse and plan them for
   every call. Not for a pooler in transaction mode. The README says what to look
