@@ -446,13 +446,12 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
   seconds, while it is connected to its engine, the worker looks for
   files that hold 16 MiB or more of superseded records, and more of
   them than live ones, and rewrites each with the live ones alone. An
-  append
-  is one `append` record (entry, leaf and metadata together) with a
-  `commit` marker per committed entry; a build from before these record
-  types skips them as malformed lines, so **do not roll back to an older
-  session-manager once this version has written to a `data_dir`**: the
-  entries appended since would not replay, and older metadata would
-  return without an error.
+  append is one `append` record (entry, leaf and metadata together)
+  with a `commit` marker per committed entry; a build from before these
+  record types skips them as malformed lines, so **do not roll back to
+  an older session-manager once this version has written to a
+  `data_dir`**: the entries appended since would not replay, and older
+  metadata would return without an error.
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii

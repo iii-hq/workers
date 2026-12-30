@@ -587,10 +587,12 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 ## 11. Sharp edges and known limitations
 
 - **Superseded lines stay until the next look of the timer** (§5.2), 30 seconds
-  after the last one ended. The harness stores a streamed reply whole every
-  150 ms, so the file grows in between: to 37 MB at most for a reply that grew
-  to 200 KB in 5 minutes, and to 190 MB for one of 1 MB. The first look after a
-  start reads every file of 16 MiB or more once.
+  after the last one ended, and until they outweigh the live ones. The harness
+  stores a streamed reply whole every 150 ms, so the file grows in between. For
+  a reply that grew to 200 KB in 5 minutes it reached 37 MB in a chat that held
+  nothing else, and 225 MB in one with 100 MB of live text; for a reply of 1 MB,
+  190 MB and 303 MB. The first look after a start reads every file of 16 MiB or
+  more once.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

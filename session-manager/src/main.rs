@@ -19,7 +19,9 @@
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`.
-//!   7. Sweep the attachment uploads left idle, now and every 15 minutes.
+//!   7. Sweep the attachment uploads left idle, now and every 15 minutes, and
+//!      trim the session files that are mostly superseded lines, every 30
+//!      seconds.
 //!   8. Sleep on Ctrl+C, then `shutdown_async` cleanly (both connections when a
 //!      bridge runtime is live).
 //!

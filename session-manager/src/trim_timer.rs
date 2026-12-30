@@ -14,7 +14,8 @@ use crate::store::Connected;
 /// reads a start brings.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
 /// From the end of one look to the next. The harness stores a streamed reply
-/// whole every 150 ms, and all that piles up in between: 190 MB at 1 MB each.
+/// whole every 150 ms, and all that piles up in between: 190 MB at 1 MB each,
+/// in a chat that holds nothing else.
 const BETWEEN_LOOKS: Duration = Duration::from_secs(30);
 
 /// Trim the session files of the live runtime's store, as long as the worker
