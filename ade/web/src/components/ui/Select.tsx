@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { SelectContent } from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import {
   BottomSheet,
@@ -259,6 +260,7 @@ export function Select<T extends string>({
     const trigger = (
       <button
         ref={triggerRef}
+{...part('select.trigger')}
         id={id}
         type="button"
         data-field={dataField}
@@ -382,6 +384,7 @@ export function Select<T extends string>({
         disabled={disabled}
       >
         <SelectPrimitive.Trigger
+{...part('select.trigger')}
           ref={triggerRef}
           id={id}
           data-field={dataField}
@@ -443,11 +446,11 @@ export function Select<T extends string>({
           ) : null}
           {groups
             ? groups.map((g) => (
-                <SelectPrimitive.Group key={g.label}>
+                <SelectPrimitive.Group key={g.label} {...part('select.group')}>
                   {renderGroupHeader ? (
                     renderGroupHeader(g)
                   ) : (
-                    <SelectPrimitive.GroupLabel className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
+                    <SelectPrimitive.GroupLabel {...part('select.label')} className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
                       {g.label}
                     </SelectPrimitive.GroupLabel>
                   )}
@@ -604,6 +607,7 @@ function SelectItem({
 }: SelectItemProps) {
   return (
     <SelectPrimitive.Item
+{...part('select.item')}
       value={value}
       title={title}
       disabled={disabled}
@@ -613,13 +617,13 @@ function SelectItem({
         // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
         'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-1.5',
         'data-highlighted:bg-surface-hover data-highlighted:text-foreground',
-        'data-selected:text-foreground',
+        'data-selected:[font-weight:var(--selected-weight,inherit)] data-selected:text-foreground',
         'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}
     >
       <SelectPrimitive.ItemIndicator
         render={
-          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-ink" />
+          <span {...part('select.tick')} className="absolute right-2 top-1/2 -translate-y-1/2 text-ink [visibility:var(--selected-tick)]" />
         }
       >
         <Check size={16} aria-hidden />

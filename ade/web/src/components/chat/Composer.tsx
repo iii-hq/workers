@@ -81,6 +81,7 @@ import {
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import { mustShow } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -1515,6 +1516,7 @@ export function Composer({
               onClick={onStop}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
+{...mustShow('stop')}
               className={cn(actionButtonClass, actionReadyClass)}
             >
               {stopping ? (

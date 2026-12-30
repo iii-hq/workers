@@ -3,6 +3,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
 import { PortalScope } from '@/lib/ui-scope'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -329,6 +330,7 @@ export function Selector<T extends string>({
           render={
             <button
               id={id}
+{...part('select.trigger')}
               type="button"
               data-field={dataField}
               disabled={disabled}
@@ -377,6 +379,7 @@ export function Selector<T extends string>({
               className="isolate z-50"
             >
               <PopoverPrimitive.Popup
+{...part('select')}
                 // The filter field, not the list, takes focus as the list opens.
                 initialFocus={() => inputRef.current}
                 className={cn(
@@ -426,7 +429,8 @@ export function Selector<T extends string>({
                       aria-selected={value === undefined}
                       data-selected={value === undefined ? true : undefined}
                       data-highlighted={activeIndex === -1 || undefined}
-                      className={cn(uiClasses.listItem, 'cursor-pointer')}
+                      {...part('select.item')}
+className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-1)}
                       onKeyDown={(event) => {
@@ -446,7 +450,7 @@ export function Selector<T extends string>({
                         </span>
                       </span>
                       {value === undefined ? (
-                        <Check className="size-4 text-ink" aria-hidden />
+                        <Check {...part('select.tick')} className="size-4 text-ink [visibility:var(--selected-tick)]" aria-hidden />
                       ) : null}
                     </div>
                   ) : null}
@@ -457,10 +461,11 @@ export function Selector<T extends string>({
                       key={group.label ?? '__ungrouped'}
                       role="group"
                       aria-label={group.label}
-                      className={uiClasses.listGroup}
+                      {...part('select.group')}
+className={uiClasses.listGroup}
                     >
                       {group.label ? (
-                        <div className={uiClasses.listGroupLabel}>
+                        <div {...part('select.label')} className={uiClasses.listGroupLabel}>
                           {group.label}
                         </div>
                       ) : null}
@@ -477,7 +482,8 @@ export function Selector<T extends string>({
                             aria-disabled={option.disabled || undefined}
                             data-selected={optionSelected || undefined}
                             data-highlighted={highlighted || undefined}
-                            className={cn(
+                            {...part('select.item')}
+className={cn(
                               uiClasses.listItem,
                               !option.disabled && 'cursor-pointer',
                             )}
@@ -505,7 +511,8 @@ export function Selector<T extends string>({
                             </span>
                             {optionSelected ? (
                               <Check
-                                className="size-4 shrink-0 text-ink"
+{...part('select.tick')}
+                                className="size-4 shrink-0 text-ink [visibility:var(--selected-tick)]"
                                 aria-hidden
                               />
                             ) : null}
@@ -522,7 +529,8 @@ export function Selector<T extends string>({
                       tabIndex={-1}
                       aria-selected="false"
                       data-highlighted={activeIndex === -2 || undefined}
-                      className={cn(uiClasses.listItem, 'cursor-pointer')}
+                      {...part('select.item')}
+className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-2)}
                       onKeyDown={(event) => {

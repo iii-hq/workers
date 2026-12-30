@@ -59,6 +59,7 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
+import { mustShow } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
 import {
@@ -1215,7 +1216,7 @@ export function FunctionCallCard({
         />
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
-          <p className="font-inter text-body text-ink-faint">
+          <p {...mustShow('approval')} className="font-inter text-body text-ink-faint">
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
@@ -1237,6 +1238,7 @@ export function FunctionCallCard({
             data-approval-actions=""
           >
             <Button
+{...mustShow('approval')}
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
               disabled={!onApprove || !!submitting}
@@ -1245,6 +1247,7 @@ export function FunctionCallCard({
             </Button>
             <Button
               variant="secondary"
+{...mustShow('approval')}
               data-message-action="deny"
               onClick={() => void runResolve('deny')}
               disabled={!onDeny || !!submitting}

@@ -222,6 +222,19 @@
    Worker sheets read them with var() (the public inventory in
    packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
    the ones it inlines, e.g. --shadow-floating in light mode. */
+:root {
+  /* More on how the chosen one is marked (`--color-selected*` in the theme
+     below). `initial` means that every part keeps its own: a chosen row in
+     a navigation column gets medium weight, one in a list stays as it was.
+     A value counts for all of them. */
+  --selected-weight: initial;
+  --selected-ink: initial;
+  /* How wide the bar at the start of a chosen row is. */
+  --selected-bar: 0px;
+  /* The tick beside a chosen entry: `visible` or `hidden`. */
+  --selected-tick: visible;
+}
+
 @theme static {
   /* The three design-system families (defined on :root above): Inter for
      humans, Geist Mono for machines, Georgia where prose asks for serif. */
@@ -325,6 +338,20 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
+  /* The line between two rows of a table or a settings list, and between two
+     groups of a menu: `transparent` leaves the space to separate them. */
+  --color-row-line: var(--border);
+
+  /* ── The chosen one ───────────────────────────────────────────────────
+     How a row, tab, chip or segment shows that it is the chosen one. Its
+     own tokens rather than `surface-selected`, which an open menu's button
+     and a pressed toggle use as well. The weight, the ink, the bar and the
+     tick are the `--selected-*` properties below. */
+  --color-selected: var(--color-surface-selected);
+  --color-selected-hover: var(--color-surface-active);
+  --color-selected-edge: var(--border);
+  /* The line under a chosen tab and the bar at the start of a chosen row. */
+  --color-selected-line: var(--color-ink);
 
   /* The console's accent is a FILL (live state, gauges, primary actions,
      with `accent-fg` type on it): the design-system `primary`. shadcn's own
@@ -665,6 +692,23 @@
   --spacing-control-md: 2rem;
   --spacing-control-lg: 2.25rem;
   --spacing-control-touch: 2.75rem;
+
+  /* ── Row heights ──────────────────────────────────────────────────────
+     How tall a row in a list is, apart from the controls inside it. A row's
+     own padding follows, so a lower value really gives lower rows; a row
+     never gets lower than its text. `h-row-md`, `min-h-row-lg`; worker CSS
+     as `var(--spacing-row-lg)`.
+       sm 28    menus, trees, small navigation
+       md 32    navigation columns, the chat list
+       lg 36    lists, selects
+       xl 48    settings (on phones they keep their own, taller rows) */
+  --spacing-row-sm: 1.75rem;
+  --spacing-row-md: 2rem;
+  --spacing-row-lg: 2.25rem;
+  --spacing-row-xl: 3rem;
+  /* Between two rows of a list, and between two groups of rows. */
+  --spacing-row-gap: 0.25rem;
+  --spacing-group-gap: 0.25rem;
 
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;

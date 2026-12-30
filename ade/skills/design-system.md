@@ -95,6 +95,8 @@ aliases below.
 | `surface-hover` | `accent` (the shadcn hover tint) | Hover on rows, items, ghost controls |
 | `surface-selected` | `accent` | Selected row, card, tab, chip, segment |
 | `surface-active` | `secondary` | Pressed / strong active |
+| `selected` / `selected-hover` / `selected-edge` / `selected-line` | `surface-selected` / `surface-active` / `border` / `foreground` | The chosen row, tab, chip or segment: its fill, the fill under the pointer, its frame, the line under a tab. An open menu's button and a pressed toggle stay on `surface-selected` |
+| `row-line` | `border` | Between two rows of a table or a settings list, and between two groups of a menu |
 | `card-highlight` | `muted` | Borderless inset inside a card; never a state |
 | `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 
@@ -122,8 +124,27 @@ aliases below.
 
 `warn` and `ok` point at the palette's `--warning` and `--success`, defined beside `--destructive`
 in both theme blocks. Navigation rows (chats, workers, settings) share one recipe,
-`components/ui/nav-row.ts`: the shadcn sidebar menu button's `sidebar-accent` wash on hover and
-on the row marked `data-active`.
+`components/ui/nav-row.ts`: the `surface-hover` wash on hover and the `selected` fill on the row
+marked `data-active`.
+
+### Rows and the chosen one
+
+A row's height is a token apart from the controls in it: `row-sm` 28 px (menus, trees), `row-md`
+32 (navigation, the chat list), `row-lg` 36 (lists, selects), `row-xl` 48 (settings), as
+`h-row-md` or `var(--spacing-row-md)`. Its padding follows. `--spacing-row-gap` is the space
+between two rows of a list, `--spacing-group-gap` the one between two groups.
+
+The chosen one is marked by more than its fill: `--selected-weight` and `--selected-ink` (unset,
+every part keeps its own), `--selected-bar` (how wide the bar at the start of the row is, `0px`)
+and `--selected-tick` (`visible` or `hidden`). Read them with a fallback:
+`font-weight: var(--selected-weight, inherit)`.
+
+### Names of parts
+
+Every shared part writes what it is as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
+`status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
+uses them, never a class, a tag or where something is nested. `data-iii-must-show` (`approval`,
+`question`, `stop`) marks what a person has to see to decide or to stop something.
 
 ### Glyph tones
 

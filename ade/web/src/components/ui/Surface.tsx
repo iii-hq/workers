@@ -1,6 +1,7 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import * as React from 'react'
 import { Card as ShadcnCard } from '@/components/shadcn/card'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -37,7 +38,8 @@ export const CardHeader = React.forwardRef<
   <div
     ref={ref}
     data-slot="card-header"
-    className={cn(uiClasses.cardHeader, className)}
+    {...part('card.header')}
+className={cn(uiClasses.cardHeader, className)}
     {...props}
   />
 ))
@@ -50,7 +52,8 @@ export const CardBody = React.forwardRef<
   <div
     ref={ref}
     data-slot="card-content"
-    className={cn(uiClasses.cardBody, className)}
+    {...part('card.body')}
+className={cn(uiClasses.cardBody, className)}
     {...props}
   />
 ))
@@ -63,7 +66,8 @@ export const CardHighlight = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn(uiClasses.cardHighlight, className)}
+    {...part('card.highlight')}
+className={cn(uiClasses.cardHighlight, className)}
     {...props}
   />
 ))
@@ -76,7 +80,8 @@ export const Panel = React.forwardRef<
   <div
     ref={ref}
     data-slot="card"
-    className={cn(uiClasses.panel, className)}
+    {...part('panel')}
+className={cn(uiClasses.panel, className)}
     {...props}
   />
 ))
@@ -86,7 +91,8 @@ export const PanelHeader = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelHeader, className)} {...props} />
+  <div ref={ref} {...part('panel.header')}
+className={cn(uiClasses.panelHeader, className)} {...props} />
 ))
 PanelHeader.displayName = 'PanelHeader'
 
@@ -94,6 +100,7 @@ export const PanelBody = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelBody, className)} {...props} />
+  <div ref={ref} {...part('panel.body')}
+className={cn(uiClasses.panelBody, className)} {...props} />
 ))
 PanelBody.displayName = 'PanelBody'

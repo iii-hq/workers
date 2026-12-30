@@ -311,7 +311,7 @@ function QuestionFields({
 
   return (
     <fieldset className="harness-ui-ask-q" data-skipped={skipped || undefined}>
-      <legend className="harness-ui-ask-legend">
+      <legend data-iii-must-show="question" className="harness-ui-ask-legend">
         <QuestionTitle question={question} index={index} total={total} kind={kind} />
       </legend>
       <QuestionDetail question={question} />
@@ -339,7 +339,7 @@ function QuestionFields({
           </Button>
         ) : null}
       </div>
-      <div className="harness-ui-ask-options">
+      <div data-iii-must-show="question" className="harness-ui-ask-options">
         {question.options.map((option, index) => {
           const checked = selection.picked.includes(option.label)
           const descriptionId = option.description ? `${baseId}-d${index}` : undefined
@@ -437,7 +437,7 @@ function QuestionSummary({
   const other = skipped ? '' : selection?.other?.trim()
   return (
     <div className="harness-ui-ask-q" role="group" aria-labelledby={headingId}>
-      <div id={headingId} className="harness-ui-ask-legend">
+      <div id={headingId} data-iii-must-show="question" className="harness-ui-ask-legend">
         <QuestionTitle question={question} index={index} total={total} />
       </div>
       <QuestionDetail question={question} />
@@ -702,6 +702,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               </Button>
             ) : null}
             <Button
+              data-iii-must-show="question"
               type="submit"
               variant="primary"
               size="sm"

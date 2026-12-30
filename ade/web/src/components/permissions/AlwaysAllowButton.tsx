@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { isAutoAcceptable } from '@/lib/backend/auto-accept-policy'
+import { mustShow } from '@/lib/parts'
 
 const isDestructiveFunction = (id: string) => !isAutoAcceptable(id)
 
@@ -49,6 +50,7 @@ export function AlwaysAllowButton({
     <>
       <Button
         variant="secondary"
+{...mustShow('approval')}
         data-message-action="always-allow"
         onClick={handleClick}
         disabled={disabled || submitting}

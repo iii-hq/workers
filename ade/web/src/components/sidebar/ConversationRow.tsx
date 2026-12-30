@@ -50,6 +50,7 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
@@ -220,6 +221,7 @@ export function ConversationRow({
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
+{...part('tree.item')}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       data-menu-open={menuOpen || undefined}

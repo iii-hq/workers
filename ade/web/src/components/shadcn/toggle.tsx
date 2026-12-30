@@ -2,6 +2,7 @@
 
 import { Toggle as TogglePrimitive } from '@base-ui/react/toggle'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 const toggleVariants = cva(
@@ -36,6 +37,7 @@ function Toggle({
   return (
     <TogglePrimitive
       data-slot="toggle"
+      {...part('toggle')}
       className={cn(toggleVariants({ variant, size, className }))}
       {...props}
     />

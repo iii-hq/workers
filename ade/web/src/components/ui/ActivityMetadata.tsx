@@ -1,6 +1,7 @@
 import { Clock3 } from '@iii-workers/icons'
 import type * as React from 'react'
 import { formatElapsed } from '@/lib/relative-time'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -84,6 +85,7 @@ export function MetaRow({
 }: MetaRowProps) {
   return (
     <div
+{...part('meta-row')}
       className={cn(
         'flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5',
         className,
@@ -130,6 +132,8 @@ export function ActionLine({
 }: ActionLineProps) {
   return (
     <div
+{...part('action-line')}
+data-tone={tone}
       className={cn(
         'flex items-start gap-2 border-b border-border px-3 py-2',
         className,

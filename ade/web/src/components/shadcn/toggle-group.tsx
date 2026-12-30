@@ -3,6 +3,7 @@ import { ToggleGroup as ToggleGroupPrimitive } from '@base-ui/react/toggle-group
 import type { VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { toggleVariants } from '@/components/shadcn/toggle'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 const ToggleGroupContext = React.createContext<
@@ -33,6 +34,7 @@ function ToggleGroup({
   return (
     <ToggleGroupPrimitive
       data-slot="toggle-group"
+      {...part('segmented')}
       data-variant={variant}
       data-size={size}
       data-spacing={spacing}
@@ -65,6 +67,7 @@ function ToggleGroupItem({
   return (
     <TogglePrimitive
       data-slot="toggle-group-item"
+      {...part('segmented.item')}
       data-variant={context.variant || variant}
       data-size={context.size || size}
       data-spacing={context.spacing}
