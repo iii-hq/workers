@@ -36,7 +36,7 @@
 //!   (`session::tool-output::report`).
 //! - [`nightly`] — the setting and the schedule of the clean-up that deletes
 //!   them, off by default.
-//! - [`functions`] — the 33 `session::*` typed function handlers plus
+//! - [`functions`] — the 38 `session::*` typed function handlers plus
 //!   the internal `session::store::*` protocol.
 //! - [`runtime`] — the hot-swappable storage + event runtime built from
 //!   the `adapter` config, so an adapter change reloads live (no restart).
