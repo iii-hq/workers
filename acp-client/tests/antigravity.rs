@@ -311,3 +311,45 @@ async fn a_background_task_of_an_earlier_process_holds_no_turn() {
     steps(home.path(), &[(USER, DONE, b"go"), (PLANNER, DONE, &done)]);
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
+
+/// The first answer can end its prompt after a steer, and the steer's own
+/// prompt can stay open forever. Only the second answer ends the turn.
+#[tokio::test]
+async fn an_open_steer_waits_for_its_own_steps() {
+    let (_dir, home, entry) = program("agy");
+    let script = json!({
+        "answers":{"initialize":{"result":{"protocolVersion":1,
+            "agentInfo":{"name":"agy","version":"1.5.11"}}}},
+        "prompts":[{"updates":[msg("first reply")],
+            "steer":{"hold":true,"after":[usage()]}}]
+    });
+    let s = boot(script, entry, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("first reply", || async { wrote(&s, "first reply") }).await;
+    let done = reply("First", false);
+    steps(home.path(), &[(USER, DONE, b"hi"), (PLANNER, DONE, &done)]);
+    let input = json!({"session_id":"s1","turn_id":"t1","user_entry_id":"e_extra",
+        "message":{"role":"user","content":[{"type":"text","text":"also"}]},
+        "_caller_worker_id":"w"});
+    let answer = s
+        .host
+        .invoke("acp-fake::harness::steer", input)
+        .await
+        .unwrap();
+    assert_eq!(answer["accepted"], true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !s.host
+            .reports("s1")
+            .iter()
+            .any(|r| r["kind"] == "completed")
+    );
+    let next = reply("Second", false);
+    steps(
+        home.path(),
+        &[(USER, DONE, b"also"), (PLANNER, DONE, &next)],
+    );
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(logged(&s, "session/prompt"), 2);
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 0);
+}

@@ -737,3 +737,36 @@ async fn a_missing_command_fails_with_the_turns_sentence() {
         Loaded::Failed("`/nonexistent/fake-acp` was not found on the worker's PATH.".into())
     );
 }
+
+/// Importing a conversation should not turn its checklist back into tool cards.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_replays_its_steps_as_a_plan() {
+    let (_dir, agent) = support::fake_agent::as_program("agy");
+    let replay = json!([
+        {"sessionUpdate":"tool_call","toolCallId":"a","title":"Run update_steps",
+         "rawInput":{"steps":[{"title":"Read","status":"done"}]}},
+        {"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}
+    ]);
+    let s = boot(json!({"before":{"session/load":replay}}), agent, fast_run()).await;
+    let Loaded::Replayed(h) = load(&s).await else {
+        panic!("a replay")
+    };
+    assert_eq!(h.rows.len(), 2);
+    assert_eq!(h.rows[1]["function_id"], "agent::plan");
+    assert_eq!(
+        h.rows[1]["content"][0]["text"],
+        "Plan: 1 of 1 done\n[x] Read"
+    );
+}
+
+// Prevents: a chat that keeps the character Antigravity got behind the slash
+// of a quoted command, where a later agent would get it.
+#[test]
+fn a_message_reads_back_as_it_was_written() {
+    let mut replay = Replay::default();
+    replay.push(json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "They ran /\u{2060}plan"}}));
+    let rows = from_replay(replay, "acp-antigravity", NOW).rows;
+    assert_eq!(rows[0]["content"][0]["text"], "They ran /plan");
+}

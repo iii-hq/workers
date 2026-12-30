@@ -248,10 +248,11 @@ pub struct TurnRequest {
     /// past them, and the turn runs all the same (H57).
     #[serde(default)]
     pub unheld: bool,
-    /// A person wrote `message`; said in a conversation with limits alone,
-    /// where any other one is never a command of the agent's.
+    /// Whether a person wrote `message`. An older harness says it only of a
+    /// person's in a conversation with limits, where any other one is never a
+    /// command of the agent's.
     #[serde(default)]
-    pub person: bool,
+    pub person: Option<bool>,
     /// What was said aloud in the conversation before `message`, for the
     /// agent to know: a block of its own, after the person's words.
     #[serde(default)]
@@ -319,7 +320,9 @@ pub struct SteerRequest {
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
-    /// As a turn's.
+    /// As on the first message of a turn.
+    #[serde(default)]
+    pub person: Option<bool>,
     #[serde(default)]
     pub said: Option<String>,
 }
@@ -551,6 +554,7 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    pub(crate) checklist: crate::antigravity::Checklist,
     /// What its running tool calls are about, for the cards that ask.
     pub(crate) asked: Asked,
     /// Where the steps of this process begin, for an agent that keeps them.
@@ -626,10 +630,18 @@ pub(crate) enum TurnEvent {
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
-    /// A message's text blocks the person sent while the turn runs, and the
-    /// person's row, written before the agent gets the message; the turn says
-    /// why it cannot take it now, else sends it to the agent.
-    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
+    Steer(SteerMessage),
+}
+
+/// The agent gets `prompt` and what was said aloud. The chat keeps the
+/// original message in `row`, and only when the turn accepts it.
+pub(crate) struct SteerMessage {
+    pub prompt: Vec<Value>,
+    pub person: Option<bool>,
+    pub said: Option<String>,
+    pub row: Write,
+    pub reply: oneshot::Sender<Result<(), &'static str>>,
+    pub deadline: tokio::time::Instant,
 }
 
 impl TurnEvent {
@@ -815,7 +827,7 @@ impl Manager {
         }
         let content = req.message.get("content").and_then(Value::as_array);
         let blocks: Vec<&Value> = content.into_iter().flatten().collect();
-        let mut prompt = uploads::plain(&blocks, false);
+        let prompt = uploads::plain(&blocks, false);
         let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
         if prompt.iter().all(blank) {
             return refuse("the message is empty");
@@ -823,13 +835,20 @@ impl Manager {
         if crate::turn::may_read_as_slash(&prompt) {
             return refuse("a slash command runs as a turn of its own");
         }
-        prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),
             content: content.cloned().unwrap_or_default(),
         };
-        let event = TurnEvent::Steer(prompt, row, reply);
+        let deadline = tokio::time::Instant::now() + STEER_WAIT;
+        let event = TurnEvent::Steer(SteerMessage {
+            prompt,
+            person: req.person,
+            said: req.said,
+            row,
+            reply,
+            deadline,
+        });
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }

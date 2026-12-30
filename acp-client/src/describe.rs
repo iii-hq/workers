@@ -7,6 +7,7 @@ use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::descriptors::descriptors;
+use crate::habits::Habits;
 use crate::model_options::NO_EFFORT;
 use crate::options::{Choice, Kind};
 
@@ -54,14 +55,17 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             // `@attachment(id="…")` in the words is read as the file's name (`uploads.rs`).
             "attachment_mentions": true,
             // The command goes to the agent as typed, like any slash command.
-            "compact": cache
-                .and_then(|c| c.available_commands.as_ref())
-                .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
+            // Kiro has a method for it instead, and lists no such command.
+            "compact": cache.is_some_and(|c| {
+                let mut commands = c.available_commands.iter().flatten();
+                Habits::of(entry).compact(&c.caps).is_some()
+                    || commands.any(|command| command["name"] == "compact")
+            }),
             "stop": true,
             "switch_from": true,
             "switch_to": true,
-            // The turn refuses a steer on a v1 connection, so an early yes is safe.
-            "steer": entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused),
+            "steer": (entry.protocol == 2 && !cache.is_some_and(|c| c.v2_refused))
+                || cache.is_some_and(|c| c.status == ProbeStatus::Ready && crate::habits::Habits::of(entry).steering(c).is_some()),
             "said": true,
         },
     });
@@ -421,11 +425,11 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_come_from_the_options() {
+    fn antigravity_offers_steering_after_the_probe_finds_a_supported_version() {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": true, "said": true})
         );
 
         let none = describe(&entry(), None);
@@ -465,25 +469,32 @@ mod tests {
     }
 
     #[test]
+    fn compact_is_declared_when_kiro_has_a_method_for_it() {
+        let kiro = AgentEntry {
+            command: "kiro-cli".into(),
+            ..entry()
+        };
+        let mut cache = probed();
+        let compact = |entry: &AgentEntry, cache: &AgentCache| {
+            describe(entry, Some(cache))["capabilities"]["compact"].clone()
+        };
+        assert_eq!(compact(&kiro, &cache), false);
+        cache.caps.kiro_compact = true;
+        assert_eq!(compact(&kiro, &cache), true);
+        assert_eq!(compact(&entry(), &cache), false);
+    }
+
+    #[test]
     fn steer_is_declared_for_a_v2_entry_until_its_agent_refuses_v2() {
         let v2 = AgentEntry {
             protocol: 2,
-            ..entry()
+            ..codex_through_npx()
         };
+        let mut cache = AgentCache::new(&v2.fingerprint());
         assert_eq!(describe(&v2, None)["capabilities"]["steer"], true);
-        assert_eq!(
-            describe(&v2, Some(&probed()))["capabilities"]["steer"],
-            true
-        );
-        let refused = AgentCache {
-            v2_refused: true,
-            ..probed()
-        };
-        assert_eq!(
-            describe(&v2, Some(&refused))["capabilities"]["steer"],
-            false
-        );
-        assert_eq!(describe(&entry(), None)["capabilities"]["steer"], false);
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], true);
+        cache.v2_refused = true;
+        assert_eq!(describe(&v2, Some(&cache))["capabilities"]["steer"], false);
     }
 
     #[test]

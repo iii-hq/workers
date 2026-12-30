@@ -14,6 +14,11 @@
 //! sub-agent's conversation before the call's. Nothing says which launch that
 //! conversation came from, and the order they come in does not either, so a
 //! call goes to a sub-agent only when it can be no other's.
+//!
+//! Kiro's version 3 tells all of it, on the conversation's session: each
+//! update of a sub-agent has the sub-agent's id in
+//! `_meta.kiro.agentSubtaskId`, and so has the call that runs it, whose
+//! `_meta.kiro.kind` is `agent-subtask`. The call ends with the reply.
 
 use std::collections::HashMap;
 
@@ -45,6 +50,9 @@ pub enum Read {
         first: Option<Value>,
         update: Value,
     },
+    /// The sub-agent `child`'s own update, by the id the agent put on it:
+    /// for its transcript, or the conversation's when it has none.
+    Own { child: String, update: Value },
 }
 
 enum Call {
@@ -62,17 +70,23 @@ enum Call {
 /// The tool calls that run a sub-agent, by their id.
 #[derive(Default)]
 pub struct Launches {
+    /// The agent names the sub-agent in each of the sub-agent's updates, as Kiro does.
+    pub(crate) tagged: bool,
     calls: HashMap<String, Call>,
     /// The sub-agents that work on after their call ended.
     background: Vec<String>,
     /// The sub-agents' conversations by id, and whose each is: `None` when
-    /// it could be more than one's. Settled at its first call, for good.
+    /// it could be more than one's. Settled at its first call, for good. A
+    /// tagged one is known from the call that runs it.
     conversations: HashMap<String, Option<String>>,
+    /// The sub-agent of each tool call a tagged one made, by the call's id.
+    made: HashMap<String, String>,
 }
 
 struct Launch {
     name: String,
-    agent: Option<String>,
+    /// The card's description: which agent it is, or what it is for.
+    about: Option<String>,
     task: String,
     /// The call ends when the sub-agent starts.
     background: bool,
@@ -84,6 +98,17 @@ impl Launches {
     /// its calls anew each turn apart; `cancelled` is a turn being stopped,
     /// whose calls end as stopped and not as failed.
     pub fn read(&mut self, update: Value, known: bool, scope: &str, cancelled: bool) -> Read {
+        let owner = self.owner(&update).filter(|_| !known);
+        if let Some(call) = update["toolCallId"].as_str() {
+            let ended = matches!(update["status"].as_str(), Some("completed" | "failed"));
+            match &owner {
+                Some(child) if !ended => drop(self.made.insert(call.into(), child.clone())),
+                _ => drop(self.made.remove(call)),
+            }
+        }
+        if let Some(child) = owner {
+            return Read::Own { child, update };
+        }
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
         let id = update.get("toolCallId").and_then(Value::as_str);
         let (Some("tool_call" | "tool_call_update"), Some(id), false) = (kind, id, known) else {
@@ -115,7 +140,13 @@ impl Launches {
                     Some(Call::Held(first)) => merged(first, update),
                     _ => update,
                 };
-                let Some(launch) = launch(&whole) else {
+                let tag = self.tag(&whole).filter(|(_, runs)| *runs);
+                let tag = tag.map(|(id, _)| id.to_string());
+                let launch = match &tag {
+                    Some(_) => Some(tagged_launch(&whole)),
+                    None => launch(&whole),
+                };
+                let Some(launch) = launch else {
                     if waits_for_input(&whole) {
                         self.calls.insert(id, Call::Held(whole));
                         return Read::Nothing;
@@ -123,10 +154,13 @@ impl Launches {
                     return Read::Other(whole);
                 };
                 let child = format!("call:{scope}:{id}");
+                if let Some(tag) = tag {
+                    self.conversations.insert(tag, Some(child.clone()));
+                }
                 let mut start = running(&child);
                 start["title"] = json!(launch.name);
-                if let Some(agent) = launch.agent {
-                    start["description"] = json!(agent);
+                if let Some(about) = launch.about {
+                    start["description"] = json!(about);
                 }
                 out.push(start);
                 if launch.background {
@@ -204,6 +238,25 @@ impl Launches {
         out
     }
 
+    /// The tagged sub-agent that made the tool call `call`.
+    pub fn maker(&self, call: &str) -> Option<&str> {
+        self.made.get(call).map(String::as_str)
+    }
+
+    /// The sub-agent an update names, and whether it is the call that runs it.
+    fn tag<'a>(&self, update: &'a Value) -> Option<(&'a str, bool)> {
+        let kiro = update.pointer("/_meta/kiro").filter(|_| self.tagged)?;
+        let id = said(kiro, "agentSubtaskId")?;
+        Some((id, kiro["kind"] == "agent-subtask"))
+    }
+
+    /// The sub-agent whose own update this is. One of a sub-agent whose call
+    /// never came is nobody's, and stays in the conversation.
+    fn owner(&self, update: &Value) -> Option<String> {
+        let (id, _) = self.tag(update).filter(|(_, runs)| !runs)?;
+        self.conversations.get(id)?.clone()
+    }
+
     /// The sub-agent whose own call `id` is, when that is certain.
     fn runs(&mut self, id: &str) -> Option<String> {
         let (conversation, _) = id.split_once(':').filter(|(c, _)| is_uuid(c))?;
@@ -225,7 +278,7 @@ impl Launches {
     }
 }
 
-fn is_uuid(text: &str) -> bool {
+pub(crate) fn is_uuid(text: &str) -> bool {
     text.len() == 36
         && text.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -272,7 +325,7 @@ fn launch(call: &Value) -> Option<Launch> {
         return Some(Launch {
             name: said(input, "Role").unwrap_or(task).to_string(),
             // `self`: another of the agent itself.
-            agent: Some(agent.to_string()).filter(|agent| agent != "self"),
+            about: Some(agent.to_string()).filter(|agent| agent != "self"),
             task: task.to_string(),
             background: true,
         });
@@ -282,10 +335,23 @@ fn launch(call: &Value) -> Option<Launch> {
     let name = said(input, "description").or_else(|| said(call, "title"));
     Some(Launch {
         name: name.unwrap_or(agent).to_string(),
-        agent: Some(agent.to_string()),
+        about: Some(agent.to_string()),
         task: task.to_string(),
         background: false,
     })
+}
+
+/// The sub-agent Kiro's `invoke_sub_agent` runs. Its tag says what it is, so
+/// one with another input still is one.
+fn tagged_launch(call: &Value) -> Launch {
+    let input = &call["rawInput"];
+    let name = said(input, "name").or_else(|| said(call, "title"));
+    Launch {
+        name: name.unwrap_or("Sub-agent").to_string(),
+        about: said(input, "explanation").map(str::to_string),
+        task: said(input, "prompt").unwrap_or_default().to_string(),
+        background: false,
+    }
 }
 
 /// OpenCode announces the call before its input, under the tool's bare name.
@@ -563,5 +629,120 @@ mod tests {
                                "status": "in_progress", "rawInput": {"command": "ls"}})
             )
         );
+    }
+
+    fn tagged() -> Launches {
+        Launches {
+            tagged: true,
+            ..Launches::default()
+        }
+    }
+
+    /// What Kiro CLI 2.33.1 sends for one `invoke_sub_agent` call.
+    fn kiros(kind: &str, status: &str) -> Value {
+        json!({"sessionUpdate": kind, "toolCallId": "invoke_1", "status": status, "kind": "other",
+               "title": "Sub-agent: general-task-execution",
+               "rawInput": {"name": "general-task-execution", "prompt": "Read a.txt.",
+                            "explanation": "Read the first file", "contextFiles": []},
+               "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": ONE}}})
+    }
+
+    /// `update`, with the sub-agent `id`'s tag.
+    fn of(id: &str, mut update: Value) -> Value {
+        update["_meta"] = json!({"kiro": {"agentSubtaskId": id}});
+        update
+    }
+
+    fn chunk() -> Value {
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Reading."}})
+    }
+
+    #[test]
+    fn a_tagged_sub_agent_has_its_own_updates_from_its_call_on() {
+        let mut launches = tagged();
+        let child = "call:t1:invoke_1";
+        // Before its call, nobody knows whose it is.
+        let early = of(ONE, chunk());
+        assert_eq!(read(&mut launches, early.clone()), Read::Other(early));
+        assert_eq!(
+            read(&mut launches, kiros("tool_call", "pending")),
+            Read::Subagent(vec![
+                json!({"sessionUpdate": "subagent_update", "sessionId": child,
+                       "title": "general-task-execution", "description": "Read the first file",
+                       "state": {"state": "running"}}),
+                json!({"sessionUpdate": "session_message", "messageId": format!("{child}:task"),
+                       "recipientSessionId": child,
+                       "content": [{"type": "text", "text": "Read a.txt."}]}),
+            ])
+        );
+        let again = kiros("tool_call_update", "in_progress");
+        assert_eq!(read(&mut launches, again), Read::Subagent(vec![]));
+        let own = |update: Value| Read::Own {
+            child: child.into(),
+            update,
+        };
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read File",
+                          "kind": "read", "status": "pending", "rawInput": {"path": "a.txt"}});
+        for update in [of(ONE, chunk()), of(ONE, call.clone())] {
+            assert_eq!(read(&mut launches, update.clone()), own(update));
+        }
+        // A call the conversation already shows stays there.
+        let shown = of(ONE, call);
+        assert_eq!(
+            launches.read(shown.clone(), true, "t1", false),
+            Read::Other(shown)
+        );
+        // Another one's, and the conversation's own.
+        for update in [of(TWO, chunk()), chunk()] {
+            assert_eq!(read(&mut launches, update.clone()), Read::Other(update));
+        }
+        let mut end = kiros("tool_call_update", "completed");
+        end["rawOutput"] = json!("One line.");
+        assert_eq!(
+            read(&mut launches, end),
+            Read::Subagent(vec![
+                json!({"sessionUpdate": "session_message", "messageId": format!("{child}:reply"),
+                       "senderSessionId": child, "content": [{"type": "text", "text": "One line."}]}),
+                json!({"sessionUpdate": "subagent_update", "sessionId": child,
+                       "state": {"state": "idle", "stopReason": "end_turn"}}),
+            ])
+        );
+        // What it still says after its call and its turn is its own too.
+        launches.end_turn(TurnEnd::Finished);
+        let late = of(ONE, chunk());
+        assert_eq!(read(&mut launches, late.clone()), own(late));
+    }
+
+    #[test]
+    fn a_tagged_sub_agent_a_stop_cut_off_is_stopped() {
+        let mut launches = tagged();
+        read(&mut launches, kiros("tool_call", "pending"));
+        let mut end = kiros("tool_call_update", "failed");
+        end["rawOutput"] = json!("Sub-agent execution was cancelled");
+        let stopped = json!({"sessionUpdate": "subagent_update", "sessionId": "call:t1:invoke_1",
+                             "state": {"state": "idle", "stopReason": "cancelled"}});
+        assert_eq!(
+            launches.read(end, false, "t1", true),
+            Read::Subagent(vec![stopped])
+        );
+    }
+
+    #[test]
+    fn a_tagged_call_with_another_input_is_a_sub_agent_named_by_its_title() {
+        let mut call = kiros("tool_call", "pending");
+        call["rawInput"] = json!({"task": "Read a.txt."});
+        let Read::Subagent(updates) = read(&mut tagged(), call) else {
+            panic!("not a sub-agent")
+        };
+        assert_eq!(updates[0]["title"], "Sub-agent: general-task-execution");
+    }
+
+    #[test]
+    fn a_tag_counts_only_for_an_agent_that_has_them() {
+        let mut launches = Launches::default();
+        let call = kiros("tool_call", "pending");
+        for update in [call, of(ONE, chunk())] {
+            assert_eq!(read(&mut launches, update.clone()), Read::Other(update));
+        }
     }
 }

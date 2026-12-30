@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{Started, boot, eventually, fast_run, wants_v2};
 
 fn msg(text: &str) -> Value {
@@ -331,4 +333,175 @@ async fn a_notice_before_the_prompt_is_not_something_said() {
     let s = boot(script, json!({}), fast_run()).await;
     assert_eq!(run_turn(&s, "t1").await["status"], "completed");
     assert_eq!(ids(&s), ["e_t1_before_agent_notice_1", "e_t1_empty"]);
+}
+
+#[cfg(unix)]
+const KIRO_COMPACT: &str = "_kiro/session/compact";
+
+/// A Kiro whose version 3 engine lists its own methods; it sends `before`,
+/// then answers its call to compact with `answer`.
+#[cfg(unix)]
+fn kiro(before: &[Value], answer: Value) -> Value {
+    let capabilities = json!({
+        "loadSession": true,
+        "_meta": {"kiro": {"extensionMethods": ["_kiro/knowledge", KIRO_COMPACT]}},
+    });
+    json!({
+        "answers": {
+            "initialize": {"result": {"protocolVersion": 1, "agentCapabilities": capabilities,
+                "agentInfo": {"name": "kiro", "version": "2.33.1"}, "authMethods": []}},
+            KIRO_COMPACT: answer,
+        },
+        "before": {KIRO_COMPACT: before},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+/// The params of each `method` the agent got since its probe.
+#[cfg(unix)]
+fn got(s: &Started, method: &str) -> Vec<Value> {
+    let frames = s.log().into_iter().filter(|f| f["method"] == method);
+    frames.map(|f| f["params"].clone()).collect()
+}
+
+/// What Kiro CLI 2.33.1 sent before it answered.
+#[cfg(unix)]
+fn summarized() -> Value {
+    let kiro = json!({"kind": "summarization_completed", "conversationSummary": "## Overview",
+        "summarization": {"status": "success"}, "truncated": false});
+    json!({"sessionUpdate": "session_info_update", "_meta": {"kiro": kiro}})
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_compact_message_to_kiro_is_its_own_call_and_one_notice() {
+    let done = json!({"result": {"success": true}});
+    for (before, id) in [
+        (vec![summarized()], "asked"),
+        // By its documentation a later version sends these as well.
+        (
+            vec![
+                compaction("c1", "in_progress", None),
+                compaction("c1", "completed", None),
+            ],
+            "c1",
+        ),
+    ] {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(kiro(&before, done.clone()), entry, fast_run()).await;
+        let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+        assert_eq!(described.await.unwrap()["capabilities"]["compact"], true);
+
+        s.turn("s1", "t1", says("/compact")).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert_eq!(got(&s, KIRO_COMPACT), [json!({"sessionId": "fake-1"})]);
+        assert!(got(&s, "session/prompt").is_empty());
+        let notice = format!("e_t1_compaction_{id}");
+        assert_eq!(ids(&s), std::slice::from_ref(&notice));
+        assert_eq!(
+            entry_data(&s, &notice),
+            json!({"reason": "compaction", "message": COMPACTED, "tone": "info"})
+        );
+
+        // The next message is one like any other, in the same session.
+        assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+        let prompts = got(&s, "session/prompt");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0]["sessionId"], "fake-1");
+    }
+}
+
+#[cfg(unix)]
+fn entry_data(s: &Started, id: &str) -> Value {
+    entry(s, id).expect("the notice")["custom"]["data"].clone()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_compaction_kiro_fails_says_so_in_the_chat() {
+    let failed = "The agent could not compact the conversation";
+    // Kiro gives its errors the code others use for a missing sign-in.
+    let error = json!({"code": -32000, "message": "The conversation is empty."});
+    for (answer, message) in [
+        (json!({"result": {"success": false}}), format!("{failed}.")),
+        (json!({"result": {}}), format!("{failed}.")),
+        (
+            json!({"error": error}),
+            format!("{failed}: The conversation is empty."),
+        ),
+    ] {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(kiro(&[], answer), entry, fast_run()).await;
+        s.turn("s1", "t1", says("/compact")).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert_eq!(ids(&s), ["e_t1_compaction_asked"]);
+        assert_eq!(
+            entry_data(&s, "e_t1_compaction_asked"),
+            json!({"reason": "compaction", "message": message, "tone": "warn"})
+        );
+    }
+}
+
+/// Kiro's older engine, which lists no methods, another agent, and a message
+/// the method has no place for.
+#[cfg(unix)]
+#[tokio::test]
+async fn any_other_compact_message_goes_to_the_agent_as_it_is() {
+    let listed = kiro(&[], json!({"result": {"success": true}}));
+    let older = json!({"prompts": [{"updates": [msg("ok")]}]});
+    for (program, script, text) in [
+        ("kiro-cli", &older, "/compact"),
+        ("other", &listed, "/compact"),
+        ("kiro-cli", &listed, "/compact keep the API notes"),
+    ] {
+        let (_dir, entry) = as_program(program);
+        let s = boot(script.clone(), entry, fast_run()).await;
+        s.turn("s1", "t1", says(text)).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        let prompts = got(&s, "session/prompt");
+        assert_eq!(prompts.len(), 1, "{program}: {text}");
+        assert_eq!(prompts[0]["prompt"][0]["text"], text);
+        assert!(got(&s, KIRO_COMPACT).is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_a_compaction_kiro_does_not_answer() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(kiro(&[], json!({"hang": true})), entry, fast_run()).await;
+    s.turn("s1", "t1", says("/compact")).await.unwrap();
+    eventually("Kiro compacts", || async {
+        !got(&s, KIRO_COMPACT).is_empty()
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    let stopped = s.host.invoke("acp-fake::harness::cancel", stop);
+    stopped.await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(got(&s, "session/cancel").len(), 1);
+    assert!(!ids(&s).iter().any(|id| id.contains("compaction")));
+}
+
+/// The session is compacted all the same, and the chat says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_compaction_that_is_done_when_the_stop_comes_is_told() {
+    let gate = tempfile::tempdir().unwrap();
+    let file = gate.path().join("go");
+    let mut script = kiro(&[], json!({"result": {"success": true}}));
+    script["wait_for"][KIRO_COMPACT] = json!(file);
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(script, entry, fast_run()).await;
+    s.turn("s1", "t1", says("/compact")).await.unwrap();
+    eventually("Kiro compacts", || async {
+        !got(&s, KIRO_COMPACT).is_empty()
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    let stopped = s.host.invoke("acp-fake::harness::cancel", stop);
+    stopped.await.unwrap();
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(ids(&s).iter().any(|id| id.contains("compaction")));
 }

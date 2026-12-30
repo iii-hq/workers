@@ -89,6 +89,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Kiro's sub-agents have their own sessions and cards.** On its version 3
+  engine, what a sub-agent says and does goes to a session of its own under
+  the conversation, and the conversation shows a card with its reply, as for
+  Codex, OpenCode and Antigravity. Text that names no sub-agent the worker
+  knows stays in the conversation.
+- **`/compact` compacts a Kiro session.** On its version 3 engine the message
+  runs Kiro's own call, and a line in the chat says it was done or why it
+  failed. `/compact` with more text goes to Kiro as a message, as before.
 - **A permission card says what the agent wants to do.** Some agents ask with
   the bare name of a tool, such as Kiro's "Write File" and "bash" from an
   OpenCode before 1.17. The card now adds the command, the files or the
@@ -268,12 +276,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   update a computer that has `omp` there gets the new harness, and omp is
   started once for its probe. See the README's omp section for sign-in,
   approvals and what its questions can show.
+- **A message sent while Kiro, fx or Antigravity works can join the running
+  turn.** This takes Kiro's engine 3, fx with steering or
+  Antigravity 1.5.0 or newer. A message with files or a slash command still
+  waits for the next turn. A message that reaches fx too late starts the
+  next prompt once.
 - **Antigravity's used-up usage limit shows as one.** The turn fails with
   "Antigravity's usage limit is reached." and the time it resets, when
   Antigravity recorded that, and the harness gets both as `llm.usage_limit` with
   `resets_at_ms`. For the time the worker reads Antigravity's own database of the
   conversation, read-only; without it the sentence names no time. An error there
   that is another one fails the turn with the server's sentence instead.
+- **Antigravity's steps show as one checklist.** Each `update_steps` call
+  updates the plan in the chat. An unfamiliar input stays a tool card.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
@@ -378,6 +393,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name is. With more than one picture, each comes behind its name, for agents
   that take pictures. The prompt of a message without such a file is the same as
   before.
+- **Antigravity no longer updates itself when the worker starts it.** Kiro's
+  updater stays off for probes and session lists, which can interrupt an
+  install. An entry's `env` can override both defaults.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
@@ -444,6 +462,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   server's sentence. When the database can't be read, the log says why.
 - **After a stop, Antigravity answers the next message, not the one before.**
   It goes on in a new process, in the same session where it can open that again.
+- **Stop reaches the sub-agents of fx.** After fx answers the cancelled
+  prompt, the worker closes the session where supported and stops the
+  process. The next message reopens the same session when fx can.
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
@@ -508,6 +529,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   number the agent's schema wrote, not its nearest float. A number written with a point or
   an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
   no longer passes for a whole number.
+- **Commands quoted in the earlier conversation don't start anything in
+  Antigravity.** Antigravity runs a command it knows wherever it stands in a
+  prompt, so a `/goal` or `/plan` from the earlier messages could start when a
+  chat went on there. It is only a word now, and longer paths and addresses stay
+  as they are.
+- **Nor does one quoted in a message no person wrote, or said aloud.** What another
+  chat, a notification or a schedule sends to Antigravity starts a command only
+  when it begins with one.
 - **A choice's own free text is held to its length.** The text typed in a choice's "Other"
   row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
   text. It now opens the card again with the reason, as a text field of its own does.

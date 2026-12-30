@@ -20,7 +20,7 @@ use crate::checked::{Checked, Unstarted};
 use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, AsksBy, Begun, Habits, Modes};
+use crate::habits::{self, AfterStop, AsksBy, Begun, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
@@ -36,11 +36,12 @@ use crate::permission::{
 use crate::pi;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::quota;
+use crate::quoted::Quoted;
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
-    clear_turn, lock, save_row, stop_idle,
+    Conversation, Live, Phase, RunTimings, SessionRow, SteerMessage, TurnEvent, TurnRequest,
+    TurnSender, clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -210,6 +211,7 @@ struct Turn {
     req: TurnRequest,
     row: SessionRow,
     mapper: Mapper,
+    notes: Option<crate::steer::Notes>,
     writer: TranscriptWriter,
     /// Parks the pictures of the agent's reply.
     pictures: Pictures,
@@ -325,6 +327,7 @@ pub(crate) async fn run(
         turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
+        notes: None,
         writer,
         pictures: Pictures::new(manager.host().clone(), &req.session_id),
         context: None,
@@ -357,6 +360,9 @@ pub(crate) async fn run(
     // process there once the guard is gone.
     let mut live = held.lock().await;
     let result = turn.drive(&conv, &mut live, &mut events).await;
+    if let Some(tail) = turn.notes.as_mut().and_then(crate::steer::Notes::finish) {
+        turn.write_prepared(&tail).await;
+    }
     // A request read after the prompt ended may have opened one.
     turn.withdraw_all().await;
     // A progress report may have learned it after the prompt answered.
@@ -647,7 +653,7 @@ impl Turn {
             ));
         }
         let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
-        (self.req.limited && !self.req.person && command).then(|| {
+        (self.req.limited && self.req.person != Some(true) && command).then(|| {
             format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
         })
     }
@@ -760,6 +766,7 @@ impl Turn {
             Some(AsksBy::Rules) => {
                 let version = self.manager.agent_version(&self.entry.key);
                 let spec = SpawnSpec {
+                    short: true,
                     command: &self.entry.command,
                     args: &[],
                     env: &env,
@@ -820,6 +827,7 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
+                short: false,
                 command: &entry.command,
                 args: &entry.args,
                 env: &env,
@@ -890,7 +898,8 @@ impl Turn {
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
-                let subagents = Subagents::new(host, session_id, &harness, batch);
+                let subagents = Subagents::new(host, session_id, &harness, batch)
+                    .tagged(Habits::of(&self.entry).tags_subagents);
                 let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
                 Ok(Some(Live {
                     process,
@@ -920,8 +929,9 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
-                    asked: Default::default(),
                     steps_since: None,
+                    checklist: Habits::of(&self.entry).checklist(),
+                    asked: Default::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -2170,6 +2180,11 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
+        let known = self
+            .manager
+            .cache(&self.entry.key)
+            .await
+            .and_then(|c| c.available_commands);
         // All of the above takes a while, and the chat's mode can have changed
         // in it. Nothing waits between this and the prompt.
         let checked = tokio::select! {
@@ -2195,10 +2210,16 @@ impl Turn {
             }
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         }
-        prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
+        let quoted = quoted_commands(&self.entry, &live.values, known.as_deref());
+        prepare_message(
+            &mut prompt,
+            self.req.person,
+            self.req.said.as_deref(),
+            quoted.as_ref(),
+        );
         if let Some(r) = &earlier {
-            prompt.insert(0, json!({"type": "text", "text": r.text}));
+            prompt.insert(0, from_iii(&r.text, quoted.as_ref()));
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
@@ -2213,39 +2234,46 @@ impl Turn {
             _ => None,
         };
         if let Some(note) = note {
-            prompt.insert(0, json!({"type": "text", "text": note}));
+            prompt.insert(0, from_iii(&note, quoted.as_ref()));
             live.note_owed = false;
         }
-        let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
-        self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
+        // Kiro's own call to compact, sent and awaited in the prompt's place.
+        let compact = Habits::of(&self.entry).compact_call(&live.values.caps, &prompt);
+        let compact = compact.filter(|_| rpc.wire() != Wire::V2);
+        let compactions = self.mapper.compactions_told();
+        let mut params = json!({"sessionId": live.acp_session_id});
+        if compact.is_none() {
+            params["prompt"] = json!(prompt);
+        }
+        self.said_before_prompt = self.mapper.said();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
         // the states around it.
         let v2 = rpc.wire() == Wire::V2;
         let mut tracker = TurnTracker::new(&live.acp_session_id);
         let mut prompts: Vec<Prompted> = Vec::new();
-        let mut answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + '_>> =
-            match v2 {
-                false => Box::pin(rpc.request("session/prompt", params)),
-                true => {
-                    let (id, answer) = rpc.send_fenced("session/prompt", params);
-                    let answer = Box::pin(answer);
-                    prompts.push(Prompted {
-                        id,
-                        own: true,
-                        answer,
-                    });
-                    tracker.sent();
-                    Box::pin(std::future::pending())
-                }
-            };
+        let mut requests = crate::steer::Prompts::default();
+        let steering = Habits::of(&self.entry).steering(&live.values);
+        let mut held = None;
+        if v2 {
+            let (id, answer) = rpc.send_fenced("session/prompt", params);
+            prompts.push(Prompted {
+                id,
+                own: true,
+                answer: Box::pin(answer),
+            });
+            tracker.sent();
+        } else {
+            requests.start(&rpc, compact.unwrap_or("session/prompt"), params);
+        }
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         // A stop's `session/cancel` for an agent that would drop it now: sent
         // once the agent began, at this time at the latest.
         let mut cancel_at: Option<Instant> = None;
-        let mut begun = !Habits::of(&self.entry).drops_early_cancel;
+        let hold_cancel = Habits::of(&self.entry).drops_early_cancel;
+        let mut begun = false;
         let acp_session_id = live.acp_session_id.clone();
         let cancel = || {
             let _ = rpc.notify("session/cancel", json!({"sessionId": acp_session_id}));
@@ -2340,8 +2368,14 @@ impl Turn {
                     self.writer.tick().await;
                     live.tick().await;
                 }
-                answer = &mut answer => break Ended::Answer(answer),
-                Some(event) = events.recv() => match event {
+                answer = requests.answer(&rpc, kill_at.is_some()) => break Ended::Answer(answer),
+                Some(event) = async {
+                    if begun && held.is_some() {
+                        held.take()
+                    } else {
+                        events.recv().await
+                    }
+                } => match event {
                     TurnEvent::Remove(why) => break Ended::Removed(why),
                     TurnEvent::Answer(req, reply) => {
                         let delivered = self.answer(&req).await;
@@ -2351,9 +2385,9 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, row, reply) => {
-                        let refusal = if !v2 {
-                            Some("the agent speaks ACP version 1, which takes no message while it works")
+                    TurnEvent::Steer(message) => {
+                        let refusal = if !v2 && steering.is_none() {
+                            Some("this ACP version 1 agent takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
                             // The agent holds a message until such a turn ends.
                             Some("the turn runs a slash command")
@@ -2375,8 +2409,27 @@ impl Turn {
                         } else {
                             None
                         };
-                        // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
-                        if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                        if let Some(why) = refusal {
+                            let _ = message.reply.send(Err(why));
+                            continue;
+                        }
+                        // Concurrent prompts can be read in either order.
+                        if !v2 && !begun && steering.is_some_and(|how| how.waits_for_work()) {
+                            if held.is_none() {
+                                held = Some(TurnEvent::Steer(message));
+                            } else {
+                                let _ = message.reply.send(Err("another message waits for the turn to start"));
+                            }
+                            continue;
+                        }
+                        let SteerMessage { mut prompt, person, said, row, reply, deadline } = message;
+                        let quoted = quoted_commands(&self.entry, &live.values, known.as_deref());
+                        prepare_message(&mut prompt, person, said.as_deref(), quoted.as_ref());
+                        if v2 {
+                            // The harness waits under its lock. Write before the echo arrives.
+                            if reply.send(Ok(())).is_err() {
+                                continue;
+                            }
                             self.declined = None;
                             self.mapper.forget_notice();
                             self.write(vec![row]).await;
@@ -2389,14 +2442,29 @@ impl Turn {
                                 answer,
                             });
                             tracker.sent();
+                        } else if let Some(how) = steering && !reply.is_closed() {
+                            let sent = requests.send(how, &rpc, &acp_session_id, prompt, deadline).await;
+                            let _ = reply.send(sent);
+                            if sent.is_ok() {
+                                if let Some(watch) = &mut watch {
+                                    watch.steered();
+                                }
+                                self.notes.get_or_insert_default().queued(how);
+                                self.declined = None;
+                                self.mapper.forget_notice();
+                                let mut writes = self.mapper.close_open();
+                                writes.push(row);
+                                self.write(writes).await;
+                            }
                         }
                     }
                     event => {
                         self.note(&event);
                         self.cancelling = true;
+                        held = None;
                         if kill_at.is_none() {
                             let now = Instant::now();
-                            match begun {
+                            match begun || !hold_cancel {
                                 true => cancel(),
                                 false => cancel_at = Some(now + self.timings().cancel_hold),
                             }
@@ -2505,7 +2573,7 @@ impl Turn {
                 // The cancel gets a moment to reach the agent before the stop:
                 // until the prompt answers on v1, the agent goes idle on v2.
                 if !v2 {
-                    let _ = timeout(grace, &mut answer).await;
+                    let _ = timeout(grace, requests.answer(&rpc, true)).await;
                 } else if tracker.cancel().is_none() {
                     let idle = async {
                         while let Some(message) = live.inbound.recv().await {
@@ -2576,14 +2644,30 @@ impl Turn {
         }
         if kill_at.is_some() {
             // The row keeps the agent session: the next turn opens it again.
-            if Habits::of(&self.entry).ends_with_a_stop {
-                self.stop_live(slot).await;
+            match Habits::of(&self.entry).after_stop {
+                AfterStop::Keep => {}
+                AfterStop::Restart => self.stop_live(slot).await,
+                AfterStop::CloseAndRestart => {
+                    live.close_session().await;
+                    self.stop_live(slot).await;
+                }
+            }
+            // The session is compacted all the same when the stop came late.
+            if compact.is_some() && habits::compacted(answer).is_ok() {
+                let writes = self.mapper.compacted(compactions, Ok(()));
+                self.write(writes).await;
             }
             return Ok(StopReason::Aborted);
         }
         if finished {
             // The next message's answer could be to the prompt still open.
             self.stop_live(slot).await;
+        }
+        if compact.is_some() {
+            let end = habits::compacted(answer);
+            let writes = self.mapper.compacted(compactions, end);
+            self.write(writes).await;
+            return Ok(StopReason::End);
         }
         let answer = match answer {
             Ok(answer) => answer,
@@ -2716,6 +2800,13 @@ impl Turn {
                         if live.once_only {
                             opencode::offer_once(&mut params);
                         }
+                        let call = params.pointer("/toolCall/toolCallId");
+                        let maker = call.and_then(Value::as_str);
+                        let maker = maker.and_then(|call| live.subagents.maker(call));
+                        if let (Some(name), Some(title)) = (maker, permission::title(&params)) {
+                            let title = format!("{name}: {title}");
+                            params["toolCall"]["title"] = json!(title);
+                        }
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await
@@ -2743,13 +2834,22 @@ impl Turn {
         };
         live.named.note(session.as_deref(), &update);
         live.asked.note(session.as_deref(), &update);
-        let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
-                .child(session.as_deref(), &update, turn)
+                .child(session.as_deref(), &update, Some(&self.req.turn_id))
                 .await;
             return None;
         }
+        let mut update = live.checklist.read(update)?;
+        if let Some(notes) = &mut self.notes {
+            if let Some(tail) = notes.filter(&mut update) {
+                self.write_prepared(&tail).await;
+            }
+            if update.is_null() {
+                return None;
+            }
+        }
+        let turn = Some(self.req.turn_id.as_str());
         let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
         let mut writes = Vec::new();
         let update = live.subagents.launched(
@@ -3625,10 +3725,44 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
     first_text(prompt).is_some_and(|text| text.starts_with('/'))
 }
 
-/// What was said aloud, as the end of a prompt: first, it would be what the
-/// agent names its session after, and in the message, words of the person's.
-pub(crate) fn said_block(said: Option<&str>) -> Option<Value> {
-    said.map(|text| json!({"type": "text", "text": text}))
+/// The session may list commands only after the first prompt. Include
+/// both its latest list and the one known when the turn began.
+fn quoted_commands(
+    entry: &AgentEntry,
+    session: &AgentCache,
+    known: Option<&[Value]>,
+) -> Option<Quoted> {
+    let lists = [session.available_commands.as_deref(), known];
+    Quoted::of(entry, lists.into_iter().flatten().flatten())
+}
+
+fn from_iii(text: &str, quoted: Option<&Quoted>) -> Value {
+    match quoted {
+        Some(quoted) => json!({"type": "text", "text": quoted.quiet(text)}),
+        None => json!({"type": "text", "text": text}),
+    }
+}
+
+/// Only a command at the start of a message can be intentional in a
+/// notification. A steer starting with one was already refused.
+fn prepare_message(
+    prompt: &mut Vec<Value>,
+    person: Option<bool>,
+    said: Option<&str>,
+    quoted: Option<&Quoted>,
+) {
+    if let Some(quoted) = quoted.filter(|_| person == Some(false)) {
+        let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
+        if let Some(first) = texts.next() {
+            let text = first["text"].as_str().unwrap_or_default();
+            first["text"] = json!(quoted.quiet_after(text));
+        }
+        for block in texts {
+            let text = block["text"].as_str().unwrap_or_default();
+            block["text"] = json!(quoted.quiet(text));
+        }
+    }
+    prompt.extend(said.map(|text| from_iii(text, quoted)));
 }
 
 /// The first text block starts with `/` after leading blanks: the agent may

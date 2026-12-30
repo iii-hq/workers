@@ -110,7 +110,7 @@
       },
       "person": {
         "default": false,
-        "description": "A person wrote `message`; said in a conversation with limits alone, where any other one is no command of Claude Code's and answers no card.",
+        "description": "Whether a person wrote `message`. In a conversation with limits any other one is no command of Claude Code's and answers no card.",
         "type": "boolean"
       },
       "provider": {

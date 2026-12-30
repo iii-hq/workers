@@ -909,6 +909,7 @@ async fn by_command(
     let cwd = held.tmp.as_ref().expect("the folder was made").path();
     let checked = Checked::without_key(entry).await?;
     let spec = SpawnSpec {
+        short: false,
         command: &entry.command,
         args: &args,
         env: &env,
@@ -1074,6 +1075,7 @@ async fn start(
         }
     };
     let spec = SpawnSpec {
+        short: false,
         command: &entry.command,
         args: &entry.args,
         env: &entry.env,

@@ -45,11 +45,16 @@ pub(super) fn last_error(file: &Path, after: i64) -> rusqlite::Result<Option<Str
 
 /// True when the last step is the model's whole answer to the prompt sent
 /// after the step at `after`: done, with a text and no tool call, after the
-/// person's message. False with anything at work after the step at `since`, or
+/// person's messages. False with anything at work after the step at `since`, or
 /// that ever ran in the background there, and an error for a database that
 /// doesn't say all of that. One statement, so nothing changes between its
 /// parts.
-pub(super) fn finished(file: &Path, after: i64, since: i64) -> rusqlite::Result<bool> {
+pub(super) fn finished(
+    file: &Path,
+    after: i64,
+    since: i64,
+    prompts: i64,
+) -> rusqlite::Result<bool> {
     let steps = open(file)?;
     let reply: Option<Vec<u8>> = steps
         .query_row(
@@ -57,12 +62,21 @@ pub(super) fn finished(file: &Path, after: i64, since: i64) -> rusqlite::Result<
              WHERE idx = (SELECT max(idx) FROM steps) AND idx > ?1 \
              AND step_type = ?2 AND status = ?3 AND step_format = 0 \
              AND length(step_payload) <= ?4 \
-             AND EXISTS (SELECT 1 FROM steps AS asked WHERE asked.step_type = ?5 \
+             AND ?8 <= (SELECT count(*) FROM steps AS asked WHERE asked.step_type = ?5 \
                  AND asked.idx > ?1 AND asked.idx < reply.idx) \
              AND NOT EXISTS (SELECT 1 FROM steps AS other \
                  WHERE other.idx > ?6 \
                  AND (other.status IS NOT ?3 OR instr(other.step_payload, ?7) > 0))",
-            params![after, PLANNER, DONE, REPLY_BYTES, USER, since, BACKGROUND],
+            params![
+                after,
+                PLANNER,
+                DONE,
+                REPLY_BYTES,
+                USER,
+                since,
+                BACKGROUND,
+                prompts
+            ],
             |row| row.get(0),
         )
         .optional()?;

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::antigravity::Watch;
+use crate::antigravity::{Checklist, Watch};
 use crate::builtin::names_package;
-use crate::cache::{AgentCache, OptionKind};
+use crate::cache::{AgentCache, AgentCaps, KIRO_COMPACT, OptionKind};
 use crate::config::AgentEntry;
 use crate::opencode;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
@@ -30,9 +30,9 @@ pub(crate) struct Habits {
     /// It drops a `session/cancel` that comes before it began the prompt, and
     /// runs the turn to its end.
     pub(crate) drops_early_cancel: bool,
-    /// After a stop its next answer can belong to the message before, so the
-    /// conversation goes on in a new process.
-    pub(crate) ends_with_a_stop: bool,
+    pub(crate) after_stop: AfterStop,
+    /// It sends its plan as calls of `update_steps`.
+    update_steps: bool,
     /// It has no mode that asks. In a chat that asks, its process starts with
     /// something that does.
     asks_at_start: Option<AsksBy>,
@@ -45,7 +45,25 @@ pub(crate) struct Habits {
     /// The variable that gives one process its mode, and the modes it takes.
     /// The agent saves nothing of it.
     start_mode: Option<(&'static str, &'static [&'static str])>,
+    /// Its sub-agents work in the chat's own session, and each update of
+    /// theirs names its sub-agent in `_meta.kiro` (see [`crate::launch`]).
+    pub(crate) tags_subagents: bool,
+    /// It answers `/compact` as chat, and compacts its session through a
+    /// method of its own, which not every version of it has.
+    own_compact: bool,
     pub(crate) modes: Modes,
+    /// How this program can take a message on ACP version 1.
+    pub(crate) steer: Option<Steer>,
+}
+
+/// What to do once the cancelled prompt has answered.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AfterStop {
+    Keep,
+    /// Antigravity's next answer can belong to the message before.
+    Restart,
+    /// fx stops waiting for reports on cancel. Close stops the sub-agents.
+    CloseAndRestart,
 }
 
 /// The mode a process of an agent was started in, and with which variable.
@@ -107,22 +125,28 @@ const AUTOPILOT: Modes = Modes {
 /// An agent with Codex's modes follows the chat under any program's name.
 const NONE: Habits = Habits {
     writes: &[],
+    steer: None,
     models_come_late: false,
     names_missing_model: false,
     drops_early_cancel: false,
-    ends_with_a_stop: false,
+    after_stop: AfterStop::Keep,
+    update_steps: false,
     asks_at_start: None,
     keeps_steps: false,
     keeps_mode: &[],
     start_mode: None,
+    tags_subagents: false,
+    own_compact: false,
     modes: CODEX,
 };
 
 /// It reports a model before one is set, and the first prompt then fails.
 const ANTIGRAVITY: Habits = Habits {
+    steer: Some(Steer::Prompt),
     writes: &[OptionKind::Model],
-    ends_with_a_stop: true,
+    after_stop: AfterStop::Restart,
     keeps_steps: true,
+    update_steps: true,
     ..NONE
 };
 
@@ -131,6 +155,8 @@ const ANTIGRAVITY: Habits = Habits {
 /// person's own for every new session, their terminal's included: those get
 /// theirs with the start of the process, and none in a session.
 const FX: Habits = Habits {
+    steer: Some(Steer::Fx),
+    after_stop: AfterStop::CloseAndRestart,
     writes: &[OptionKind::Mode],
     // In `auto` it reviews its own calls, in `full-access` nobody does.
     keeps_mode: &["ask", "auto"],
@@ -145,9 +171,12 @@ const FX: Habits = Habits {
 
 /// Kiro's `mode` is its list of agents.
 const KIRO: Habits = Habits {
+    steer: Some(Steer::Kiro),
     models_come_late: true,
     names_missing_model: true,
     drops_early_cancel: true,
+    tags_subagents: true,
+    own_compact: true,
     modes: Modes {
         mode_is_other: true,
         ..AUTOPILOT
@@ -171,8 +200,30 @@ const OWN: Habits = Habits {
     asks_at_start: Some(AsksBy::Nothing),
     ..NONE
 };
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Steer {
+    Kiro,
+    Fx,
+    Prompt,
+}
 
 impl Habits {
+    /// Go by the probe for the menu and by this session for the message.
+    /// Kiro's engine 3 offers Autopilot even in CLI versions that also ship 2.
+    pub(crate) fn steering(&self, values: &AgentCache) -> Option<Steer> {
+        self.steer.filter(|how| match how {
+            Steer::Kiro => {
+                !values.lent.contains("autopilot") && values.chat_options().iter().any(is_autopilot)
+            }
+            Steer::Fx => values.caps.fx_steering,
+            Steer::Prompt => values
+                .agent_info
+                .as_ref()
+                .and_then(|info| info.version.as_deref())
+                .is_some_and(steers_with_prompt),
+        })
+    }
+
     /// Told by the program, so an entry of the person's that runs the same
     /// one counts too, under any key.
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
@@ -198,6 +249,10 @@ impl Habits {
             "pi-acp" => &PI,
             _ => &NONE,
         }
+    }
+
+    pub(crate) fn checklist(&self) -> Checklist {
+        Checklist::new(self.update_steps)
     }
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {
@@ -301,6 +356,20 @@ impl Habits {
         mode.is_some_and(|mode| known.any(|known| *known == mode))
     }
 
+    /// The agent's own method that compacts a session, where it has one.
+    pub(crate) fn compact(&self, caps: &AgentCaps) -> Option<&'static str> {
+        (self.own_compact && caps.kiro_compact).then_some(KIRO_COMPACT)
+    }
+
+    /// The same, where `prompt` is `/compact` and nothing else: the method
+    /// takes neither files nor what to keep, so with either the message goes
+    /// to the agent as any other.
+    pub(crate) fn compact_call(&self, caps: &AgentCaps, prompt: &[Value]) -> Option<&'static str> {
+        let [only] = prompt else { return None };
+        let text = only["text"].as_str().map(str::trim_end);
+        self.compact(caps).filter(|_| text == Some("/compact"))
+    }
+
     /// The agent's own sentence about a model it can't use.
     pub(crate) fn missing_model(&self, error: &RpcError) -> Option<String> {
         let RpcError::Remote { message, .. } = error else {
@@ -308,6 +377,17 @@ impl Habits {
         };
         let says_so = message.starts_with("The model ") && message.contains("not available");
         (self.names_missing_model && says_so).then(|| message.clone())
+    }
+}
+
+/// Antigravity 1.4 queues the prompt instead. A missing or unreadable
+/// version tells us nothing.
+fn steers_with_prompt(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let mut number = || parts.next()?.parse::<u32>().ok();
+    match (number(), number(), number(), parts.next()) {
+        (Some(major), Some(minor), Some(_), None) => (major, minor) >= (1, 5),
+        _ => false,
     }
 }
 
@@ -451,6 +531,16 @@ pub(crate) fn begun(message: &Inbound, session: &str) -> bool {
     }
 }
 
+/// How Kiro's own call to compact ended: `{success}`, or an error whose
+/// sentence is meant for the person.
+pub(crate) fn compacted(answer: Result<Value, RpcError>) -> Result<(), String> {
+    match answer {
+        Ok(answer) if answer["success"] == true => Ok(()),
+        Err(RpcError::Remote { message, .. }) => Err(message),
+        Ok(_) | Err(RpcError::Closed) => Err(String::new()),
+    }
+}
+
 /// A value in a word, a switch's as `on` or `off`.
 fn word(value: &OptionValue) -> &str {
     match value {
@@ -528,6 +618,28 @@ mod tests {
         assert_eq!(runs("/opt/bin/pi-acp", &[]), &PI);
         assert_eq!(runs("npx", &["-y", crate::builtin::PI_ACP]), &PI);
         assert_eq!(runs("npx", &["-y", "other-acp"]), &NONE);
+    }
+
+    #[test]
+    fn only_a_bare_compact_is_kiros_own_call_and_only_where_it_has_one() {
+        let has = AgentCaps {
+            kiro_compact: true,
+            ..AgentCaps::default()
+        };
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        for bare in ["/compact", "/compact \n"] {
+            assert_eq!(KIRO.compact_call(&has, &[text(bare)]), Some(KIRO_COMPACT));
+            assert_eq!(
+                KIRO.compact_call(&AgentCaps::default(), &[text(bare)]),
+                None
+            );
+            assert_eq!(NONE.compact_call(&has, &[text(bare)]), None);
+        }
+        for other in ["/compact keep the notes", "/compacted", "compact"] {
+            assert_eq!(KIRO.compact_call(&has, &[text(other)]), None, "{other}");
+        }
+        let file = serde_json::json!({"type": "resource_link", "uri": "file:///a", "name": "a"});
+        assert_eq!(KIRO.compact_call(&has, &[text("/compact"), file]), None);
     }
 
     #[test]

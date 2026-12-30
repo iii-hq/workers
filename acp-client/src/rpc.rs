@@ -372,14 +372,18 @@ impl RpcClient {
 
     /// No timeout inside: callers wrap `tokio::time::timeout`.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, false).await
+        let answer = self.send_now(method, params).await?;
+        self.answered(method).await?;
+        Ok(answer)
     }
 
     /// `request`, whose answer also puts an `Inbound::Fence` in the
     /// receiver, so a caller can tell what the agent sent before the answer
     /// from what it sent after.
     pub async fn request_fenced(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.send_request(method, params, true).await
+        let answer = self.send_fenced(method, params).1.await?;
+        self.answered(method).await?;
+        Ok(answer)
     }
 
     /// `request_fenced`, sent before this returns, so the answer can be
@@ -392,24 +396,25 @@ impl RpcClient {
         u64,
         impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
-        let (id, waiting) = self.start_request(method, params, true);
-        (id, async move {
-            waiting?.await.unwrap_or(Err(RpcError::Closed))
-        })
+        self.start_request(method, params, true)
     }
 
-    async fn send_request(
+    /// Sends before returning, so another request cannot overtake this one
+    /// while the caller selects between the answer and other work.
+    pub(crate) fn send_now(
         &self,
         method: &str,
         params: Value,
-        fenced: bool,
-    ) -> Result<Value, RpcError> {
-        let (_, waiting) = self.start_request(method, params, fenced);
-        let answer = waiting?.await.unwrap_or(Err(RpcError::Closed))?;
-        if method == "initialize" {
-            self.hand_over_key().await?;
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send + 'static {
+        self.start_request(method, params, false).1
+    }
+
+    /// After `initialize`, before anybody gets its answer: the agent's key.
+    async fn answered(&self, method: &str) -> Result<(), RpcError> {
+        match method {
+            "initialize" => self.hand_over_key().await,
+            _ => Ok(()),
         }
-        Ok(answer)
     }
 
     /// From now on the agent's `initialize` is answered once it has `key` too,
@@ -424,8 +429,7 @@ impl RpcClient {
         let Some(key) = self.shared.key.lock().unwrap().take() else {
             return Ok(());
         };
-        let (_, waiting) = self.start_request("authenticate", key.handed_over(), false);
-        match waiting?.await.unwrap_or(Err(RpcError::Closed)) {
+        match self.send_now("authenticate", key.handed_over()).await {
             Ok(_) => Ok(()),
             Err(RpcError::Remote { code, .. }) => Err(RpcError::Remote {
                 code,
@@ -436,7 +440,6 @@ impl RpcClient {
         }
     }
 
-    /// Sends a request with the id it returns; the receiver gets its answer.
     fn start_request(
         &self,
         method: &str,
@@ -444,10 +447,13 @@ impl RpcClient {
         fenced: bool,
     ) -> (
         u64,
-        Result<oneshot::Receiver<Result<Value, RpcError>>, RpcError>,
+        impl Future<Output = Result<Value, RpcError>> + Send + 'static,
     ) {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-        (id, self.send_with_id(id, method, params, fenced))
+        let waiting = self.send_with_id(id, method, params, fenced);
+        (id, async move {
+            waiting?.await.unwrap_or(Err(RpcError::Closed))
+        })
     }
 
     fn send_with_id(

@@ -255,8 +255,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         task(manager, entry),
     ]);
     functions.extend(options_functions(manager, entry));
-    // Only ACP v2 lets a message reach the agent while it works.
-    if entry.protocol == 2 {
+    if entry.protocol == 2 || crate::habits::Habits::of(entry).steer.is_some() {
         functions.extend([wanted(
             entry,
             "steer",
