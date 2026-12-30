@@ -352,6 +352,171 @@ it('takes the files of a pasted prompt in after the word too', async () => {
   expect(chips()).toEqual(['stored'])
 })
 
+/** The next file added is read only once `arrive` is called. */
+function slowly() {
+  let arrive = (_found: Array<Attachment | null>) => {}
+  readFiles.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)))
+  return (...found: Array<Attachment | null>) => act(async () => arrive(found))
+}
+const read = asRead(picture('a.png'))
+const waiting = { submitBlocked: true, holdSubmit: true }
+
+it('waits for its file first, and then for the chat', async () => {
+  await render({ initialText: 'look', ...waiting })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await arrive(read)
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(button('waiting to send')).not.toBeNull()
+  await render()
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+    text: 'look',
+    attachments: [expect.objectContaining({ name: 'a.png' })],
+  })
+})
+
+it('does not go without its file, whatever ends first', async () => {
+  await render({ initialText: 'look', ...waiting })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  await arrive(null)
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'A file is gone',
+  )
+  await render(waiting)
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('does not go alone later when a file added after the Enter is gone', async () => {
+  await render({ initialText: 'look', ...waiting })
+  await click('send message')
+  const arrive = slowly()
+  await add('a.png')
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  await arrive(null)
+  await render(waiting)
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(field().textContent).toContain('look')
+})
+
+it('is off with a Stop, but not one that is sent while it stops', async () => {
+  await render({ initialText: 'look' })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await render({ stopping: true })
+  await arrive(read)
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(field().textContent).toContain('look')
+
+  await render({ stopping: true, ...waiting })
+  await click('send message')
+  await render()
+  expect(onSubmit).toHaveBeenCalledOnce()
+})
+
+it('is off when another file is taken out meanwhile', async () => {
+  await render({ initialText: 'look' })
+  await add('a.png')
+  const arrive = slowly()
+  await add('b.png')
+  await click('send message')
+  await act(async () => {
+    const { state, view } = editor()
+    state.doc.descendants((node, at) => {
+      if (node.attrs.id !== 'a.png') return
+      view.dispatch(state.tr.delete(at, at + node.nodeSize))
+    })
+  })
+  expect(chips()).toEqual([])
+  await arrive(asRead(picture('b.png')))
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(chips()).toEqual(['b.png'])
+})
+
+it('sends files in the order they stand in, also without words', async () => {
+  await render()
+  await add('a.png')
+  await act(async () => editor().commands.setTextSelection(1))
+  await add('b.png')
+  expect(chips()).toEqual(['b.png', 'a.png'])
+  await click('send message')
+  const [sent] = onSubmit.mock.lastCall!
+  expect(sent.attachments.map(({ name }: Attachment) => name)).toEqual([
+    'b.png',
+    'a.png',
+  ])
+})
+
+it('keeps a text of a page out of a message that is only a file', async () => {
+  await render(waiting)
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await act(async () => insertIntoComposer('the answer', { submit: true }))
+  await arrive(read)
+  await render()
+  expect(onSubmit.mock.calls.map(([sent]) => sent.text).sort()).toEqual([
+    '',
+    'the answer',
+  ])
+})
+
+it('is off, and said to be, when its box goes before its file is here', async () => {
+  const onHeldDropped = vi.fn()
+  await render({ initialText: 'look', onHeldDropped })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await act(async () => root.render(null))
+  expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('replaced')
+  await arrive(read)
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('says that it is off when the chat stops while its file is read', async () => {
+  const onHeldDropped = vi.fn()
+  await render({ initialText: 'look', onHeldDropped })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await render({ submitBlocked: true, onHeldDropped })
+  expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('blocked')
+  await arrive(read)
+  await render({ onHeldDropped })
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('keeps an edit that waits for its file when its message has gone', async () => {
+  const onEditQueued = vi.fn()
+  const queue = {
+    onEditQueued,
+    queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+  }
+  await render(queue)
+  await press('ArrowUp')
+  await type('!')
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await render({ ...queue, queuedForEdit: [] })
+  expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', {
+    text: expect.stringContaining('!'),
+    attachments: [],
+  })
+  await arrive(read)
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
 it.each([
   ['the word is done', () => compose('end')],
   ['it took too long', (stop: () => void) => act(async () => stop())],

@@ -193,6 +193,25 @@ describe('Enter in a list item', () => {
     },
   )
 
+  // Prevents: a finished task that goes out as an open one.
+  it.each([
+    [
+      '- first\n- [x] middle\n  - child\n- last',
+      'middle',
+      '- first\n- [ ] \n- [x] middle\n  - child\n- last',
+    ],
+    ['+ [X] ab', 'ab', '+ [ ] \n+ [X] ab'],
+    ['- [ ] ab', 'ab', '- [ ] \n- [ ] ab'],
+  ])(
+    'keeps the tick with the words behind the caret: %j',
+    (value, at, expected) => {
+      const editor = makeEditor(value)
+      placeCaret(editor, at)
+      expect(splitOrLiftListItem(editor, () => true)).toBe(true)
+      expect(storedDraft(editor)).toBe(expected)
+    },
+  )
+
   it('keeps an existing nested ordered start on multi-item lifts and empty checkbox items', () => {
     const keepStart = (editor: Editor) => {
       let start: number | undefined

@@ -387,6 +387,10 @@ export interface FunctionCallRenderer {
    * `rawRedactor` in components/function-call/renderer-registry.tsx);
    * what counts as secret stays the worker's to declare, never the host's.
    *
+   * A call that waits for approval is decided on its whole request, so its
+   * "Show raw" shows, on a click, what this hides. Until then it is not in
+   * the page.
+   *
    * Consulted only for messages this renderer's `isMatch` claims (first
    * claiming renderer that declares it wins), once for the request and once
    * for the response.

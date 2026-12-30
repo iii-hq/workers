@@ -2,7 +2,12 @@
 // Changed for ADE.
 
 import type { Editor, JSONContent } from '@tiptap/core'
-import { Fragment, type Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+  Slice,
+} from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { buildTiptapContent } from '@/lib/composer-editor/from-markdown'
@@ -38,6 +43,16 @@ function listJsonAtCaret(
   const item = $from.node(-1)
   if (!['listItem', 'taskItem'].includes(item.type.name)) return undefined
   return listToPaste(blocks, $from.node(-2), item)
+}
+
+/** The node for a text that is one closed code block and nothing else. */
+function closedCodeBlock(schema: Schema, text: string): ProseMirrorNode | null {
+  const [block, ...more] = buildTiptapContent(
+    text.replace(/\n$/, ''),
+  ) as JSONContent[]
+  return more.length === 0 && block?.type === 'codeBlock' && block.attrs?.close
+    ? schema.nodeFromJSON(block)
+    : null
 }
 
 /**
@@ -114,6 +129,11 @@ export function insertDraftText(
   }
   const list = ownLine || sameLine ? undefined : listJsonAtCaret(editor, read())
   const blocks = read({ blocks: !nested && !sameLine })
+  // A list or a quote can't hold a code block, so one that is pasted alone ends it.
+  const code =
+    nested && !ownLine && !sameLine && chips.length === 0
+      ? closedCodeBlock(schema, text)
+      : null
   editor
     .chain()
     .command(({ tr }) => {
@@ -141,6 +161,24 @@ export function insertDraftText(
             String($at.node(-1).attrs.marker),
           )
         }
+        return true
+      }
+      if (code) {
+        // Not `deleteSelection`, which takes a list along that is selected whole.
+        tr.delete(tr.selection.from, tr.selection.to)
+        const { $from, from } = tr.selection
+        const { parent, parentOffset } = $from
+        if ($from.depth < 4 && parentOffset === 0 && parent.content.size > 0) {
+          // Before the first letter it goes above the item, which keeps its marker.
+          tr.insert($from.before($from.index(1) === 0 ? 1 : 2), code)
+          return true
+        }
+        // The rest of the caret's line goes on below. `replaceSelection` would
+        // take a list with one empty item away.
+        const line = schema.nodes.paragraph.create()
+        tr.replace(from, from, new Slice(Fragment.from([code, line]), 0, 1))
+        const below = from + $from.depth + code.nodeSize + 1
+        tr.setSelection(TextSelection.create(tr.doc, below))
         return true
       }
       const nodes = blocks.map((block) => schema.nodeFromJSON(block))

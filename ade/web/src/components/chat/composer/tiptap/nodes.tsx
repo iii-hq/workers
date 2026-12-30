@@ -140,11 +140,6 @@ function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
   const attachment = attachments.find((entry) => entry.id === node.attrs.id)
   // A pasted chip is in the words before its file is back.
   if (!attachment) return <NodeViewWrapper as="span" />
-  // A picture reads `Image #n`, by its place among the draft's pictures.
-  const pictures = attachments.filter((entry) =>
-    entry.type.startsWith('image/'),
-  )
-  const picture = pictures.indexOf(attachment)
   return (
     <NodeViewWrapper
       as="span"
@@ -155,7 +150,6 @@ function AttachmentView({ node, selected, deleteNode }: NodeViewProps) {
         <AttachmentChip
           attachment={attachment}
           appearance="composer"
-          label={picture < 0 ? undefined : `Image #${picture + 1}`}
           onRemove={deleteNode}
           className={cn(selected && 'ring-ring/50')}
         />

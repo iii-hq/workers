@@ -14,7 +14,6 @@ import {
   useState,
 } from 'react'
 import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
-import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import type { EditorPlace, SavedPlace } from '@/lib/composer-place'
@@ -24,6 +23,7 @@ import {
   attachmentIds,
   type ChipPlacement,
   caretToEnd,
+  copiedDraft,
   type DraftChip,
   insertChips,
   isBlank,
@@ -287,7 +287,7 @@ export function DraftEditor(props: DraftEditorProps) {
     const { from, to, empty: nothing } = state.selection
     if (nothing || !event.clipboardData) return false
     event.preventDefault()
-    const { text, chips } = sentDraft(selectionAsDoc(state.doc, from, to))
+    const { text, chips } = copiedDraft(state.doc, from, to)
     event.clipboardData.setData('text/plain', text)
     latest.current.onCopy(event, chips)
     return true
