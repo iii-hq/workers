@@ -1,6 +1,6 @@
 ---
 name: console-injectable-ui
-description: The authoring and delivery contract for worker UI injected into the running iii console — project layout, setup(host) and every slot, the runtime wire contract, Rust and Node registration, the shared build driver and its lint, scoped CSS, the shared hooks/format/icon packages, the dev loop, debugging, testing layers and the definition of done. Use when adding or changing a worker's console UI. Visual rules and every number live in ade/design-system; responsive UX and configuration forms live in ade/design-console-ui.
+description: The authoring and delivery contract for worker UI injected into the running iii console — project layout, setup(host) and every slot, the runtime wire contract, Rust and Node registration, the shared build driver and its lint, scoped CSS, the shared hooks/format/icon packages, the dev loop, debugging, testing layers and the definition of done. Use when adding or changing a worker's console UI, or when somebody asks for a page for a worker without saying where it opens; the iii app (phones, tablets, computers) doesn't show these pages. Visual rules and every number live in ade/design-system; responsive UX and configuration forms live in ade/design-console-ui.
 ---
 
 # Injectable console UI
@@ -10,6 +10,45 @@ stylesheets into every console tab **at runtime** — no console rebuild, no
 iframe, hot reload. This skill is the delivery contract. Looks, tokens and
 every number: `ade/design-system` (link to `ade/design-system` › Numbers,
 never restate one). Behavior across widths and forms: `ade/design-console-ui`.
+
+## Where the person opens it
+
+This page opens in the ADE only. The iii app, on phones, tablets and
+computers, doesn't show it: there a worker's screen is its **native screen**,
+which the ADE doesn't draw. A change to a page that exists needs no question.
+For a new one, settle it before you write anything. What the person said comes
+first: "in the ADE" or "in the console" is this skill, and "in the iii app",
+"on my phone" or "native" is the native screen. When they didn't say, look at
+where they write from, with your own session's id:
+`session::get { "session_id": "<your session id>" }`, `meta.metadata.surface`.
+
+| `surface` | The person is in | Do |
+|---|---|---|
+| `console` | The ADE | Ask |
+| `android`, `apple`, `desktop` | The iii app | Make the native screen, without asking, and say where it opens |
+| Anything else, or none | Unknown | Ask |
+
+Ask once, with `harness::ask`, before any file. Say in the question that the
+native screen opens in the iii app and not in the ADE, and give the two: **a
+page in the ADE**, or **a native screen in the iii app**.
+
+When you make the native screen without asking, your first message, before any
+file, says that it opens in the iii app and not in the ADE. The mark can be old: a
+conversation started in the app and continued here still has the app's, and that
+line is what lets the person stop you in time.
+
+For the native screen, leave this skill and read `native-ui`, or
+`iii-native-ui` in Claude Code. Both come with the kit `iii/app-skills`: when
+`directory::skills::list { "search": "native-ui" }` doesn't find them, say so
+and offer to install it. It also adds the `ui-simulator` worker to the project.
+On the person's yes, call
+`directory::download-kit { "kit": "iii/app-skills", "apply": true }`. An answer
+of `planned` installed nothing: the plan has something for the person to review
+under Agents & Skills › Kits, and you go on once they applied it.
+
+A worker can have both, so neither takes the other's place. When you hand the
+work to a sub-agent, write the answer in its task. If you are the sub-agent and
+the task doesn't say, you can't ask: report the question instead of choosing.
 
 ## How it works
 
