@@ -5,6 +5,7 @@ import {
   type AskEntry,
   mayDismiss,
   readAskEntry,
+  readHeldSpawn,
   recommendedSelection,
   structuredAnswers,
   type AskQuestionView,
@@ -16,11 +17,13 @@ import {
   sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
+  spawnTask,
   splitQuestion,
   detailLines,
   type TurnPosition,
   turnPositionOf,
   watchAskSession,
+  watchHeldSpawn,
 } from './ask'
 
 /**
@@ -740,6 +743,100 @@ describe('durable asks', () => {
       'offline',
     )
     await expect(readAskEntry({ call: vi.fn().mockResolvedValue({}) }, 's', 'q')).rejects.toThrow('Could not read')
+  })
+
+  // Prevents: a spawn held at the day's limit with no card in its chat, or
+  // with another call's.
+  it('finds the card a held spawn waits on by its call', async () => {
+    const held = (callId: string, deliverTo = 'harness::spawn', sessionId = 's1') => ({
+      session_id: sessionId,
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: deliverTo,
+      permission: { tool_use_id: callId },
+      about: { class: 'external_cost' },
+      questions: [
+        {
+          header: 'Sub-agents',
+          question: 'Start more?',
+          options: [{ label: 'Only this one' }, { label: "Don't start it" }],
+          free_text: false,
+        },
+      ],
+    })
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [held('c1'), held('c2', 'claude-code')], cursor: 'next' })
+      .mockResolvedValueOnce({ entries: [held('c2', undefined, 'another chat'), held('c2')] })
+    const view = await readHeldSpawn({ call }, { callId: 'c2', sessionId: 's1' })
+    expect(view).toMatchObject({ questionId: 'sp_t1_c2', sessionId: 's1', turnId: 't1' })
+    expect(view?.questions[0]).toMatchObject({ freeText: false, options: [{ label: 'Only this one' }, {}] })
+    expect(mayDismiss(view!)).toBe(false)
+    expect(await readHeldSpawn({ call: vi.fn().mockResolvedValue({ entries: [] }) }, { callId: 'c2' })).toBeNull()
+  })
+
+  // Prevents: a chat that waits with no card because one look for it failed.
+  it('finds the card on the next look after one that failed, and looks no more', async () => {
+    const card = {
+      session_id: 's1',
+      question_id: 'sp_t1_c1',
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: 'c1' },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    }
+    const { iii, fire } = fakeIii()
+    const call = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ entries: [card] })
+    const onFound = vi.fn()
+    const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith('failed'))
+    watch.read()
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith(expect.objectContaining({ questionId: 'sp_t1_c1' })))
+    fire('harness::on-ask', {})
+    expect(call).toHaveBeenCalledTimes(2)
+    // Another card's answer is not this one's; its own puts the task back.
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c2' })
+    expect(onFound).toHaveBeenCalledTimes(2)
+    fire('harness::on-ask-settled', { session_id: 's1', question_id: 'sp_t1_c1' })
+    expect(onFound).toHaveBeenLastCalledWith('settled')
+    watch.stop()
+  })
+
+  // Prevents: an answered card that stays, when the answer from another tab
+  // comes between the harness reading its list and the reply.
+  it('shows no card that was answered while it was looked up', async () => {
+    const card = (callId: string) => ({
+      session_id: 's1',
+      question_id: `sp_t1_${callId}`,
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: callId },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    })
+    for (const [settled, shown] of [
+      ['sp_t1_c1', 'settled'],
+      ['sp_t1_c2', expect.objectContaining({ questionId: 'sp_t1_c1' })],
+    ]) {
+      const { iii, fire } = fakeIii()
+      let reply = (_: unknown) => {}
+      const call = vi.fn().mockImplementation(() => new Promise((resolve) => (reply = resolve)))
+      const onFound = vi.fn()
+      const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+      fire('harness::on-ask-settled', { session_id: 's1', question_id: settled })
+      reply({ entries: [card('c1')] })
+      await vi.waitFor(() => expect(onFound.mock.calls).toEqual([[shown]]))
+      watch.stop()
+    }
+  })
+
+  it("reads a spawn's task as text", () => {
+    expect(spawnTask({ task: 'Fix the test' })).toBe('Fix the test')
+    const blocks = [{ type: 'text', text: 'Fix' }, { type: 'image' }, { type: 'text', text: 'this' }]
+    expect(spawnTask({ task: { role: 'custom', content: blocks } })).toBe('Fix\nthis')
+    expect(spawnTask({})).toBeNull()
   })
 
   it('hears durable settles in another tab and ignores other sessions', () => {

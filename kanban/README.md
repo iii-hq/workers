@@ -357,6 +357,39 @@ calls `kanban::on-change` for both. Creating a ticket with a `parent` does not c
 the parent's project or release; the console prefills them when you add a
 subtask from the parent, and you can change them.
 
+**What comes after what.** A ticket can say that it comes after others.
+`after` on `kanban::ticket::create` and `kanban::ticket::update` is the whole
+list, by key or uuid, at most 10, of any project; `[]` empties it. On an update,
+`remove_after` and `add_after` change some of it, so that two writers at once
+undo nothing of each other's; what is added goes last. **It only informs**: a
+card says what it waits for, and nothing is held back. Dispatch, the agents, the
+pace, the day a project lands and every order are the same with it and without
+it.
+
+```bash
+iii call kanban::ticket::update --json '{"id":"KAN-67","add_after":["KAN-58"]}'
+```
+
+- Refused, saying why: a ticket that isn't there or is deleted, the ticket
+  itself, one that already comes after it (through others too), a blank entry,
+  and more than 10. `remove_after` takes out a deleted ticket too, skips one that
+  isn't in the list, and refuses a blank entry and one that names no ticket.
+- A whole ticket lists them in `after`, each `{ id, key, title, done, status,
+  stage }`; a card and a milestone's ticket in `kanban::overview::get` have
+  `{ id, key, title, done }`, and leave an empty list out. `done` means that
+  nobody waits for it any more: its column's stage is `done` or `canceled`.
+  Moved back, it is waited for again.
+- `kanban::ticket::get` also says who comes after the ticket, in `waited_by`: the
+  same fields, by number, at most 50, and `waited_by_total` when there are more.
+- A deleted ticket is in neither list, and is there again once restored, even
+  when that makes 11. A new `after` leaves in place the deleted ones it doesn't
+  name; `remove_after` or `[]` takes them out. If another was meanwhile put where
+  the restored one would close a circle, the restored one leaves that one out of
+  its list, with an activity line.
+- A card carries `after_ids` too: every id, the deleted ones included. When the
+  ticket waited for changes, only its own event is sent, none for the tickets
+  that wait: a view finds by `after_ids` the cards that event is about.
+
 **Projects.** A project has a name, description, optional lead (an agent
 profile or `user`), color and `repos: ["owner/name"]`. Repositories are
 optional and `kanban::project::update` accepts `null` to clear them. The project is
@@ -872,7 +905,9 @@ or a computer:
 - **The board**: one column at a time under tabs with their counts on a phone,
   the columns side by side on a wide screen, where the backlog and what was
   canceled stand aside until they are asked for. A card shows its title, who
-  has it, its key, and its priority only when it is high or urgent. Drag a card
+  has it, its key, and its priority only when it is high or urgent; where
+  nothing else is said of it, what it comes after ("After KAN-58"), as its row in
+  the list, on the Timeline and on Home does. Drag a card
   to another column or place, or long-press it for Move to, Assign, Priority,
   Copy key and Share. Long columns load a page at a time (`offset`, `total`).
   With one project on screen its milestones stand over the columns (a touch on
@@ -892,7 +927,9 @@ or a computer:
   checklist of the description, `- [ ]` and `- [x]`, when nothing else says
   it), a ring with both, the plan of the agent on it, the milestones it is in
   and the day it is due, subtasks, tied tickets, and the conversation, with the
-  changes between two comments on one line. A ticket whose lines are all met is
+  changes between two comments on one line. Among the tied tickets are the ones
+  it comes after, each with a check once it is done, and the ones that wait for
+  it; "+ After" chooses them, several at once, and × takes one away. A ticket whose lines are all met is
   approved, or sent back with a word, right under its title. Write a comment or a reply as `user`, edit
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to

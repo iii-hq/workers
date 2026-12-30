@@ -266,8 +266,10 @@ pub async fn release(
         Ok(arguments) => arguments,
         Err(reason) => return PreCallOutcome::Deny(reason),
     };
-    let hooked = if held_by == HOLDER {
-        // Held here after the whole chain: no hook is left to run.
+    // The day's count of sub-agents holds a call last of all.
+    let counted = crate::subagent::day_count::holds(held_by);
+    let hooked = if held_by == HOLDER || counted {
+        // Held after the whole chain: no hook is left to run.
         PreCallOutcome::Continue {
             arguments,
             annotations: Map::new(),
@@ -286,7 +288,8 @@ pub async fn release(
             )
             .await
     };
-    let asked = if [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by) {
+    let allowed = [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by);
+    let asked = if allowed || counted {
         Asked::Allowed
     } else {
         Asked::NotYet

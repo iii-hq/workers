@@ -4,6 +4,20 @@
 
 ### Added
 
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
+- **After 60 sub-agents in a day, the person is asked.** The new setting
+  `max_children_per_day` (default 60, 0 = never ask) counts the new sub-agent
+  chats a chat and everything below it started in the last 24 hours. At the
+  limit `harness::spawn` waits, in every permission mode, for a card in the
+  chat: start up to 60 more, only this one, or don't start it. Other spawns of
+  the tree wait behind that card and follow its answer. `max_depth` and
+  `max_children` stay as they are. A setting other than the default keeps an
+  older harness from booting on the `harness` entry: set it back before a
+  rollback, and answer the open cards, which an older harness cannot finish.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

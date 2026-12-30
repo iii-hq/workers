@@ -2173,6 +2173,193 @@ async fn only_the_approval_gates_release_starts_a_sub_agent_in_another_harness()
     }
 }
 
+// Prevents: a mode that lets every call run (Full), or the person's yes in
+// approval-gate, that goes past the day's count; and a second question there
+// about a call that waited for room in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_past_the_days_count_waits_in_every_mode_and_the_gate_judges_it_once() {
+    let spawn = json!({"task": "fix the test"});
+    let judged = |calls: &[(String, Value)]| {
+        let gate = |(f, _): &&(String, Value)| f == "harness::hook::on-pre-call";
+        calls.iter().filter(gate).count()
+    };
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let holds_before_it_asks = |calls: &[(String, Value)]| {
+        let hold = calls.iter().position(stores_a_hold_of_the_count);
+        let card = calls.iter().position(opens_a_card);
+        hold.expect("no hold") < card.expect("no card")
+    };
+    let mut hooks = gate_lets_it_through();
+    // A count nobody can read asks, as a full one does.
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": spawn});
+    let (result, calls, turn) = generate_observed(reply, hooks.clone()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let held = &turn["calls"]["call_hold"];
+    assert_eq!(held["state"], "pending", "{turn}");
+    assert_eq!(held["held_by"], "harness::spawn::day-count");
+    assert_eq!((judged(&calls), created(&calls)), (1, false));
+    assert!(holds_before_it_asks(&calls), "{calls:?}");
+
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    held["held_arguments"] = spawn;
+    let (_, calls, turn) = release(json!({"call_hold": held}), hooks).await;
+    let waits = &turn["calls"]["call_hold"];
+    assert_eq!(waits["held_by"], "harness::spawn::day-count::approved");
+    assert!(!created(&calls), "{calls:?}");
+    assert!(holds_before_it_asks(&calls), "{calls:?}");
+
+    // Room by now: it starts, and the gate is not asked again.
+    let waits = json!({"call_hold": waits});
+    let (_, calls, _) = release(waits, gate_lets_it_through()).await;
+    assert_eq!((judged(&calls), created(&calls)), (0, true), "{calls:?}");
+    let runs = calls.iter().position(|(_, data)| {
+        data["scope"] == "harness_turn"
+            && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+    });
+    let child = calls.iter().position(|(f, _)| f == "session::create");
+    assert!(runs.expect("not dispatched") < child.unwrap(), "{calls:?}");
+}
+
+// Prevents: a second sub-agent for one call, when the harness dies between the
+// start and its result, and the release comes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_spawn_whose_result_was_not_stored_starts_once() {
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!("harness::spawn::day-count");
+    held["held_arguments"] = json!({"task": "fix the test"});
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        gate_lets_it_through(),
+        |function, data| {
+            function == "session::append" && data["message"]["function_call_id"] == "call_hold"
+        },
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(created(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "dispatched");
+
+    let (again, calls, _) = release(turn["calls"].clone(), gate_lets_it_through()).await;
+    assert!(!again.unwrap().resolved);
+    assert!(!created(&calls), "{calls:?}");
+}
+
+fn stores_a_hold_of_the_count((_, data): &(String, Value)) -> bool {
+    data["scope"] == "harness_turn"
+        && data["value"]["calls"]["call_hold"]["held_by"]
+            .as_str()
+            .is_some_and(day_count::holds)
+}
+
+fn opens_a_card((_, data): &(String, Value)) -> bool {
+    data["scope"] == crate::ask_store::SCOPE && data["value"].is_object()
+}
+
+// Prevents: a card about a call whose hold was not stored: its answer would
+// find nothing that waits, and the turn would wait for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_spawn_whose_hold_is_not_stored_asks_nobody() {
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    held["held_arguments"] = json!({"task": "fix the test"});
+    let mut hooks = gate_lets_it_through();
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        hooks,
+        |function, data| stores_a_hold_of_the_count(&(function.into(), data.clone())),
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!calls.iter().any(opens_a_card), "{calls:?}");
+    // Its yes in approval-gate can come again.
+    let call = &turn["calls"]["call_hold"];
+    assert_eq!(call["state"], "pending");
+    assert_eq!(call["held_by"], crate::hooks::APPROVAL_GATE_ID);
+}
+
+// Prevents: a tree whose next spawns wait behind a call nobody is asked about,
+// because its hold could not be stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_whose_hold_is_not_stored_leaves_the_count() {
+    let mut hooks = gate_lets_it_through();
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": {"task": "fix the test"}});
+    let (result, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        hooks,
+        |function, data| stores_a_hold_of_the_count(&(function.into(), data.clone())),
+        step_one,
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!calls.iter().any(opens_a_card), "{calls:?}");
+    let failed = calls.iter().rposition(stores_a_hold_of_the_count).unwrap();
+    let left = calls[failed..]
+        .iter()
+        .any(|(_, data)| data["scope"] == day_count::SCOPE);
+    assert!(left, "{calls:?}");
+}
+
+fn stores_that_it_runs((_, data): &(String, Value)) -> bool {
+    data["scope"] == "harness_turn" && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+}
+
+// Prevents: a yes on the count's card taken back, and the call asked about or
+// refused with others, because one write failed after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_count_let_go_keeps_its_place_when_a_write_fails() {
+    for (holder, kept) in [
+        ("harness::spawn::day-count", true),
+        (crate::hooks::APPROVAL_GATE_ID, false),
+    ] {
+        let mut held = held_call();
+        held["function_id"] = json!(crate::functions::SPAWN_ID);
+        held["held_by"] = json!(holder);
+        held["held_arguments"] = json!({"task": "fix the test"});
+        let (result, calls, _) = run_on_faulty_engine(
+            json!({"call_hold": held}),
+            json!([]),
+            None,
+            gate_lets_it_through(),
+            |function, data| stores_that_it_runs(&(function.into(), data.clone())),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+            },
+        )
+        .await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(!calls.iter().any(|(f, _)| f == "session::create"));
+        let failed = calls.iter().rposition(stores_that_it_runs).unwrap();
+        let left = calls[failed..]
+            .iter()
+            .any(|(_, data)| data["scope"] == day_count::SCOPE);
+        assert_eq!(!left, kept, "{holder}: {calls:?}");
+    }
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.
@@ -4763,6 +4950,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "harness::state::get" if data["scope"] == day_count::SCOPE => {
+                    hooks[day_count::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

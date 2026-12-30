@@ -15,9 +15,10 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
-use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
+use crate::types::turn::{CallCheckpoint, CallState, FunctionContractLedgerEntry, TurnStatus};
 
 fn apply_deferred_contract_updates_after_append(
     ledger: &mut BTreeMap<String, FunctionContractLedgerEntry>,
@@ -25,6 +26,141 @@ fn apply_deferred_contract_updates_after_append(
     updates: Vec<(String, FunctionContractLedgerEntry)>,
 ) {
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
+}
+
+/// Whether the person's answer still finds the held call: its turn goes on and
+/// the call has no result. One not on the record yet is being held right now.
+pub(crate) async fn waits(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    Ok(turn.is_some_and(|turn| {
+        turn.turn_id == turn_id
+            && !turn.status.is_terminal()
+            && turn
+                .calls
+                .get(call_id)
+                .is_none_or(|call| call.state == CallState::Pending)
+    }))
+}
+
+/// The error of a held call the person said no to.
+pub(crate) const DENIED: &str = "denied_by_person";
+
+/// Let a held call run, or end it with `refusal`, an error and what the agent
+/// reads. In a task of its own: a command may take minutes. `by_card`: as in
+/// the request.
+pub(crate) fn decide(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    call_id: &str,
+    refusal: Option<(&str, &str)>,
+    by_card: bool,
+) {
+    let mut request = FunctionResolveRequest {
+        session_id: session_id.into(),
+        turn_id: turn_id.into(),
+        function_call_id: call_id.into(),
+        action: Some("execute".into()),
+        by_card,
+        ..FunctionResolveRequest::default()
+    };
+    if let Some((error, message)) = refusal {
+        request.action = Some("deliver".into());
+        request.content = Some(vec![ContentBlock::text(message)]);
+        request.is_error = Some(true);
+        request.details = Some(json!({ "error": error, "message": message }));
+    }
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        let session_id = request.session_id.clone();
+        if let Err(error) = resolve(&deps, request).await {
+            tracing::error!(session_id, %error, "a call the person decided on could not go on");
+        }
+    });
+}
+
+/// End the spawns that were let go in a parked turn and left there: the harness
+/// died before their results were stored, or storing them failed. None is run
+/// again.
+pub(crate) fn end_interrupted(deps: &Deps, session_id: &str, turn_id: &str) {
+    let deps = deps.clone();
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        if let Err(error) = settle_interrupted(&deps, &session_id, &turn_id).await {
+            tracing::warn!(session_id, %error, "a spawn that was interrupted still holds up its turn");
+        }
+    });
+}
+
+/// Whether a spawn was let go and has no result yet.
+pub(crate) fn is_let_go(call: &CallCheckpoint) -> bool {
+    call.state == CallState::Dispatched
+        && call.function_id.as_deref() == Some(crate::functions::SPAWN_ID)
+}
+
+async fn settle_interrupted(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<(), HarnessError> {
+    // A release holds this lock until the result is stored.
+    let _guard = deps.locks.guard(session_id).await;
+    if crate::functions::delete_session_tree::guard_owner(deps, session_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let cfg = deps.cfg().await;
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let Some(mut record) =
+        turn.filter(|turn| turn.turn_id == turn_id && turn.status == TurnStatus::AwaitingFunctions)
+    else {
+        return Ok(());
+    };
+    let left = record.calls.iter().filter(|(_, call)| is_let_go(call));
+    let left: Vec<String> = left.map(|(id, _)| id.clone()).collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let session = deps.session().await;
+    let origin = json!({ "turn_id": turn_id });
+    // All of them before the turn goes on: it is parked no more after that.
+    for call_id in left {
+        let data = crate::turn_loop::interrupted_result();
+        let entry_id = ids::function_result_entry_id(turn_id, &call_id);
+        let message = AgentMessage::FunctionResult(FunctionResultMessage {
+            role: FunctionResultRoleTag::FunctionResult,
+            function_call_id: call_id.clone(),
+            function_id: crate::functions::SPAWN_ID.into(),
+            content: data.content,
+            details: data.details,
+            is_error: data.is_error,
+            timestamp: AgentMessage::now_ms(),
+        });
+        // A result that was stored before the turn could be stays: it has this id.
+        session
+            .append(session_id, &message, Some(&entry_id), None, Some(&origin))
+            .await?;
+        apply_deferred_contract_updates_after_append(
+            &mut record.function_contract_ledger,
+            &call_id,
+            Vec::new(),
+        );
+        if let Some(cp) = record.calls.get_mut(&call_id) {
+            cp.state = CallState::Done;
+            cp.entry_id = Some(entry_id);
+            cp.held_by = None;
+        }
+    }
+    persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+    Ok(())
 }
 
 /// Settle a pending call and resume the parked turn.
@@ -294,27 +430,58 @@ pub async fn resolve(
             // approved for another namespace takes the generic path, which
             // refuses it (`observe::invoke`).
             if function_id == crate::functions::SPAWN_ID && namespace == implicit {
-                // Dispatched + persist BEFORE the spawn (mirrors the non-spawn
-                // path below): a crash or redelivered resolve between a
-                // successful spawn and the Done persist would otherwise still
-                // see Pending and seed a SECOND child for the same call.
-                if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
-                    cp.state = CallState::Dispatched;
-                }
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-
-                // Released by the approval gate's hold: the person approved
-                // it. A hold of another hook is no approval of theirs.
-                let released_by_gate = held_by == crate::hooks::APPROVAL_GATE_ID;
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let call_id = &req.function_call_id;
+                let admitted = Box::pin(day_count::admit(
                     deps,
                     &record,
-                    &req.function_call_id,
+                    call_id,
                     &arguments,
-                    released_by_gate,
-                )
-                .await
-                {
+                    Some(&held_by),
+                ))
+                .await;
+                // What becomes of the call is persisted BEFORE it happens.
+                // Held: an answer to its card has to find the hold.
+                // Dispatched (as the non-spawn path below): a crash or
+                // redelivered resolve between a successful spawn and the Done
+                // persist would otherwise still see Pending and seed a SECOND
+                // child for the same call.
+                if let (Ok(admitted), Some(cp)) = (&admitted, record.calls.get_mut(call_id)) {
+                    match admitted {
+                        Admitted::Goes(_) => cp.state = CallState::Dispatched,
+                        Admitted::Held(held) => {
+                            cp.held_by = Some(held.by.into());
+                            cp.held_arguments = Some(arguments.clone());
+                            cp.pending_at = Some(AgentMessage::now_ms());
+                            record.status = TurnStatus::AwaitingFunctions;
+                            record.updated_at = AgentMessage::now_ms();
+                        }
+                    }
+                    let stored =
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await;
+                    if let Err(error) = stored {
+                        // One that waited in the count before has its hold
+                        // stored: what it got there, the person's yes too,
+                        // stays, and the sweep runs it again.
+                        if !day_count::holds(&held_by) {
+                            Box::pin(day_count::forget(deps, &record, call_id)).await;
+                        }
+                        return Err(error);
+                    }
+                }
+                let started = match admitted {
+                    Ok(Admitted::Goes(goes)) => {
+                        Box::pin(day_count::start(deps, &record, call_id, &arguments, goes)).await
+                    }
+                    Ok(Admitted::Held(held)) => {
+                        Box::pin(day_count::ask(deps, held)).await;
+                        return Ok(FunctionResolveResponse {
+                            resolved: true,
+                            turn_resumed: false,
+                        });
+                    }
+                    Err(data) => Err(data),
+                };
+                let (mut data, child) = match started {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
                     Err(data) => (data, None),
                 };
@@ -755,6 +922,7 @@ pub async fn sweep_expired(
 ) -> Result<u64, HarnessError> {
     let cfg = deps.cfg().await;
     let now = AgentMessage::now_ms();
+    day_count::heal(deps, records).await;
 
     // Collect expired (session, turn, call) tuples first; resolve re-reads.
     let mut expired: Vec<(String, String, String)> = Vec::new();

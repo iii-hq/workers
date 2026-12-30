@@ -21,6 +21,7 @@ use crate::error::HarnessError;
 use crate::ids;
 use crate::policy::{self, CallKind, CompiledPolicy};
 pub use crate::queue::TURN_QUEUE;
+use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::event::ErrorKind;
 use crate::types::message::{AgentMessage, AssistantMessage, ErrorDetails, empty_assistant};
@@ -3151,11 +3152,34 @@ async fn finish_step(
                 // Not held: no person approved it (a sub-agent in another
                 // harness needs that where approval-gate runs,
                 // `delegation::admit`).
-                let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
-                    deps, &record, &call.id, &eff_args, false,
-                ))
-                .await
-                {
+                let admitted =
+                    Box::pin(day_count::admit(deps, &record, &call.id, &eff_args, None)).await;
+                let started = match admitted {
+                    Ok(Admitted::Goes(goes)) => {
+                        Box::pin(day_count::start(deps, &record, &call.id, &eff_args, goes)).await
+                    }
+                    // Past `max_children_per_day`: held like a hook's hold.
+                    Ok(Admitted::Held(held)) => {
+                        let info = call::PendingInfo {
+                            held_by: Some(held.by.into()),
+                            held_arguments: Some(eff_args),
+                            reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
+                            ..Default::default()
+                        };
+                        checkpoint_pending(&mut record, &call.id, call, &info);
+                        let stored =
+                            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                                .await;
+                        if let Err(error) = stored {
+                            Box::pin(day_count::forget(deps, &record, &call.id)).await;
+                            return Err(error);
+                        }
+                        Box::pin(day_count::ask(deps, held)).await;
+                        continue;
+                    }
+                    Err(data) => Err(data),
+                };
+                let (mut data, child) = match started {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
                     Err(data) => (data, None),
                 };
@@ -4522,6 +4546,7 @@ async fn finalize_failed(
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
     crate::limits::withdraw_cards(deps, record).await;
+    Box::pin(day_count::turn_ended(deps, record)).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
@@ -4958,6 +4983,7 @@ pub(crate) async fn finalize_cancelled(
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
     crate::limits::withdraw_cards(deps, record).await;
+    Box::pin(day_count::turn_ended(deps, record)).await;
     let cfg = deps.cfg().await;
     // Deliver any parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
@@ -5438,7 +5464,7 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> call::ResultData {
+pub(crate) fn interrupted_result() -> call::ResultData {
     call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"

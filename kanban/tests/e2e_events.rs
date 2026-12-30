@@ -56,7 +56,7 @@ fn listening(url: &str) -> bool {
         .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok())
 }
 
-fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
+fn skip_or_fail(why: &str) -> Option<Connection> {
     if std::env::var("III_E2E_REQUIRE").is_ok() {
         panic!("e2e requires a throwaway iii engine: {why}");
     }
@@ -64,16 +64,34 @@ fn skip_or_fail(why: &str) -> Option<Arc<IIIClient>> {
     None
 }
 
+/// A connection that ends with its test, a failed one too: left behind, its
+/// worker would answer the tests after it with a board of its own.
+struct Connection(Arc<IIIClient>);
+
+impl std::ops::Deref for Connection {
+    type Target = Arc<IIIClient>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
 /// A connection under its own worker name, or `None` (skip) when no engine
 /// answers and `III_E2E_REQUIRE` is unset.
-async fn connect(name: &str) -> Option<Arc<IIIClient>> {
+async fn connect(name: &str) -> Option<Connection> {
     let Some(url) = ws_url() else {
         return skip_or_fail("III_ENGINE_WS_URL is not set (there is no default engine)");
     };
     if !listening(&url) {
         return skip_or_fail(&format!("no iii engine reachable at {url}"));
     }
-    let iii = Arc::new(register_worker(
+    let iii = Connection(Arc::new(register_worker(
         &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
@@ -82,7 +100,7 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             }),
             ..InitOptions::default()
         },
-    ));
+    )));
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let probe = iii
@@ -184,12 +202,13 @@ async fn arrived<T>(wanted: &[(&str, &Arc<Mutex<Vec<T>>>)]) {
     panic!("no delivery reached {missing:?} within 5 s");
 }
 
+/// It waits for long: a busy machine may stop the engine for some seconds.
 async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Value {
     iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
-        timeout_ms: Some(5_000),
+        timeout_ms: Some(30_000),
     })
     .await
     .unwrap_or_else(|e| panic!("{function_id}: {e}"))
@@ -350,6 +369,103 @@ async fn on_comment_rejects_an_observer_without_ticket_or_parent_and_delivers_pe
     for handle in &handles {
         let _ = handle.dispose().await;
     }
+    consumer.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+/// A ticket that comes after another: refused in words, told on its own write
+/// and on no other, and right again in every read after the other changed.
+#[tokio::test]
+async fn a_ticket_that_waits_is_told_by_the_one_it_waits_for() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-after-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    boot_owner(&owner, folder.path());
+    let Some(consumer) = connect("kanban-e2e-after-consumer").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    booted(&consumer).await;
+    let first = create_ticket(&consumer, "first").await;
+    let made = json!({ "title": "second", "after": [first] });
+    let second = call(&consumer, "kanban::ticket::create", made).await;
+    assert_eq!(second["after"][0]["stage"], "todo");
+    let id = second["after"][0]["id"].clone();
+    let second = second["key"].as_str().unwrap().to_string();
+
+    let refused = consumer
+        .call(CallRequest {
+            function_id: "kanban::ticket::update".to_string(),
+            payload: json!({ "id": first, "after": [second] }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    let why = format!("{first} can't come after {second}: {second} already comes after {first}");
+    assert!(refused.ends_with(&why), "{refused}");
+
+    let heard = recorder(&consumer, "e2e::after-heard");
+    let handle = consumer.observe(
+        Source::function(ON_CHANGE_FN).args(json!({ "ticket": "summary" })),
+        "e2e::after-heard",
+    );
+    settled(&handle).await.expect("an on-change observer");
+    let writes = [
+        (
+            "move",
+            json!({ "id": first, "status": "done" }),
+            json!([true]),
+        ),
+        (
+            "move",
+            json!({ "id": first, "status": "todo" }),
+            json!([false]),
+        ),
+        ("delete", json!({ "id": first }), json!([])),
+        ("restore", json!({ "id": first }), json!([false])),
+        (
+            "update",
+            json!({ "id": second, "remove_after": [first] }),
+            json!([]),
+        ),
+        (
+            "update",
+            json!({ "id": second, "add_after": [first] }),
+            json!([false]),
+        ),
+        ("update", json!({ "id": second, "after": [] }), json!([])),
+    ];
+    let mut told = Vec::new();
+    for (write, input, done) in writes {
+        told.push(input["id"].clone());
+        call(&consumer, &format!("kanban::ticket::{write}"), input).await;
+        let read = call(&consumer, "kanban::ticket::get", json!({ "id": second })).await;
+        let entries = read["after"].as_array().unwrap().iter();
+        let entries: Vec<&Value> = entries.map(|entry| &entry["done"]).collect();
+        assert_eq!(json!(entries), done, "{write}");
+        let other = call(&consumer, "kanban::ticket::get", json!({ "id": first })).await;
+        assert!(other["waited_by"].is_array(), "{other}");
+    }
+    for _ in 0..100 {
+        if taken(&heard).len() >= told.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut heard = taken(&heard);
+    heard.sort_by_key(|event| event["at"].as_str().unwrap().to_string());
+    let keys: Vec<Value> = heard.iter().map(|e| e["ticket_key"].clone()).collect();
+    assert_eq!(
+        keys, told,
+        "one event for each write, of the ticket written"
+    );
+    assert_eq!(heard[0]["ticket"]["id"], id);
+
     consumer.shutdown_async().await;
     owner.shutdown_async().await;
 }

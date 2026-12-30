@@ -131,7 +131,7 @@ pub(crate) fn admit(
 
 /// A turn the person stopped starts no sub-agent: the stop's cascade may
 /// already have gone past its children.
-fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
+pub(crate) fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
     if parent.abort || deps.cancels.is_fired(&parent.turn_id) {
         return Err(HarnessError::rejected(
             "parent_stopping",
