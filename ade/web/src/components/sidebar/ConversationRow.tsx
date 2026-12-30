@@ -327,7 +327,7 @@ export function ConversationRow({
             onToggleArchive={onToggleArchive}
           />
           <DropdownMenuSeparator className="my-1.5" />
-          {!card && unsentText && onDiscardDraft ? (
+          {(!card || view.touch) && unsentText && onDiscardDraft ? (
             <ChatMenuItem
               onClick={(event) => onDiscardDraft(event.detail === 0)}
             >

@@ -630,6 +630,25 @@ describe('ConversationRow gestures', () => {
     ])
   })
 
+  it("discards from the menu on touch, not from a card's middle", () => {
+    const onDiscardDraft = vi.fn()
+    const row = mount({
+      ...full,
+      view: { ...CARD, touch: true },
+      onDiscardDraft,
+    })
+    expect(row.querySelector('[aria-label^="discard the draft"]')).toBeNull()
+    send(
+      row,
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((entry) => entry.textContent === 'Discard draft')
+    act(() => item?.click())
+    expect(onDiscardDraft).toHaveBeenCalledTimes(1)
+  })
+
   it('lets keys on its buttons reach the app, and does nothing with them', () => {
     const onSelect = vi.fn()
     const heard = vi.fn()
