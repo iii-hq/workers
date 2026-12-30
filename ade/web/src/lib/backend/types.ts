@@ -1,8 +1,9 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ChatNeed, ModelId, ObserverWaiting } from '@/types/chat'
+import type { ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
+import type { NeedsYou } from './needs-you'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -524,7 +525,7 @@ export interface ChatBackend {
    * (`harness::needs-you::list`), keyed by session id. Rejects when the
    * snapshot is unavailable.
    */
-  listNeedsYou?(): Promise<Map<string, ChatNeed>>
+  listNeedsYou?(): Promise<NeedsYou>
   /**
    * `harness::on-needs-you` for every session (plus one catch-up call per
    * reconnect): the signal to refetch `listNeedsYou`.

@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { LinkReading } from '@/lib/linked-items'
+import type { ChatSnooze } from '@/lib/chat-snooze'
 import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
@@ -384,6 +385,8 @@ export interface StatusSince {
   status: ConversationStatus
   /** When the session took that status (epoch ms); absent when not heard. */
   since?: number
+  /** The same by the engine's clock. */
+  at?: number
   /** The `status_reason` that `reasonSince` belongs to. */
   reason?: string
   reasonSince: number
@@ -894,6 +897,17 @@ export interface Conversation {
    * metadata only names it. Joined onto the list by the chat panel.
    */
   linkReadings?: readonly LinkReading[]
+  /** Since when it waits on the person (epoch ms), when the harness said it:
+   *  the newest of what it waits for. */
+  needsYouSince?: number
+  /** When the newest came of what holds one of its sub-agents, in the list or
+   *  not (epoch ms); `Infinity` for an approval. */
+  asksBelow?: number
+  /**
+   * The person put it to sleep (`session::snooze`), also once its time has
+   * come. Joined onto the list; absent on an engine without snooze.
+   */
+  snoozed?: ChatSnooze
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

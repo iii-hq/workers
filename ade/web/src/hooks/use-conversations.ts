@@ -99,6 +99,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { onlyMoved } from '@/lib/only-moved'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -195,6 +196,11 @@ import {
   type ArchivedConversations,
   useArchivedConversations,
 } from './use-archived-conversations'
+import {
+  type ChatSnoozing,
+  useChatPlacement,
+  useChatPlaces,
+} from './use-chat-placement'
 import {
   type OlderConversations,
   useOlderConversations,
@@ -1955,6 +1961,8 @@ export interface ConversationsApi {
   conversationRecords: Conversation[]
   /** The archive the engine keeps, and moving chats in and out of it. */
   archivedConversations: ArchivedConversations
+  /** Putting chats to sleep; `Conversation.snoozed` says which are. */
+  snoozing: ChatSnoozing
   activeId: string | null
   active: Conversation | null
   /** Current engine connection, used to avoid presenting cached work as live. */
@@ -2657,6 +2665,12 @@ export function useConversations(
    * what the sidebar hides; `archiveVersion` follows its `version`. */
   const archiveRef = useRef(emptyArchiveKnowledge())
   const [archiveVersion, setArchiveVersion] = useState(0)
+  /** Where the person put their chats: told of every read and event. */
+  const places = useChatPlaces()
+  /** Set by `useChatPlacement` below, for the events above it. */
+  const sleepsThroughRef = useRef<(event: StatusChangedEvent) => boolean>(
+    () => false,
+  )
   const [listReads, setListReads] = useState(0)
   /** Set by `useArchivedConversations` below, for the effects above it. */
   const archiveOutweighsRef = useRef(
@@ -2879,6 +2893,7 @@ export function useConversations(
    * adds them, less the ones deleted meanwhile. */
   const beginSessionRead = useCallback(() => {
     const began = archiveReadBegins(archiveRef.current)
+    const place = places.beginRead()
     const deletesBefore = deletesRef.current.count
     return (metas: readonly SessionMeta[]) => {
       const present = metas.filter(
@@ -2892,9 +2907,10 @@ export function useConversations(
       for (const meta of present)
         rememberParentLink(archive, meta.session_id, meta.metadata, began)
       setArchiveVersion(archive.version)
+      place(present)
       setConversations((prev) => mergeSessionListSnapshot(prev, present))
     }
-  }, [])
+  }, [places])
   const readOlderSessions = useCallback(async () => {
     const add = beginSessionRead()
     const metas = await listOlderSessions()
@@ -2977,6 +2993,7 @@ export function useConversations(
       const run = (attempt: number) => {
         sessionMetaLookupTimersRef.current.delete(sessionId)
         const began = archiveReadBegins(archiveRef.current)
+        const place = places.beginRead()
         void getSession(sessionId)
           .then(async (meta) => {
             if (
@@ -3030,6 +3047,8 @@ export function useConversations(
             // way, for a panel that shows it; the sidebar leaves out the
             // sessions of an archived conversation.
             const archive = archiveRef.current
+            if (meta) place([meta])
+            else places.forget(sessionId)
             if (meta) {
               rememberParentLink(archive, sessionId, meta.metadata, began)
               const archived = isArchivedMetadata(meta.metadata)
@@ -3073,10 +3092,11 @@ export function useConversations(
                 const merged = existing
                   ? mergeConversationMeta(existing, meta)
                   : conversationFromMeta(meta)
-                void ringForCompletionEvent(
-                  pending.event,
-                  conversationBeforeQueuedCompletion(merged, pending),
-                )
+                if (!sleepsThroughRef.current(pending.event))
+                  void ringForCompletionEvent(
+                    pending.event,
+                    conversationBeforeQueuedCompletion(merged, pending),
+                  )
               }
             }
             setConversations((current) => {
@@ -3137,6 +3157,7 @@ export function useConversations(
       clearConversationMissing,
       invalidateSessionMetaLookup,
       markConversationMissing,
+      places,
       restoreArchivedTree,
     ],
   )
@@ -3235,6 +3256,7 @@ export function useConversations(
           let revalidate: string[] = []
           try {
             const began = archiveReadBegins(archiveRef.current)
+            const place = places.beginRead()
             const metas = await listSessions()
             if (
               cancelled ||
@@ -3290,6 +3312,7 @@ export function useConversations(
                 began,
               )
             setArchiveVersion(archiveRef.current.version)
+            place(safeMetas)
             restartOlderConversations()
             setConversations((prev) =>
               mergeSessionListSnapshot(prev, safeMetas),
@@ -3342,6 +3365,7 @@ export function useConversations(
     lookupSessionMeta,
     refreshRevision,
     invalidateSessionMetaLookups,
+    places,
     restartOlderConversations,
   ])
 
@@ -3463,6 +3487,8 @@ export function useConversations(
           )
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
+          if (!places.heard(event))
+            lookupSessionMeta(event.session_id, { retries: 1 })
           const current = conversationsRef.current.find(
             (conversation) => conversation.id === event.session_id,
           )
@@ -3538,6 +3564,7 @@ export function useConversations(
           }
           const known = current !== undefined
           const next = current && applyConversationMetadataEvent(current, event)
+          const moved = current !== undefined && onlyMoved(current, event)
           // Like editMeta: an edit before the next render builds on this event.
           if (next)
             conversationsRef.current = conversationsRef.current.map((c) =>
@@ -3555,8 +3582,9 @@ export function useConversations(
               keepPath: movedTo,
             })
           // The row's time is the session's updated_at, never this event's
-          // (an archive or an unarchive keeps it).
-          if (known && !archiveChanged) readUpdatedAt(event.session_id)
+          // (an archive and a snooze keep it).
+          if (known && !archiveChanged && !moved)
+            readUpdatedAt(event.session_id)
           if (!known) {
             const requireWatched =
               (watchCountsRef.current.get(event.session_id) ?? 0) > 0
@@ -3600,7 +3628,8 @@ export function useConversations(
             pendingCompletionBellRef.current.set(event.session_id, pending)
           } else {
             pendingCompletionBellRef.current.delete(event.session_id)
-            void ringForCompletionEvent(event, conversation)
+            if (!sleepsThroughRef.current(event))
+              void ringForCompletionEvent(event, conversation)
           }
           patchConversation(event.session_id, (current) =>
             applyConversationStatusEvent(current, event),
@@ -3629,6 +3658,7 @@ export function useConversations(
           tellMentionsOfDelete(conversationsRef.current, event.session_id)
           letUnsentGoRef.current(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
+          places.forget(event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
           deletesRef.current.at.set(event.session_id, deletesRef.current.count)
@@ -3678,6 +3708,7 @@ export function useConversations(
     patchConversation,
     invalidateSessionMetaLookup,
     lookupSessionMeta,
+    places,
     readUpdatedAt,
     restoreArchivedTree,
     forgetOlderConversation,
@@ -4120,6 +4151,7 @@ export function useConversations(
 
   const beginArchivedRead = useCallback(() => {
     const began = archiveReadBegins(archiveRef.current)
+    const place = places.beginRead()
     const deletesBefore = deletesRef.current.count
     return (metas: readonly SessionMeta[]) => {
       const archive = archiveRef.current
@@ -4133,9 +4165,10 @@ export function useConversations(
         applyArchiveRead(archive, meta.session_id, true, began)
       }
       setArchiveVersion(archive.version)
+      place(present)
       setConversations((prev) => mergeSessionListSnapshot(prev, present))
     }
-  }, [])
+  }, [places])
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
   /** Keep a chat open that is in the archive, or below a chat in it. */
@@ -4184,6 +4217,35 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
+  const { snoozing, placed, sleepsThrough } = useChatPlacement({
+    places,
+    enabled: serverEnabled === true,
+    listReads,
+    isArchived: useCallback(
+      (id: string) => archiveRef.current.roots.has(id),
+      [],
+    ),
+    beginRead: beginSessionRead,
+    readAgain: lookupSessionMeta,
+  })
+  sleepsThroughRef.current = sleepsThrough
+  const placedConversations = useMemo(
+    () => placed(listedConversations),
+    [placed, listedConversations],
+  )
+  const placedRecords = useMemo(
+    () => placed(conversations),
+    [placed, conversations],
+  )
+  const placedArchive = useMemo(
+    () => ({
+      ...archivedConversations,
+      chats: placed(archivedConversations.chats),
+      below: placed(archivedConversations.below),
+    }),
+    [placed, archivedConversations],
+  )
+
   /** What the active pointer can stand on. */
   const openable = useMemo(() => {
     const { chats, below } = archivedConversations
@@ -4212,6 +4274,10 @@ export function useConversations(
   const active = useMemo(
     () => openable.find((c) => c.id === activeId) ?? null,
     [openable, activeId],
+  )
+  const placedActive = useMemo(
+    () => active && placed([active])[0],
+    [active, placed],
   )
   const missingConversationIds = useMemo(
     () => new Set(missingSessionIds),
@@ -5599,11 +5665,12 @@ export function useConversations(
   }, [serverEnabled, flushDraft])
 
   return {
-    conversations: listedConversations,
-    conversationRecords: conversations,
-    archivedConversations,
+    conversations: placedConversations,
+    conversationRecords: placedRecords,
+    archivedConversations: placedArchive,
+    snoozing,
     activeId,
-    active,
+    active: placedActive,
     connectionState,
     conversationsLoading,
     conversationsError,

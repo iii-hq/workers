@@ -47,6 +47,23 @@ describe('withNeedsYou', () => {
     expect(other[0].needsYou).toBe('approval')
   })
 
+  it('joins since when, and draws a row again only when that changed', () => {
+    const list = [chat('held')]
+    const pass = (since: number) =>
+      withNeedsYou(
+        list,
+        Object.assign(new Map([['held', 'input' as const]]), {
+          since: new Map([['held', since]]),
+        }),
+      )[0]
+    expect(pass(7).needsYouSince).toBe(7)
+    expect(pass(7)).toBe(pass(7))
+    expect(pass(8).needsYouSince).toBe(8)
+    expect(withNeedsYou([pass(8)], new Map())[0]).not.toHaveProperty(
+      'needsYouSince',
+    )
+  })
+
   it('returns the same list when nothing changed', () => {
     const list = [chat('a'), chat('b')]
     expect(withNeedsYou(list, new Map())).toBe(list)
