@@ -64,6 +64,7 @@ vi.mock('@/components/workspace/PaneTabStrip', () => ({
     )),
 }))
 vi.mock('@/components/workspace/pane-controls', () => ({
+  ExpandedPaneBar: () => null,
   PanelDragHandle: () => null,
   ResizeHandle: () => null,
   EdgeAddZone: () => null,
