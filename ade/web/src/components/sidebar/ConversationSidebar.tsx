@@ -94,7 +94,7 @@ import {
   ListedConversationRow,
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
-import { OlderChats } from './OlderChats'
+import { OlderChats, UnreadPinned } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
@@ -643,6 +643,9 @@ export function ConversationSidebar({
     if (older?.hasMore)
       older.read([...savedPinned].filter((id) => !byId.has(id)))
   }, [older, savedPinned, byId])
+  const unreadPinned = (older?.unread ?? []).filter(
+    (id) => savedPinned.has(id) && !byId.has(id),
+  ).length
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -1427,6 +1430,13 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
+      {older ? (
+        <UnreadPinned
+          count={unreadPinned}
+          reading={older.readingUnread}
+          onRetry={older.readUnread}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
