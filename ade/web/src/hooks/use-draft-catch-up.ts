@@ -9,7 +9,7 @@ import { joinFiles, joinTexts } from '@/lib/join-drafts'
 import { replaceLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
 import type { DraftContent } from '@/lib/unsent-elsewhere'
-import type { Conversation } from '@/types/chat'
+import type { Attachment, Conversation } from '@/types/chat'
 import type { SavedDraft } from './use-conversations'
 
 /** After such a pause the next key may be the first since another browser. */
@@ -17,6 +17,14 @@ const PAUSE_MS = 5_000
 
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
+
+/** A file stands somewhere else in the words `there`. Only where both say its
+ *  place: a draft saved from a browser says none. */
+const isMoved = (here: readonly Attachment[], there: readonly Attachment[]) =>
+  there.some(({ attachmentId, offset }) => {
+    const own = here.find((chip) => chip.attachmentId === attachmentId)?.offset
+    return own !== undefined && offset !== undefined && own !== offset
+  })
 
 /**
  * Saving a draft makes no event, so what another browser wrote in a chat is
@@ -101,22 +109,21 @@ export function useDraftCatchUp({
         text: held.draftText ?? '',
         files: draftAttachmentIds(parked),
       }
+      const here = filesOf(open)
+      const mine = draftTextsRef.current.get(id) ?? before.text
       if (
         isEmpty(there) ||
         ours.has(there.text) ||
         ((there.text === before.text ||
           (!there.text.trim() && !before.text.trim())) &&
-          there.files.join() === before.files.join())
+          there.files.join() === before.files.join() &&
+          // Of words written on here since, only this browser knows the places.
+          !(mine === there.text && isMoved(here, parked)))
       )
         return
 
       const wrote = ours.size > 0 || latest.current.isSaving(id)
-      const here = filesOf(open)
-      const text = joinTexts(
-        before.text,
-        draftTextsRef.current.get(id) ?? before.text,
-        there.text,
-      )
+      const text = joinTexts(before.text, mine, there.text)
       const files = joinFiles(
         before.files,
         here,
