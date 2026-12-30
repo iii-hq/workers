@@ -177,7 +177,9 @@ it('lists every engine with its state, and never checks the one in use', async (
   expect(state('rack')).toBe('Not answering')
   expect(row('rack').textContent).toContain('Unable to reach it.')
   expect(checkEngine).toHaveBeenCalledTimes(2)
-  expect(checkEngine).not.toHaveBeenCalledWith('home', expect.anything())
+  expect(
+    vi.mocked(checkEngine).mock.calls.map(([target]) => target),
+  ).not.toContain('home')
   expect(document.documentElement.outerHTML).not.toContain('s3cret')
 
   delete answer[rack.url]
@@ -224,7 +226,9 @@ it('can’t switch off the engine this tab is on', async () => {
   noteConnectedEngine(studio)
   await render()
   expect(state('studio')).toBe('Connected')
-  expect(checkEngine).toHaveBeenCalledWith('home', expect.anything())
+  expect(checkEngine).toHaveBeenCalledWith('home', expect.anything(), {
+    withName: true,
+  })
   expect(checkEngine).toHaveBeenCalledTimes(1)
   await press('Use Studio, this tab is on it')
   expect(loadSavedEngines()[0].off).toBeUndefined()
@@ -267,6 +271,7 @@ it('empties the token when the address becomes another server’s', async () => 
   expect(checkEngine).toHaveBeenLastCalledWith(
     expect.not.objectContaining({ token: expect.anything() }),
     expect.anything(),
+    { withName: true },
   )
   expect(state('studio')).toBe('Reachable')
 })
