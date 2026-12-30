@@ -14,7 +14,6 @@ import {
 import { IconButton } from '@/components/ui/IconButton'
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
-  EDITORS,
   type EditorTarget,
   editorLabel,
   isOpenablePath,
@@ -22,7 +21,7 @@ import {
 import { requestEditorSettings } from '@/lib/editor-settings-request'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { openInEditor } from '@/lib/open-in-editor'
-import { usePreferredEditor } from '@/lib/preferred-editor'
+import { useEditors, usePreferredEditor } from '@/lib/preferred-editor'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 
 /** ⌘O adds a folder and ⇧⌘O starts a chat, so this takes the modifiers of
@@ -54,10 +53,11 @@ export function EditorMenuItems({
   shortcut?: boolean
 }) {
   const preferred = usePreferredEditor()
+  const editors = useEditors()
   if (!useCanOpenInEditor(target.path)) return null
   return (
     <>
-      {EDITORS.map(({ id, label }) => (
+      {editors.map(({ id, label }) => (
         <DropdownMenuItem key={id} onSelect={() => openInEditor(target, id)}>
           <SquareArrowOutUpRight
             aria-hidden
@@ -115,6 +115,7 @@ export function useOpenInEditorCommand(
   folder: string | null,
 ): void {
   const title = `Open in ${editorLabel(usePreferredEditor())}`
+  const editors = useEditors()
   const canOpen = useCanOpenInEditor(folder)
   useEffect(() => {
     if (!commands || !folder || !canOpen) return
@@ -124,11 +125,11 @@ export function useOpenInEditorCommand(
         id: `open-in-editor:${folder}`,
         title,
         detail: `Open ${folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder} (${folder})`,
-        keywords: ['editor', 'ide', 'folder', ...EDITORS.map((e) => e.label)],
+        keywords: ['editor', 'ide', 'folder', ...editors.map((e) => e.label)],
         shortcut: OPEN_IN_EDITOR_SHORTCUT,
         firesWhileTyping: true,
         run: () => openInEditor({ path: folder, kind: 'folder' }),
       },
     ])
-  }, [commands, folder, canOpen, title])
+  }, [commands, folder, canOpen, title, editors])
 }

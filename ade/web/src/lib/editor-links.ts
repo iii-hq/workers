@@ -1,3 +1,8 @@
+import {
+  loadOwnEditor,
+  ownEditorUrl,
+  reachesOtherMachines,
+} from './own-editor'
 import { type SshHost, sshHostText } from './ssh-host'
 
 /**
@@ -7,7 +12,8 @@ import { type SshHost, sshHostText } from './ssh-host'
  * engine's machine may have no screen at all.
  */
 
-export type EditorId = 'cursor' | 'vscode' | 'zed'
+/** `own`: the one its person set up, see `own-editor`. */
+export type EditorId = 'cursor' | 'vscode' | 'zed' | 'own'
 
 export interface Editor {
   id: EditorId
@@ -20,6 +26,12 @@ export const EDITORS: readonly Editor[] = [
   { id: 'zed', label: 'Zed' },
 ]
 
+/** Those to choose from, their person's own last. */
+export function editors(): readonly Editor[] {
+  const own = loadOwnEditor()
+  return own ? [...EDITORS, { id: 'own', label: own.name }] : EDITORS
+}
+
 export interface EditorTarget {
   /** Absolute, as the engine's machine names it. */
   path: string
@@ -29,11 +41,11 @@ export interface EditorTarget {
 }
 
 export function isEditorId(value: unknown): value is EditorId {
-  return EDITORS.some((editor) => editor.id === value)
+  return editors().some((editor) => editor.id === value)
 }
 
 export function editorLabel(id: EditorId): string {
-  return EDITORS.find((editor) => editor.id === id)?.label ?? id
+  return editors().find((editor) => editor.id === id)?.label ?? id
 }
 
 /**
@@ -88,7 +100,7 @@ function remoteAuthority(ssh: SshHost): string {
   return [...json].map((char) => char.charCodeAt(0).toString(16)).join('')
 }
 
-function remoteUrl(id: EditorId, target: EditorTarget, ssh: SshHost): string {
+function remoteUrl(id: Exclude<EditorId, 'own'>, target: EditorTarget, ssh: SshHost): string {
   const path = urlPath(target.path)
   const line = target.kind === 'file' ? positiveLine(target.line) : null
   if (id === 'zed') {
@@ -105,8 +117,22 @@ export function editorUrl(
   target: EditorTarget,
   ssh?: SshHost | null,
 ): string {
-  if (ssh) return remoteUrl(id, target, ssh)
   const path = urlPath(target.path)
+  if (id === 'own') {
+    const own = loadOwnEditor()
+    if (!own) throw new Error('no editor of your own')
+    if (ssh && !reachesOtherMachines(own)) {
+      throw new Error(`the link of ${own.name} has no {host}`)
+    }
+    const line =
+      (target.kind === 'file' ? positiveLine(target.line) : null) ?? 1
+    return ownEditorUrl(
+      own,
+      { path: target.path, urlPath: path, line },
+      ssh ? sshHostText(ssh) : 'localhost',
+    )
+  }
+  if (ssh) return remoteUrl(id, target, ssh)
   if (target.kind === 'folder') {
     // Without windowId, VS Code and Cursor put the folder in the window last
     // used, in place of what is open there. A window that already shows the

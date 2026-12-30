@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requestEditorSettings } from '@/lib/editor-settings-request'
 import { setActiveEngine, upsertSavedEngine } from '@/lib/engines'
+import { loadOwnEditor } from '@/lib/own-editor'
 import { loadSshHost, saveSshHost } from '@/lib/ssh-host'
 
 const follow = vi.hoisted(() => vi.fn())
@@ -38,9 +39,8 @@ const open = (request?: Parameters<typeof requestEditorSettings>[0]) =>
 const field = () =>
   document.querySelector<HTMLInputElement>('input[name="ssh-host"]')
 const dialog = () => document.querySelector('[role="dialog"]')
-const type = (text: string) =>
+const type = (text: string, input = field()) =>
   act(async () => {
-    const input = field()
     if (!input) throw new Error('no field')
     Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
@@ -161,5 +161,38 @@ describe('EditorSettingsDialog', () => {
     saveSshHost(null)
     await open()
     expect(field()).toBeNull()
+  })
+})
+
+describe('an editor of one’s own', () => {
+  const input = (name: string) =>
+    document.querySelector<HTMLInputElement>(`input[name="own-editor-${name}"]`)
+  const add = async (name: string, link: string) => {
+    await press('Add another editor…')
+    await type(name, input('name'))
+    await type(link, input('link'))
+  }
+
+  it('is saved, and goes when both fields are empty', async () => {
+    await open()
+    await add('Mine', 'mine://file{path}')
+    await press('Save')
+    expect(loadOwnEditor()).toEqual({
+      name: 'Mine',
+      template: 'mine://file{path}',
+    })
+    await open()
+    await type('', input('name'))
+    await type('', input('link'))
+    await press('Save')
+    expect(loadOwnEditor()).toBeNull()
+  })
+
+  it('stays open with a sentence about a link that opens no editor', async () => {
+    await open()
+    await add('Page', 'https://example.com{path}')
+    await press('Save')
+    expect(dialog()?.textContent).toContain('https: opens no editor.')
+    expect(loadOwnEditor()).toBeNull()
   })
 })

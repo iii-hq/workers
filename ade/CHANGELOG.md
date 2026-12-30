@@ -59,7 +59,8 @@
   of replacing the last one; Zed follows its own setting.
 - **Your editor opens files on another machine over SSH.** Set the SSH host under "Editor
   settings…" in that menu. When the engine's address is another machine, the first open asks
-  for it. VS Code and Cursor need their Remote SSH extension.
+  for it. VS Code and Cursor need their Remote SSH extension. Another editor goes in there too, by
+  its name and its own link, such as `vscode-insiders://file{path}:{line}`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

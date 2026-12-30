@@ -22,7 +22,13 @@ import {
   type PendingOpen,
 } from '@/lib/editor-settings-request'
 import { followLink } from '@/lib/follow-link'
-import { loadPreferredEditor } from '@/lib/preferred-editor'
+import {
+  loadOwnEditor,
+  parseOwnEditor,
+  reachesOtherMachines,
+  templateProblem,
+} from '@/lib/own-editor'
+import { loadPreferredEditor, setOwnEditor } from '@/lib/preferred-editor'
 import {
   filesAreElsewhere,
   isIpv6,
@@ -57,14 +63,20 @@ function hostError(text: string): string {
     : 'Enter a host like ada@build-box, or a name from your SSH config.'
 }
 
-/** Where "Open in VS Code" finds the files: here, or over SSH. */
+/** Where "Open in VS Code" finds the files, here or over SSH, and an editor
+ * the console doesn't know. */
 export function EditorSettingsDialog() {
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState<PendingOpen>()
   const [where, setWhere] = useState<Where>('here')
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [own, setOwn] = useState<{ name: string; template: string } | null>(
+    null,
+  )
+  const [ownError, setOwnError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const templateRef = useRef<HTMLInputElement>(null)
   const id = useId()
 
   useEffect(
@@ -75,6 +87,8 @@ export function EditorSettingsDialog() {
         setWhere(answer.where)
         setText(answer.text)
         setError(null)
+        setOwn(loadOwnEditor())
+        setOwnError(null)
         setOpen(true)
       }),
     [],
@@ -88,12 +102,29 @@ export function EditorSettingsDialog() {
       inputRef.current?.focus()
       return
     }
+    const filled = own && (own.name.trim() || own.template.trim()) ? own : null
+    const mine = filled && parseOwnEditor(filled.name, filled.template)
+    const editor = pending?.editor ?? loadPreferredEditor()
+    const problem = !filled
+      ? null
+      : !mine
+        ? (templateProblem(filled.template.trim()) ??
+          'Give the editor a name of up to 40 letters.')
+        : pending && editor === 'own' && host && !reachesOtherMachines(mine)
+          ? 'To open files on another computer the link needs {host}.'
+          : null
+    if (problem) {
+      setOwnError(problem)
+      templateRef.current?.focus()
+      return
+    }
     saveSshHost(host)
+    setOwnEditor(mine)
     setOpen(false)
     if (pending) {
       // Not `openInEditor`: with storage blocked it would ask again, forever.
-      const editor = pending.editor ?? loadPreferredEditor()
-      followLink(editorUrl(editor, pending.target, host))
+      const chosen = editor === 'own' && !mine ? loadPreferredEditor() : editor
+      followLink(editorUrl(chosen, pending.target, host))
     }
   }
 
@@ -150,6 +181,62 @@ export function EditorSettingsDialog() {
               )}
             </Field>
           ) : null}
+          {own === null ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="justify-self-start"
+              onClick={() => setOwn({ name: '', template: '' })}
+            >
+              Add another editor…
+            </Button>
+          ) : (
+            <div className="grid gap-3 border-t border-edge pt-4">
+              <Field>
+                <FieldLabel htmlFor={`${id}-own-name`}>
+                  Another editor
+                </FieldLabel>
+                <Input
+                  id={`${id}-own-name`}
+                  name="own-editor-name"
+                  value={own.name}
+                  onChange={(event) => {
+                    setOwn({ ...own, name: event.target.value })
+                    setOwnError(null)
+                  }}
+                  placeholder="Its name"
+                  autoComplete="off"
+                />
+              </Field>
+              <Field data-invalid={ownError ? true : undefined}>
+                <FieldLabel htmlFor={`${id}-own-link`}>Its link</FieldLabel>
+                <Input
+                  ref={templateRef}
+                  id={`${id}-own-link`}
+                  name="own-editor-link"
+                  value={own.template}
+                  onChange={(event) => {
+                    setOwn({ ...own, template: event.target.value })
+                    setOwnError(null)
+                  }}
+                  placeholder="vscode-insiders://file{path}:{line}"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={ownError ? true : undefined}
+                  aria-describedby={`${id}-own-help`}
+                />
+                {ownError ? (
+                  <FieldError id={`${id}-own-help`}>{ownError}</FieldError>
+                ) : (
+                  <FieldDescription id={`${id}-own-help`}>
+                    {'{path}'} is the file or folder, {'{line}'} the line and{' '}
+                    {'{host}'} the SSH host. Leave both empty to remove it.
+                  </FieldDescription>
+                )}
+              </Field>
+            </div>
+          )}
           <DialogFooter>
             <Button
               type="button"
