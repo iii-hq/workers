@@ -5342,12 +5342,13 @@ async fn append_function_result(
     entry_id: &str,
     origin: &Value,
 ) -> Result<(), HarnessError> {
+    let data = crate::side_chat::consult::mask::result(record, data.clone());
     let message = AgentMessage::FunctionResult(crate::types::message::FunctionResultMessage {
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: crate::side_chat::consult::mask::result(record, &data.content),
-        details: data.details.clone(),
+        content: data.content,
+        details: data.details,
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),
     });

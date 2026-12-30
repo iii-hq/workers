@@ -171,6 +171,16 @@
   - Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
     also while the gate is away: a call that waited for it is held to the chat's folder.
   - An observer's target is refused under an approval-gate too old to have `approval::evaluate`.
+- **A side chat of another harness's conversation stores a call's result the same way with or
+  without a card, and after a retry.** Secrets of a known shape are `[masked]` in its text and in its
+  `details`, so a call's card in the chat shows `[masked]` too, also for a number of six or more
+  digits under a name like `total_tokens`. The chat's list of files and pages is read from there.
+- **A retried answer to words said aloud stays a spoken one**, in every conversation: it is written to
+  be read aloud, where `harness::retry` told the model that the person was typing again. In a side
+  chat of another harness's conversation it still waits for the end of the phrase, and
+  `harness::side-chat::take-back` can take the words back. When the harness restarted in between,
+  nobody says any more that the phrase ended: a call that does more than read is refused after 20
+  seconds, and the person says it again.
 
 ### Changed
 

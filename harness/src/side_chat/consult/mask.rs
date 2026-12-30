@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+use serde_json::{Value, json};
 
+use crate::call::ResultData;
 use crate::types::content::ContentBlock;
 use crate::types::turn::TurnRecord;
 
@@ -133,20 +135,56 @@ pub fn masked(text: &str) -> Cow<'_, str> {
     out
 }
 
-/// What a call of `turn` read, as its model gets it: masked in a side chat
-/// that consults a conversation.
-pub fn result(turn: &TurnRecord, content: &[ContentBlock]) -> Vec<ContentBlock> {
-    let mut content = content.to_vec();
+/// What a call of `turn` read, as it is written down and its model gets it:
+/// masked in a side chat that consults a conversation. Every writer of a
+/// function result goes through here.
+pub fn result(turn: &TurnRecord, mut data: ResultData) -> ResultData {
     if super::consults(turn) {
-        for block in &mut content {
-            if let ContentBlock::Text { text } = block
-                && let Cow::Owned(changed) = masked(text)
-            {
-                *text = changed;
+        for block in &mut data.content {
+            if let ContentBlock::Text { text } = block {
+                *text = masked(text).into_owned();
             }
         }
+        mask_value(None, &mut data.details);
     }
-    content
+    data
+}
+
+/// Mask each text in `value`, the names of its fields too, and what stands
+/// under a secret's `name`.
+/// shortcut: each text stands alone, so a key file in a list of lines is masked
+/// in its first line only; join the lines when an answer gives a model a list.
+fn mask_value(name: Option<&str>, value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let fields = std::mem::take(map).into_iter().map(|(name, mut value)| {
+                let name = masked(&name).into_owned();
+                mask_value(Some(&name), &mut value);
+                (name, value)
+            });
+            *map = fields.collect();
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| mask_value(None, item)),
+        Value::String(_) | Value::Number(_)
+            if name.is_some_and(|name| names_a_secret(name, value)) =>
+        {
+            *value = json!(MASK);
+        }
+        Value::String(text) => *text = masked(text).into_owned(),
+        Value::Number(_) | Value::Bool(_) | Value::Null => {}
+    }
+}
+
+/// Whether `value` is a secret because of its `name`: written as a field, it is
+/// masked in another way than under no name. Not compared with the value itself:
+/// a field has a line's end as `\n`, letters that run on from the word before.
+fn names_a_secret(name: &str, value: &Value) -> bool {
+    let told = |name: &str| {
+        let name = format!("{}:", json!(name));
+        let field = masked(&format!("{name}{value}")).into_owned();
+        field.strip_prefix(&name).map(str::to_string)
+    };
+    told(name) != told("")
 }
 
 #[cfg(test)]
@@ -272,5 +310,49 @@ mod tests {
         let started = std::time::Instant::now();
         masked(&text);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_value_is_masked_under_its_name_and_the_rest_stays() {
+        for (name, value, kept) in [
+            (
+                "stdout",
+                json!("export API_KEY=k3y-IN-TEXT"),
+                json!("export API_KEY=[masked]"),
+            ),
+            ("api_token", json!("a1b2c3d4"), json!(MASK)),
+            ("api_token", json!(1234567890), json!(MASK)),
+            // A value with a secret's name in it is still all of the secret.
+            ("password", json!("my secret horses"), json!(MASK)),
+            ("password", json!("my secret horses1"), json!(MASK)),
+            (
+                "env",
+                json!([{ "DB_PASSWORD": "correct horse", "PORT": 8080 }]),
+                json!([{ "DB_PASSWORD": MASK, "PORT": 8080 }]),
+            ),
+        ] {
+            let mut details = json!({ "status": "denied", "of": { name: value } });
+            mask_value(None, &mut details);
+            assert_eq!(details, json!({ "status": "denied", "of": { name: kept } }));
+        }
+
+        let mut named = json!({ "https://ana:pw-1234@example.com/x": "ok" });
+        mask_value(None, &mut named);
+        assert_eq!(named, json!({ "https://[masked]example.com/x": "ok" }));
+
+        let plain = json!({
+            "code": 0,
+            "path": "/w/web/src/token.ts",
+            "token_file": "/run/x/app",
+            "token": "$TOKEN",
+            "password_set": true,
+            "cookie": null,
+            // Written as a field, the number runs on into `\nmodel`.
+            "content": "max_tokens: 4096\nmodel: x",
+            "lines": ["a secret garden", 1234567890],
+        });
+        let mut details = plain.clone();
+        mask_value(None, &mut details);
+        assert_eq!(details, plain);
     }
 }

@@ -2013,7 +2013,8 @@ with `after`, a note of what is new since, at most 1.2 KB, also when the
 conversation went back to an earlier message.
 
 **Secrets of a known shape** are masked (`[masked]`) in all that a model gets of
-the conversation and in the results of the side chat's calls. A search looks in the
+the conversation and in the results of the side chat's calls, their text and their
+`details`, as the transcript stores them. A search looks in the
 masked text too, so a guessed piece of one finds nothing. It is a help, not a
 promise, and it does not touch what the person says to the side chat.
 
@@ -2075,8 +2076,10 @@ current options and a newly resolved account, so a client that wrote
 `claude_account` first ("Continue in …") runs it there. The options are
 those a send naming nothing would take: the last turn's model, provider,
 reasoning, prompt, skills and policy, the configured per-turn limits, and its
-working folder but none of its send's own metadata; the failed turn's output
-contract stays. A sub-agent's account resolves from its parent's current turn. A turn that had streamed part of an answer continues with the
+working folder but none of its send's own metadata, except what marks a turn of
+a side chat of another harness's conversation or one that answers words said
+aloud; the failed turn's output contract stays. A sub-agent's account resolves
+from its parent's current turn. A turn that had streamed part of an answer continues with the
 same nudge as a transient resume. A sub-agent spawned by its parent's turn,
 whose parent still exists and already heard it end, gets a new once report on
 the parent before the retried turn is seeded, so the parent is notified again when
