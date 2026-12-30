@@ -98,6 +98,9 @@ struct JoinInput {
     /// The invite as it was sent: an address, `#` and a code. Or, with an account to come with, only the team's
     /// address, or its link.
     invite: String,
+    /// What the team will call you, for an invite for anybody. Left out: the name of this computer's user.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -858,10 +861,13 @@ fn teams(chat: &Arc<Chat>) {
             } else {
                 "url"
             };
-            let joined =
-                crate::link::ask(&chat.iii, "identity::join", json!({ how: invite }), 60_000)
-                    .await
-                    .map_err(crate::link::plain)?;
+            let mut ask = json!({ how: invite });
+            if let Some(name) = input.name.filter(|name| !name.trim().is_empty()) {
+                ask["name"] = json!(name.trim());
+            }
+            let joined = crate::link::ask(&chat.iii, "identity::join", ask, 60_000)
+                .await
+                .map_err(crate::link::plain)?;
             if let Some(server) = joined["server"].as_str() {
                 configuration::choose(&chat, server).await?;
             }

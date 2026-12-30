@@ -351,22 +351,28 @@ pages, agents ─▲                                    ▲─ its own pages and
 
 Who is on the team is kept by the
 [`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker, on
-every machine: `iii call compose::add worker=identity`. One invite lets a person
-into everything the team shares on that engine, such as its chat, and removing
-them closes all of it. Without that worker only the team is missing.
+every machine; it comes with kanban. One invite lets a person into everything
+the team shares on that engine, such as its chat, and removing them closes all
+of it.
 
 ### Join a team
 
-Somebody on the team sends you an invite, `wss://team.example.com#…`. In the
-console or the iii app, open Kanban, choose **Team…** in its menu and paste it.
-Or:
+Open the link somebody on the team sent you, on the computer your iii runs on.
+It takes you to your own Kanban, which asks what the team calls you: press
+**Join** and the team's board is there.
+
+In the iii app, or where your console is not at `localhost:3113`, open Kanban,
+choose **Team…** in its menu and paste the link. Or:
 
 ```bash
-iii call kanban::team::join invite='wss://team.example.com#…'
+iii call kanban::team::join invite='https://team.example.com/#…' name=ana
 ```
 
-Where an `identity-<provider>` worker vouches for the accounts of the team, the
-address alone is enough. Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
+Where the team knows accounts, such as those of iii cloud, its **team link** has
+no secret in it and asks for no name: sign in here with your account, and it
+lets you in if that server does.
+
+Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
 team's off this machine and keeps you on the team, so `kanban::team::join
 server=team.example.com` opens it again with no invite.
 
@@ -378,11 +384,21 @@ at. Or:
 
 ```bash
 iii call kanban::team::setup name=clara url=wss://team.example.com
-iii call kanban::member::invite name=ana        # admin=true: may invite and remove others
+iii call kanban::member::invite                 # one link for the whole team
+iii call kanban::member::invite name=ana        # for one person; admin=true: may invite and remove others
 ```
 
-Give a new person a name of their own. An invite with the name of somebody on the
-team lets its reader in as them, on one more machine; the answer then has
+**Create an invite link** in **Team…** does the first. Post the link where only
+your team reads it: whoever has it can join, under a new name, for a week or
+until you turn it off there. Removing somebody turns it off too, since they may
+still have it.
+
+Where the `provider` of `identity` vouches for accounts, **Team…** also has the
+**team link**, for everybody on the team to pass on. An address of iii cloud
+lets in accounts only, so invites need a door of their own there, below.
+
+An invite with a name works once. With the name of somebody on the team it lets
+its reader in as them, on one more machine; the answer then has
 `existing: true`.
 
 Everybody on the team sees and edits every ticket of that board. To keep your
@@ -397,7 +413,13 @@ of it, behind TLS; its whole configuration for this is
 rbac:
   auth_function_id: identity::authenticate
   session_max_age_ms: 3600000   # ask again who is there every hour
+page_function_id: identity::invite-page   # what a browser sees that opens an invite
 ```
+
+and `invite_door: https://team.example.com` in the settings of `identity`, which
+[also works through a tunnel](https://github.com/iii-hq/workers/tree/main/identity#a-link-to-click).
+Without a door the link opens the reader's Kanban directly, with no page in
+between that helps who has none yet.
 
 A member's machine then reaches two functions, `kanban::team::hello` and
 `kanban::team::call`, which run the board functions for it and nothing else.
