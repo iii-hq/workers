@@ -848,6 +848,12 @@ iii call voice::call::stop call_id=c_… call_token=…
   of dictation. `voice_unavailable` has a `problem`: an object as those of a
   dictation, with what the person can do for the answers to be read aloud. A side
   chat has one call; a second `start` ends the first.
+- `from` in `start` (here and in `voice::talk::start`) says what the person speaks on,
+  `{ "device": { "name": "…", "form": "phone" }, "system": "Android", "app": "iii Mobile" }`,
+  each part optional. It goes along with every message of theirs as `options.from` of
+  `harness::send`, so that "here" means that device. It is only for understanding words
+  and allows nothing; a harness that doesn't know it lets it be. Send it with every
+  `start`, also with one that `continues` a talk: the device may be another by then.
 - What fails later comes in an event, and the call goes on: `error`, one
   sentence, and `problem` beside it when there is something the person can do.
   When an answer could not be read aloud, `entry_id` is its message in the side
