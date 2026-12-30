@@ -4410,11 +4410,18 @@ impl Sessions {
             .map_err(|_| "the live-view host did not open in time".to_string())?
             .map_err(|e| format!("cannot open the live-view host: {e}"))?;
         let sessions = Arc::downgrade(self);
+        let of = Arc::downgrade(shared);
         let runtime = tokio::runtime::Handle::current();
         let host = crate::live::LiveHost::attach(page, move |event| {
             let Some(sessions) = sessions.upgrade() else {
                 return;
             };
+            if let crate::live::HostEvent::Holds { on } = event {
+                if let Some(shared) = of.upgrade().filter(|_| on) {
+                    runtime.spawn(sessions.mind_waiting_frames(shared));
+                }
+                return;
+            }
             // What is written keeps its order, which tasks do not.
             if let Some(event) = sessions.on_live_input(event) {
                 runtime.spawn(async move { sessions.on_live_event(event).await });
@@ -4424,6 +4431,33 @@ impl Sessions {
         let host = Arc::new(host);
         *slot = Some(host.clone());
         Ok(host)
+    }
+
+    /// While frames of a page wait for the live view's host (a finger is on
+    /// the page): one that goes or hangs meanwhile would leave them blank, also
+    /// for an agent, so another takes its place at once, and lets them in. One
+    /// that answers again may stay (`live_host`), and is watched on.
+    /// (Boxed: it may open a host, and a host starts it.)
+    fn mind_waiting_frames(
+        self: Arc<Self>,
+        shared: Arc<SharedBrowser>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let why = CallError::Gone("the live-view host went with frames waiting".to_string());
+            loop {
+                let Some(host) = shared.live_host.lock().await.clone() else {
+                    return;
+                };
+                // Nothing waits for a new one.
+                if !host.left_frames_waiting().await {
+                    return;
+                }
+                if let Err(error) = self.live_host(&shared, Some((&host, &why))).await {
+                    tracing::warn!(%error, "webrtc live view: frames may wait for a host that is gone");
+                    return;
+                }
+            }
+        })
     }
 
     /// What a viewer's hand does to a field, for `crate::field`. Gives any
@@ -4472,7 +4506,9 @@ impl Sessions {
 
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
-            crate::live::HostEvent::Pressed { .. } | crate::live::HostEvent::Edit { .. } => {}
+            crate::live::HostEvent::Pressed { .. }
+            | crate::live::HostEvent::Edit { .. }
+            | crate::live::HostEvent::Holds { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
                 for session in self.live_sessions() {
                     let mut streams = session.streams.lock().await;

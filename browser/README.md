@@ -1526,6 +1526,13 @@ the page scrolls on by the wheel. A pinch with a finger there does not zoom.
 What the page has over the frame (a menu, a carousel over a map) is touched
 as the rest of the page is.
 
+Such a frame that comes while a finger is on the page would have the touches on
+their way read as places in it. So its document waits until it is known where
+the frame is and those touches are in the page, some milliseconds; under a tap
+or a pinch, and while the page does not show the frame, until the fingers leave.
+Without a finger on the page none waits. If the host page goes or hangs under a
+finger, the worker opens another, and what waited comes in.
+
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
 coturn); media never passes through the iii engine either way.
