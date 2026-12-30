@@ -92,13 +92,21 @@ function RecoveryCode(props: { code: string }) {
 
 function Invite(props: { hint: string }) {
   const [invite, setInvite] = createSignal('')
+  const [name, setName] = createSignal('')
   const { busy, run } = useBusy()
-  const join = () => run(() => call('team::join', { invite: invite().trim() }, 90_000))
+  // An invite that lets in whoever has it: they say their name.
+  const named = () => /(#|%23)idl_/.test(invite())
+  const ready = () => invite().trim() !== '' && (!named() || name().trim() !== '')
+  const join = async () => {
+    if (!ready()) return
+    const how = named() ? { invite: invite().trim(), name: name().trim() } : { invite: invite().trim() }
+    await run(() => call('team::join', how, 90_000))
+  }
   return (
     <Column gap={12}>
       <TextField
         testTag="invite"
-        label="Your invite"
+        label="Your invite, or the team link"
         hint={props.hint}
         keyboard="url"
         placeholder="wss://team.example.com#idi_…"
@@ -106,11 +114,20 @@ function Invite(props: { hint: string }) {
         onChange={setInvite}
         onSubmit={() => void join()}
       />
+      <TextField
+        testTag="join-name"
+        label="Your name on the team"
+        hint="One word. It signs what you write and cannot change later."
+        visible={named()}
+        value={name()}
+        onChange={setName}
+        onSubmit={() => void join()}
+      />
       <Button
         testTag="join-team"
         kind="primary"
         loading={busy()}
-        enabled={!busy() && invite().trim() !== ''}
+        enabled={!busy() && ready()}
         onPress={() => void join()}
       >
         Join
@@ -190,7 +207,7 @@ export function Setup() {
           title="Join your team's chat"
           words="Channels, direct messages and files, only for your team, on a server that is yours."
         >
-          <Invite hint="Whoever set the team up, or an admin, makes one for you." />
+          <Invite hint="Whoever set the team up, or an admin, sends you one." />
         </Step>
       </Show>
       <Show when={is('choose_team')}>

@@ -84,6 +84,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Windows of a site.** What a page opens with `window.open` or
+  `target="_blank"` is a tab too, below the one that opened it; see
+  [Windows that a site opens](#windows-that-a-site-opens).
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
@@ -97,8 +100,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
   syntax. Use it to see a site from another network or region, or to keep
   one identity's traffic apart from the rest. The proxy is set on the tab's
-  own browser context, so popups it opens use it too, and it goes away with
-  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  own browser context, so the windows its page opens use it too, and it goes
+  away with the last of them.
+  It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
   UDP, which Chromium sends direct (a page can learn the host's own address
   that way); with `socks4` Chromium also resolves hostnames itself, so use
   `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
@@ -1205,6 +1209,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
+A page reads the scale factor its tab was given (1, or what `browser::resize`
+set) as `devicePixelRatio`, but for Chromium 159 to 161 without a window: there
+every page reads `frame_density`. These versions lay a frame of another site
+out at the wrong size when the two differ (a 300 px frame took itself for 600).
+Pictures, coordinates and what `browser::resize` does to a screenshot's size
+stay as they are; a page may load larger images, or pick the layout it has for
+dense screens. At `frame_density: 1` it reads 1.
+
 `file` is on the default scheme list so `browser::navigate` can open a local
 file. It is worth knowing what that permits: navigation is not checked against
 a session's filesystem scope the way the workers that read files directly are,
@@ -1245,8 +1257,8 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do). One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
@@ -1257,6 +1269,8 @@ with `iii.observe`:
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
 | `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)) | `{ session_id, rev, field, ack, refused? }` |
+| `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1421,7 +1435,8 @@ see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,
 Chromium's major version with matching client hints
 (`navigator.userAgentData.mobile`, platform `Android`). A left click from
 `browser::act` then arrives as a tap (`Input.dispatchTouchEvent`: touch
-events, then the click the page makes of them). `mobile: false` (or
+events, then the click the page makes of them; in a frame of another site, a
+mouse click). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
 agent reaches the page on its next load, so reload once when it is true.
@@ -1506,6 +1521,24 @@ CDP lifts all fingers or none, so when
 one of several leaves, the page hears of it once another moves: all are
 lifted and those left touch again. The `size` message says `touch: true`
 when the page takes them.
+
+Over a frame of another site a gesture is a mouse instead, because Chromium
+misplaces an injected touch there: a tap is a click, a drag turns the wheel
+(the frame's, then the page's), and a finger held still for half a second
+holds the button down. A finger that comes over such a frame while it scrolls
+the page scrolls on by the wheel. A pinch with a finger there does not zoom.
+What the page has over the frame (a menu, a carousel over a map) is touched
+as the rest of the page is.
+
+Such a frame that comes while a finger is on the page would have the touches on
+their way read as places in it. So its document waits until it is known where
+the frame is and those touches are in the page, some milliseconds; under a tap
+or a pinch, and while the page does not show the frame, until the fingers leave.
+Without a finger on the page none waits. If the host page goes or hangs under a
+finger, the worker opens another, and what waited comes in. On a Chromium older
+than 152, a frame that loaded hidden and is shown under a moving finger can
+still make the page jump: until then Chromium itself read the touches as places
+in that frame.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
@@ -1597,6 +1630,190 @@ keep the video path close to a local window:
 No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.
+
+## Typing from a phone
+
+A picture of a page opens no keyboard. So while somebody watches a tab, the
+worker says which field of the page has the focus, and takes what is written
+in it. This is plumbing for the live view: an agent fills a form with
+`browser::act`.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::field::get` | `{ session_id, viewer_id? }` | the state |
+| `browser::field::edit` | `{ session_id, viewer_id, field, secret_edits }` | the state after them |
+| `browser::field::step` | `{ session_id, viewer_id?, field?, step }` (`1` next, `-1` previous, `0` leaves the field) | the state after it |
+
+The state is `{ session_id, rev, field, ack, refused? }`, and
+`browser::on-field-event` says it whole whenever it changes, at most once in
+50 ms. `field` is null, or `{ id, kind, mode, action, autofill, label,
+placeholder, index, count, secret_value, selection, length, secret, multiline,
+max, correct, capitalize, rect, site, by }`: what a phone needs to open the right
+keyboard, with the text and the caret. `by` says whether a `person` who
+watches, an `agent` or the `page` gave it the focus.
+
+- **Edits** are `{ n, rev, from, to, text }` (a stretch replaced, in UTF-16
+  units), `{ n, rev, select: [from, to] }`, `{ n, key }` (`Enter`, `Tab`,
+  `Escape`) or `{ n, step }` (`1` or `-1`, once the edits before it are done:
+  a keyboard's Next needs no round trip). `rev` is the state the viewer's text began from. Edits in a row
+  carry the same one, and each counts in what those before it made of that
+  text, so letters typed faster than the network land in order, also while the
+  page puts spaces in a card number.
+- **Once, and nowhere else.** `n` counts for each viewer, over the video too
+  (`{ t: 'e', f: field, e: edits }`): one not above the last taken is ignored,
+  so an edit can be sent again. `ack` names the last taken of each viewer that
+  is there, and `refused` those that came for a field that had lost the focus:
+  they land in no other. A viewer that starts again with the same `viewer_id`
+  goes on from its `ack`.
+- **The page has the last word.** The text is written as a keyboard writes it,
+  so the page hears `beforeinput`, `input` and `change`, and a limit, a mask or
+  a script of its own answers. A `number` keeps the text as it was written
+  (`12.`, `1.0`) while the browser makes of it what it had, and takes a comma
+  for its point.
+- **A password's value never leaves its page**, only its length (`secret`),
+  also once the site shows it. Nothing written is in a log or in an error. One
+  the site had shown before anybody watched is known by its `autocomplete`
+  (`current-password`, `new-password`) alone.
+- **Traces.** With tracing on, the SDK keeps what functions take and answer,
+  but no value whose name has `secret` in it: hence `secret_edits` and
+  `secret_value`, whatever the field, as a person writes messages, codes and
+  the numbers of cards too. What goes over the video is in no trace.
+- **Frames and shadow roots** count, those of other sites too (payment forms).
+  A closed shadow root is known once it had the focus.
+- The script behind it runs in a world the page cannot see, and only while
+  somebody watches (or asked in the last minute). A read-only tab says no
+  field, and so do the engines other than Chromium.
+
+## What a page asks
+
+`alert`, `confirm`, `prompt` and "leave this page?" are windows of the
+browser's, and so are the ones of a list, a date, a colour and files. No
+picture of the page has them. So whoever watches is asked, and answers with
+what their own device has for it.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::ask::get` | `{ session_id }` | `{ session_id, asks }` |
+| `browser::ask::answer` | `{ session_id, ask_id, secret_answer }` | `{ ok }`: false when nothing waits for it any more |
+| `browser::ask::file` | `{ session_id, ask_id, secret_file }` | `{ ok }` |
+
+`asks` holds every open question whole, the oldest first, and
+`browser::on-ask-event` says it whenever it changes. Each is `{ id, kind, site,
+secure?, by, rect? }` and, by its `kind`:
+
+| `kind` | Says | `secret_answer` |
+|---|---|---|
+| `alert` | `message`, `often?` | `{ ok: true }` |
+| `confirm` | `message`, `often?` | `{ ok }` |
+| `prompt` | `message`, `secret_value`, `often?` | `{ ok: true, value }` |
+| `leave` | `message?` | `{ ok: true }` leaves, `false` stays |
+| `list` | `label`, `multiple`, `options: [{ i, text, group?, disabled?, selected? }]` (at most 5000) | `{ ok: true, picked: [i] }` |
+| `date` | `label`, `type`, `secret_value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
+| `color` | `label`, `secret_value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
+| `file` | `label`, `accept`, `multiple`, `folder`, `capture?` | `{ ok: true }` after the files; `{ holding: true }` keeps it open ten minutes more |
+
+`{ ok: false }` closes any of them with nothing chosen.
+
+An answer may be a password, and files are the person's own. The SDK keeps what
+functions take and answer in the engine's traces, except under a name with
+`secret` in it, hence `secret_value`, `secret_answer` and `secret_file`. The
+page's own words are kept, and which options of a list are selected. None of the
+three functions can be observed. A date or a colour that counts as a password
+([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
+
+- **Who is asked.** A question waits ten minutes for those who watch: whoever
+  observes `browser::on-ask-event` (also for ten seconds after they went, a
+  phone may be between two networks), or called `browser::ask::get` in the
+  last minute. A viewer of the video alone does not count, as it may have no
+  way to show a question.
+- **With nobody there** a page never stands still: after a second an `alert` is
+  accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
+  are left to the browser. A `leave` that `browser::navigate` or
+  `browser::history` brought about is accepted: whoever called it said where to
+  go. An agent that wants to answer calls `browser::ask::get` first, and has a
+  minute. `browser::act`, `browser::history` and `browser::navigate` say in
+  `asked` what the page asked meanwhile and what was answered: `{ kind,
+  message?, answered: { ok } }`. While a person is being asked they return at
+  once, with `answered: null` and the `id` of the question. In a browser window
+  on somebody's screen, only what an agent brought about is answered.
+- **A page that asks too much.** `often` marks the third window of a page in a
+  minute. `{ ok: false, again: false }` answers this one, and the page's next
+  ones at once, until the tab goes to another page. A page that is left is asked
+  to end what it asks first.
+- **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
+  `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
+  1 GB a question. A piece can be sent again, and `at: 0` begins its file
+  again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
+  leaves it is refused. A name that another file of the folder has already
+  (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
+  worker keeps them in a folder of the tab's, which goes with it, or once
+  sixteen newer ones came after the page got its files, as those of
+  `browser::upload` do. Whoever chooses files may be away from the page for it:
+  after `{ holding: true }`, and after each piece, the question stays for ten
+  minutes with nobody watching, and the tab does not sleep.
+- **Sites that may have no files.** Where the document that has the field, in
+  whatever page it is, comes from an origin with `uploads: deny`
+  ([Configuration](#configuration)), nobody is asked and the page hears that
+  nothing was chosen. `browser::act` says so in `asked`, with the rule in
+  `denied`. When the rule comes while files are being chosen,
+  `browser::ask::file` and `browser::ask::answer` fail with it, and the question
+  is over.
+- A list that the page draws itself (`appearance: base-select`, or a widget of
+  its own) is in the picture and is not asked about, nor is one that the page
+  opens with `showPicker()`.
+- **The log** has a line for each question that somebody answered: the tab, the
+  `kind`, yes or no, and how many options or files. What they chose or wrote,
+  and the page's own words, are not in it.
+
+## Windows that a site opens
+
+`window.open`, `target="_blank"` and a form that posts to a new window give a
+tab of its own, listed right below the one that opened it. It is the very page
+that the site opened: `window.opener`, `postMessage`, `window.close` and a
+sign-in that reports back work between the two. It has the size, the phone
+emulation, the incognito context and the lifetime of the tab that opened it.
+Both draw on, and neither covers the other.
+
+- **Who watches goes there.** `browser::on-session-started` has `opener` (the
+  tab whose page opened it) and `by`: `person` or `agent` for a window that
+  their act opened, `page` for one that the page opened on its own.
+  `browser::sessions::list` has `opener` while that tab is there. Who watches
+  that tab goes to the new one when an act opened it, theirs or an agent's, and
+  back when it closes; what the page opens on its own is only in the list.
+- **An agent reads it in `browser::act`.** `opened` lists the windows that came
+  since the last act, `{ session_id, url }`, and `detail` names the tab to go on
+  in. When the site of one is slow, the act returns after three seconds and
+  says so; the tab comes when the site answers.
+- **None is lost without a word.** A window that can't be a tab is closed, with
+  the reason in `opened[].refused` and in the log (`times` counts the ones
+  closed for the same reason). That is: the 11th window that a page opens on its
+  own (an act opens one, the rest are the page's), counted with those that its
+  windows open; one that no tab can sleep for, with ten awake above
+  `max_sessions` already; one of a site that the
+  [origin rules](#configuration) forbid; and one that stands still, as below.
+- **A file opens no tab.** A window that turns out to be a download closes, and
+  the file is one of the tab that asked for it. One that is opened empty and
+  then sent to a file stays, on `about:blank`.
+- **Sleep.** The tab that opened a window does not sleep while that is awake: it
+  may have something to say to it.
+
+Limits:
+
+- The first request of a window leaves before the worker reaches it, so a phone
+  gets what the site gives a computer, at the size of a phone. A reload asks
+  again as a phone. With a Chromium of a provider, and on Windows, that request
+  may say `HeadlessChrome`, which some sites refuse. One to a site that the
+  origin rules forbid has left too when the window is closed for it.
+- What a window asks (`alert`, `confirm`, `prompt`) before it is a tab is
+  answered at once, for nobody: an `alert` is accepted, the rest refused.
+  `asked` of the first `browser::act` there says so. A window that asks more
+  than 20 times by then is closed, and so is one that says nothing for ten
+  seconds after its site answered: it stands at a question that came before the
+  worker could hear of it, or is very busy.
+- A window whose site answers nothing for 30 seconds is closed.
+- In a browser with a window (`headless: false`), closing one there takes a
+  second to be noticed.
+- Lightpanda and Obscura have no such windows.
 
 ## Element picking
 
