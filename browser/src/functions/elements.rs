@@ -66,6 +66,7 @@ pub const GUARD_FN: &str = r#"function (kind, option) {
     if (e.isContentEditable && !field(e)) {
       // Only the editor as a whole takes the focus, and it puts the caret at
       // its start, unless the caret was in that editor already.
+      const root = e.getRootNode();
       const editorOf = (n) => {
         let at = n && n.nodeType !== 1 ? n.parentElement : n;
         if (!at || !at.isContentEditable) return null;
@@ -73,21 +74,24 @@ pub const GUARD_FN: &str = r#"function (kind, option) {
         return at;
       };
       const focused = () => {
-        let at = doc.activeElement;
+        // The editor's own root knows, also when it is a closed one.
+        let at = root.activeElement || doc.activeElement;
         while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
         return at;
       };
-      const root = e.getRootNode();
       const caret = () => (typeof root.getSelection === 'function' ? root : win).getSelection();
       const editor = editorOf(e), was = focused(), before = caret();
       // A field or another editor inside this one has a caret of its own.
       const stays = !!before && e.contains(before.anchorNode) && editorOf(before.anchorNode) === editor &&
         (was === editor || !editor.contains(was));
+      // Where one types already lets go first: if it has the focus afterwards,
+      // the editor handed it on there.
+      if (was && was !== editor && !editor.contains(was) && (was.isContentEditable || field(was))) was.blur();
       editor.focus();
       const now = focused();
       if (now !== editor && !editor.contains(now)) {
         // Some hand the focus on to where one really types.
-        if (now && now !== was && (now.isContentEditable || field(now))) return {};
+        if (now && (now.isContentEditable || field(now))) return {};
         return { error: 'the editor does not take the focus' };
       }
       const after = caret();

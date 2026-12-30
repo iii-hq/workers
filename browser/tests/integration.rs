@@ -1577,7 +1577,11 @@ async fn typing_into_a_text_editor_adds_to_its_end() {
         <p id="a">first</p><p id="b">second<br></p></div>
         <div id="hint" contenteditable onfocus="real.focus()">Write</div>
         <div id="real" contenteditable></div>
-        <div id="closed" contenteditable onfocus="this.blur()">No</div>"#;
+        <div id="closed" contenteditable onfocus="this.blur()">No</div>
+        <div id="host"></div><script>
+        const shut = host.attachShadow({ mode: 'closed' });
+        shut.innerHTML = '<div id="deep" role="textbox" aria-label="Deep" contenteditable>third</div>';
+        </script>"#;
     let run = |id: &str, expression: &str| {
         let pending = call(
             "browser::evaluate",
@@ -1659,6 +1663,39 @@ async fn typing_into_a_text_editor_adds_to_its_end() {
         )
         .await;
         assert_eq!(text["value"], expected, "{what}: {text}");
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+
+    // Twice each: the second time the focus is there already.
+    let read_deep = "shut.getElementById('deep').textContent";
+    for (what, deep, read, expected) in [
+        ("the focus is handed on", false, "real.textContent", "XX"),
+        ("a closed shadow root", true, read_deep, "thirdXX"),
+    ] {
+        let (id, mut target) = open("other.focus()", "hint").await;
+        if deep {
+            let seen = call("browser::snapshot", json!({ "session_id": id }))
+                .await
+                .expect("snapshot");
+            let tree = seen["tree"].as_str().expect("tree");
+            target = tree
+                .lines()
+                .find(|line| line.contains("\"Deep\""))
+                .and_then(|line| line.split("[ref=").nth(1))
+                .and_then(|rest| rest.split(']').next())
+                .unwrap_or_else(|| panic!("no ref for the editor: {tree}"))
+                .to_string();
+        }
+        for _ in 0..2 {
+            let typed = json!({ "session_id": id, "action": "type", "ref": target, "text": "X" });
+            call("browser::act", typed)
+                .await
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        assert_eq!(run(&id, read).await["value"], expected, "{what}");
+        assert_eq!(run(&id, "other.value").await["value"], "", "{what}");
         call("browser::sessions::stop", json!({ "session_id": id }))
             .await
             .expect("stop");
