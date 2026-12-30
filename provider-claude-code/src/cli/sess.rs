@@ -478,6 +478,9 @@ pub struct Sess {
     pub delegated: bool,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// The Chat was told that the person's settings turn its hooks off
+    /// (`hooks::keep_on`); hooks that are on again take it back.
+    pub hooks_off_told: bool,
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
@@ -684,6 +687,7 @@ impl Sess {
             left: Vec::new(),
             delegated: false,
             limited: false,
+            hooks_off_told: false,
             instructions: None,
             said: None,
             note: None,
@@ -831,6 +835,8 @@ pub struct SavedSession {
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_off_told: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

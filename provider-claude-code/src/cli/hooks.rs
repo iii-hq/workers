@@ -135,6 +135,38 @@ pub fn for_conversation(settings: &mut Value, session_id: &str, harness_id: &str
     settings["env"]["III_HARNESS_ID"] = json!(harness_id);
 }
 
+/// What the Chat says of a conversation whose hooks the person turned off.
+pub const TURNED_OFF: &str =
+    "Hooks are off in your Claude Code settings, so iii's hooks don't run in this conversation.";
+
+/// Keeps the worker's hooks in `settings` on in the folder `cwd`, whatever
+/// the folder's settings say (`disableAllHooks`): these settings come before
+/// theirs. Not when the person turned hooks off in their own settings, in
+/// Claude Code's folder `config_dir`: `false` here would run every other hook
+/// too, so theirs count as Claude Code reads them. Answers whether hooks are
+/// off for that.
+pub fn keep_on(settings: &mut Value, config_dir: &Path, cwd: &Path) -> bool {
+    if settings["hooks"].is_null() {
+        return false;
+    }
+    let off = |file: &Path| {
+        let read = std::fs::read(file).ok()?;
+        let read: Value = serde_json::from_slice(&read).ok()?;
+        read["disableAllHooks"].as_bool()
+    };
+    if off(&config_dir.join("settings.json")) != Some(true) {
+        settings["disableAllHooks"] = json!(false);
+        return false;
+    }
+    // A folder that turns them on again comes before the person's. Claude
+    // Code takes the local file from the main checkout, the other from the
+    // folder itself (tried with 2.1.358).
+    let local = crate::cli::check::local_folders(cwd);
+    let local = local.last().map_or(cwd, |folder| folder.as_path());
+    let folders = off(&local.join(".claude/settings.local.json"));
+    folders.or_else(|| off(&cwd.join(".claude/settings.json"))) != Some(false)
+}
+
 /// Writes a settings file, readable by its owner only, also when somebody
 /// had opened it to others. One that says the same already, and is so, is
 /// left alone. Another is renamed over it, never half
@@ -591,6 +623,63 @@ mod tests {
         assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
         assert_eq!(gate_offline(&file, &event("u1", "npm test")), "");
         assert_eq!(gate_offline(&file, &event("u2", "make all")), "");
+    }
+
+    // Prevents: a project's `disableAllHooks` turning off the hooks iii adds,
+    // and a person who turned hooks off getting every hook back.
+    #[test]
+    fn the_hooks_stay_on_but_for_a_person_who_turned_them_off() {
+        let with_hooks = || settings(Path::new("/w"), Some(Path::new("/s")), None, None);
+        // The person's settings, the folder's, its local ones; whether the
+        // worker says `false`, and whether hooks are off.
+        for (person, folder, local, kept_on, off) in [
+            (None, None, None, true, false),
+            (None, Some(true), None, true, false),
+            (None, None, Some(true), true, false),
+            (Some(false), Some(true), None, true, false),
+            (Some(true), None, None, false, true),
+            (Some(true), Some(true), None, false, true),
+            // Claude Code reads the folder's before the person's.
+            (Some(true), Some(false), None, false, false),
+            (Some(true), Some(false), Some(true), false, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (config, cwd) = (root.path().join("config"), root.path().join("web"));
+            for (file, value) in [
+                (config.join("settings.json"), person),
+                (cwd.join(".claude/settings.json"), folder),
+                (cwd.join(".claude/settings.local.json"), local),
+            ] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                if let Some(value) = value {
+                    std::fs::write(file, json!({ "disableAllHooks": value }).to_string()).unwrap();
+                }
+            }
+            let mut settings = with_hooks();
+            let case = format!("{person:?} {folder:?} {local:?}");
+            assert_eq!(keep_on(&mut settings, &config, &cwd), off, "{case}");
+            assert_eq!(settings["disableAllHooks"] == false, kept_on, "{case}");
+        }
+        // In a worktree the local file is the main checkout's.
+        let root = tempfile::tempdir().unwrap();
+        let (config, main) = (root.path().join("config"), root.path().join("main"));
+        let tree = root.path().join("tree");
+        for dir in [&config, &main.join(".git"), &main.join(".claude"), &tree] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let gitdir = format!("gitdir: {}", main.join(".git/worktrees/tree").display());
+        std::fs::write(tree.join(".git"), gitdir).unwrap();
+        let says = |file: PathBuf, off: bool| {
+            std::fs::write(file, json!({ "disableAllHooks": off }).to_string()).unwrap();
+        };
+        says(config.join("settings.json"), true);
+        assert!(keep_on(&mut with_hooks(), &config, &tree));
+        says(main.join(".claude/settings.local.json"), false);
+        assert!(!keep_on(&mut with_hooks(), &config, &tree));
+        // Without the worker's hooks there is nothing to keep on.
+        let mut none = settings(Path::new("/w"), None, None, None);
+        assert!(!keep_on(&mut none, Path::new("/none"), Path::new("/none")));
+        assert!(none.get("disableAllHooks").is_none());
     }
 
     #[test]

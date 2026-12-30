@@ -565,6 +565,15 @@ not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
 
+A project's `disableAllHooks` does not turn off the hooks iii adds: each
+conversation's settings file says `disableAllHooks: false`, which comes before
+the folder's `.claude/settings.json` and `.claude/settings.local.json`. In a
+folder that turns hooks off, every other hook runs again too: the folder's own,
+yours and your plugins'. When your own settings (`settings.json` in Claude
+Code's folder) turn hooks off, the file says nothing of it. iii's hooks then
+don't run either, unless the folder itself says `false`, and the conversation
+says so once. A conversation with limits has them on in any case (below).
+
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many

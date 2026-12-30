@@ -1124,10 +1124,16 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
-            return Err(EnsureError::Failed(format!(
-                "the harness could not write the conversation's Claude Code settings ({error:#})"
-            )));
+        let mut hooks_off = false;
+        if own_settings {
+            hooks_off = match self.write_conversation_settings(id, waits_ms) {
+                Ok(off) => off,
+                Err(error) => {
+                    return Err(EnsureError::Failed(format!(
+                        "the harness could not write the conversation's Claude Code settings ({error:#})"
+                    )));
+                }
+            };
         }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
@@ -1256,6 +1262,13 @@ impl Worker {
             config_dir = %target.config_dir.display(),
             "{}", if claude.is_none() { "started claude in the background" } else if copy { "restarted claude as a copy" } else { "continued claude" }
         );
+        if own_settings {
+            let told = self.with(id, |s| std::mem::replace(&mut s.hooks_off_told, hooks_off));
+            if hooks_off && told == Some(false) {
+                self.save_state();
+                self.notice(id, crate::cli::hooks::TURNED_OFF).await;
+            }
+        }
         let attach = attach_command(target.config_dir_env.as_deref(), &new_bg);
         // What a "Switch now" stopped first, else what this restart ended.
         let ended = self

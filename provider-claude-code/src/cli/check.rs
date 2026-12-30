@@ -1849,7 +1849,7 @@ struct Sources {
 /// The folders whose `.claude/settings.local.json` may be a conversation's:
 /// `cwd`, the root of its repository and, in a worktree, the main
 /// checkout's. Claude Code reads the last.
-fn local_folders(cwd: &Path) -> Vec<PathBuf> {
+pub(crate) fn local_folders(cwd: &Path) -> Vec<PathBuf> {
     let mut out = vec![cwd.to_path_buf()];
     let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) else {
         return out;
