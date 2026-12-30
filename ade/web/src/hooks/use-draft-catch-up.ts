@@ -18,13 +18,13 @@ const PAUSE_MS = 5_000
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
 
-/** A file stands somewhere else in the words `there`. Only where both say its
- *  place: a draft saved from a browser says none. */
-const isMoved = (here: readonly Attachment[], there: readonly Attachment[]) =>
-  there.some(({ attachmentId, offset }) => {
-    const own = here.find((chip) => chip.attachmentId === attachmentId)?.offset
-    return own !== undefined && offset !== undefined && own !== offset
-  })
+/** Where a draft's files stand in its words. A draft saved from a browser says
+ *  no place. */
+const placesOf = (files: readonly Attachment[]) =>
+  files
+    .filter(({ offset }) => offset !== undefined)
+    .map(({ attachmentId, offset }) => `${attachmentId}@${offset}`)
+    .join()
 
 /**
  * Saving a draft makes no event, so what another browser wrote in a chat is
@@ -69,6 +69,9 @@ export function useDraftCatchUp({
   /** The draft of the session that each open composer was filled with. A list
    *  that is read again changes the conversation, not the composer. */
   const filled = useRef(new Map<string, DraftContent>())
+  /** The places of the files in each session's draft when it was last read: the
+   *  composer's own chips don't tell, and it stays when a chat is closed. */
+  const places = useRef(new Map<string, string>())
   /** When a key was last pressed in each chat, or its draft was read. */
   const lastKey = useRef(new Map<string, number>())
 
@@ -109,6 +112,10 @@ export function useDraftCatchUp({
         text: held.draftText ?? '',
         files: draftAttachmentIds(parked),
       }
+      const known = places.current.get(id)
+      const spots = placesOf(parked)
+      places.current.set(id, spots)
+      const moved = known !== undefined && spots !== '' && spots !== known
       const here = filesOf(open)
       const mine = draftTextsRef.current.get(id) ?? before.text
       if (
@@ -118,7 +125,7 @@ export function useDraftCatchUp({
           (!there.text.trim() && !before.text.trim())) &&
           there.files.join() === before.files.join() &&
           // Of words written on here since, only this browser knows the places.
-          !(mine === there.text && isMoved(here, parked)))
+          !(moved && mine === there.text))
       )
         return
 
@@ -178,6 +185,8 @@ export function useDraftCatchUp({
     for (const id of open) {
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || filled.current.has(id)) continue
+      const loaded = placesOf(chat.draftAttachments ?? [])
+      if (loaded && !places.current.has(id)) places.current.set(id, loaded)
       const files = draftAttachmentsRef.current.get(id) ?? chat.draftAttachments
       filled.current.set(id, {
         text: draftTextsRef.current.get(id) ?? chat.draftText ?? '',
