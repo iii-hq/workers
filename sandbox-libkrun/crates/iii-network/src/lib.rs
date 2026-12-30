@@ -9,6 +9,7 @@ pub mod conn;
 pub mod device;
 pub mod dns;
 pub mod network;
+pub mod observe;
 pub mod proxy;
 pub mod shared;
 pub mod stack;
