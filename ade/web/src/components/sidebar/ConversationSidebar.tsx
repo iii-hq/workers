@@ -74,7 +74,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import { DEFAULT_SIDEBAR_ROW_LAYOUT } from '@/lib/sidebar-row-layout'
+import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -788,10 +788,11 @@ export function ConversationSidebar({
       ),
     [harnessesAvailable, harnessCatalog, usedHarnesses],
   )
+  const rowLayout = useSidebarRowLayout()
   const rowContext = useMemo<ConversationRowContext>(
     () => ({
       rows: view.rows,
-      layout: DEFAULT_SIDEBAR_ROW_LAYOUT,
+      layout: rowLayout,
       projects: projectsMode ? chatProjects : undefined,
       defaultFolder,
       providers,
@@ -800,6 +801,7 @@ export function ConversationSidebar({
     }),
     [
       view.rows,
+      rowLayout,
       projectsMode,
       chatProjects,
       defaultFolder,
@@ -1013,12 +1015,13 @@ export function ConversationSidebar({
     projectsMode && chatProjects?.length,
     defaultFolder,
   ].join()
-  const measuredBy = useRef(linesBy)
+  const measuredBy = useRef({ linesBy, rowLayout })
   useLayoutEffect(() => {
-    if (measuredBy.current === linesBy) return
-    measuredBy.current = linesBy
+    const before = measuredBy.current
+    if (before.linesBy === linesBy && before.rowLayout === rowLayout) return
+    measuredBy.current = { linesBy, rowLayout }
     virtualizer.measure()
-  }, [virtualizer, linesBy])
+  }, [virtualizer, linesBy, rowLayout])
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
   useLayoutEffect(() => {
     const list = listRef.current

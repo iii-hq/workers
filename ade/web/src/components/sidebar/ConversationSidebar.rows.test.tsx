@@ -7,6 +7,11 @@ import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  moveSidebarRowToken,
+} from '@/lib/sidebar-row-layout'
+import { saveSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -260,6 +265,23 @@ describe('the chat list’s row forms', () => {
     expect(JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}').rows).toBe(
       'compact',
     )
+  })
+
+  it('follows the layout this browser keeps, in the open list too', () => {
+    render({ grouping: 'recent' })
+    expect(row('Webhooks').textContent).toMatch(/^acme-webWorking/)
+    act(() =>
+      saveSidebarRowLayout(
+        moveSidebarRowToken(
+          DEFAULT_SIDEBAR_ROW_LAYOUT,
+          'projectName',
+          'hidden',
+          0,
+        ),
+      ),
+    )
+    expect(row('Webhooks').textContent).toMatch(/^Working/)
+    act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
   })
 
   it('lets a failure rest once it was looked at', () => {

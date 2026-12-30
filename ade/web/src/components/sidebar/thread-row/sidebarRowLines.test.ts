@@ -60,6 +60,18 @@ describe('resolveSidebarRowShape', () => {
     expect(height({ layout: kept })).toBe(82)
     expect(draftCardHeight(kept, { compact: false, touch: false })).toBe(82)
   })
+
+  it('keeps no blank line for items the editor does not show', () => {
+    const layout = resolveSidebarRowLayout({
+      top: ['projectName', 'spacer', 'time'],
+      middle: ['title', 'agents'],
+      bottom: ['environment', 'terminals'],
+      hidden: ['projectIcon', 'subagents'],
+      keep: ['middle', 'bottom'],
+    })
+    expect(height({ layout })).toBe(64)
+    expect(draftCardHeight(layout, { compact: false, touch: false })).toBe(64)
+  })
 })
 
 describe('a card that would have nothing beside its time', () => {

@@ -3,21 +3,22 @@
  * packages/client-runtime/src/threadRowLayout.ts at 72387102edd).
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: one file for both, and only what reads a layout: there is no
- * editor for it here, and nothing that serves T3's phone app and its agents.
+ * Changed for iii: one file for both, labels in iii's words, and without
+ * what serves T3's phone app and its agents, which set a layout there. The
+ * items iii has nothing to show for are named, so nobody arranges them.
  */
 
 export const SIDEBAR_ROW_LINES = ['top', 'middle', 'bottom', 'hidden'] as const
 export type SidebarRowLine = (typeof SIDEBAR_ROW_LINES)[number]
 
-// Ids are what a written layout names, so never rename one.
+// Ids are stored in the browser, so never rename one.
 const SIDEBAR_ROW_ITEM_IDS = [
   'title',
   'projectIcon',
   'projectName',
   'environment',
   'terminals',
-  // Called "agents" from before it was named; it is the provider running the thread.
+  // Stored as "agents" from before it was named; it is the provider running the thread.
   'agents',
   'subagents',
   'time',
@@ -51,7 +52,8 @@ export type DefaultStoredSidebarRowLayout = Readonly<
 }
 
 // Stored as "id" or "id:form". Spacers may repeat; every other item appears once.
-// The layout of every row. Running subagents only show while a thread runs some.
+// The card as it looks before anybody arranges it. Running subagents only show while a thread runs
+// some.
 export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout =
   {
     top: ['projectIcon', 'projectName', 'spacer', 'time'],
@@ -60,10 +62,39 @@ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout =
     hidden: [],
   }
 
+export const SIDEBAR_ROW_ITEMS = [
+  { id: 'title', label: 'Chat title' },
+  { id: 'projectIcon', label: 'Project icon' },
+  { id: 'projectName', label: 'Project name' },
+  { id: 'environment', label: 'Environment' },
+  { id: 'terminals', label: 'Running terminals' },
+  {
+    id: 'agents',
+    label: 'Harness',
+  },
+  { id: 'subagents', label: 'Running sub-agents' },
+  // A thread's status, such as Working or Done, shows in the time's place.
+  {
+    id: 'time',
+    label: 'Time and status',
+  },
+  { id: 'spacer', label: 'Spacer' },
+] as const satisfies ReadonlyArray<{
+  readonly id: SidebarRowItemId
+  readonly label: string
+}>
+
+/** The forms an item can take, in their default-first order; empty for items with one look. */
+export function sidebarRowItemForms(
+  id: SidebarRowItemId,
+): ReadonlyArray<SidebarRowItemForm> {
+  return SIDEBAR_ROW_ITEM_FORMS[id] ?? []
+}
+
 export interface SidebarRowToken {
   readonly id: SidebarRowItemId
   readonly form: SidebarRowItemForm | null
-  /** Unique within a layout, so several spacers can be told apart. */
+  /** Unique within a layout, so several spacers can be told apart while dragging. */
   readonly key: string
 }
 
@@ -147,6 +178,161 @@ export function resolveSidebarRowLayout(
 }
 
 export const DEFAULT_SIDEBAR_ROW_LAYOUT = resolveSidebarRowLayout({})
+
+function storedLines(
+  layout: SidebarRowLayout,
+): Record<SidebarRowLine | 'keep', string[]> {
+  return {
+    ...(Object.fromEntries(
+      SIDEBAR_ROW_LINES.map((line) => [
+        line,
+        layout[line].map((token) =>
+          token.form ? `${token.id}:${token.form}` : token.id,
+        ),
+      ]),
+    ) as Record<SidebarRowLine, string[]>),
+    keep: [...layout.keepLines],
+  }
+}
+
+export function isDefaultSidebarRowLayout(
+  layout: SidebarRowLayout,
+  defaults: DefaultStoredSidebarRowLayout = DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
+) {
+  // Compared resolved, so a default written without its form ("title") equals "title:truncate".
+  const stored = storedLines(layout)
+  const expected = storedLines(resolveSidebarRowLayout({}, defaults))
+  return (
+    stored.keep.join() === expected.keep.join() &&
+    SIDEBAR_ROW_LINES.every(
+      (line) => stored[line].join() === expected[line].join(),
+    )
+  )
+}
+
+/** A layout equal to the default saves as `{}`, so later default changes still reach it. */
+export function storedSidebarRowLayout(
+  layout: SidebarRowLayout,
+  defaults: DefaultStoredSidebarRowLayout = DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
+): StoredSidebarRowLayout {
+  return isDefaultSidebarRowLayout(layout, defaults) ? {} : storedLines(layout)
+}
+
+export function findSidebarRowToken(layout: SidebarRowLayout, key: string) {
+  for (const line of SIDEBAR_ROW_LINES) {
+    const index = layout[line].findIndex((token) => token.key === key)
+    const token = layout[line][index]
+    if (token) return { line, index, token }
+  }
+  return null
+}
+
+function mapLines(
+  layout: SidebarRowLayout,
+  map: (tokens: ReadonlyArray<SidebarRowToken>) => SidebarRowToken[],
+): MutableLayout {
+  return {
+    ...(Object.fromEntries(
+      SIDEBAR_ROW_LINES.map((line) => [line, map(layout[line])]),
+    ) as Record<SidebarRowLine, SidebarRowToken[]>),
+    keepLines: layout.keepLines,
+  }
+}
+
+function withoutToken(layout: SidebarRowLayout, key: string) {
+  return mapLines(layout, (tokens) =>
+    tokens.filter((token) => token.key !== key),
+  )
+}
+
+/**
+ * Moves a token to `index` of `line`; an index past the end appends. A spacer moved to hidden is
+ * removed, and the title cannot be hidden.
+ */
+export function moveSidebarRowToken(
+  layout: SidebarRowLayout,
+  key: string,
+  line: SidebarRowLine,
+  index: number,
+): SidebarRowLayout {
+  const found = findSidebarRowToken(layout, key)
+  if (!found || (found.token.id === 'title' && line === 'hidden')) return layout
+  const next = withoutToken(layout, key)
+  if (found.token.id === 'spacer' && line === 'hidden') return next
+  next[line].splice(
+    Math.max(0, Math.min(index, next[line].length)),
+    0,
+    found.token,
+  )
+  return next
+}
+
+export function setSidebarRowTokenForm(
+  layout: SidebarRowLayout,
+  key: string,
+  form: SidebarRowItemForm,
+): SidebarRowLayout {
+  return mapLines(layout, (tokens) =>
+    tokens.map((token) =>
+      token.key === key && sidebarRowItemForms(token.id).includes(form)
+        ? { ...token, form }
+        : token,
+    ),
+  )
+}
+
+export function setSidebarRowLineKept(
+  layout: SidebarRowLayout,
+  line: SidebarRowCollapsibleLine,
+  kept: boolean,
+): SidebarRowLayout {
+  const others = layout.keepLines.filter((candidate) => candidate !== line)
+  return { ...layout, keepLines: kept ? [...others, line] : others }
+}
+
+export function insertSidebarRowSpacer(
+  layout: SidebarRowLayout,
+  line: Exclude<SidebarRowLine, 'hidden'>,
+  index: number,
+): { layout: SidebarRowLayout; key: string } {
+  const used = new Set(
+    SIDEBAR_ROW_LINES.flatMap((name) => layout[name].map((t) => t.key)),
+  )
+  let n = 0
+  while (used.has(`spacer-${n}`)) n++
+  const key = `spacer-${n}`
+  const next = withoutToken(layout, key)
+  next[line].splice(Math.max(0, Math.min(index, next[line].length)), 0, {
+    id: 'spacer',
+    form: null,
+    key,
+  })
+  return { layout: next, key }
+}
+
+/**
+ * Items a layout can name and the list has nothing to show for: there is one
+ * machine, and a chat's terminals are not the list's to know.
+ */
+export const NOT_OFFERED: ReadonlySet<SidebarRowItemId> = new Set([
+  'environment',
+  'terminals',
+])
+
+const isOffered = (token: SidebarRowToken) => !NOT_OFFERED.has(token.id)
+
+/** The layout as a person knows it: without the items that are not offered. */
+export function offeredSidebarRowLayout(
+  layout: SidebarRowLayout,
+): SidebarRowLayout {
+  return {
+    top: layout.top.filter(isOffered),
+    middle: layout.middle.filter(isOffered),
+    bottom: layout.bottom.filter(isOffered),
+    hidden: layout.hidden.filter(isOffered),
+    keepLines: layout.keepLines,
+  }
+}
 
 export type SidebarRowVisibleLine = Exclude<SidebarRowLine, 'hidden'>
 
