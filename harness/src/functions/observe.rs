@@ -675,11 +675,15 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
-        // Any worker's private accessors, by the form of their names: one that
-        // claims its state later is not listed here. code-runner has the same.
-        || ["::state::get", "::state::list", "::state::compare-and-set"]
-            .iter()
-            .any(|suffix| function_id.ends_with(suffix))
+        || is_private_state(function_id)
+}
+
+/// Any worker's private state accessors, by the form of their names: one that
+/// claims its state later is not in a list. code-runner has the same.
+pub(crate) fn is_private_state(function_id: &str) -> bool {
+    ["::state::get", "::state::list", "::state::compare-and-set"]
+        .iter()
+        .any(|suffix| function_id.ends_with(suffix))
 }
 
 /// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what

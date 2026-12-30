@@ -3293,7 +3293,8 @@ delivered call skips the pre-call hook that stamps the caller's folder. Allowing
 private event source (`state::on-changed`, `shell::on-job-finished`,
 `harness::on-timer`) lets the agent observe it, never call it, and it is not
 offered as a function to call. Bindings stored by harness versions before 0.26 are
-translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
+translated at boot, or retired with a notice to their owner, and so is a stored
+binding whose source is a worker's private state. `harness::observers::list { session_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
 read and teardown over a session's observers, and `harness::observers::waiting {}`
 lists every session a live observer will notify (the chat list's "waiting on an

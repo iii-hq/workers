@@ -447,10 +447,10 @@ async fn fire(
         ));
     }
 
-    // A record that may no longer run (a spawn target, a provider source) must
-    // never dispatch: retire it on both sides and tell the owner why. The
-    // startup sweep mass-retires these; this is the race backstop for a
-    // delivery already in flight.
+    // A record that may no longer run (a spawn target, a source no agent
+    // observes) must never dispatch: retire it on both sides and tell the owner
+    // why. The startup sweep mass-retires these; this is the race backstop for
+    // a delivery already in flight.
     if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
         crate::bindings::gc::retire_binding(deps, &binding, why).await;
         return Ok(match why {
@@ -461,6 +461,11 @@ async fn fire(
             crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
                 "provider-source",
                 "a provider is not observable; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::PrivateStateSource => DeliverResult::stopped(
+                "private-state-source",
+                "a worker's private state is not observable; the binding was retired and its \
+                 owner notified",
             ),
         });
     }
