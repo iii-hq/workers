@@ -722,6 +722,10 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **A send no longer asks the engine for its function list.** Every send looked
+  there for the directory worker, to find a stored default prompt, and waited for
+  the answer: a second on a busy engine. The harness's own copy of the registry
+  is enough now when it lists the worker.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
