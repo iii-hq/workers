@@ -34,6 +34,9 @@ pub struct ModelOption {
 /// that name.
 pub(crate) const NO_EFFORT: &str = "default";
 
+/// Whose models an agent runs, for one that offers several, as Goose does.
+pub(crate) const PROVIDER: &str = "provider";
+
 pub(crate) type Picks = BTreeMap<String, OptionValue>;
 
 /// The effort `picks` names, of the `effort` option.
@@ -116,6 +119,20 @@ pub(crate) fn mode_ids(
 fn set_since(record: &ChatRecord, before: &ChatRecord, id: &str) -> bool {
     record.waiting.contains(id)
         && (!before.waiting.contains(id) || record.values.get(id) != before.values.get(id))
+}
+
+/// The provider a turn runs with: the one its list names anew, else the chat's.
+pub(crate) fn provider(
+    list: Option<&[ModelOption]>,
+    record: &ChatRecord,
+    before: &ChatRecord,
+) -> Option<OptionValue> {
+    let named = list.into_iter().flatten().find(|pick| pick.id == PROVIDER);
+    let last = record.sent.as_ref().and_then(|last| last.get(PROVIDER));
+    let anew = named.filter(|pick| last != Some(&pick.value));
+    let anew = anew.filter(|_| !set_since(record, before, PROVIDER));
+    let anew = anew.map(|pick| pick.value.clone());
+    anew.or_else(|| record.values.get(PROVIDER).cloned())
 }
 
 /// What a chat reads whose model has not the effort it goes on with. It stays
