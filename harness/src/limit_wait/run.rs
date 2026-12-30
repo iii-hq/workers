@@ -334,9 +334,6 @@ async fn ends_as(
         // The worker that holds the accounts is not back yet, most likely.
         return Err(HarnessError::Dependency(account::GONE.into()));
     }
-    // The person picked another account meanwhile, for the chat, its project or
-    // everything. That limit is not its, and nothing starts by itself on what
-    // they only just chose. What a send asked for goes on without them.
     if let Some(next) = &next
         && Some(&next.id) != wait.picked.as_ref()
         && account::by_rule(deps, last, next).await
@@ -345,6 +342,9 @@ async fn ends_as(
         account::move_to(deps, wait, &next.id).await?;
         return Ok(None);
     }
+    // The person picked another account meanwhile, for the chat, its project or
+    // everything. That limit is not its, and nothing starts by itself on what
+    // they only just chose. What a send asked for goes on without them.
     let next = next.map(|account| account.id);
     let goes_on = next == wait.picked || wait.shown.by == AskedBy::Send;
     Ok((!goes_on).then_some(WaitState::Off))
