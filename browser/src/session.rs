@@ -54,6 +54,11 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
+mod windows;
+
+use windows::{Context, Windows};
+pub use windows::{Opened, Window};
+
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
 const MAX_TEXT_LEN: usize = 2_000;
@@ -120,6 +125,24 @@ fn temp_nonce() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0)
+}
+
+/// Whether a process of this machine runs; true where that is not known.
+pub fn is_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 is sent to nobody, it only asks.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
@@ -226,20 +249,28 @@ const NAV_CAP: usize = 100;
 /// dropped past this, like the other per-session buffers.
 const DOWNLOADS_CAP: usize = 100;
 
+/// How many downloads a tab remembers that ended before it heard of them.
+/// Regular tabs hear of each other's downloads, so most are another tab's.
+const EARLY_ENDS_CAP: usize = 16;
+
 /// How many upload staging directories a session retains while the page may
 /// still read their files.
 const UPLOAD_DIRS_CAP: usize = 16;
 
-fn remove_oldest_upload_dir(upload_dirs: &mut Vec<PathBuf>) -> Result<(), String> {
-    let Some(oldest) = upload_dirs.first() else {
+/// But for those `in_use`, whose files are still coming.
+fn remove_oldest_upload_dir(
+    upload_dirs: &mut Vec<PathBuf>,
+    in_use: &[PathBuf],
+) -> Result<(), String> {
+    let Some(oldest) = upload_dirs.iter().position(|dir| !in_use.contains(dir)) else {
         return Ok(());
     };
-    match std::fs::remove_dir_all(oldest) {
+    match std::fs::remove_dir_all(&upload_dirs[oldest]) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("remove oldest upload staging dir failed: {error}")),
     }
-    upload_dirs.remove(0);
+    upload_dirs.remove(oldest);
     Ok(())
 }
 
@@ -565,10 +596,15 @@ pub struct Tab {
     /// The `ttl_ms` timer: sleeps until `created_ms + ttl_ms`, then closes
     /// the tab. Aborted when the tab closes first.
     expiry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Kept while a site's window is told as a tab: its end is told after.
+    start: tokio::sync::Mutex<()>,
     /// Screencast frame cursor. On the tab, not the page, so a viewer that
     /// ignores frames older than the last one it saw keeps working after
     /// the tab slept and woke into a fresh page.
     frame_seq: AtomicU64,
+    /// The number of the last state of the tab's field (`crate::field`), on
+    /// the tab for the same reason.
+    pub field_rev: AtomicU64,
     /// Ref name counters: snapshot `e` refs, pick `p` refs, dom `d` refs, and the floor
     /// above every `n` element id (a new document's registry numbers from
     /// there). Never reset, so a ref name is never reused for another node:
@@ -594,6 +630,9 @@ pub struct Tab {
     /// Downloads Chromium started in this tab, by CDP guid. Empty for
     /// attached tabs, where the worker does not own the download policy.
     pub downloads: Mutex<Vec<DownloadRecord>>,
+    /// Downloads whose end came before their beginning: Chromium's two events
+    /// arrive on streams of their own, in no order between them.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Where `allowAndName` writes this tab's files (named by guid): the
     /// shared `data_dir/downloads` for regular tabs, a private temp dir for
     /// incognito ones, None for attached tabs.
@@ -602,6 +641,16 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Of a window that a site opened: where it came from.
+    pub window: Option<Window>,
+}
+
+/// How a download ended that this tab has not heard the beginning of.
+struct EarlyEnd {
+    guid: String,
+    received_bytes: u64,
+    total_bytes: u64,
+    state: String,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -634,6 +683,8 @@ struct TabRecord {
     history: Vec<HistoryVisit>,
     #[serde(default)]
     nav: NavStack,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -643,6 +694,37 @@ struct TabStore {
 }
 
 impl Tab {
+    fn new(id: &str, request: &OpenRequest, downloads_dir: Option<PathBuf>) -> Self {
+        Self {
+            id: id.to_string(),
+            incognito: request.incognito,
+            read_only: request.read_only,
+            attached: false,
+            created_ms: now_ms(),
+            ttl_ms: request.ttl_ms,
+            last_used_ms: AtomicU64::new(now_ms() as u64),
+            activity: tokio::sync::Notify::new(),
+            expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
+            frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
+            ref_counter: AtomicU64::new(0),
+            pick_counter: AtomicU64::new(0),
+            next_element_id: AtomicU64::new(1),
+            dom_counter: AtomicU64::new(0),
+            url: Mutex::new("about:blank".to_string()),
+            title: Mutex::new(String::new()),
+            favicon: Mutex::new(String::new()),
+            history: Mutex::new(Vec::new()),
+            nav: Mutex::new(NavStack::default()),
+            downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
+            downloads_dir,
+            proxy: request.proxy.clone(),
+            window: None,
+        }
+    }
+
     pub fn touch(&self) {
         self.last_used_ms.store(now_ms() as u64, Ordering::Relaxed);
         self.activity.notify_one();
@@ -650,7 +732,7 @@ impl Tab {
 
     /// The tab's idle deadline may have moved without it being used (a
     /// viewer left, a setting changed): wake its idle timer to re-read it.
-    fn rearm_idle(&self) {
+    pub(crate) fn rearm_idle(&self) {
         self.activity.notify_one();
     }
 
@@ -771,19 +853,29 @@ impl Tab {
         }
     }
 
-    /// Note a download beginning; later progress updates it by guid.
+    /// Note a download beginning; later progress updates it by guid. One that
+    /// already ended is noted as that.
     pub fn download_begin(&self, guid: &str, file_name: &str, url: &str) {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if downloads.iter().any(|d| d.guid == guid) {
             return;
         }
+        let ended = {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            let at = early.iter().position(|end| end.guid == guid);
+            at.and_then(|at| early.remove(at))
+        };
+        let (state, received_bytes, total_bytes) = match ended {
+            Some(end) => (end.state, end.received_bytes, end.total_bytes),
+            None => ("in_progress".to_string(), 0, 0),
+        };
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
             url: url.to_string(),
-            state: "in_progress".to_string(),
-            received_bytes: 0,
-            total_bytes: 0,
+            state,
+            received_bytes,
+            total_bytes,
             started_ms: now_ms(),
         });
         if downloads.len() > DOWNLOADS_CAP {
@@ -797,18 +889,32 @@ impl Tab {
         }
     }
 
-    /// Update a download's progress and state by guid. False when the guid
-    /// is not this tab's (another tab in the same browser context).
+    /// Update a download's progress and state by guid. False when this tab has
+    /// not recorded the guid: it is another tab's in the same browser context,
+    /// or its beginning is still to come, so an end is kept for that.
     pub fn download_progress(&self, guid: &str, received: u64, total: u64, state: &str) -> bool {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = downloads.iter_mut().find(|d| d.guid == guid) {
             record.received_bytes = received;
             record.total_bytes = total.max(received);
             record.state = state.to_string();
-            true
-        } else {
-            false
+            return true;
         }
+        // Still under the lock of `downloads`, so a beginning noted at the same
+        // time finds the end, or is found above.
+        if state != "in_progress" {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if early.len() == EARLY_ENDS_CAP {
+                early.pop_front();
+            }
+            early.push_back(EarlyEnd {
+                guid: guid.to_string(),
+                received_bytes: received,
+                total_bytes: total.max(received),
+                state: state.to_string(),
+            });
+        }
+        false
     }
 
     pub fn remove_download_file(&self, guid: &str) {
@@ -821,8 +927,9 @@ impl Tab {
     }
 
     /// Drop every file this tab downloaded (the dir itself is shared by the
-    /// regular tabs and stays; an incognito tab's private dir goes with it).
-    fn remove_download_files(&self) {
+    /// regular tabs and stays; an incognito tab's private dir goes with the
+    /// `last` tab that has it).
+    fn remove_download_files(&self, last: bool) {
         let guids: Vec<String> = self
             .downloads
             .lock()
@@ -834,6 +941,7 @@ impl Tab {
             self.remove_download_file(&guid);
         }
         if self.incognito
+            && last
             && let Some(dir) = &self.downloads_dir
         {
             let _ = std::fs::remove_dir_all(dir);
@@ -855,6 +963,7 @@ impl Tab {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            window: self.window.clone(),
         }
     }
 }
@@ -871,6 +980,10 @@ pub struct SharedBrowser {
     /// (`--force-device-scale-factor`): the most device pixels per CSS
     /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
     pub frame_density: f64,
+    /// The pixel ratio every page of it is held to, whatever a tab asked for:
+    /// set where frames of other sites come out wrong at any other than the
+    /// browser's own (`chromium::oopif`). Not in a browser with a window.
+    one_ratio: std::sync::OnceLock<f64>,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
@@ -919,6 +1032,7 @@ impl SharedBrowser {
             engine,
             headless,
             frame_density,
+            one_ratio: std::sync::OnceLock::new(),
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
@@ -1202,6 +1316,17 @@ enum Backing {
 /// navigation for a capture that began before it.
 const SWAP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// See `Session::stay`. The page's router doesn't hear of it.
+const STAY: &str = "(() => {
+  for (const type of ['navigate', 'currententrychange']) {
+    globalThis.navigation?.addEventListener(type, (event) => event.stopImmediatePropagation(), {
+      capture: true,
+      once: true,
+    })
+  }
+  history.replaceState(history.state, '')
+})()";
+
 /// A tab's `page_navigation`, held.
 type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
 
@@ -1218,7 +1343,7 @@ pub struct Session {
     pub read_only: bool,
     pub incognito: bool,
     /// The throwaway browser context an incognito page runs in.
-    context_id: Option<cdp_browser::BrowserContextId>,
+    context: Option<Arc<Context>>,
     backing: Backing,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
@@ -1307,6 +1432,8 @@ pub struct Session {
     /// or has a slow network.
     filming: AtomicU64,
     pub page: Page,
+    /// The field a person types in, for those who watch.
+    pub fields: Arc<crate::field::Fields>,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
     seq: AtomicU64,
@@ -1353,12 +1480,25 @@ pub struct Session {
     /// their paths, then removed on stop.
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
+    /// The windows its page opened, until an agent hears of them.
+    opened: Mutex<Vec<(tokio::time::Instant, Opened)>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The page went and its tasks with it: one that comes later ends at once.
+    ended: AtomicBool,
 }
 
 impl Session {
     pub fn touch(&self) {
         self.tab.touch();
+    }
+
+    /// Tasks that end with the page.
+    pub fn keep(&self, more: Vec<tokio::task::JoinHandle<()>>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        if self.ended.load(Ordering::Relaxed) {
+            return more.iter().for_each(|task| task.abort());
+        }
+        tasks.extend(more);
     }
 
     pub fn last_used_ms(&self) -> i64 {
@@ -1405,6 +1545,20 @@ impl Session {
         self.viewport_height.store(height, Ordering::Relaxed);
     }
 
+    /// After a picture taken at another scale than the page's. Chromium answers
+    /// before the page is back at its own, and until it painted, a click over a
+    /// frame of another site lands in the page behind it, or nowhere. A page
+    /// that is stuck holds this up no longer than a resize.
+    pub async fn painted_again(&self) {
+        let painted = runtime::EvaluateParams::builder()
+            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            .await_promise(true)
+            .build()
+            .expect("an expression is all it needs");
+        let painted = self.page.execute(painted);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
+    }
+
     /// The viewport, after a resize that is on its way (not one that a page
     /// which is stuck holds up).
     async fn settled_viewport(&self) -> (u32, u32) {
@@ -1434,10 +1588,14 @@ impl Session {
     /// its way goes first, and the next waits for the new document
     /// (`document_settled`). A phone's first look at a page is that case: its
     /// `resize` changes the mode, and it reloads the page and starts its
-    /// stream at once.
-    pub async fn leave_document(&self) {
+    /// stream at once. Nor does a page that asks something let the tab go.
+    /// What it gives is kept until the tab is there.
+    pub async fn leave_document(&self) -> crate::field::ask::Sent<'_> {
+        self.end_asks().await;
+        let sent = self.sent_on();
         let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
         self.leaving.send_replace(Some(tokio::time::Instant::now()));
+        sent
     }
 
     /// Back when no navigation of the worker's is between two documents, or
@@ -1449,6 +1607,31 @@ impl Session {
         if let Some(since) = since {
             let arrived = leaving.wait_for(Option::is_none);
             let _ = tokio::time::timeout_at(since + SWAP_PATIENCE, arrived).await;
+        }
+    }
+
+    /// The page asked whether to leave it, and stays. chromiumoxide waits 30 s
+    /// for the document of a navigation that was called off, and no other goes
+    /// out meanwhile. It lets go for a step within the document of a loaded
+    /// page: `STAY` is one that changes nothing, and Chromium, asked for its
+    /// lifecycle events again, says again that the page is loaded.
+    pub async fn stay(&self) {
+        self.leaving.send_replace(None);
+        let stayed = async {
+            if self.page_navigation.try_lock().is_err() {
+                let frame = self.page.target_id().inner().clone();
+                let mut world = cdp_page::CreateIsolatedWorldParams::new(frame);
+                world.world_name = Some("iii-stay".to_string());
+                let world = self.page.execute(world).await?;
+                let mut step = runtime::EvaluateParams::new(STAY);
+                step.context_id = Some(world.result.execution_context_id);
+                self.page.execute(step).await?;
+            }
+            let loaded = cdp_page::SetLifecycleEventsEnabledParams::new(true);
+            self.page.execute(loaded).await
+        };
+        if let Err(error) = stayed.await {
+            tracing::debug!(session_id = %self.id, %error, "a navigation that was called off goes on");
         }
     }
 
@@ -1469,7 +1652,7 @@ impl Session {
         url: &str,
         held: NavigationTurn,
     ) -> Result<Option<String>, CdpError> {
-        self.leave_document().await;
+        let sent = self.leave_document().await;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1499,7 +1682,10 @@ impl Session {
             }
             result
         });
-        let result = navigation.await.map_err(|_| CdpError::NoResponse)??;
+        let result = navigation.await.map_err(|_| CdpError::NoResponse)?;
+        // From here on it is another page, or the page itself, that asks.
+        drop(sent);
+        let result = result?;
         Ok(result.result.error_text.clone())
     }
 
@@ -1586,17 +1772,26 @@ impl Session {
     /// the page the tab stayed on gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
-        self.leave_document().await;
+        let _sent = self.leave_document().await;
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
+        let in_use = self.asks().folders();
         let mut upload_dirs = self
             .upload_dirs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Its folders are deleted once, under this lock.
+        if self.ended.load(Ordering::Relaxed) {
+            return Err("the tab is closed".to_string());
+        }
         if upload_dirs.len() >= UPLOAD_DIRS_CAP {
-            remove_oldest_upload_dir(&mut upload_dirs)?;
+            // Those of questions that came to nothing are deleted already.
+            upload_dirs.retain(|dir| dir.exists());
+        }
+        if upload_dirs.len() >= UPLOAD_DIRS_CAP {
+            remove_oldest_upload_dir(&mut upload_dirs, &in_use)?;
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
@@ -1674,15 +1869,22 @@ impl Session {
     }
 
     /// Someone is watching the tab (a screencast consumer, a recording, or
-    /// a WebRTC live-view stream): it must not be put to sleep.
+    /// a WebRTC live-view stream), or chooses files for its page with the view
+    /// out of sight: it must not be put to sleep.
     pub fn watched(&self) -> bool {
-        self.screencast_on() || self.stream_viewers.load(Ordering::Relaxed) > 0
+        self.screencast_on()
+            || self.stream_viewers.load(Ordering::Relaxed) > 0
+            || self.fields.asks.holds()
     }
 
     /// The tab's streams changed (held lock).
     fn note_streams(&self, streams: &Streams) {
         self.stream_viewers
             .store(streams.count(), Ordering::Relaxed);
+        let opening = streams.opening.keys().map(|id| (id.clone(), String::new()));
+        let open = streams.open.iter();
+        let open = open.map(|(id, viewer)| (id.clone(), viewer.stream_id.clone()));
+        self.fields.streams_are(opening.chain(open).collect());
     }
 
     /// At least one WebRTC live-view stream watches the tab.
@@ -1709,6 +1911,24 @@ impl Session {
             .store(dpr.to_bits(), Ordering::Relaxed);
     }
 
+    /// The device scale factor the tab was given: what its screenshots come at.
+    pub fn asked_ratio(&self) -> f64 {
+        f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed))
+    }
+
+    /// The one its page is emulated at.
+    pub fn page_ratio(&self) -> f64 {
+        self.one_ratio().unwrap_or_else(|| self.asked_ratio())
+    }
+
+    /// The one all pages of its browser are held to, where there is one.
+    pub fn one_ratio(&self) -> Option<f64> {
+        match &self.backing {
+            Backing::Shared(shared) => shared.one_ratio.get().copied(),
+            Backing::Own(_) => None,
+        }
+    }
+
     /// The device-metrics override the tab is meant to have: its viewport,
     /// device scale factor and phone mode, as `browser::resize` last set
     /// them (or as the page opened).
@@ -1717,7 +1937,7 @@ impl Session {
         cdp_emulation::SetDeviceMetricsOverrideParams::new(
             i64::from(width),
             i64::from(height),
-            f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed)),
+            self.page_ratio(),
             self.is_mobile(),
         )
     }
@@ -1829,11 +2049,10 @@ impl Session {
             // `scale` times the emulated device scale factor.
             Backing::Shared(_) => {
                 let (width, height) = self.viewport();
-                let dpr = f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed));
                 (
                     f64::from(width),
                     f64::from(height),
-                    density * visual.scale / dpr.max(0.1),
+                    density * visual.scale / self.page_ratio().max(0.1),
                 )
             }
             Backing::Own(_) => (
@@ -1907,8 +2126,17 @@ impl Session {
             return false;
         };
         let expected = |css: f64| (css * density).ceil();
-        (f64::from(width) - expected(frame.metadata.device_width)).abs() <= 2.0
-            && (f64::from(height) - expected(frame.metadata.device_height)).abs() <= 2.0
+        let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
+        let (css_width, css_height) = (frame.metadata.device_width, frame.metadata.device_height);
+        // While a screenshot is scaled back from the browser's ratio, so is the
+        // page: a frame of then fits itself, and not the tab.
+        let the_tabs = self.one_ratio().is_none() || {
+            let (width, height) = self.viewport();
+            near(css_width, f64::from(width)) && near(css_height, f64::from(height))
+        };
+        the_tabs
+            && near(f64::from(width), expected(css_width))
+            && near(f64::from(height), expected(css_height))
     }
 
     /// The density the running screencast's frames come at: the one it was
@@ -1997,6 +2225,7 @@ impl Session {
         self.sharp_scale.store(sharp.to_bits(), Ordering::Relaxed);
         self.viewer_scale
             .store(largest.to_bits(), Ordering::Relaxed);
+        self.fields.viewers_are(viewers.keys());
     }
 
     /// The density the named viewers asked for, held like the cast's.
@@ -2163,13 +2392,10 @@ impl Session {
         {
             tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
-        for task in self
-            .tasks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
         {
-            task.abort();
+            let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+            self.ended.store(true, Ordering::Relaxed);
+            tasks.drain(..).for_each(|task| task.abort());
         }
         for dir in self
             .upload_dirs
@@ -2199,8 +2425,8 @@ impl Session {
                 {
                     tracing::debug!(session_id = %self.id, error = %e, "tab close failed");
                 }
-                if let Some(context) = &self.context_id {
-                    let _ = browser.dispose_browser_context(context.clone()).await;
+                if let Some(context) = &self.context {
+                    context.leave(&browser).await;
                 }
             }
             (Backing::Own(browser), SessionKind::Attached { owns_page: true }) => {
@@ -2268,6 +2494,8 @@ pub struct Sessions {
     /// Tabs with a page open, by id.
     live: Mutex<HashMap<String, Arc<Session>>>,
     counter: AtomicU64,
+    /// Windows that sites opened, on their way to be tabs.
+    windows: Windows,
     browser: tokio::sync::Mutex<Option<Arc<SharedBrowser>>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
@@ -2302,6 +2530,7 @@ impl Sessions {
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
+            windows: Windows::default(),
             browser: tokio::sync::Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
@@ -2430,7 +2659,9 @@ impl Sessions {
                 last_used_ms: AtomicU64::new(now_ms() as u64),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
+                start: tokio::sync::Mutex::default(),
                 frame_seq: AtomicU64::new(0),
+                field_rev: AtomicU64::new(0),
                 ref_counter: AtomicU64::new(0),
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
@@ -2443,8 +2674,10 @@ impl Sessions {
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
+                early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
+                window: record.window,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2548,30 +2781,7 @@ impl Sessions {
             Some(dir) => Some(dir),
             None => create_private_temp_dir("iii-browser-dl", &id, temp_nonce()).ok(),
         };
-        let tab = Arc::new(Tab {
-            id: id.clone(),
-            incognito: request.incognito,
-            read_only: request.read_only,
-            attached: false,
-            created_ms: now_ms(),
-            ttl_ms: request.ttl_ms,
-            last_used_ms: AtomicU64::new(now_ms() as u64),
-            activity: tokio::sync::Notify::new(),
-            expiry: Mutex::new(None),
-            frame_seq: AtomicU64::new(0),
-            ref_counter: AtomicU64::new(0),
-            pick_counter: AtomicU64::new(0),
-            next_element_id: AtomicU64::new(1),
-            dom_counter: AtomicU64::new(0),
-            url: Mutex::new("about:blank".to_string()),
-            title: Mutex::new(String::new()),
-            favicon: Mutex::new(String::new()),
-            history: Mutex::new(Vec::new()),
-            nav: Mutex::new(NavStack::default()),
-            downloads: Mutex::new(Vec::new()),
-            downloads_dir,
-            proxy: request.proxy,
-        });
+        let tab = Arc::new(Tab::new(&id, &request, downloads_dir));
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2707,12 +2917,9 @@ impl Sessions {
         if tab.proxy.is_some() {
             proxy_engine_check(shared.engine)?;
         }
-        let cfg = self.config.load_full();
-        let origin_gate_enabled = origin_gate_configured(&cfg);
-
         let context_id = if tab.incognito {
             // A proxy is a property of the browser context, so it covers
-            // this tab and the popups it opens, and no other tab.
+            // this tab and the windows it opens, and no other tab.
             let mut params = cdp_target::CreateBrowserContextParams::builder()
                 .dispose_on_detach(true)
                 .build();
@@ -2752,6 +2959,25 @@ impl Sessions {
                 return Err(format!("failed to open page: {e}"));
             }
         };
+        let context = context_id.map(Context::new);
+        let opened = self.make_live(tab, &shared, page, context, restores);
+        let (session, turn) = opened.await?;
+        self.emit_updated(tab, true).await;
+        Ok((session, Some(turn)))
+    }
+
+    /// From now on `page` is the one of `tab`. The caller has the
+    /// `activate_lock`.
+    async fn make_live(
+        self: &Arc<Self>,
+        tab: &Arc<Tab>,
+        shared: &Arc<SharedBrowser>,
+        page: Page,
+        context: Option<Arc<Context>>,
+        restores: bool,
+    ) -> Result<(Arc<Session>, NavigationTurn), String> {
+        let cfg = self.config.load_full();
+        let origin_gate_enabled = origin_gate_configured(&cfg);
 
         let _ = page.set_user_agent(shared.user_agent()).await;
         // Log + Network are not enabled by default; console API events are.
@@ -2760,17 +2986,20 @@ impl Sessions {
         // Downloads land in the tab's download dir, named by guid, with
         // progress events. Best-effort: a browser that refuses leaves
         // downloads disabled, not the tab broken. The behavior is per
-        // browser context, so an incognito tab names its own.
+        // browser context, so an incognito tab names its own. Asked for on the
+        // browser's own connection: Chromium drops it with the page it was
+        // asked for on, whichever other tabs there are, and says nothing there
+        // of a download that a window was opened for.
         if let Some(downloads_dir) = &tab.downloads_dir {
             let mut behavior = cdp_browser::SetDownloadBehaviorParams::builder()
                 .behavior(cdp_browser::SetDownloadBehaviorBehavior::AllowAndName)
                 .download_path(downloads_dir.to_string_lossy().to_string())
                 .events_enabled(true);
-            if let Some(context) = &context_id {
-                behavior = behavior.browser_context_id(context.clone());
+            if let Some(context) = &context {
+                behavior = behavior.browser_context_id(context.id().clone());
             }
             if let Ok(params) = behavior.build() {
-                let _ = page.execute(params).await;
+                let _ = shared.browser.lock().await.execute(params).await;
             }
         }
 
@@ -2781,7 +3010,7 @@ impl Sessions {
             kind: SessionKind::Launched,
             read_only: tab.read_only,
             incognito: tab.incognito,
-            context_id,
+            context,
             backing: Backing::Shared(shared.clone()),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -2811,6 +3040,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
+            fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -2828,8 +3058,15 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            opened: Mutex::default(),
             tasks: Mutex::new(Vec::new()),
+            ended: AtomicBool::new(false),
         });
+
+        // chromiumoxide opened it at a ratio of 1.
+        if session.one_ratio().is_some_and(|ratio| ratio != 1.0) {
+            let _ = page.execute(session.device_metrics()).await;
+        }
 
         // Waking is using the tab: the new page's idle timer (started with
         // the pumps) must count from now. Left at the tab's last use before
@@ -2856,8 +3093,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
-        self.emit_updated(tab, true).await;
-        Ok((session, Some(turn)))
+        Ok((session, turn))
     }
 
     /// Put unwatched tabs to sleep, least recently used first, until a page
@@ -2871,7 +3107,7 @@ impl Sessions {
             }
             let mut candidates: Vec<Arc<Session>> = Vec::new();
             for session in self.live_sessions() {
-                if session.id == for_id || session.watched() {
+                if session.id == for_id || self.is_needed(&session) {
                     continue;
                 }
                 // One that ended by itself only waits for its stop, and
@@ -3028,18 +3264,20 @@ impl Sessions {
         });
         *shared.handler.lock().unwrap_or_else(|p| p.into_inner()) = Some(handler_task);
         // Only now that the handler pump runs can the browser answer.
-        let user_agent = shared
-            .browser
-            .lock()
-            .await
-            .user_agent()
-            .await
-            .map(|ua| ua.replace("HeadlessChrome", "Chrome"))
-            .unwrap_or_default();
-        *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) = user_agent;
+        if let Ok(version) = shared.browser.lock().await.version().await {
+            *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) =
+                version.user_agent.replace("HeadlessChrome", "Chrome");
+            if cfg.engine == BrowserEngine::Chromium
+                && headless
+                && crate::chromium::oopif::needs_one_ratio(&version.product)
+            {
+                let _ = shared.one_ratio.set(frame_density);
+            }
+        }
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
+        self.follow_windows(&shared).await;
         *slot = Some(shared.clone());
         tracing::info!(
             engine = cfg.engine.as_str(),
@@ -3079,10 +3317,15 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&session.id);
             session.detach().await;
+            // A window on its way to be a tab: nobody knows of it.
+            if self.tab(&session.id).is_none() {
+                continue;
+            }
             if session.tab.persists() {
                 self.emit_updated(&session.tab, false).await;
             } else {
                 self.remove_tab(&session.id);
+                drop(session.tab.start.lock().await);
                 self.emit_stopped(&session.id, "crashed").await;
             }
         }
@@ -3215,7 +3458,7 @@ impl Sessions {
             return;
         };
         // Somebody may have begun to watch it since it was chosen.
-        if reason == "idle" && session.watched() {
+        if reason == "idle" && self.is_needed(&session) {
             return;
         }
         if !session.tab.persists() {
@@ -3227,6 +3470,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         session.shutdown().await;
+        self.window_left(&session.tab);
         self.emit_updated(&session.tab, false).await;
         if close_browser {
             self.shutdown_browser_soon().await;
@@ -3307,7 +3551,9 @@ impl Sessions {
             last_used_ms: AtomicU64::new(now as u64),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
@@ -3318,8 +3564,10 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            window: None,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3328,7 +3576,7 @@ impl Sessions {
             kind: SessionKind::Attached { owns_page },
             read_only,
             incognito: false,
-            context_id: None,
+            context: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -3358,6 +3606,7 @@ impl Sessions {
             recording: tokio::sync::Mutex::new(None),
             filming: AtomicU64::new(0),
             page: page.clone(),
+            fields: Arc::new(crate::field::Fields::new(page.clone(), self.config.clone())),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
             seq: AtomicU64::new(1),
@@ -3375,7 +3624,9 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            opened: Mutex::default(),
             tasks: Mutex::new(vec![handler_task]),
+            ended: AtomicBool::new(false),
         });
 
         let pumps =
@@ -3541,10 +3792,13 @@ impl Sessions {
         let Some(tab) = tab else {
             return false;
         };
-        tab.remove_download_files();
+        let has_it = |other: &Arc<Tab>| other.downloads_dir == tab.downloads_dir;
+        tab.remove_download_files(!self.list_tabs().iter().any(has_it));
         if tab.persists() {
             self.persist();
         }
+        self.window_left(&tab);
+        drop(tab.start.lock().await);
         self.emit_stopped(id, reason).await;
         if close_browser {
             self.shutdown_browser_soon().await;
@@ -4035,6 +4289,7 @@ impl Sessions {
         };
         session.note_viewer_scale(&viewers);
         drop(viewers);
+        session.watch_fields_soon(&self.emitter);
         if joined {
             tracing::info!(
                 session_id = %session.id,
@@ -4214,12 +4469,22 @@ impl Sessions {
             .map_err(|_| "the live-view host did not open in time".to_string())?
             .map_err(|e| format!("cannot open the live-view host: {e}"))?;
         let sessions = Arc::downgrade(self);
+        let of = Arc::downgrade(shared);
         let runtime = tokio::runtime::Handle::current();
         let host = crate::live::LiveHost::attach(page, move |event| {
             let Some(sessions) = sessions.upgrade() else {
                 return;
             };
-            runtime.spawn(async move { sessions.on_live_event(event).await });
+            if let crate::live::HostEvent::Holds { on } = event {
+                if let Some(shared) = of.upgrade().filter(|_| on) {
+                    runtime.spawn(sessions.mind_waiting_frames(shared));
+                }
+                return;
+            }
+            // What is written keeps its order, which tasks do not.
+            if let Some(event) = sessions.on_live_input(event) {
+                runtime.spawn(async move { sessions.on_live_event(event).await });
+            }
         })
         .await?;
         let host = Arc::new(host);
@@ -4227,8 +4492,82 @@ impl Sessions {
         Ok(host)
     }
 
+    /// While frames of a page wait for the live view's host (a finger is on
+    /// the page): one that goes or hangs meanwhile would leave them blank, also
+    /// for an agent, so another takes its place at once, and lets them in. One
+    /// that answers again may stay (`live_host`), and is watched on.
+    /// (Boxed: it may open a host, and a host starts it.)
+    fn mind_waiting_frames(
+        self: Arc<Self>,
+        shared: Arc<SharedBrowser>,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let why = CallError::Gone("the live-view host went with frames waiting".to_string());
+            loop {
+                let Some(host) = shared.live_host.lock().await.clone() else {
+                    return;
+                };
+                // Nothing waits for a new one.
+                if !host.left_frames_waiting().await {
+                    return;
+                }
+                if let Err(error) = self.live_host(&shared, Some((&host, &why))).await {
+                    tracing::warn!(%error, "webrtc live view: frames may wait for a host that is gone");
+                    return;
+                }
+            }
+        })
+    }
+
+    /// What a viewer's hand does to a field, for `crate::field`. Gives any
+    /// other event back.
+    fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
+        use crate::live::HostEvent;
+        let (HostEvent::Pressed { stream_id } | HostEvent::Edit { stream_id, .. }) = &event else {
+            return Some(event);
+        };
+        let of = |session: Arc<Session>| {
+            let viewer = session.fields.viewer_of(stream_id)?;
+            Some((session, viewer))
+        };
+        let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
+        session.fields.person_acted();
+        let HostEvent::Edit {
+            stream_id,
+            batch,
+            field,
+            edits,
+        } = event
+        else {
+            return None;
+        };
+        // No field has that name: none takes them.
+        let (field, edits) = match crate::functions::field::edits_of(edits) {
+            Ok(edits) => (field, edits),
+            Err(none) => (String::new(), none),
+        };
+        session.touch();
+        let (to, of) = (session.clone(), viewer.clone());
+        let applied = Box::new(move || {
+            tokio::spawn(async move {
+                let streams = to.streams.lock().await;
+                let host = streams.open.get(&of).map(|stream| stream.host.clone());
+                drop(streams);
+                if let Some(host) = host {
+                    let stream = serde_json::json!({ "stream_id": stream_id, "batch": batch });
+                    let _ = host.call("applied", stream).await;
+                }
+            });
+        });
+        session.fields.edit_later(viewer, field, edits, applied);
+        None
+    }
+
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
+            crate::live::HostEvent::Pressed { .. }
+            | crate::live::HostEvent::Edit { .. }
+            | crate::live::HostEvent::Holds { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
                 for session in self.live_sessions() {
                     let mut streams = session.streams.lock().await;
@@ -4367,6 +4706,7 @@ impl Sessions {
         };
         drop(streams);
         session.touch();
+        session.watch_fields_soon(&self.emitter);
         // A viewer sends its size and starts its stream at once. A resize that
         // landed while the host was opening this stream found no stream to
         // tell: bring it, and this answer, to the size the tab has now.
@@ -4672,6 +5012,12 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
+                let live = sessions.live_sessions();
+                let reaps = live.iter().map(|session| async {
+                    session.reap_asks(&sessions.emitter).await;
+                    session.reap_fields().await;
+                });
+                futures::future::join_all(reaps).await;
             }
         });
     }
@@ -5001,6 +5347,17 @@ async fn launch_resolved(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
+    // Pages get theirs from the worker (`SharedBrowser::user_agent`), but a
+    // window that a site opens asks for its first document before that, and
+    // sites that refuse "HeadlessChrome" have sign-ins in one. A provider's
+    // browser says what it wants to, and Windows prints no version.
+    let user_agent = match headless && provided.is_none() && !cfg!(windows) {
+        true => {
+            let version = crate::functions::doctor::version_soon(&resolved.path).await;
+            version.and_then(|version| resize::plain_user_agent(&version))
+        }
+        false => None,
+    };
     let config = |no_sandbox: bool| {
         build_browser_config(
             cfg,
@@ -5010,6 +5367,7 @@ async fn launch_resolved(
             profile,
             live_extension,
             provided,
+            user_agent.as_deref(),
         )
         .map_err(config_failure)
     };
@@ -5243,6 +5601,7 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
+#[allow(clippy::too_many_arguments)]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
@@ -5251,6 +5610,7 @@ fn build_browser_config(
     profile_dir: &std::path::Path,
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
+    user_agent: Option<&str>,
 ) -> Result<BrowserConfig, String> {
     let mut builder = BrowserConfig::builder();
     // A provider that leaves default switches out gets chromiumoxide's
@@ -5270,7 +5630,9 @@ fn build_browser_config(
     }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
-    // when `frame_density` makes the whole browser paint at a higher one.
+    // when `frame_density` makes the whole browser paint at a higher one. Where
+    // a page can't have another than the browser's (`SharedBrowser::one_ratio`),
+    // whoever takes a picture scales it back.
     builder = builder
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
@@ -5311,6 +5673,9 @@ fn build_browser_config(
     };
     if no_sandbox {
         builder = builder.no_sandbox();
+    }
+    if let Some(user_agent) = user_agent {
+        builder = builder.arg(("user-agent", user_agent));
     }
     if let Some(launch) = provided {
         // A switch the browser passes too gets the provider's values after
@@ -5523,7 +5888,7 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
                 let inactive_after_ms = sessions.config.load().inactive_after_ms;
                 // A recording holds a screencast consumer too; a live-view
                 // stream holds the tab like a viewer.
-                if inactive_after_ms == 0 || session.watched() {
+                if inactive_after_ms == 0 || sessions.is_needed(&session) {
                     return None;
                 }
                 let due_ms = session
@@ -5555,8 +5920,7 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
             // Somebody began to watch it just then.
             if still_this_page() {
                 let timer = spawn_idle_timer(sessions.clone(), session.clone());
-                let mut tasks = session.tasks.lock().unwrap_or_else(|p| p.into_inner());
-                tasks.push(timer);
+                session.keep(vec![timer]);
             }
         });
     })
@@ -5646,8 +6010,9 @@ const TITLE_WATCH_SCRIPT: &str = r#"(() => {
 
 /// Install the title watcher for every document this page loads from now
 /// on: the binding (exposed only to the watcher's isolated world) and the
-/// new-document script. False when the engine refuses either.
-async fn arm_title_watch(page: &Page) -> bool {
+/// new-document script, which runs at once in a page that is `loaded`. False
+/// when the engine refuses either.
+async fn arm_title_watch(page: &Page, loaded: bool) -> bool {
     let Ok(binding) = runtime::AddBindingParams::builder()
         .name(TITLE_BINDING)
         .execution_context_name(TITLE_WORLD)
@@ -5658,6 +6023,7 @@ async fn arm_title_watch(page: &Page) -> bool {
     let Ok(script) = cdp_page::AddScriptToEvaluateOnNewDocumentParams::builder()
         .source(TITLE_WATCH_SCRIPT)
         .world_name(TITLE_WORLD)
+        .run_immediately(loaded)
         .build()
     else {
         return false;
@@ -5684,6 +6050,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
+    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
     // detaches from it back to back: the resume is lost and the worker stays
@@ -5784,7 +6152,7 @@ async fn spawn_event_pumps(
     // re-reading the list on a timer. Best-effort: an engine without
     // isolated worlds or bindings keeps the title read at each navigation.
     if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await
-        && arm_title_watch(page).await
+        && arm_title_watch(page, session.tab.is_new_window()).await
     {
         let s = session.clone();
         let sx = sessions.clone();
@@ -6010,6 +6378,7 @@ async fn spawn_event_pumps(
     // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         let s = session.clone();
+        let sx = sessions.clone();
         let noted = noted.clone();
         // One waiting restart is enough, it serves every navigation before it.
         let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
@@ -6024,6 +6393,7 @@ async fn spawn_event_pumps(
                 let url = format!("{}{fragment}", event.frame.url);
                 s.tab.arrive(&url);
                 let _ = recast.try_send(());
+                sx.check_window(&s, &url);
                 let _ = noted.try_send(url);
             }
         }));
@@ -6202,17 +6572,25 @@ async fn spawn_event_pumps(
     // begin/progress events feed the downloads panel. Only armed when the
     // worker owns the download policy. The behavior is per browser context,
     // so every regular tab hears every regular tab's downloads: the begin
-    // event's frame id keeps each tab to its own.
-    if session.tab.downloads_dir.is_some() {
-        if let Ok(mut events) = page
-            .event_listener::<cdp_browser::EventDownloadWillBegin>()
-            .await
-        {
+    // event's frame id keeps each tab to its own, and to those of the windows
+    // that its page opened for them alone.
+    if session.tab.downloads_dir.is_some()
+        && let Backing::Shared(shared) = &session.backing
+    {
+        let (begun, progress) = {
+            let browser = shared.browser.lock().await;
+            tokio::join!(
+                browser.event_listener::<cdp_browser::EventDownloadWillBegin>(),
+                browser.event_listener::<cdp_browser::EventDownloadProgress>(),
+            )
+        };
+        if let Ok(mut events) = begun {
             let s = session.clone();
             let sx = sessions.clone();
             tasks.push(tokio::spawn(async move {
                 while let Some(event) = events.next().await {
-                    if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
+                    let own = main_frame.as_ref() == Some(&event.frame_id);
+                    if !sx.downloads_here(&s, own, &event.frame_id).await {
                         continue;
                     }
                     let refused = !origin_policy_for(&sx.config.load(), &event.url).downloads;
@@ -6228,21 +6606,20 @@ async fn spawn_event_pumps(
                     }
                     // A navigation waiting on this frame ends here: the url
                     // was a file, not a page.
-                    s.download_began.send_replace(Some(BeganDownload {
-                        guid: event.guid.clone(),
-                        file_name: event.suggested_filename.clone(),
-                        refused,
-                    }));
+                    if own {
+                        s.download_began.send_replace(Some(BeganDownload {
+                            guid: event.guid.clone(),
+                            file_name: event.suggested_filename.clone(),
+                            refused,
+                        }));
+                    }
                     if !refused {
                         emit_download_changed(&sx, &s).await;
                     }
                 }
             }));
         }
-        if let Ok(mut events) = page
-            .event_listener::<cdp_browser::EventDownloadProgress>()
-            .await
-        {
+        if let Ok(mut events) = progress {
             let s = session.clone();
             let sx = sessions.clone();
             tasks.push(tokio::spawn(async move {
@@ -6256,8 +6633,9 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    // Progress events carry no frame; a guid this tab never
-                    // recorded belongs to another tab (or was refused).
+                    // Progress events carry no frame; a guid this tab has not
+                    // recorded belongs to another tab, was refused, or begins
+                    // only after this.
                     let recorded = s.tab.download_progress(
                         &event.guid,
                         event.received_bytes as u64,
@@ -6395,30 +6773,39 @@ async fn push_network_and_emit(
         .await;
 }
 
-/// Resolve a pick from viewport coordinates: hit-test the exact point with
-/// `DOM.getNodeForLocation` (piercing shadow roots and iframes), then run the
-/// shared resolution. This is the console's pick path, so the element picked
-/// is exactly the one under the cursor the hover highlight drew, with no
-/// dependency on inspect-mode intercepting a synthesized click (which is
-/// unreliable in headless).
+/// The element at a point of the viewport: the deepest one in the page's own
+/// frames and shadow roots, a control and not the parts the browser draws it
+/// with, and of a frame of another site the frame itself.
+/// `DOM.getNodeForLocation` counts from the top of the document, so where the
+/// viewport is on it is added (the visual one, which moves on its own in a
+/// page zoomed with two fingers).
+pub async fn node_at(page: &Page, x: f64, y: f64) -> Result<dom::BackendNodeId, CdpError> {
+    let metrics = page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await?;
+    let view = &metrics.css_visual_viewport;
+    let at = dom::GetNodeForLocationParams::new(
+        (view.page_x + x).floor() as i64,
+        (view.page_y + y).floor() as i64,
+    );
+    Ok(page.execute(at).await?.backend_node_id)
+}
+
+/// Resolve a pick from viewport coordinates: hit-test the exact point
+/// (`node_at`), then run the shared resolution. This is the console's pick
+/// path, so the element picked is exactly the one under the cursor the hover
+/// highlight drew, with no dependency on inspect-mode intercepting a
+/// synthesized click (which is unreliable in headless).
 pub async fn resolve_pick_at(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
     x: f64,
     y: f64,
 ) -> Result<(), String> {
-    let params = dom::GetNodeForLocationParams::builder()
-        .x(x as i64)
-        .y(y as i64)
-        .include_user_agent_shadow_dom(true)
-        .build()
-        .map_err(|e| format!("GetNodeForLocation params: {e}"))?;
-    let located = session
-        .page
-        .execute(params)
+    let node = node_at(&session.page, x, y)
         .await
         .map_err(|e| format!("DOM.getNodeForLocation: {e}"))?;
-    handle_pick(sessions, session, *located.backend_node_id.inner()).await
+    handle_pick(sessions, session, *node.inner()).await
 }
 
 /// Resolve the picked node into a `PickedElement`, register a ref for it,
@@ -6895,11 +7282,18 @@ mod tests {
         }
         let oldest = upload_dirs[0].clone();
 
-        remove_oldest_upload_dir(&mut upload_dirs).unwrap();
+        remove_oldest_upload_dir(&mut upload_dirs, &[]).unwrap();
 
         assert_eq!(upload_dirs.len(), UPLOAD_DIRS_CAP - 1);
         assert!(!oldest.exists());
         assert_eq!(upload_dirs[0], root.join("1"));
+
+        remove_oldest_upload_dir(&mut upload_dirs, &[root.join("1")]).unwrap();
+        assert!(root.join("1").exists() && !root.join("2").exists());
+        assert_eq!(upload_dirs[..2], [root.join("1"), root.join("3")]);
+        let all = upload_dirs.clone();
+        remove_oldest_upload_dir(&mut upload_dirs, &all).unwrap();
+        assert_eq!(upload_dirs, all);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -6948,7 +7342,9 @@ mod tests {
             last_used_ms: AtomicU64::new(1),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
@@ -6959,9 +7355,54 @@ mod tests {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            window: None,
         }
+    }
+
+    #[test]
+    fn a_download_that_ended_before_it_began_is_not_in_progress() {
+        let tab = tab("https://a.test/", "A");
+        assert!(!tab.download_progress("g-1", 12, 12, "completed"));
+        assert!(!tab.download_progress("g-2", 3, 0, "canceled"));
+        assert!(!tab.download_progress("g-3", 1, 9, "in_progress"));
+        assert!(tab.downloads.lock().unwrap().is_empty());
+
+        for guid in ["g-1", "g-2", "g-3"] {
+            tab.download_begin(guid, "a.txt", "https://a.test/a.txt");
+        }
+        let seen: Vec<_> = tab
+            .downloads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|d| (d.state.clone(), d.received_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("completed".to_string(), 12, 12),
+                ("canceled".to_string(), 3, 3),
+                ("in_progress".to_string(), 0, 0),
+            ]
+        );
+        assert!(tab.early_ends.lock().unwrap().is_empty());
+        // The usual order still works.
+        assert!(tab.download_progress("g-3", 9, 9, "completed"));
+        assert_eq!(tab.downloads.lock().unwrap()[2].state, "completed");
+    }
+
+    #[test]
+    fn only_the_last_downloads_of_other_tabs_are_remembered() {
+        let tab = tab("https://a.test/", "A");
+        for n in 0..=EARLY_ENDS_CAP {
+            assert!(!tab.download_progress(&format!("g-{n}"), 1, 1, "completed"));
+        }
+        assert_eq!(tab.early_ends.lock().unwrap().len(), EARLY_ENDS_CAP);
+        tab.download_begin("g-0", "a.txt", "https://a.test/a.txt");
+        assert_eq!(tab.downloads.lock().unwrap()[0].state, "in_progress");
     }
 
     #[test]
@@ -7042,6 +7483,7 @@ mod tests {
                 index: 0,
                 pending: None,
             },
+            window: None,
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -7117,6 +7559,7 @@ mod provider_launch_tests {
             &profile,
             None,
             provided,
+            None,
         )
         .unwrap();
         let mut child = config.launch().unwrap();

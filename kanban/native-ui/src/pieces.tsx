@@ -52,6 +52,7 @@ import {
 } from './progress'
 import { OwnProject, projectRow, when } from './pulse'
 import { planBlocks, planWords } from './rows'
+import { holderIcon, signed } from './state'
 import { Ago, EDGE, isWide, room } from './ui'
 import { answer, refused, said, sending } from './waiting'
 
@@ -98,12 +99,13 @@ export const How = (props: { health: Health }) => (
   </Row>
 )
 
-export const nameOfPerson = (id: string) => (id ? personOf(id).name : 'An agent')
+/** `owner`: on a team's board, whose agent it is. */
+export const nameOfPerson = (id: string, owner?: string | null) => (id ? signed(id, owner) : 'An agent')
 
-export const Person = (props: { id: string; size: number }) => (
+export const Person = (props: { id: string; owner?: string | null; size: number }) => (
   <Avatar
-    name={nameOfPerson(props.id)}
-    icon={props.id === 'user' ? 'user-round' : 'bot'}
+    name={nameOfPerson(props.id, props.owner)}
+    icon={props.id ? holderIcon(props.id) : 'bot'}
     hue={personOf(props.id).hue}
     size={props.size}
     shape="circle"
@@ -117,12 +119,13 @@ const inside = () => (isWide() ? 296 : room() - EDGE * 2 - 28)
 
 /** What stands over it, whole: shorter where the card is narrow, beside its project's colour and since when it waits. */
 const Over = (props: { need: Need; width: number; told?: string }) => {
-  const whole = () => needTitle(props.need, nameOfPerson(props.need.who), when().today)
+  const who = () => nameOfPerson(props.need.who, props.need.owner)
+  const whole = () => needTitle(props.need, who(), when().today)
   return (
     <Text role="small" tone="secondary" weight={1} maxLines={1} a11yLabel={props.told ? undefined : whole()}>
       {props.told
         ? `You said ${props.told}`
-        : needBrief(props.need, nameOfPerson(props.need.who), when().today, Math.floor((props.width - 53) / 6.6))}
+        : needBrief(props.need, who(), when().today, Math.floor((props.width - 53) / 6.6))}
     </Text>
   )
 }
@@ -483,7 +486,7 @@ export function WorkRow(props: { work: Working; project?: boolean }) {
   const plan = () => w().plan
   return (
     <Row gap={10}>
-      <Person id={w().who} size={28} />
+      <Person id={w().who} owner={w().owner} size={28} />
       <Column weight={1} gap={0}>
         <Text
           testTag={`work-${w().ticket.key}`}

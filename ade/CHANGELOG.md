@@ -4,10 +4,23 @@
 
 ### Changed
 
+- **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
+  an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
+  didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
+  screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
@@ -16,38 +29,38 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
+  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
+  with a check for Auto, a crossed-out one for Full.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
+  moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
+  [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
+  the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
+  iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
+  between the words. Before, the pictures came last, without a name, in the order you added them, and
+  with two screenshots the agent often took the wrong one.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
   chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
   chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
   the project's or the general one, or to the workers page, and the tooltip says which.
-- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
-  also where a narrow composer on a desktop shows nothing else: a shield for Manual, one
-  with a check for Auto, a crossed-out one for Full.
-- **Folder and branch leave the composer once a chat has started.** The row above the message box is
-  there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder can't be reached. A chat keeps the folder it was
-  started in; one that was started without gets a folder once, in the Context pane. The pane says
-  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
-- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
-  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
-  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
-  project". A folder that is back is noticed at the next message. A new chat still starts in the
-  default folder when the one it was given is gone, and now says so. Messages that were already
-  queued are the harness's and still run.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- **The model's name stays readable in a narrow composer.** In the message box itself the harness
-  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
-- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
-  its preview card say the new name at once, in every open tab; delete it and the pill stops being
-  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
-  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
