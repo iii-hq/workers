@@ -274,9 +274,7 @@ export function AttachmentChip({
             }
           />
         </>
-      ) : sessionId &&
-        attachment.attachmentId &&
-        isRecording(attachment) ? (
+      ) : sessionId && attachment.attachmentId && isRecording(attachment) ? (
         <PlayButton
           sessionId={sessionId}
           attachmentId={attachment.attachmentId}
