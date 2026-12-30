@@ -41,6 +41,9 @@ approval::remove-always-allow  never
 approval::resolve  never
 approval::set-mode  never
 browser::act  each time
+browser::ask::answer  each time
+browser::ask::file  each time
+browser::ask::get  each time
 browser::auto-fetch  each time
 browser::chromium::install  each time
 browser::chromium::status  each time
@@ -65,6 +68,9 @@ browser::evaluate  each time
 browser::execute  each time
 browser::extract  each time
 browser::fetch  each time
+browser::field::edit  each time
+browser::field::get  each time
+browser::field::step  each time
 browser::find  each time
 browser::find-by-regex  each time
 browser::find-by-text  each time
