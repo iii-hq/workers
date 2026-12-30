@@ -118,6 +118,10 @@
 
 ### Fixed
 
+- **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
+  lines, in `ade::status` and on the pages. The ADE still connects with the whole address. An address
+  that can't be read is shown as "unparseable url". The ADE's log no longer has the SDK's "iii connected"
+  line, which repeats the address; the ADE's lines at the start name the engine.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.
