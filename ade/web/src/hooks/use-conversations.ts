@@ -3831,7 +3831,9 @@ export function useConversations(
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
-      const pending = draft ? undefined : unsentDraft(conversations, activeId)
+      const pending = draft
+        ? undefined
+        : unsentDraft(conversationsRef.current, activeId)
       if (pending) {
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
@@ -3855,7 +3857,7 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, catalogSig, firstCatalogKey],
+    [activeId, preferredModel, catalogSig, firstCatalogKey],
   )
 
   const restoreDraft = useCallback(

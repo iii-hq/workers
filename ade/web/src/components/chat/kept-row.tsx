@@ -13,20 +13,50 @@ const provenEqual = new WeakMap<object, object>()
 /** Never the copy before: each would then keep the one before it in memory. */
 const firstOf = (value: object) => provenEqual.get(value) ?? value
 
-/** What each `later` function calls, and with what. */
+/** What made each `made` value, and from what. */
 const parts = new WeakMap<object, readonly unknown[]>()
 
 /**
- * `() => make(...args)` for a handler built on every draw: two of them are
- * equal when `make` and the arguments are.
+ * `make(...args)` for handlers built on every draw: two of them are equal
+ * when `make` and the arguments are. `make` may use nothing else that changes.
  */
+export function made<Args extends unknown[], Value extends object>(
+  make: (...args: Args) => Value,
+  ...args: Args
+): Value {
+  const value = make(...args)
+  parts.set(value, [make, ...args])
+  return value
+}
+
+function bind<First, Rest extends unknown[], Result>(
+  run: (first: First, ...rest: Rest) => Result,
+  first: First,
+) {
+  return (...rest: Rest) => run(first, ...rest)
+}
+
+/** A `made` `(...rest) => run(first, ...rest)`. */
+export function bound<First, Rest extends unknown[], Result>(
+  run: (first: First, ...rest: Rest) => Result,
+  first: First,
+): (...rest: Rest) => Result {
+  return made(bind<First, Rest, Result>, run, first)
+}
+
+function defer<Args extends unknown[], Result>(
+  make: (...args: Args) => Result,
+  ...args: Args
+) {
+  return () => make(...args)
+}
+
+/** A `made` `() => make(...args)`. */
 export function later<Args extends unknown[], Result>(
   make: (...args: Args) => Result,
   ...args: Args
 ): () => Result {
-  const run = () => make(...args)
-  parts.set(run, [make, ...args])
-  return run
+  return made(defer<Args, Result>, make, ...args)
 }
 
 function isPlain(value: object): boolean {
@@ -37,18 +67,17 @@ function isPlain(value: object): boolean {
 /**
  * Whether two values are known to be equal: the same one, or plain data and
  * elements with equal content. A function or a class instance never is unless
- * it is the same one. Data means what JSON can hold, plus Map and Set: symbol
- * keys and hidden fields are not looked at.
+ * it is the same one or `made` of equal parts. Data means what JSON can hold,
+ * plus Map and Set: symbol keys and hidden fields are not looked at.
  */
 export function knownEqual(a: unknown, b: unknown, depth = 0): boolean {
   if (Object.is(a, b)) return true
   if (depth > MAX_DEPTH) return false
   const equal = (x: unknown, y: unknown) => knownEqual(x, y, depth + 1)
-  if (typeof a === 'function' && typeof b === 'function') {
-    const made = parts.get(a)
-    return made !== undefined && equal(made, parts.get(b))
-  }
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (!a || !b) return false
+  const from = parts.get(a as object)
+  if (from) return equal(from, parts.get(b as object))
+  if (typeof a !== 'object' || typeof b !== 'object') return false
   if (isValidElement(a) || isValidElement(b)) {
     return (
       isValidElement(a) &&
