@@ -138,8 +138,6 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'action',
     project: 1,
     harness: 'claude-code',
-    pullRequest: null,
-    issues: 1,
     minutesAgo: 6,
   },
 ]
