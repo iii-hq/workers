@@ -291,6 +291,7 @@ impl Sessions {
             for dir in [
                 self.profile_dir(),
                 self.downloads_dir(),
+                self.uploads_dir_of(DEFAULT_ID),
                 self.lightpanda_dir(),
                 self.obscura_dir(),
             ] {

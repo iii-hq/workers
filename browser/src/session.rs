@@ -163,7 +163,11 @@ pub fn is_running(pid: u32) -> bool {
 }
 
 fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!(
+    create_private_dir_in(&std::env::temp_dir(), prefix, owner, nonce)
+}
+
+fn create_private_dir_in(root: &std::path::Path, prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
+    let path = root.join(format!(
         "{prefix}-{}-{owner}-{nonce:032x}",
         std::process::id()
     ));
@@ -1536,6 +1540,7 @@ pub struct Session {
     navigation_error: Mutex<Option<String>>,
     /// File-input staging directories retained while Chromium may still read
     /// their paths, then removed on stop.
+    upload_root: Option<PathBuf>,
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
     /// The windows its page opened, until an agent hears of them.
@@ -1854,7 +1859,9 @@ impl Session {
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
-        let path = create_private_temp_dir("iii-browser-upload", &owner, temp_nonce())
+        let root = self.upload_root.clone().unwrap_or_else(std::env::temp_dir);
+        let path = crate::profile::create_private_dir(&root)
+            .and_then(|()| create_private_dir_in(&root, "iii-browser-upload", &owner, temp_nonce()))
             .map_err(|error| format!("create upload staging dir failed: {error}"))?;
         upload_dirs.push(path.clone());
         Ok(path)
@@ -2734,9 +2741,10 @@ impl Sessions {
     }
 
     /// The rest of what the worker keeps in `data_dir`.
-    pub fn other_files(&self) -> [PathBuf; 5] {
+    pub fn other_files(&self) -> [PathBuf; 6] {
         [
             self.downloads_dir(),
+            self.uploads_dir_of(DEFAULT_ID),
             self.recordings.dir().to_path_buf(),
             self.store_path(),
             self.profile_tabs_path(),
@@ -3180,6 +3188,7 @@ impl Sessions {
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
+            upload_root: tab.persists().then(|| self.uploads_dir_of(tab.profile_id())),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             opened: Mutex::default(),
@@ -3736,6 +3745,7 @@ impl Sessions {
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
+            upload_root: tab.persists().then(|| self.uploads_dir_of(tab.profile_id())),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             opened: Mutex::default(),

@@ -182,12 +182,12 @@ async fn run() -> Result<()> {
     let emitter = Arc::new(Emitter::for_iii(iii.clone()));
 
     tokio::spawn(browser::html_render::sweep());
-    let left = browser::field::ask::left_folders(&std::env::temp_dir());
+    let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
+    let left = sessions.left_uploads();
     tokio::task::spawn_blocking(move || {
         left.iter()
             .for_each(|dir| drop(std::fs::remove_dir_all(dir)));
     });
-    let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
     events::keep_to_screens(&iii, &sessions);
     functions::register_all(&iii, &sessions);
 

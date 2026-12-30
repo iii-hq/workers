@@ -95,6 +95,26 @@ impl Sessions {
         }
     }
 
+    pub(super) fn uploads_dir_of(&self, profile: &str) -> PathBuf {
+        if profile == DEFAULT_ID {
+            self.data_dir.join("uploads")
+        } else {
+            self.own_dir(profile).join("uploads")
+        }
+    }
+
+    pub(super) fn upload_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.profiles.all().0.into_iter().map(|p| self.uploads_dir_of(&p.id))
+    }
+
+    /// Collect before the first call, while none of these can be ours.
+    pub fn left_uploads(&self) -> Vec<PathBuf> {
+        self.upload_roots()
+            .chain(std::iter::once(std::env::temp_dir()))
+            .flat_map(|root| crate::field::ask::left_folders(&root))
+            .collect()
+    }
+
     /// Every folder a Chromium of this worker may have been started on.
     pub(super) fn chromium_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = vec![self.profile_dir()];

@@ -387,3 +387,31 @@ async fn no_scraping_browser_starts_on_the_workers_folder() {
     assert_eq!(sessions.refuse_own_flags(&ordinary), Ok(()));
     assert!(!sessions.browser_running().await);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_chosen_in_a_profile_are_private_and_open_in_no_tab() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = made_up(&scratch);
+    let work = sessions.profiles.create("Work", false, 0).unwrap();
+    let root = scratch.data_dir().join("own-profiles").join(&work.id).join("uploads");
+    let tab = open(&sessions, Some("Work"), address(&scratch.0.join("free.txt"))).await;
+    let folder = tab.create_upload_dir().unwrap();
+    assert_eq!(folder.parent(), Some(root.as_path()));
+    for path in [&root, &folder] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let file = folder.join("choice.txt");
+    std::fs::write(&file, APART).unwrap();
+    for profile in [None, Some(DEFAULT_ID), Some(work.id.as_str())] {
+        assert!(sessions.refuse_own_file(&address(&file), profile).is_err());
+    }
+    let request = OpenRequest { url: Some(address(&file)), ..OpenRequest::default() };
+    assert!(sessions.open(request).await.is_err());
+    sessions.stop_all().await;
+    assert!(!folder.exists());
+}

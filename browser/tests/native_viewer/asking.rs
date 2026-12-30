@@ -774,7 +774,7 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     };
     let kept = |h: &Harness| {
         let owner = format!("iii-browser-upload-{}-", h.worker.id());
-        let entries = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        let entries = std::fs::read_dir(h.data_dir.join("data/browser/uploads")).unwrap().flatten();
         entries
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(&owner))
             .count()

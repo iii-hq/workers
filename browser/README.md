@@ -1872,7 +1872,9 @@ three functions can be observed. A date or a colour that counts as a password
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
   leaves it is refused. A name that another file of the folder has already
   (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
-  worker keeps them in a folder of the tab's, which goes with it, or once
+  worker keeps each choice in a private folder under the profile’s `uploads`
+  (a private temporary folder for incognito and attached tabs). No tab opens
+  them by address. The folder goes with the tab, or once
   sixteen newer ones came after the page got its files, as those of
   `browser::upload` do. Whoever chooses files may be away from the page for it:
   after `{ holding: true }`, and after each piece, the question stays for ten

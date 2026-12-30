@@ -132,7 +132,13 @@ impl Sessions {
             .list_tabs()
             .into_iter()
             .filter_map(|tab| tab.downloads_dir.clone());
+        // Incognito and attached pages stage files outside data_dir.
+        let temporary = self.live_sessions().into_iter()
+            .filter(|s| !s.tab.persists())
+            .flat_map(|s| s.upload_dirs.lock().unwrap_or_else(|p| p.into_inner()).clone());
         std::iter::once(self.data_dir.clone())
+            .chain(self.upload_roots())
+            .chain(temporary)
             .chain(self.login_dirs())
             .chain(self.other_files())
             .chain(self.chromium_dirs())
