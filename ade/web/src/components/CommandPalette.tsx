@@ -39,23 +39,21 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent } from '@/components/shadcn/dialog'
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-  InputGroupText,
-} from '@/components/shadcn/input-group'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemMedia,
-} from '@/components/shadcn/item'
+import { ItemActions } from '@/components/shadcn/item'
 import { toggleVariants } from '@/components/shadcn/toggle'
-import { Kbd } from '@/components/ui/Kbd'
-import { KeyCombo } from '@/components/ui/KeyCombo'
 import { KeyHint } from '@/components/ui/KeyHint'
+import {
+  PaletteCap,
+  PaletteClose,
+  PaletteField,
+  PaletteFieldSide,
+  PaletteInput,
+  PaletteKeys,
+  PaletteRow,
+  PaletteScope,
+  PaletteTile,
+  PaletteWords,
+} from '@/components/ui/PaletteParts'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTypewriter } from '@/hooks/use-typewriter'
@@ -136,11 +134,6 @@ const KIND_ACTION: Record<PaletteKind, string> = {
   item: 'Open',
 }
 
-/** Flat key caps: a hairline box, no fill and no shadow, so a row's
- *  shortcut reads as a label, not a button. */
-const CAP =
-  'h-5 min-w-5 rounded-sm border border-border bg-transparent px-1 font-inter text-meta font-medium text-muted-foreground shadow-none'
-
 /** The filter row's chips: a quiet label that fills when chosen. Tab
  *  cycles them from the keyboard; the pointer picks one outright. */
 const CHIP = cn(
@@ -150,14 +143,6 @@ const CHIP = cn(
 
 /** A row's title: 16px on a phone, 14px at a desk. */
 const ROW_TITLE = 'truncate text-base text-foreground sm:text-sm'
-/** The glyph's tile: a hairline square, so rows read as a column of
- *  objects rather than a ragged edge of bare icons. */
-const TILE =
-  'relative flex size-7 shrink-0 items-center justify-center rounded-md border transition-colors duration-[var(--motion-duration-control)]'
-const TILE_IDLE = 'border-border bg-card text-muted-foreground'
-/** The picked row's tile: the same neutral highlight a menu item takes
- *  (`bg-muted`, full ink), with the tile on the palette's own surface. */
-const TILE_ON = 'border-border bg-popover text-foreground'
 
 /** One glyph per kind, for rows that bring none of their own. They echo
  *  the rest of the app: a workspace is the tab strip's window, a command
@@ -842,22 +827,20 @@ export function CommandPalette({
       >
         {/* The field: a magnifier, the mode chip when a prefix is typed, the
  query, and on a phone the close button. */}
-        {/* The field's focus ring is off (the whole card is the field): left
-            on, the 3px ring was clipped to a heavy grey bar under the input. */}
-        <InputGroup className="h-14 shrink-0 rounded-none border-0 border-b border-border bg-transparent pr-1 pl-4 shadow-none! has-[[data-slot=input-group-control]:focus-visible]:border-border has-[[data-slot=input-group-control]:focus-visible]:ring-0 sm:pr-4 dark:bg-transparent">
-          <InputGroupAddon className="pl-0">
+        <PaletteField>
+          <PaletteFieldSide>
             <Search aria-hidden className="text-ink-ghost" />
             {scope ? (
-              <InputGroupText className="h-6 rounded-md bg-muted px-1.5 text-xs font-medium">
+              <PaletteScope>
                 {scope.glyph ? (
                   <span className="text-ink-ghost">{scope.glyph}</span>
                 ) : null}
                 {scope.label}
-              </InputGroupText>
+              </PaletteScope>
             ) : null}
-          </InputGroupAddon>
+          </PaletteFieldSide>
           <div className="relative min-w-0 flex-1">
-            <InputGroupInput
+            <PaletteInput
               ref={inputRef}
               value={typed}
               onChange={(event) => {
@@ -871,10 +854,8 @@ export function CommandPalette({
               }}
               aria-label="Search the ADE"
               aria-describedby="command-palette-prompt"
-              // Under 16px iOS Safari zooms the page on focus, which strands a
-              // fixed overlay off screen. Worker and function ids are not prose,
-              // so autocorrect and the automatic leading capital both mangle them.
-              className="h-14 pr-0 pl-2.5 text-base text-foreground caret-foreground md:text-base"
+              // Worker and function ids are not prose, so autocorrect and the
+              // automatic leading capital both mangle them.
               inputMode="search"
               enterKeyHint="go"
               autoCapitalize="none"
@@ -895,23 +876,18 @@ export function CommandPalette({
           </div>
           {/* Escape, spelled where a pointer can see it; a phone has no Escape
  and gets a real close button instead. */}
-          <InputGroupAddon align="inline-end" className="pr-0">
-            <Kbd
+          <PaletteFieldSide end>
+            <PaletteCap
               aria-hidden
-              className={`${CAP} hidden shrink-0 pointer-fine:inline-flex`}
+              className="hidden shrink-0 pointer-fine:inline-flex"
             >
               esc
-            </Kbd>
-            <InputGroupButton
-              size="icon-sm"
-              onClick={onClose}
-              aria-label="Close search"
-              className="size-12 text-muted-foreground hover:text-foreground sm:hidden"
-            >
+            </PaletteCap>
+            <PaletteClose onClick={onClose} aria-label="Close search">
               <X className="size-5" aria-hidden />
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
+            </PaletteClose>
+          </PaletteFieldSide>
+        </PaletteField>
 
         {/* The filter row: every kind the palette can narrow to, so the
  scopes are discoverable before Tab is pressed. A typed prefix is
@@ -1000,9 +976,9 @@ export function CommandPalette({
               ) : !searching && !mode ? (
                 <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
                   Try
-                  <Kbd className={`${CAP} font-mono`}>&gt;</Kbd>
+                  <PaletteCap mono>&gt;</PaletteCap>
                   for commands or
-                  <Kbd className={`${CAP} font-mono`}>#</Kbd>
+                  <PaletteCap mono>#</PaletteCap>
                   for files
                 </p>
               ) : null}
@@ -1025,28 +1001,17 @@ export function CommandPalette({
                     entry.titleRanges ??
                     matchRanges(entry.title, parsed.text, entry.kind)
                   return (
-                    <Item
+                    <PaletteRow
                       key={entry.id}
-                      render={<Pressable />}
                       tabIndex={-1}
                       data-palette-index={index}
-                      data-selected={selected || undefined}
+                      selected={selected}
                       onMouseMove={() => {
                         if (!selected) select(index)
                       }}
                       onClick={() => choose(entry)}
-                      className={cn(
-                        'min-h-12 scroll-my-1.5 gap-3 px-2.5 py-0 text-left transition-none sm:min-h-10',
-                        // One highlight only: the pointer moves the pick
-                        // (onMouseMove above), so a row never paints its own
-                        // hover beside the keyboard's pick.
-                        selected && 'bg-surface-hover',
-                      )}
                     >
-                      <ItemMedia
-                        aria-hidden
-                        className={`${TILE} ${selected ? TILE_ON : TILE_IDLE}`}
-                      >
+                      <PaletteTile aria-hidden selected={selected}>
                         {entry.media ?? <Icon className="size-4" />}
                         {/* A worker's status rides its tile, so the name
  reads uninterrupted. */}
@@ -1057,14 +1022,11 @@ export function CommandPalette({
                             } ${statusTone(entry.keywords[0])}`}
                           />
                         ) : null}
-                      </ItemMedia>
+                      </PaletteTile>
                       {entry.snippet ? (
                         // Found by what it says: the title, and under it the
-                        // line that matched, so the row explains itself. The
-                        // margin keeps rows further apart than a row's own
-                        // two lines, so a snippet never reads as the next
-                        // row's.
-                        <ItemContent className="my-2 min-w-0 flex-1">
+                        // line that matched, so the row explains itself.
+                        <PaletteWords stacked>
                           <span className={ROW_TITLE}>
                             <Highlighted
                               text={entry.title}
@@ -1077,9 +1039,9 @@ export function CommandPalette({
                               ranges={entry.snippet.ranges}
                             />
                           </span>
-                        </ItemContent>
+                        </PaletteWords>
                       ) : (
-                        <ItemContent className="min-w-0 flex-1 flex-row items-baseline gap-2">
+                        <PaletteWords>
                           {entry.kind === 'function' ? (
                             <FunctionId id={entry.title} ranges={titleRanges} />
                           ) : (
@@ -1104,7 +1066,7 @@ export function CommandPalette({
                               />
                             </span>
                           ) : null}
-                        </ItemContent>
+                        </PaletteWords>
                       )}
                       {/* The right-hand tag is the first thing to give up when
  the row has to fit a phone. Holding the pick key swaps it for
@@ -1115,11 +1077,12 @@ export function CommandPalette({
  a long label truncates. */}
                       <ItemActions className="min-w-0 max-w-[40%] shrink-0">
                         {digit !== null ? (
-                          <Kbd
-                            className={`${CAP} hidden shrink-0 text-foreground sm:inline-flex `}
+                          <PaletteCap
+                            strong
+                            className="hidden shrink-0 sm:inline-flex"
                           >
                             {digit}
-                          </Kbd>
+                          </PaletteCap>
                         ) : entry.shortcut ? (
                           <KeyHint
                             binding={entry.shortcut}
@@ -1139,7 +1102,7 @@ export function CommandPalette({
                           </span>
                         ) : null}
                       </ItemActions>
-                    </Item>
+                    </PaletteRow>
                   )
                 })}
               </div>
@@ -1152,12 +1115,11 @@ export function CommandPalette({
             <span key={hint.label} className="flex items-center gap-1.5">
               <span className="flex items-center gap-0.5">
                 {hint.ids.map((id) => (
-                  <KeyCombo
+                  <PaletteKeys
                     key={id}
                     binding={bindingsFor(id, platform)[0]}
                     platform={platform}
                     digitRange={hint.digitRange}
-                    capClassName={CAP}
                   />
                 ))}
               </span>
@@ -1171,10 +1133,9 @@ export function CommandPalette({
             ) : null}
             {lit ? KIND_ACTION[lit.kind] : null}
             {lit ? (
-              <KeyCombo
+              <PaletteKeys
                 binding={bindingsFor('palette.choose', platform)[0]}
                 platform={platform}
-                capClassName={CAP}
               />
             ) : null}
           </span>

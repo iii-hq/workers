@@ -6,13 +6,10 @@
   },
   "src/components/CommandPalette.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 5
+      "count": 4
     },
     "shadcn/no-inline-styles": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 106
     }
   },
   "src/components/chat/AgentPicker.tsx": {
