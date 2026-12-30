@@ -663,6 +663,25 @@ export const TYPES = {
     events: 0,
     slots: { children: [0, true] },
   },
+  Head: {
+    tag: 8,
+    props: {
+      title: [16, T_STRING],
+      icon: [17, T_ICON],
+      code: [18, T_STRING],
+    },
+    events: 2, // press
+    slots: { children: [0, true] },
+  },
+  Places: {
+    tag: 9,
+    props: {
+      titles: [16, T_STRINGS, []],
+      at: [17, T_INT, -1],
+    },
+    events: 32, // select
+    slots: { children: [0, true] },
+  },
   Text: {
     tag: 10,
     props: {
@@ -1318,6 +1337,17 @@ export const TYPES = {
     events: 0,
     slots: {},
   },
+  Crew: {
+    tag: 91,
+    props: {
+      label: [16, T_STRING, ''],
+      items: [17, T_JSON, []],
+      size: [18, T_DP, 28],
+      axis: [19, T_STRINGS],
+    },
+    events: 0,
+    slots: {},
+  },
   Page: {
     tag: 40,
     props: {
@@ -1473,7 +1503,7 @@ const ADDED: Readonly<Record<number, string>> = {
   7: 'Canvas Compare Blocks Pin HtmlView.page HtmlView.resize HtmlView.fold HtmlView.cover HtmlView.onFrame HtmlView.onEnd',
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
-  10: 'Band Message',
+  10: 'Band Crew Head Message Places',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

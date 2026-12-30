@@ -215,6 +215,7 @@ describe('conformance files', () => {
       [
         'action-menu',
         'catalog10-message',
+        'catalog10-pieces',
         'catalog3',
         'catalog5-time',
         'catalog5-values',

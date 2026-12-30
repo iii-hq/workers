@@ -81,6 +81,7 @@ export const maxMessagesPerApp = 24
 export const maxMessageFunctions = 32
 export const maxMessageCalls = 200
 export const maxMessageHeight = 480
+export const maxCrew = 48
 export const maxMessageTextChars = 500
 export const maxMessageValueChars = 8192
 export const maxCoverBytes = 6291456

@@ -13,10 +13,11 @@ const put = (key: string, size = 1) => ({ fn: 'demo::put', input: { key }, outpu
 const lines = (h: TestHost) => h.findAll({ type: 'Text' }).map((n) => h.prop(n.id, 'text'))
 
 describe('what catalogue 10 adds to the schema', () => {
-  it('two types, whose tags were free, and nothing in an older one', () => {
+  it('types whose tags were free, and nothing in an older one', () => {
     expect(catalog.catalogVersion).toBe(10)
     const tag = (name: string) => catalog.types.find((t: { name: string }) => t.name === name).tag
-    expect([tag('Band'), tag('Message')]).toEqual([7, 43])
+    const names = ['Band', 'Head', 'Places', 'Message', 'Crew']
+    expect(names.map(tag)).toEqual([7, 8, 9, 43, 91])
     expect(catalog.features).not.toContain('message.v1')
   })
 
@@ -265,7 +266,7 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { folds, heights } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+  const { folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
 
   it('has every call in one message at most, in order, and each message where its first call is', () => {
     expect(folds.length).toBeGreaterThanOrEqual(10)
@@ -278,6 +279,19 @@ describe('message.json', () => {
         expect(m.calls.length, name).toBeLessThanOrEqual(catalog.limits.maxMessageCalls)
         for (const i of m.calls) expect(calls[i].state, name).not.toBe('failed')
       }
+    }
+  })
+
+  it('stands every i of a crew inside its width, none on another, each on the same ground', () => {
+    for (const { name, count, width, words, is } of crews) {
+      expect(is.all.length, name).toBe(Math.min(count, catalog.limits.maxCrew))
+      is.all.forEach(([x, h]: [number, number], i: number) => {
+        const next = is.all[i + 1]?.[0] ?? width + 0.01
+        // Thinner than 4 dp they would be lines: more than fit stand closer than their share.
+        if (is.u > 4) expect(x + is.u, `${name}, ${i}`).toBeLessThanOrEqual(next)
+        expect(h + 1.5 * is.u, `${name}, ${i}`).toBeLessThanOrEqual(is.height + 0.01)
+      })
+      if (words && count) expect(is.all[0][0], name).toBe(0)
     }
   })
 
@@ -296,5 +310,29 @@ describe('useSurface', () => {
     const h = await host()
     await h.mountWidget('place', {}, { size: 'M', w: 358, h: 120 })
     expect(h.prop('place', 'text')).toBe('dashboard 358 none')
+  })
+})
+
+describe('the pieces of a message', () => {
+  const put = { fn: 'demo::move', input: {}, output: { key: 'ACME-23', title: 'Gift cards', status: 'todo' } }
+  const pieces = async () => {
+    const h = await createTestHost({ bundle: await fixture('../../conformance/apps/catalog10-pieces'), calls: { 'demo::move': () => ({}) } })
+    await h.mountMessage('ticket', [put])
+    return h
+  }
+
+  it('Places sends only another place, and stays where it is until the app moves it', async () => {
+    const h = await pieces()
+    await expect(h.select('places', 0)).rejects.toThrow('is no other place')
+    await expect(h.select('places', 3)).rejects.toThrow('is no other place')
+    expect(h.prop('places', 'at')).toBe(0)
+    await h.select('places', 1)
+    expect(h.prop('places', 'at')).toBe(1)
+  })
+
+  it('a Head has no title of its own unless one is given', async () => {
+    const h = await pieces()
+    expect(h.prop('head', 'title') ?? null).toBeNull()
+    expect(h.prop('head', 'code')).toBe('ACME-23')
   })
 })

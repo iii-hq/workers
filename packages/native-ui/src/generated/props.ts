@@ -183,6 +183,28 @@ export interface BandProps extends CommonProps {
   children?: JSX.Element
 }
 
+/** Head (8). Catalogue 10: the first line of a message: the worker's glyph, what the message is about, what that is called, and one small control. 46 dp tall, all of it on one line, with its own padding: 14 dp at the start, and at the end 8 with children or a code that is pressed, else 14. The glyph is on the worker's tile at rest, 22 dp, and the title 9 dp after it, 13 dp in semibold, cut with …; the rest stands at the end. In a Band there is no tile: the glyph alone, 18 dp, in the ink. */
+export interface HeadProps extends CommonProps {
+  /** null: the worker's own name. */
+  title?: Prop<string>
+  /** Another glyph in the place of the worker's. */
+  icon?: Prop<IconName>
+  /** What it is called where it lives (ACME-23, #482), in codeSmall, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page. */
+  code?: Prop<string>
+  onPress?: (item?: any) => void
+  children?: JSX.Element
+}
+
+/** Places (9). Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 104 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 440 dp of its own width: 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 120 tall, 5 dp from the edges, 8 dp of padding. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at. */
+export interface PlacesProps extends CommonProps {
+  /** The places, in order: 2 to 5. */
+  titles?: Prop<readonly string[]>
+  /** The one it is in; any other number: none of them, and the children aren't drawn. */
+  at?: Prop<number>
+  onSelect?: (index: number) => void
+  children?: JSX.Element
+}
+
 /** Text (10). */
 export interface TextProps extends CommonProps {
   text?: Prop<string>
@@ -1004,6 +1026,18 @@ export interface RoadProps extends CommonProps {
   hue?: Prop<Hue>
   /** {now?, due?, lands?}: small. now (Today), in the ink, centred over its mark, 3 dp over the strip; due, muted, and lands, in its tone, centred under theirs, 7 dp under it, each only when its day is given. All are kept inside the node's width. When due and lands would come nearer than 10 dp to each other they move apart evenly, as far as the edges let them; when they don't fit side by side then, due is cut with …. An empty or missing one takes no room: with now the node is 3 dp and a line taller, with due or lands 7 dp and a line. null = the strip alone. */
   words?: Prop<RoadWords>
+}
+
+/** Crew (91). Catalogue 10: an i for each thing, side by side on one line: the checks of a pull request, the runs of a day. An i is a body and a head as wide as it, half a width over it, with two eyes in what it stands on: the figure of iii. Where each stands and how tall it is: messages.mjs › crewOf, in dp, with vectors. It is as wide as its parent and takes no touch. */
+export interface CrewProps extends CommonProps {
+  /** Required: what a screen reader says for all of it (4 of 5 checks passed). */
+  label?: Prop<string>
+  /** [{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line under it, cut with …; with one label or more each i stands at the start of its share of the width, else in the middle of it. */
+  items?: Prop<JsonValue>
+  /** How wide an i is, held within 4 and 40; less where they don't fit (crewOf). */
+  size?: Prop<number>
+  /** The words of the line they stand on (00:00, 12:00, 24:00): 2 dp of the ink under their feet, as wide as the node, and 6 dp under it the words in codeSmall, the first from its start, the last to its end and the others evenly between. The labels aren't drawn then. */
+  axis?: Prop<readonly string[]>
 }
 
 /** Page (40). */

@@ -729,6 +729,20 @@ export const FLOWS = [
       await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {} }])
     },
   },
+  {
+    name: 'catalog10-pieces',
+    app: 'catalog10-pieces',
+    description:
+      "Catalogue 10, the pieces of a message beside Band: a Head (8) with no title (the host puts the worker's name), its code (18) and a Button in slot 0; Places (9) with three titles (16) and at (17) 0; a Crew (91) whose items (17) have labels, one active and one pending. The Head's press asks openUrl for an address of the worker's own. select [2] of Places calls demo::move, and its answer moves at to 2, changes the second Text in place, and gives the Crew another label (16) and other items.",
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::move': () => ({}) },
+    async run(h) {
+      const output = { key: 'ACME-23', title: 'Gift cards at checkout', status: 'todo' }
+      await h.mountMessage('ticket', [{ fn: 'demo::move', input: { key: 'ACME-23' }, output }])
+      await h.press('head')
+      await h.select('places', 2)
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */

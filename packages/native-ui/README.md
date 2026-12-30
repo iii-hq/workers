@@ -1516,11 +1516,24 @@ defineApp({ messages: [report], pages: { root: Root } })
   need nothing said. A `primary` Button in it is filled with the ink, its words white on black or black on white, never
   the worker's colour; the others are a wash of the ink. One in another is a shade deeper. Give the reader one, at the
   foot.
+- **`Head`** is the first line of a message that is about a thing with a name: the worker's glyph on its tile, a title
+  (the worker's name without one), the `code` the thing has there (`ACME-23`), a link with `onPress`, and room for one
+  small control. It brings its own height and padding.
+- **`Places`** is one thing in the place it is in, out of a few, as a ticket in its column: `titles`, `at`, and as
+  children what stands there, on a sheet of the worker's colour. `onSelect(index)` makes the other places buttons;
+  move `at` when the worker's answer came, and the sheet goes there.
+- **`Crew`** is an i for each thing, done, going on or to come: the checks of a pull request with their names
+  (`items`), or the runs of a day over a line with its hours (`axis`).
 - **A `Video` plays in a message**, and one without a `poster` shows its key frame nearest to 1 s: once the message
   has been on screen for a moment, the app reads the file up to there and its index, `limits.maxCoverBytes` (6 MiB) at
   most, and keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
   worker has them: then nothing is read before the play button. A file larger than `limits.maxFileBytes` (100 MiB) can't
   play here: show its name and a way to open it.
+- **It shows what the call said, and nothing more.** A conversation may be read by more people than the worker's own
+  page, so what a message draws, says and copies comes from the input and the output that `params` was given. `reads`
+  is for that same object as it is now (the checks of the pull request that was made), not for more about it, its
+  neighbours or its owner. What a call was told to keep out of a conversation isn't in its answer either: never go and
+  fetch it.
 - **By itself it changes nothing.** A message starts because somebody reads a
   conversation, maybe an old one, so nobody has pressed anything. Until a touch
   on it, within the last 5 s, `iii.call` of a function that the message doesn't

@@ -1,5 +1,5 @@
 /** The cases of vectors/message.json (gen-vectors.mjs says what each list holds). */
-import { foldMessages, messageHeight } from '../src/messages.mjs'
+import { crewOf, foldMessages, messageHeight } from '../src/messages.mjs'
 
 const FILE = { id: 'file', of: ['storage::putObject', 'storage::uploadFinish'], when: 'done', catalog: 10 }
 const RUN = { id: 'run', of: ['ci::start'], when: 'started', catalog: 10 }
@@ -39,7 +39,22 @@ const HEIGHTS = [
   ['nothing at all', at({ wants: 0 })],
 ]
 
+/** [name, asked] */
+const CREWS = [
+  ['five checks with their names, as wide as a message is', { count: 5, width: 620, size: 28, words: true }],
+  ['a day of twelve runs, each in the middle of its share', { count: 12, width: 608, size: 20, words: false }],
+  ['on a phone they are smaller', { count: 24, width: 268, size: 20, words: false }],
+  ['one alone', { count: 1, width: 300, size: 28, words: false }],
+  ['none', { count: 0, width: 300, size: 28, words: false }],
+  ['more than there may be, and never thinner than 4', { count: 60, width: 160, size: 28, words: false }],
+  ['never wider than 40', { count: 2, width: 660, size: 90, words: true }],
+]
+/** As a host may keep them: what counts is less than a hundredth of a dp. */
+const cut = (v) => Math.round(v * 1000) / 1000
+const crew = ({ u, all, height }) => ({ u: cut(u), height: cut(height), all: all.map(({ x, h }) => [cut(x), cut(h)]) })
+
 export const messageVectors = () => ({
   folds: FOLDS.map(([name, declarations, calls]) => ({ name, declarations, calls, messages: foldMessages(declarations, calls) })),
+  crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
 })

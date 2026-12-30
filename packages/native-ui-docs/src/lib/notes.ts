@@ -209,6 +209,22 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
 - A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
 `,
+  Head: `
+- For a [message](/message) that is about a thing with a name. The glyph and the name are the worker's when nothing is given.
+- It brings its own height and padding: put it first in a \`Column\` with no gap, and the rest under it.
+- \`onPress\` makes a link of the code alone, the way to the thing's own page: \`iii.openUrl('iii://<ns>/…')\`.
+- One small control fits at its end: a \`small\` Button, or an IconButton.
+`,
+  Places: `
+- \`onSelect(index)\` turns each other place into a button. Ask the worker to move the thing there, and set \`at\` when it answered: the sheet goes to it by itself.
+- Name the places as people do, in the order things go through them, and only the few that say where the thing stands: before, now and after.
+- The children are its title at the top and one line at the foot, who has it or what comes next.
+`,
+  Crew: `
+- An i that is there is done, the outline of one is to come, a cross in the place of its head failed. \`active\` nods: use it for what runs now, and only that.
+- The figures don't say how many there are: say it in words beside them (4 of 5 checks passed), and in \`label\`.
+- With \`axis\` they stand on a line with its hours under it, and their own labels aren't drawn.
+`,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
 

@@ -28,6 +28,26 @@ export function foldMessages(declarations, calls, most = 200) {
   return messages
 }
 
+/** How tall the body of each i of a Crew is, in widths of it, over and over. */
+const CREW_TALL = [1.1, 1.65, 2.1, 1.35, 1.8]
+const CREW_MAX = 48
+
+/**
+ * Crew: where each i of `count` stands in `width` dp, `size` wide at the most. `words`: its items have labels, so each
+ * begins where its share does. `u`: how wide an i is; `x`: its start; `h`: how tall its body is, on which there are half
+ * a `u` of nothing and a head of one. `height`: from their feet to the top of the tallest there may be.
+ */
+export function crewOf({ count, width, size = 28, words = false }) {
+  const n = Math.min(Math.max(0, count), CREW_MAX)
+  const share = n ? width / n : 0
+  const u = Math.max(4, Math.min(size, 40, share * 0.8))
+  const all = Array.from({ length: n }, (_, i) => ({
+    x: i * share + (words ? 0 : (share - u) / 2),
+    h: CREW_TALL[i % CREW_TALL.length] * u,
+  }))
+  return { u, all, height: (Math.max(...CREW_TALL) + 1.5) * u }
+}
+
 /** `message.height`: ms between two heights of a message. */
 export const HEIGHT_EVERY_MS = 1000
 
