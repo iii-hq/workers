@@ -36,7 +36,7 @@ fn tries() -> [(&'static str, Value, Option<&'static str>); 5] {
         (
             QUEUE,
             json!({ "function_id": SET, "data": switch_on }),
-            Some("Only a person switches skills and servers"),
+            Some("only a person changes the Chat settings"),
         ),
         (
             OFF,

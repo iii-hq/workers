@@ -122,8 +122,11 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
         });
         let session_id = &binding.owner.session_id;
         let id = &condition.function_id;
-        let off = crate::tool_switches::unattended_refusal(deps, session_id, id, &payload);
-        if let Some(e) = off.await {
+        let refused = match crate::limits::persons_only(id, &payload) {
+            Some(persons) => Some(persons),
+            None => crate::tool_switches::unattended_refusal(deps, session_id, id, &payload).await,
+        };
+        if let Some(e) = refused {
             return Err(Skip::new(
                 "condition-policy",
                 format!("`{}`: {e}", condition.function_id),

@@ -235,37 +235,7 @@ fn find<'a>(off: &'a [OffName], name: &str) -> Option<&'a OffName> {
     off.iter().find(|off| key(&off.name) == wanted)
 }
 
-const PERSON_ONLY: &str = "Only a person switches skills and servers. Tell them which one and why.";
 const TOO_DEEP: &str = "it makes too many calls inside one another";
-
-/// Why an agent's call is refused: only a person changes the switches, also by
-/// a call that this one makes.
-pub(crate) fn agent_refusal(
-    function_id: &str,
-    namespace: &str,
-    arguments: &Value,
-) -> Option<String> {
-    crate::limits::find_call(function_id, namespace, arguments, |id, payload, landing| {
-        writes_switches(id, payload, landing).then(|| PERSON_ONLY.to_string())
-    })
-    .unwrap_or_else(|_| Some(format!("`{function_id}` was not run: {TOO_DEEP}.")))
-}
-
-/// Whether the call changes a switch, or may: another step's result lands
-/// where the switches are.
-fn writes_switches(function_id: &str, payload: &Value, landing: Option<&str>) -> bool {
-    let at = match function_id {
-        projects::CREATE_ID | projects::UPDATE_ID => "/tools",
-        chat_settings::SET_ID => "/patch/tools",
-        _ => return false,
-    };
-    let within = |inner: &str, outer: &str| {
-        let rest = inner.strip_prefix(outer);
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    landing.is_some_and(|landing| within(at, landing) || within(landing, at))
-        || payload.pointer(at).is_some_and(|tools| !tools.is_null())
-}
 
 // ── what is off for a conversation ──
 
@@ -384,8 +354,7 @@ pub async fn policy_with(
 }
 
 /// Why `function_id`, called with `payload` for `session_id` outside a turn (an
-/// observer's target or condition), is refused: it changes a switch, or an MCP
-/// server it reaches is off.
+/// observer's target or condition), is refused: an MCP server it reaches is off.
 pub async fn unattended_refusal(
     deps: &Deps,
     session_id: &str,
@@ -393,10 +362,7 @@ pub async fn unattended_refusal(
     payload: &Value,
 ) -> Option<String> {
     let namespace = crate::clients::engine::resolve_namespace(function_id, None);
-    if let Some(refusal) = agent_refusal(function_id, &namespace, payload) {
-        return Some(refusal);
-    }
-    let reaches_a_server = |id: &str, _: &Value, _: Option<&str>| server_of(id).map(drop);
+    let reaches_a_server = |id: &str| server_of(id).map(drop);
     if crate::limits::find_call(function_id, &namespace, payload, reaches_a_server) == Ok(None) {
         return None;
     }
@@ -413,7 +379,7 @@ fn call_refusal(
     payload: &Value,
     refusal: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    crate::limits::find_call(function_id, namespace, payload, |id, _, _| {
+    crate::limits::find_call(function_id, namespace, payload, |id| {
         let refusal = refusal(id)?;
         Some(match id == function_id {
             true => refusal,
