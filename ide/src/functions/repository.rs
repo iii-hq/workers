@@ -35,34 +35,49 @@ pub struct RepositoryResponse {
 }
 
 pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
-    let asked = tokio::process::Command::new("git")
+    let address = tokio::time::timeout(TIMEOUT, address(folder))
+        .await
+        .map_err(|_| fail(CODE_GIT_FAILED, "git took too long"))??;
+    let (host, repository) = address.as_deref().and_then(repository_of).unzip();
+    Ok(RepositoryResponse { repository, host })
+}
+
+/// The address of `origin`, with a short form from `url.<base>.insteadOf`
+/// written out. None when there is no such remote.
+async fn address(folder: &Path) -> Result<Option<String>, Error> {
+    // This one tells apart that there is no remote and that git failed, also
+    // for a folder that is in no repository.
+    if git(folder, &["config", "--get", "remote.origin.url"], 1)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    git(folder, &["remote", "get-url", "origin"], 2).await
+}
+
+/// What git prints, or None when it ends with the code that means "not there".
+async fn git(folder: &Path, args: &[&str], absent: i32) -> Result<Option<String>, Error> {
+    let out = tokio::process::Command::new("git")
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(folder)
-        .args(["config", "--get", "remote.origin.url"])
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output();
-    let out = match tokio::time::timeout(TIMEOUT, asked).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
-            return Err(fail(
-                CODE_GIT_FAILED,
-                format!("git didn't start: {}", error.kind()),
-            ));
-        }
-        Err(_) => return Err(fail(CODE_GIT_FAILED, "git took too long")),
-    };
-    let found = match out.status.code() {
-        Some(0) => repository_of(String::from_utf8_lossy(&out.stdout).trim()),
-        // There is no such remote.
-        Some(1) => None,
-        Some(code) => return Err(fail(CODE_GIT_FAILED, format!("git ended with {code}"))),
-        None => return Err(fail(CODE_GIT_FAILED, "git was stopped")),
-    };
-    let (host, repository) = found.unzip();
-    Ok(RepositoryResponse { repository, host })
+        .output()
+        .await
+        .map_err(|error| {
+            let why = format!("git didn't start: {}", error.kind());
+            fail(CODE_GIT_FAILED, why)
+        })?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().into())),
+        Some(code) if code == absent => Ok(None),
+        Some(code) => Err(fail(CODE_GIT_FAILED, format!("git ended with {code}"))),
+        None => Err(fail(CODE_GIT_FAILED, "git was stopped")),
+    }
 }
 
 /// The host and `owner/name` of `https://host/owner/name.git` or
@@ -211,6 +226,12 @@ mod tests {
         git(&["remote", "add", "origin", address]);
         let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
         assert_eq!(answer, r#"{"repository":"ada/app","host":"github.com"}"#);
+        // A short form is written out, as git itself does it before it connects.
+        git(&["remote", "set-url", "origin", "gh:ada/shop"]);
+        let base = "url.https://ada:made-up-password@github.com/.insteadOf";
+        git(&["config", base, "gh:"]);
+        let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
+        assert_eq!(answer, r#"{"repository":"ada/shop","host":"github.com"}"#);
     }
 
     #[tokio::test]
