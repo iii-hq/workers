@@ -250,6 +250,8 @@ struct Inner {
     /// The targets of frames of other sites, by their CDP session.
     targets: HashMap<String, String>,
     attaching: HashSet<String>,
+    /// The documents `reach` runs for, and whether they spoke again meanwhile.
+    reaching: HashMap<DocKey, bool>,
     /// The field said last: its id, who gave it the focus, and the clicks it
     /// had.
     current: Option<(String, By, u64)>,
@@ -582,9 +584,9 @@ impl Fields {
             let targets = std::mem::take(&mut inner.targets);
             (docs, targets)
         };
-        for doc in &docs {
-            let _ = self.script(doc, "stop()").await;
-        }
+        // At once: each may take its whole patience, and other tabs wait.
+        let stops = docs.iter().map(|doc| self.script(doc, "stop()"));
+        futures::future::join_all(stops).await;
         for target in targets.into_keys() {
             self.forget_target(&target);
             let detach = json!({ "sessionId": target });
@@ -1634,10 +1636,27 @@ impl Fields {
             Ok(said) => {
                 let has_field = matches!(said.state, Some(State::Field(_)));
                 self.note_and_ask(key.clone(), said);
-                if has_field && !self.leads_to(&self.lock(), &key) {
-                    let fields = self.clone();
-                    tokio::spawn(async move { fields.reach(&key).await });
+                let mut inner = self.lock();
+                if !has_field || self.leads_to(&inner, &key) {
+                    return;
                 }
+                // One at a time for each: a page can move its focus without end.
+                if let Some(again) = inner.reaching.get_mut(&key) {
+                    *again = true;
+                    return;
+                }
+                inner.reaching.insert(key.clone(), false);
+                let fields = self.clone();
+                tokio::spawn(async move {
+                    loop {
+                        fields.reach(&key).await;
+                        let mut inner = fields.lock();
+                        if !inner.reaching.get_mut(&key).is_some_and(std::mem::take) {
+                            inner.reaching.remove(&key);
+                            return;
+                        }
+                    }
+                });
             }
             // Not what: it can hold what somebody wrote.
             Err(_) => tracing::debug!("a page's field came in a form that is not known"),

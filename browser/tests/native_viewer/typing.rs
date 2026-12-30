@@ -155,7 +155,8 @@ const FORM: &str = "<!doctype html><meta name=viewport content='width=device-wid
     <p><label>Name <input id=name maxlength=8></label>\
     <p><label>Card <input id=card inputmode=numeric autocomplete=cc-number></label>\
     <p><label>Word <input id=word type=password></label>\
-    <p><label>Notes <textarea id=notes></textarea></label><button>Pay</button></form>\
+    <p><label>Notes <textarea id=notes></textarea></label><button>Pay</button>\
+    <input type=hidden name=getAttribute></form>\
     <div id=rich contenteditable aria-label=Letter>Dear all</div>\
     <input readonly value=no style='width:9px'><button id=out>Out</button><script>\
     card.addEventListener('input', () => {\
@@ -881,5 +882,21 @@ async fn letters_over_the_video_are_there_before_the_next_key() {
     let order = order.as_array().unwrap();
     assert_eq!(order.len(), 17, "{order:?}");
     assert_eq!(order[15..], [json!("ana@acme.example"), json!("End")]);
+
+    // More than is taken at once is refused, not dropped without a word.
+    let long = format!(
+        "ch.send(JSON.stringify({{ t: 'e', f: {id}, e: [\
+         {{ n: 17, rev: {rev}, from: 0, to: 0, text: 'a'.repeat(200_001) }}] }}));\
+         ch.send(JSON.stringify({{ t: 'e', f: {id}, e: [\
+         {{ n: 18, rev: {rev}, from: 16, to: 16, text: 's' }}] }})); true"
+    );
+    evaluate(&on.client, &watcher, &long).await;
+    let refused = on
+        .event("of the long one", |event| {
+            event["refused"]["video"] == json!([17])
+        })
+        .await;
+    assert!(refused["ack"]["video"].as_u64() >= Some(17), "{refused}");
+    wait_for(&on.client, &on.id, "mail.value === 'ana@acme.examples'").await;
     on.client.shutdown_async().await;
 }

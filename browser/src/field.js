@@ -37,6 +37,7 @@
   const activeIn = getter(Document.prototype, 'activeElement')
   const formOf = (el) => el.form ?? null
   const elementsOf = getter(HTMLFormElement.prototype, 'elements')
+  const attributeOf = (el, name) => Element.prototype.getAttribute.call(el, name)
   const inDocument =
     (name) =>
     (...args) =>
@@ -223,7 +224,7 @@
     const words = form ? [...elementsOf(form)].slice(0, 200).filter(isSecret) : [el]
     // The first of three is the old one, both of two are new.
     const makes = words.length > 2 ? words.indexOf(el) > 0 : words.length === 2
-    const about = `${el.name} ${el.id} ${form?.getAttribute('action') ?? ''}`
+    const about = `${el.name} ${el.id} ${(form && attributeOf(form, 'action')) ?? ''}`
     const news = makes || /new|regist|sign-?_?up|create/i.test(about)
     return [news ? 'new-password' : 'current-password']
   }
@@ -542,13 +543,15 @@
    * field that is not there any more are refused. */
   const edit = ({ id, viewer, edits }) => {
     const refused = []
+    /** One without a number has none to be told by. */
+    const refuse = (n) => Number.isInteger(n) && refused.push(n)
     const el = focused()
     const there = () => el && focused() === el && ids.get(el) === id && kindOf(el)
     if (there() && el !== field) look()
     const { texts, ghosts } = el ? writtenIn(el) : {}
     for (const { n, rev, base, from, to, text, select } of edits) {
       if (!there() || !(isInput(el) || isArea(el))) {
-        refused.push(n)
+        refuse(n)
         continue
       }
       const now = textOf(el)
@@ -565,7 +568,7 @@
       }
       const [a, b] = [Math.min(from, to), Math.max(from, to)]
       if ((a !== b || text) && !write(el, at(a), at(b), text)) {
-        refused.push(n)
+        refuse(n)
         continue
       }
       ghosts.set(viewer, { rev, text: had.slice(0, a) + text + had.slice(b) })

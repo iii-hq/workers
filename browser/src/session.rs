@@ -4331,7 +4331,11 @@ impl Sessions {
         else {
             return None;
         };
-        let edits = crate::functions::field::edits_of(edits).unwrap_or_default();
+        // No field has that name: none takes them.
+        let (field, edits) = match crate::functions::field::edits_of(edits) {
+            Ok(edits) => (field, edits),
+            Err(none) => (String::new(), none),
+        };
         session.touch();
         let (to, of) = (session.clone(), viewer.clone());
         let applied = Box::new(move || {

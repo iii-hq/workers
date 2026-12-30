@@ -35,7 +35,7 @@ pub struct FieldEditInput {
 
 /// One thing the keyboard did: a stretch replaced (`from`, `to`, `text`), the
 /// caret moved (`select`), a `key`, or a `step` to another field.
-#[derive(Clone, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Deserialize, JsonSchema)]
 pub struct Edit {
     /// 1, 2, 3… for one viewer, over the video too. One not above the last
     /// that was taken is ignored, so an edit can be sent again.
@@ -92,9 +92,18 @@ fn edits<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Edit>, D::Error> {
     Ok(edits)
 }
 
-/// Edits that came over the video, in the same form.
-pub fn edits_of(edits: Value) -> Option<Vec<Edit>> {
-    self::edits(edits).ok()
+/// Edits that came over the video, in the same form. Nobody is there to hear an
+/// error: those that are none, or too many, come back with their numbers alone,
+/// for the field to refuse, or they would be sent again for good.
+pub fn edits_of(edits: Value) -> Result<Vec<Edit>, Vec<Edit>> {
+    let number = |edit: &Value| edit["n"].as_u64();
+    let numbers = edits.as_array().into_iter().flatten().filter_map(number);
+    let numbers = numbers.map(|n| Edit {
+        n: Some(n),
+        ..Edit::default()
+    });
+    let numbers = numbers.collect();
+    self::edits(edits).map_err(|_: serde_json::Error| numbers)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -134,6 +143,18 @@ mod tests {
             assert!(error.starts_with("edits: "), "{error}");
             assert!(!error.contains("opensesame"), "{error}");
         }
+    }
+
+    #[test]
+    fn edits_over_the_video_that_are_none_keep_their_numbers() {
+        let long = "a".repeat(MAX_TEXT);
+        let edits = json!([{ "n": 7, "text": "b" }, { "n": 8, "text": long }, { "text": "c" }]);
+        let refused = edits_of(edits).err().expect("too long");
+        let numbers: Vec<_> = refused.iter().map(|edit| edit.n).collect();
+        assert_eq!(numbers, [Some(7), Some(8)]);
+        assert!(refused.iter().all(|edit| edit.text.is_none()));
+        assert!(edits_of(json!("no")).is_err_and(|edits| edits.is_empty()));
+        assert!(edits_of(json!([{ "n": 9, "text": "d" }])).is_ok_and(|edits| edits.len() == 1));
     }
 
     #[test]
