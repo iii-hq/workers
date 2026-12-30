@@ -424,7 +424,7 @@ pub(crate) async fn send_and_settle(
 /// dropped), `harness-tui` (a person's terminal client) and
 /// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
 /// own sessions, which hold no card of the iii model).
-pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
+pub(crate) const AUTOMATED_SENDERS: [&str; 12] = [
     // A surface action, as a custom row (never text).
     "a2ui",
     // Another agent's task (`<ns>::task`).
@@ -441,6 +441,8 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "iii-cloud",
     // A board card's dispatch.
     "kanban",
+    // What a message in a queue calls: it doesn't say who queued it, and guest code can.
+    "queue",
     "security-scan",
     // Investigations.
     "sentinel",
@@ -3577,6 +3579,8 @@ mod tests {
             let automated = ctx(None, false, Some(worker));
             assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
         }
+        let queued = ctx(None, false, Some("queue"));
+        assert_eq!(person_text(Some(&queued), &text), None);
         for other in [
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
