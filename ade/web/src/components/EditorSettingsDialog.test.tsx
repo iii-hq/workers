@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requestEditorSettings } from '@/lib/editor-settings-request'
 import { setActiveEngine, upsertSavedEngine } from '@/lib/engines'
-import { loadOwnEditor } from '@/lib/own-editor'
+import { loadOwnEditor, saveOwnEditor } from '@/lib/own-editor'
 import { loadSshHost, saveSshHost } from '@/lib/ssh-host'
 
 const follow = vi.hoisted(() => vi.fn())
@@ -194,5 +194,22 @@ describe('an editor of one’s own', () => {
     await press('Save')
     expect(dialog()?.textContent).toContain('https: opens no editor.')
     expect(loadOwnEditor()).toBeNull()
+  })
+
+  it('stays when only the SSH host is saved, whatever another tab did', async () => {
+    await open()
+    saveOwnEditor({ name: 'Mine', template: 'mine://file{path}' })
+    await press('Save')
+    expect(loadOwnEditor()?.name).toBe('Mine')
+  })
+
+  it('says why it can’t open files elsewhere, and opens with the new link', async () => {
+    saveOwnEditor({ name: 'Mine', template: 'mine://file{path}' })
+    saveSshHost({ host: 'build-box' })
+    await open({ target: { path: '/w', kind: 'folder' }, editor: 'own' })
+    expect(dialog()?.textContent).toContain('needs {host}')
+    await type('mine://{host}{path}', input('link'))
+    await press('Save and open')
+    expect(follow).toHaveBeenCalledWith('mine://build-box/w')
   })
 })

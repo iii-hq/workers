@@ -1,5 +1,6 @@
 import {
   loadOwnEditor,
+  type OwnEditor,
   ownEditorUrl,
   reachesOtherMachines,
 } from './own-editor'
@@ -100,7 +101,11 @@ function remoteAuthority(ssh: SshHost): string {
   return [...json].map((char) => char.charCodeAt(0).toString(16)).join('')
 }
 
-function remoteUrl(id: Exclude<EditorId, 'own'>, target: EditorTarget, ssh: SshHost): string {
+function remoteUrl(
+  id: Exclude<EditorId, 'own'>,
+  target: EditorTarget,
+  ssh: SshHost,
+): string {
   const path = urlPath(target.path)
   const line = target.kind === 'file' ? positiveLine(target.line) : null
   if (id === 'zed') {
@@ -116,20 +121,23 @@ export function editorUrl(
   id: EditorId,
   target: EditorTarget,
   ssh?: SshHost | null,
+  /** The person's own editor, when it was only just entered. */
+  own: OwnEditor | null = loadOwnEditor(),
 ): string {
   const path = urlPath(target.path)
   if (id === 'own') {
-    const own = loadOwnEditor()
     if (!own) throw new Error('no editor of your own')
     if (ssh && !reachesOtherMachines(own)) {
       throw new Error(`the link of ${own.name} has no {host}`)
     }
     const line =
-      (target.kind === 'file' ? positiveLine(target.line) : null) ?? 1
+      target.kind === 'file' ? (positiveLine(target.line) ?? 1) : null
     return ownEditorUrl(
       own,
       { path: target.path, urlPath: path, line },
-      ssh ? sshHostText(ssh) : 'localhost',
+      ssh
+        ? { text: sshHostText(ssh), remoteAuthority: remoteAuthority(ssh) }
+        : { text: 'localhost', remoteAuthority: 'localhost' },
     )
   }
   if (ssh) return remoteUrl(id, target, ssh)

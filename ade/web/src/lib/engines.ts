@@ -166,12 +166,17 @@ export function setHomeEngineAddress(url: string | undefined): void {
   homeEngineAddress = url
 }
 
-/** Undefined before `/runtime` answers, and from an older ADE worker. */
 /** The engine this page connected to. It stays that when the engine is
  * renamed, changed or removed in another tab. Undefined before it connects. */
 let connected: SavedEngine | null | undefined
 export function setConnectedEngine(engine: SavedEngine | null | undefined) {
   connected = engine
+}
+
+/** Whether it was removed in another tab, and what was said about it with it. */
+export function connectedEngineIsGone(): boolean {
+  const id = connected?.id
+  return id !== undefined && !loadSavedEngines().some((e) => e.id === id)
 }
 
 /** The saved engine of this page; `undefined` on the home engine. */
@@ -181,6 +186,7 @@ export function connectedSavedEngine(): SavedEngine | undefined {
     : (connected ?? undefined)
 }
 
+/** Undefined before `/runtime` answers, and from an older ADE worker. */
 export function getHomeEngineAddress(): string | undefined {
   return homeEngineAddress
 }

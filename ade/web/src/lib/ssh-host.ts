@@ -1,4 +1,5 @@
 import {
+  connectedEngineIsGone,
   connectedSavedEngine,
   engineKind,
   getHomeEngineAddress,
@@ -89,9 +90,10 @@ function engineAddress() {
   return { url, kind: engineKind(url), at: reported ?? url }
 }
 
-/** The engine's address names another machine, so its files are likely there. */
+/** The engine's address names another machine, so its files are likely there.
+ * One that was removed in another tab may have been a tunnel: ask. */
 export function filesAreElsewhere(): boolean {
-  return engineAddress().kind !== 'local'
+  return engineAddress().kind !== 'local' || connectedEngineIsGone()
 }
 
 /** The engine's own address as a first guess, for a person to confirm. A

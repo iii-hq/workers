@@ -46,6 +46,8 @@ const PLACES: { value: Where; label: string }[] = [
   { value: 'ssh', label: 'Another computer, over SSH' },
 ]
 
+const NEEDS_HOST = 'To open files on another computer the link needs {host}.'
+
 /** The saved answer, else a guess from the engine's address to confirm. */
 function startingAnswer(): { where: Where; text: string } {
   const saved = loadSshHost()
@@ -74,6 +76,8 @@ export function EditorSettingsDialog() {
   const [own, setOwn] = useState<{ name: string; template: string } | null>(
     null,
   )
+  /** Left alone, it stays what it is, also when another tab changed it. */
+  const [ownTouched, setOwnTouched] = useState(false)
   const [ownError, setOwnError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const templateRef = useRef<HTMLInputElement>(null)
@@ -87,8 +91,18 @@ export function EditorSettingsDialog() {
         setWhere(answer.where)
         setText(answer.text)
         setError(null)
-        setOwn(loadOwnEditor())
-        setOwnError(null)
+        const mine = loadOwnEditor()
+        setOwn(mine)
+        setOwnTouched(false)
+        // Why it opened, if that is it.
+        const editor = next?.editor ?? loadPreferredEditor()
+        const lacksHost =
+          next !== undefined &&
+          editor === 'own' &&
+          answer.where === 'ssh' &&
+          mine !== null &&
+          !reachesOtherMachines(mine)
+        setOwnError(lacksHost ? NEEDS_HOST : null)
         setOpen(true)
       }),
     [],
@@ -111,7 +125,7 @@ export function EditorSettingsDialog() {
         ? (templateProblem(filled.template.trim()) ??
           'Give the editor a name of up to 40 letters.')
         : pending && editor === 'own' && host && !reachesOtherMachines(mine)
-          ? 'To open files on another computer the link needs {host}.'
+          ? NEEDS_HOST
           : null
     if (problem) {
       setOwnError(problem)
@@ -119,12 +133,12 @@ export function EditorSettingsDialog() {
       return
     }
     saveSshHost(host)
-    setOwnEditor(mine)
+    if (ownTouched) setOwnEditor(mine)
     setOpen(false)
     if (pending) {
       // Not `openInEditor`: with storage blocked it would ask again, forever.
       const chosen = editor === 'own' && !mine ? loadPreferredEditor() : editor
-      followLink(editorUrl(chosen, pending.target, host))
+      followLink(editorUrl(chosen, pending.target, host, mine))
     }
   }
 
@@ -202,6 +216,7 @@ export function EditorSettingsDialog() {
                   value={own.name}
                   onChange={(event) => {
                     setOwn({ ...own, name: event.target.value })
+                    setOwnTouched(true)
                     setOwnError(null)
                   }}
                   placeholder="Its name"
@@ -217,6 +232,7 @@ export function EditorSettingsDialog() {
                   value={own.template}
                   onChange={(event) => {
                     setOwn({ ...own, template: event.target.value })
+                    setOwnTouched(true)
                     setOwnError(null)
                   }}
                   placeholder="vscode-insiders://file{path}:{line}"

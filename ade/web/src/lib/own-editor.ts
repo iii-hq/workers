@@ -18,9 +18,18 @@ const PLACEHOLDER = /\{[^{}]*\}/g
 const KNOWN = new Set(['{path}', '{line}', '{host}'])
 
 /** What a browser or a system opens itself: a page, a script, a file, a
- * message, a system tool. None of them is an editor. */
-const NO_EDITOR =
-  /^(?:javascript|vbscript|data|blob|file|filesystem|about|view-source|https?|wss?|ftps?|mailto|tel|sms|intent|search|search-ms|res|jar|chrome.*|edge|ms-.*)$/i
+ * message, another computer, a system tool. None of them is an editor. */
+const NO_EDITOR = new RegExp(
+  `^(?:${[
+    'javascript|vbscript|applescript|data|blob|file|filesystem|about|resource',
+    'view-source|jar|res|mhtml|https?|wss?|ftps?|feed|webcals?|web\\+.*',
+    '(?:google)?chrome.*|firefox.*|moz-.*|edge|microsoft.*|ms-.*|opera|brave',
+    'x-safari.*|safari.*|mailto|tel|callto|sms|facetime.*|intent|market',
+    'ssh|sftp|smb|afp|nfs|vnc|rdp|telnet|ldaps?|shell|search|search-ms',
+    'windowsdefender|x-apple.*|x-man-page|terminal|help',
+  ].join('|')})$`,
+  'i',
+)
 
 /** Why `template` can't be used, as a sentence; null when it can. */
 export function templateProblem(template: string): string | null {
@@ -29,12 +38,15 @@ export function templateProblem(template: string): string | null {
   if (scheme === undefined)
     return 'The link has to begin with the editor’s own scheme, like myeditor://.'
   if (NO_EDITOR.test(scheme)) return `${scheme}: opens no editor.`
-  const used = template.match(PLACEHOLDER) ?? []
+  const used: string[] = template.match(PLACEHOLDER) ?? []
   const strange = used.find((name) => !KNOWN.has(name))
   if (strange) return `${strange} means nothing here.`
   if (/[{}]/.test(template.replace(PLACEHOLDER, '')))
     return 'A { or } stands alone.'
   if (!used.includes('{path}')) return 'The link needs {path}.'
+  // The path begins with a slash: its first folder would be the host.
+  if (/^[^/]*:\/\{path\}/.test(template))
+    return 'Write :// or : in front of {path}, not :/.'
   return null
 }
 
@@ -71,7 +83,7 @@ export function saveOwnEditor(own: OwnEditor | null): void {
     if (own) localStorage.setItem(OWN_EDITOR_KEY, JSON.stringify(own))
     else localStorage.removeItem(OWN_EDITOR_KEY)
   } catch {
-    // Storage is blocked or full: it is gone with this page.
+    // Storage is blocked or full: it isn't kept.
   }
 }
 
@@ -80,17 +92,24 @@ export const reachesOtherMachines = ({ template }: OwnEditor): boolean =>
 
 /**
  * The link for one place. `path` is a URL path already, each part of it
- * encoded; behind a `?` or `#` it is one value, and so is encoded whole.
+ * encoded; behind a `?` or `#` it is one value, and so is encoded whole. A
+ * folder has no line (null): `:{line}` goes, or an editor of VS Code's kind
+ * would take it for a file.
  */
 export function ownEditorUrl(
   { template }: OwnEditor,
-  target: { path: string; urlPath: string; line: number },
-  host: string,
+  target: { path: string; urlPath: string; line: number | null },
+  host: { text: string; remoteAuthority: string },
 ): string {
-  const value = template.search(/[?#]/)
-  return template.replace(PLACEHOLDER, (name, at: number) => {
-    if (name === '{line}') return String(target.line)
-    if (name === '{host}') return host
+  const link =
+    target.line === null ? template.replace(/:\{line\}/g, '') : template
+  const value = link.search(/[?#]/)
+  return link.replace(PLACEHOLDER, (name, at: number) => {
+    if (name === '{line}') return String(target.line ?? 1)
+    if (name === '{host}')
+      return link.slice(0, at).endsWith('ssh-remote+')
+        ? host.remoteAuthority
+        : host.text
     return value !== -1 && at > value
       ? encodeURIComponent(target.path)
       : target.urlPath

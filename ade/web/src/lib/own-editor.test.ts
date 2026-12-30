@@ -33,6 +33,12 @@ describe('the link of an editor of one’s own', () => {
       'ms-msdt:{path}',
       'search-ms:query={path}',
       'view-source:{path}',
+      'microsoft-edge:https://example.com{path}',
+      'googlechrome://example.com{path}',
+      'web+x:{path}',
+      'applescript:{path}',
+      'smb://box{path}',
+      'mine:/{path}',
       '{path}://x',
       '//file{path}',
       '{path}',
@@ -55,7 +61,7 @@ describe('opening in it', () => {
     own('mine://file{path}:{line}')
     expect(editorUrl('own', file)).toBe('mine://file/w/a%20b%231.ts:7')
     expect(editorUrl('own', { path: '/w', kind: 'folder' })).toBe(
-      'mine://file/w:1',
+      'mine://file/w',
     )
     own('mine://open?file={path}&line={line}')
     expect(editorUrl('own', file)).toBe(
@@ -68,6 +74,14 @@ describe('opening in it', () => {
     own('mine://ssh/{host}{path}')
     expect(editorUrl('own', file, ssh)).toBe(
       'mine://ssh/ada@build-box/w/a%20b%231.ts',
+    )
+    own('mine://vscode-remote/ssh-remote+{host}{path}:{line}')
+    // The form VS Code's kind reads, as in the links for VS Code itself.
+    expect(editorUrl('own', file, { ...ssh, port: 2222 })).toMatch(
+      /ssh-remote\+7b[\da-f]+\/w\/a%20b%231\.ts:7$/,
+    )
+    expect(editorUrl('own', { path: '/w', kind: 'folder' }, ssh)).toBe(
+      'mine://vscode-remote/ssh-remote+ada%40build-box/w',
     )
     own('mine://file{path}')
     expect(() => editorUrl('own', file, ssh)).toThrow('{host}')

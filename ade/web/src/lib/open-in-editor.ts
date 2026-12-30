@@ -1,8 +1,8 @@
 import { type EditorId, type EditorTarget, editorUrl } from './editor-links'
 import { requestEditorSettings } from './editor-settings-request'
 import { followLink } from './follow-link'
-import { loadPreferredEditor, savePreferredEditor } from './preferred-editor'
 import { loadOwnEditor, reachesOtherMachines } from './own-editor'
+import { loadPreferredEditor, savePreferredEditor } from './preferred-editor'
 import { filesAreElsewhere, loadSshHost } from './ssh-host'
 
 /**
