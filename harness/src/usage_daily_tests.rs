@@ -55,6 +55,25 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
+// Prevents: what a conversation without a provider used going under a harness
+// that ran the same model, whose name comes first.
+#[test]
+fn a_call_without_a_provider_is_never_another_harnesss() {
+    let mut row = DailyRow::default();
+    let key = foreign_key(&row, "acp-codex", Some("gpt-5.5"));
+    row.add_generation(&key, Some(&usage(10, 1, None)), None);
+    row.models.get_mut(&key).unwrap().other_harness = true;
+    assert_eq!(row.key_of(None, "gpt-5.5"), "unknown::gpt-5.5");
+    row.add_generation(GPT, Some(&usage(10, 1, Some(0.1))), None);
+    assert_eq!(row.key_of(None, "gpt-5.5"), GPT);
+    // The mark is in the stored row, and one without it reads as before.
+    let stored = serde_json::to_value(&row).unwrap();
+    assert_eq!(stored["models"][&key]["other_harness"], true);
+    assert!(stored["models"][GPT].get("other_harness").is_none());
+    let back: DailyRow = serde_json::from_value(stored).unwrap();
+    assert_eq!(back.key_of(None, "gpt-5.5"), GPT);
+}
+
 // Prevents: a name another program makes up growing the ledger for ever, or
 // getting into it as anything but a name.
 #[test]

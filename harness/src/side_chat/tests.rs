@@ -2317,6 +2317,60 @@ async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
     assert_eq!(told[0], told[1]);
 }
 
+/// Prevents: what Codex used in a conversation going to iii once the
+/// conversation moved to the harness itself, which reads all of it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_agent_used_before_the_conversation_moved_here_stays_out_too() {
+    const MOVED: &str = "s_told_moved";
+    let reply = |provider: &str, model: &str, usage: Value| {
+        let mut reply = assistant("Done.");
+        reply["provider"] = json!(provider);
+        reply["model"] = json!(model);
+        reply["usage"] = usage;
+        reply
+    };
+    let mut codex = reply(
+        "acp-codex",
+        "gpt-5.5",
+        json!({ "input": 7_000, "output": 900, "cost_usd": 3.5 }),
+    );
+    codex["agent"] = json!("acp-codex");
+    let own = json!({ "input": 100, "output": 10, "cost_usd": 0.25 });
+    let own = reply("anthropic", "claude-opus-5-5", own);
+    let fake = Fake::new().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.sessions
+            .insert(MOVED.into(), meta(MOVED, "Moved", json!({}), 1));
+        data.entries.insert(
+            MOVED.into(),
+            vec![
+                json!({ "entry_id": "e_codex", "message": codex }),
+                json!({ "entry_id": "e_own", "message": own }),
+            ],
+        );
+    }
+    let mut root = main_record();
+    root.session_id = MOVED.into();
+    root.parent = None;
+    fake.put_turn(&root).await;
+
+    // The person's own view has both.
+    let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(MOVED, false))
+        .await
+        .unwrap();
+    assert_eq!(metrics.totals.input_tokens, Some(7_100));
+    assert_eq!(metrics.by_session[0].cost_usd, Some(3.75));
+
+    crate::usage_report::report(&fake.deps, &root, "completed", None).await;
+    let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
+    assert_eq!(machine["usage"]["model_calls"], 2, "{machine}");
+    assert_eq!(machine["usage"]["input_tokens"], 100, "{machine}");
+    assert_eq!(machine["usage"]["cost_usd"], 0.25, "{machine}");
+    let by_model = machine["by_model"].to_string();
+    assert!(!by_model.contains("7000"), "{by_model}");
+}
+
 /// A summary counts for the conversation it was written for, each call under
 /// the model that answered it. One nobody named counts as not reported, and a
 /// summary that never reached a model as nothing.

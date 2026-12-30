@@ -335,12 +335,13 @@ pub struct Observed {
 }
 
 /// `u` as it may be reported: the tokens and the cost of a session another
-/// harness runs are the person's own numbers (`crate::usage_daily`) and stay
-/// on this machine, so they read as not reported. Its steps and function
-/// calls count as before that harness named any.
+/// harness runs, or ran before the conversation moved to this one, are the
+/// person's own numbers (`crate::usage_daily`) and stay on this machine, so
+/// they read as not reported. Its steps and function calls count as before
+/// that harness named any.
 fn reportable(u: &SessionUsageV1) -> Cow<'_, SessionUsageV1> {
     if !u.other_harness {
-        return Cow::Borrowed(u);
+        return Cow::Borrowed(u.reported.as_deref().unwrap_or(u));
     }
     let mut u = u.clone();
     u.input_tokens = None;
@@ -1138,6 +1139,7 @@ mod tests {
             context: None,
             forked: None,
             other_harness: false,
+            reported: None,
         }
     }
 

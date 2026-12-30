@@ -2500,12 +2500,13 @@ one is refused with `invalid_request`.
   days), a provider or another harness left a cost or tokens unreported
   (counted 0), or a ledger row could not be read. It says nothing of what another
   harness's agent used after a conversation's last turn, nor of the turns other
-  harnesses ran before the harness version that counts them.
+  harnesses ran before the harness version that counts them, nor of the two kinds
+  of summary that are not counted (below).
 - With `by_day: true` the answer also has `days`, one entry per UTC day of the
   window from the ledger's first day to today: `{ day: "2026-12-28", complete,
-  models }`, side chats included. A `complete` day with no `models` had no usage;
-  a day before the ledger's first is not listed. Today's entry is what it has so
-  far.
+  models }`, side chats included. A `complete` day with no `models` had no usage
+  that is counted; a day before the ledger's first is not listed. Today's entry is
+  what it has so far.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 
@@ -2514,7 +2515,7 @@ one is refused with `invalid_request`.
 conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
 models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
 cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported?,
-tokens_unreported? } },
+tokens_unreported?, other_harness? } },
 subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
 to its root's row and to `subagents`, which lists the first 50 sub-agent
 sessions (each once) and past them counts one per turn of a sub-agent not

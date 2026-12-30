@@ -65,6 +65,12 @@ pub struct AssistantMessage {
     pub streaming: bool,
     pub model: String,
     pub provider: String,
+    /// The agent worker that wrote it, when another harness ran the turn; the
+    /// harness's own replies name none (session-manager's `agent`). Read only:
+    /// nothing this harness writes or answers has it.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub agent: Option<String>,
     pub timestamp: i64,
 }
 
@@ -260,6 +266,7 @@ pub fn empty_assistant(provider: &str, model: &str) -> AssistantMessage {
         streaming: false,
         model: model.to_string(),
         provider: provider.to_string(),
+        agent: None,
         timestamp: AgentMessage::now_ms(),
     }
 }

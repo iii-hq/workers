@@ -34,8 +34,8 @@
   `harness::turn::report`), under `<harness>::<model>`. A turn whose worker names
   no cost or no tokens counts as not reported, so the answer is not `complete`. So
   does a generation in iii whose provider names no input or no output tokens. What
-  the harness reports to iii stays the same: the tokens and cost of a session
-  another harness runs are left out of it.
+  the harness reports to iii stays the same: the tokens and cost of what another
+  harness ran are left out of it, also once the conversation moved to iii.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

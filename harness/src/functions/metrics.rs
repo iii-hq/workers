@@ -291,6 +291,11 @@ pub struct SessionUsageV1 {
     /// harness reports to iii leaves such a session's tokens and cost out.
     #[serde(skip)]
     pub other_harness: bool,
+    /// The same row without the tokens and the cost of the replies another
+    /// harness's agent wrote, when it has some: a conversation can move
+    /// between harnesses. For this process only, as `other_harness`.
+    #[serde(skip)]
+    pub reported: Option<Box<SessionUsageV1>>,
 }
 
 /// The usage of the history a fork copied (chat-ux W1.6). A counter no
@@ -1123,14 +1128,14 @@ impl StepSums {
         self.cost_usd.merge(&other.cost_usd);
     }
 
-    fn observe(&mut self, assistant: &AssistantMessage) {
+    fn observe(&mut self, assistant: &AssistantMessage, usage: Option<&Usage>) {
         self.turns += 1;
         self.function_calls += assistant
             .content
             .iter()
             .filter(|block| matches!(block, ContentBlock::FunctionCall { .. }))
             .count() as u64;
-        self.observe_usage(assistant.usage.as_ref());
+        self.observe_usage(usage);
     }
 
     /// Usage alone: a generation that is billed but is not a step.
@@ -1157,6 +1162,11 @@ struct UsageAccumulator {
     /// The same sums per (provider, model). Kept here rather than derived
     /// later, so the settled-session cache and `merge` carry them too.
     by_model: BTreeMap<(String, String), StepSums>,
+    /// The two above for the report to iii: what another harness's agent used
+    /// reads as not reported there.
+    reported: (StepSums, BTreeMap<(String, String), StepSums>),
+    /// Such usage was seen, so the two differ.
+    others: bool,
 }
 
 impl UsageAccumulator {
@@ -1168,16 +1178,32 @@ impl UsageAccumulator {
         for (key, steps) in &other.by_model {
             self.by_model.entry(key.clone()).or_default().merge(steps);
         }
+        let (steps, by_model) = &mut self.reported;
+        steps.merge(&other.reported.0);
+        for (key, steps) in &other.reported.1 {
+            by_model.entry(key.clone()).or_default().merge(steps);
+        }
+        self.others |= other.others;
     }
 
     fn observe(&mut self, message: &AgentMessage) {
         match message {
             AgentMessage::Assistant(assistant) => {
-                self.steps.observe(assistant);
-                self.by_model
-                    .entry((assistant.provider.clone(), assistant.model.clone()))
+                let key = (assistant.provider.clone(), assistant.model.clone());
+                let usage = assistant.usage.as_ref();
+                let own = usage.filter(|_| assistant.agent.is_none());
+                self.others |= usage.is_some() && own.is_none();
+                self.steps.observe(assistant, usage);
+                let (steps, by_model) = &mut self.reported;
+                steps.observe(assistant, own);
+                by_model
+                    .entry(key.clone())
                     .or_default()
-                    .observe(assistant);
+                    .observe(assistant, own);
+                self.by_model
+                    .entry(key)
+                    .or_default()
+                    .observe(assistant, usage);
             }
             AgentMessage::FunctionResult(result) if result.is_error => {
                 self.function_call_errors += 1;
@@ -1191,11 +1217,15 @@ impl UsageAccumulator {
     fn observe_superseded(&mut self, data: &serde_json::Value) {
         let usage = serde_json::from_value::<Usage>(data["usage"].clone()).ok();
         let key = |field: &str| data[field].as_str().unwrap_or_default().to_string();
+        let key = (key("provider"), key("model"));
         self.steps.observe_usage(usage.as_ref());
-        self.by_model
-            .entry((key("provider"), key("model")))
-            .or_default()
-            .observe_usage(usage.as_ref());
+        self.reported.0.observe_usage(usage.as_ref());
+        for by_model in [&mut self.by_model, &mut self.reported.1] {
+            by_model
+                .entry(key.clone())
+                .or_default()
+                .observe_usage(usage.as_ref());
+        }
     }
 
     fn finish_by_model(by_model: BTreeMap<(String, String), StepSums>) -> Vec<ModelUsageV1> {
@@ -1222,6 +1252,16 @@ impl UsageAccumulator {
         node: &SessionTreeNodeV1,
         context: Option<ContextSnapshotV1>,
     ) -> SessionUsageV1 {
+        let reported = self.others.then(|| {
+            let (steps, by_model) = self.reported;
+            let reported = UsageAccumulator {
+                steps,
+                by_model,
+                function_call_errors: self.function_call_errors,
+                ..UsageAccumulator::default()
+            };
+            Box::new(reported.finish_session(node, None))
+        });
         let steps = self.steps;
         SessionUsageV1 {
             session_id: node.session_id.clone(),
@@ -1241,6 +1281,7 @@ impl UsageAccumulator {
             context,
             forked: None,
             other_harness: false,
+            reported,
         }
     }
 

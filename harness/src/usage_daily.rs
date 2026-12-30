@@ -132,6 +132,9 @@ pub struct Counters {
     /// were not reported (counted 0).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tokens_unreported: u64,
+    /// Another harness's: its `<provider>` is that harness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_harness: bool,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -176,6 +179,7 @@ impl Counters {
         self.cost_usd += other.cost_usd;
         self.cost_unreported += other.cost_unreported;
         self.tokens_unreported += other.tokens_unreported;
+        self.other_harness |= other.other_harness;
     }
 
     /// One generation's usage: no turn (root turns are counted apart).
@@ -190,6 +194,7 @@ impl Counters {
             cost_usd: usage.cost_usd.unwrap_or(0.0),
             cost_unreported: u64::from(usage.cost_usd.is_none()),
             tokens_unreported: u64::from(usage.input.is_none() || usage.output.is_none()),
+            other_harness: false,
         }
     }
 
@@ -241,13 +246,15 @@ impl DailyRow {
     }
 
     /// Where `model`'s counters are. What was sent without a provider is put
-    /// with the generations of its model, when there are some.
+    /// with the harness's own generations of its model, when there are some.
     fn key_of(&self, provider: Option<&str>, model: &str) -> String {
         match provider {
             Some(provider) => model_key(provider, model),
             None => self
                 .models
-                .keys()
+                .iter()
+                .filter(|(_, counters)| !counters.other_harness)
+                .map(|(key, _)| key)
                 .find(|key| key.split_once("::").is_some_and(|(_, m)| m == model))
                 .cloned()
                 .unwrap_or_else(|| model_key("", model)),
@@ -584,6 +591,7 @@ pub async fn record_foreign_turn(
             let key = foreign_key(row, &record.harness, model);
             let counters = usage.map(|usage| &usage.counters);
             row.add_generation_of_turn(&key, counters, subagent, true);
+            row.models.entry(key.clone()).or_default().other_harness = true;
             if is_root {
                 row.add_turn(&key);
             }
