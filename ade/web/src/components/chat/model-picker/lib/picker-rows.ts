@@ -11,6 +11,7 @@ import {
   modelPickerModelKey,
   modelPickerSubProviderSectionKey,
 } from '../modelPickerKeys'
+import type { ConnectionKind } from '@/lib/provider-connection'
 import type { ModelEsque } from '../providerIconUtils'
 import {
   isProviderInstancePickerReady,
@@ -34,6 +35,9 @@ export interface ModelPickerItem {
   name: string
   shortName?: string
   subProvider?: string
+  /** Who serves it, also where its name alone says which it is. */
+  provider?: string
+  paidBy?: ConnectionKind
   badge?: 'new'
   isLegacy: boolean
   isUnavailable: boolean
@@ -89,9 +93,11 @@ export function adjacentModelPickerProvider(input: {
   direction: 1 | -1
   disabledInstanceIds: ReadonlySet<ProviderInstanceId>
   selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId>
+  /** Off for a look where they have no tab of their own. */
+  withFavorites?: boolean
 }): PickerTab {
   const providers: PickerTab[] = [
-    FAVORITES_TAB,
+    ...(input.withFavorites === false ? [] : [FAVORITES_TAB as PickerTab]),
     ...input.entries
       .filter(
         (entry) =>
@@ -135,6 +141,8 @@ export function flattenPickerModels(
           name: model.name,
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          ...(model.provider ? { provider: model.provider } : {}),
+          ...(model.paidBy ? { paidBy: model.paidBy } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           isLegacy: model.isLegacy === true,
           isUnavailable: model.isUnavailable === true,

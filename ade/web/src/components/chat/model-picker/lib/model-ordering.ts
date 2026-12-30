@@ -28,13 +28,17 @@ export function sortProviderModelItems<T extends ProviderModelItem>(
   },
 ): T[] {
   const order = new Map(options.instanceOrder.map((id, index) => [id, index]))
-  const favorite = (item: T) =>
-    options.groupFavorites &&
-    options.favoriteModelKeys.has(providerModelKey(item.instanceId, item.slug))
+  // In the order the person gave them.
+  const stars = new Map(
+    [...options.favoriteModelKeys].map((key, index) => [key, index]),
+  )
+  const star = (item: T) =>
+    stars.get(providerModelKey(item.instanceId, item.slug)) ?? stars.size
+  const grouped = (item: T) => (options.groupFavorites ? star(item) : 0)
   const instance = (item: T) => order.get(item.instanceId) ?? order.size
   // The sort is stable, so what ties stays as listed.
   return [...items].sort(
     (a, b) =>
-      Number(favorite(b)) - Number(favorite(a)) || instance(a) - instance(b),
+      grouped(a) - grouped(b) || instance(a) - instance(b) || star(a) - star(b),
   )
 }

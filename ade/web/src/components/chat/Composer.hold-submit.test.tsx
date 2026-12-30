@@ -404,7 +404,7 @@ describe('an Enter while the chat cannot send yet', () => {
 
   describe('when no model comes', () => {
     beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     })
     afterEach(() => {
       vi.useRealTimers()
@@ -442,6 +442,17 @@ describe('an Enter while the chat cannot send yet', () => {
       await pass(10_000)
       await pressEnter()
       await pass(5_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('has waited already when something else held it before', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, { ...noModelsYet, ...loading })
+      await pressEnter()
+      await pass(15_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit, noModelsYet)
+      await pass(1_000)
       expect(onSubmit).toHaveBeenCalledOnce()
     })
 

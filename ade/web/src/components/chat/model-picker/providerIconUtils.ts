@@ -5,6 +5,7 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 
+import type { ConnectionKind } from '@/lib/provider-connection'
 import type { ModelCapabilities } from './lib/types'
 
 export type ModelEsque = {
@@ -12,6 +13,9 @@ export type ModelEsque = {
   name: string
   shortName?: string | undefined
   subProvider?: string | undefined
+  /** Who serves it, and how that is paid for. */
+  provider?: string | undefined
+  paidBy?: ConnectionKind | undefined
   aliases?: ReadonlyArray<string> | undefined
   isDefault?: boolean | undefined
   badge?: 'new' | undefined

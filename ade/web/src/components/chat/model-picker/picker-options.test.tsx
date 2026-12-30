@@ -17,7 +17,7 @@ import { getPromptControlledTraits } from './lib/model-traits'
 import { adjacentModelPickerProvider } from './lib/picker-rows'
 import type { ProviderOptionDescriptor } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
-import { BOTH, handOf } from './looks/hands'
+import { EVERY, handOf } from './looks/hands'
 import { getTraitsSectionVisibility } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -150,7 +150,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-describe.each(BOTH)('in the look %s', (drawn) => {
+describe.each(EVERY)('in the look %s', (drawn) => {
   beforeEach(() => {
     look = drawn
   })

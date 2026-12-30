@@ -1,26 +1,14 @@
 import { createContext, use, useSyncExternalStore } from 'react'
+import { LOOKS } from '@/components/chat/model-picker/looks'
+import type { OfferedLook } from '@/components/chat/model-picker/looks/look'
 
 /**
  * Which look draws the model picker. The choice is the person's and lives in
  * the engine's `configuration` (`hooks/use-model-picker-look.ts`); the copy
  * here is what the next picker opens with, in the frame of the click.
  */
-export type PickerLookId = 'iii' | 't3'
+export type PickerLookId = string
 
-export const PICKER_LOOKS: ReadonlyArray<{
-  id: PickerLookId
-  title: string
-  description: string
-}> = [
-  {
-    id: 'iii',
-    title: 'iii',
-    description: 'One line through harness, model and effort',
-  },
-  { id: 't3', title: 'T3 Code', description: 'A rail of logos and ticks' },
-]
-
-const DEFAULT_LOOK: PickerLookId = 'iii'
 const COPY_KEY = 'iii-model-picker-look'
 /** There while the engine has not taken the copy yet. */
 const UNSAVED_KEY = 'iii-model-picker-look-unsaved'
@@ -30,7 +18,9 @@ export const pickerLookChoice = (look: PickerLookId) => `ade:${look}`
 
 /** One of the console's own; anything else, a worker's too, is no choice. */
 export const parsePickerLook = (value: unknown): PickerLookId | null =>
-  PICKER_LOOKS.find(({ id }) => pickerLookChoice(id) === value)?.id ?? null
+  LOOKS.find(({ id }) => pickerLookChoice(id) === value)?.id ?? null
+
+const defaultLook = () => LOOKS[0]?.id ?? ''
 
 const listeners = new Set<() => void>()
 /** Undefined until it is read; null while the person chose none. */
@@ -61,7 +51,7 @@ export function unsavedPickerLook(): PickerLookId | null {
   return unsaved ? rememberedPickerLook() : null
 }
 
-const read = () => rememberedPickerLook() ?? DEFAULT_LOOK
+const read = () => rememberedPickerLook() ?? defaultLook()
 
 /** Null goes back to the default, also to a later one. */
 export function rememberPickerLook(
@@ -101,6 +91,14 @@ export const PickerLookContext = createContext<PickerLookId | null>(null)
 
 export function usePickerLook(): PickerLookId {
   const one = use(PickerLookContext)
-  const look = useSyncExternalStore(subscribe, read, () => DEFAULT_LOOK)
+  const look = useSyncExternalStore(subscribe, read, defaultLook)
   return one ?? look
+}
+
+/** The chosen look itself, for whoever draws a part of the picker. */
+export function useChosenLook(): OfferedLook {
+  const chosen = usePickerLook()
+  const look = LOOKS.find(({ id }) => id === chosen) ?? LOOKS[0]
+  if (!look) throw new Error('the model picker has no look')
+  return look
 }

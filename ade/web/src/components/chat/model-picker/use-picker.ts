@@ -29,6 +29,7 @@ import {
 } from './lib/picker-rows'
 import { topModels } from './lib/top-models'
 import type { ProviderInstanceId } from './lib/types'
+import type { PickerLook } from './looks/look'
 import type { ModelPickerListHandle } from './ModelPickerList'
 import {
   modelPickerModelKey,
@@ -64,6 +65,10 @@ export interface ModelRowProps {
   jumpLabel: string | null
   disabledReason: string | null
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void
+  /** The level a starred one is used at, by its name. */
+  startsAt: string | null
+  /** Moves its star up or down; null where the order is not the person's. */
+  onMove: ((step: 'up' | 'down' | 'first' | 'last') => void) | null
 }
 
 type Highlighted = { reason: string; index: number }
@@ -87,8 +92,8 @@ const usedLastKeys = (props: ModelPickerContentProps) =>
  */
 export function usePicker(
   props: ModelPickerContentProps,
-  /** What the look calls the starred models. */
-  starred: string,
+  /** Which rows the look wants. */
+  list: PickerLook['list'],
 ) {
   const {
     activeInstanceId,
@@ -157,6 +162,7 @@ export function usePicker(
   )
 
   const [selectedTab, setSelectedTab] = useState<PickerTab>(() =>
+    list.starred === null ||
     isLocked ||
     showsMissingModel ||
     (activeEntry && needsSetup(activeEntry)) ||
@@ -168,7 +174,7 @@ export function usePicker(
   )
   // A harness that left the catalogue meanwhile takes its tab along.
   const tab =
-    selectedTab === FAVORITES_TAB ||
+    (selectedTab === FAVORITES_TAB && list.starred !== null) ||
     instanceEntries.some((entry) => entry.instanceId === selectedTab)
       ? selectedTab
       : activeInstanceId
@@ -209,6 +215,7 @@ export function usePicker(
   const handleSelectInstance = (next: PickerTab) => {
     setSearchQuery('')
     setSelectedTab(next)
+    props.onTabChange?.(next)
     // Another list anyway: now the model just picked may come up in it.
     setUsedLast(usedLastKeys(props))
     highlightedRef.current = null
@@ -276,6 +283,7 @@ export function usePicker(
           usedLast,
           (model) =>
             getModelDisabledReason(model.instanceId, model.slug) === null,
+          list,
         )
   const rows = pickerRows({
     models: filteredModels,
@@ -347,13 +355,14 @@ export function usePicker(
         entries: sidebarEntries,
         selected: tab,
         direction,
+        withFavorites: list.starred !== null,
         disabledInstanceIds: new Set(lockedInstanceIds.keys()),
         selectableUnavailableInstanceIds: reachableUnavailable,
       })
       handleSelectInstance(next)
       announce(
         next === FAVORITES_TAB
-          ? starred
+          ? (list.starred ?? '')
           : (instanceEntries.find((entry) => entry.instanceId === next)
               ?.displayName ?? next),
       )
@@ -382,6 +391,23 @@ export function usePicker(
     },
   })
 
+  const moverOf = (model: ModelPickerItem): ModelRowProps['onMove'] => {
+    const { onMoveFavorite } = props
+    if (!onMoveFavorite || isSearching || tab === FAVORITES_TAB) return null
+    const stars = props.favorites.filter(
+      ({ instanceId }) => instanceId === model.instanceId,
+    )
+    const at = stars.findIndex((star) => star.model === model.slug)
+    if (at < 0 || stars.length < 2) return null
+    return (step) => {
+      const to = { up: at - 1, down: at + 1, first: 0, last: stars.length - 1 }[
+        step
+      ]
+      if (to !== at && to >= 0 && to < stars.length)
+        onMoveFavorite(model.instanceId, model.slug, to)
+    }
+  }
+
   /** What stands in a row, by its key. */
   const rowOf = (key: string): PickerRow | null => {
     if (rows.legacy?.key === key)
@@ -407,6 +433,12 @@ export function usePicker(
       jumpLabel: jump >= 0 ? jumpLabel(jump) : null,
       disabledReason: getModelDisabledReason(model.instanceId, model.slug),
       onToggleFavorite: props.onToggleFavorite,
+      startsAt:
+        props.favorites.find(
+          (star) =>
+            star.instanceId === model.instanceId && star.model === model.slug,
+        )?.startsAt ?? null,
+      onMove: moverOf(model),
     }
   }
 
@@ -416,6 +448,8 @@ export function usePicker(
     tab,
     isSearching,
     found: filteredModels.length,
+    /** The person asked for all of a long list. */
+    isWholeList: rows.all?.isExpanded === true,
     /** The height of the longest tab's rows, in `--spacing` units. */
     rowUnits: tallestTabUnits(flatModels, favorites, subProvidersByInstance),
     searchHeight,

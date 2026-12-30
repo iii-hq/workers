@@ -8,7 +8,7 @@ import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
-import { BOTH } from './looks/hands'
+import { EVERY, handOf } from './looks/hands'
 import { ModelPickerContent } from './ModelPickerContent'
 import type { ModelEsque } from './providerIconUtils'
 
@@ -102,6 +102,9 @@ const open = (over: Partial<ModelPickerContentProps> = {}) =>
       </PickerLookContext>,
     ),
   )
+const hand = () => handOf(look, (one) => host.querySelector(one))
+const words = () => hand().rows
+const hasTab = () => hand().list?.starred !== null
 const rows = () =>
   [...host.querySelectorAll('[data-slot="combobox-item"]')].map(
     (row) => row.getAttribute('data-model-option') ?? row.textContent,
@@ -154,7 +157,7 @@ afterEach(async () => {
   host.remove()
 })
 
-describe.each(BOTH)('in the look %s', (drawn) => {
+describe.each(EVERY)('in the look %s', (drawn) => {
   beforeEach(() => {
     look = drawn
   })
@@ -162,11 +165,12 @@ describe.each(BOTH)('in the look %s', (drawn) => {
   describe('the tabs', () => {
     it('opens on the chat’s harness, and on the favorites once one can be picked', async () => {
       await open()
-      expect(rows()).toEqual(['openai::luna', 'openai::astra', 'Show more'])
+      expect(rows()).toEqual(['openai::luna', 'openai::astra', words().older(false)])
       await act(async () => root.unmount())
       root = createRoot(host)
       await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
-      expect(rows()).toEqual(['codex::sol'])
+      // A look without a tab for them has them first in their harness.
+      expect(rows()[0]).toBe(hasTab() ? 'codex::sol' : 'openai::luna')
     })
 
     it('looking at another harness picks nothing, its model does', async () => {
@@ -236,7 +240,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       await act(async () => root.unmount())
       root = createRoot(host)
       await open({ model: 'openai::relic' })
-      expect(rows().slice(-2)).toEqual(['openai::relic', 'Show less'])
+      expect(rows().slice(-2)).toEqual(['openai::relic', words().older(true)])
     })
 
     it('stars without picking', async () => {
@@ -269,10 +273,10 @@ describe.each(BOTH)('in the look %s', (drawn) => {
         modelOptionsByInstance: optionsOf([iii]),
       })
       expect(rows()).toEqual([
-        'Acme1 model',
+        words().section('Acme', 1),
         'a::1',
-        'Borealis1 model',
-        'DuneUnavailableNo key yet',
+        words().section('Borealis', 1),
+        words().away('Dune', 'No key yet'),
       ])
       // The heading says it already. A search has no headings, so there it stands
       // under the name.
@@ -293,7 +297,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       act(async () => {
         const row = [
           ...host.querySelectorAll<HTMLElement>('[role="option"]'),
-        ].find((one) => one.textContent === `All ${list.length} models`)
+        ].find((one) => one.textContent === words().all(list.length))
         if (!row) throw new Error('no way to all of them')
         row.click()
       })
@@ -312,17 +316,14 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       })
       // It opens on the starred ones.
       await tab('iii')
-      const top = [
-        'm::900',
-        'm::40',
-        'm::70',
-        ...['m::1999', 'm::0', 'm::1', 'm::2', 'm::3'],
-        'All 2000 models',
-      ]
+      const order = ['m::900', 'm::40', 'm::70', 'm::1999']
+      order.push('m::0', 'm::1', 'm::2', 'm::3', 'm::4')
+      const { first = 0 } = hand().list ?? {}
+      const top = [...order.slice(0, first), words().all(2000)]
       expect(rows()).toEqual(top)
       // The others come under them, each once, and nothing above moves.
       await allOf()
-      expect(rows().slice(0, 10)).toEqual([...top, 'm::4'])
+      expect(rows().slice(0, first + 2)).toEqual([...top, order[first]])
       await allOf()
       expect(rows()).toEqual(top)
       // A search goes over all of them.

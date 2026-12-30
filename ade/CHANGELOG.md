@@ -27,20 +27,24 @@
 - **A model's name in the picker has the row to itself.** Where two providers serve the same model,
   the provider stands under the name instead of beside it, where it cut the name off. A long name
   takes a second line.
-- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
-  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+- **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
+  one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
+  are starred, and the five that stand first. It does so for every harness. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
 - **One picker for the harness, the model and its options.** The composer's model button opens
-  one picker for all three: the harnesses, their models beside them, and next to those the effort,
-  speed and other options of the current model. One line runs through what is set, a dotted one
-  shows what you only look at. It keeps its size, searches all harnesses and works by keyboard
-  alone. It says what a switch of harness does to the chat before you click, and why something
+  one picker for all three: the harnesses in a thin column, their models beside them, and with
+  those the effort, speed and other options of the current model. It searches all harnesses and
+  works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
   can't be changed. The separate harness button is gone.
-- **Two looks for the model picker.** iii's own, or T3 Code's, whose picker it is inside. Change it
-  in the picker's last line or in Settings › Appearance; it changes at once, and on every device.
-- **The models you use come first.** A harness with more than twelve models shows your starred ones,
-  the ones you used last there, and then the newest of each line. All the others are one row below.
+- **Three styles for the model picker.** Classic is the one you know, with the thin column of
+  harnesses and, where a model has a choice, its context size. Line shows harness, model and effort
+  in three columns with one line through what is set, and a dotted one to what you only look at.
+  T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
+  it changes at once, and on every device.
+- **The models you use come first.** A harness with many models shows your starred ones, in the
+  order you give them, the ones you used last there, and then the newest of each line. All the
+  others are one row below. You can star as many as you like; Classic shows the first five.
   A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A

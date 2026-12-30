@@ -12,7 +12,7 @@ import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './lib/types'
-import { BOTH, handOf } from './looks/hands'
+import { EVERY, handOf } from './looks/hands'
 import type { TraitsSelectionInput } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -84,6 +84,8 @@ const get = (selector: string) => {
   return found
 }
 const click = (element: HTMLElement) => act(async () => element.click())
+const hand = () => handOf(look, (one) => document.querySelector(one))
+const reveal = () => act(async () => hand().reveal()?.click())
 const chosenFor = (id: string) =>
   chosen?.find((selection) => selection.id === id)?.value
 
@@ -96,20 +98,16 @@ afterEach(async () => {
   host.remove()
 })
 
-describe.each(BOTH)('in the look %s', (drawn) => {
+describe.each(EVERY)('in the look %s', (drawn) => {
   beforeEach(() => {
     look = drawn
   })
 
   it('lists the levels, marks the default and takes a pick', async () => {
     await open()
-    expect(
-      [...host.querySelectorAll('[data-effort-level]')].map((el) =>
-        el.getAttribute('data-effort-level'),
-      ),
-    ).toEqual(['Medium', 'High', 'Extra High'])
-    expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
-    await click(get('[data-effort-level="Extra High"]'))
+    expect(hand().levels()).toEqual(['Medium', 'High', 'Extra High'])
+    expect(hand().chosenLevel()).toBe('Medium')
+    await click(hand().level('Extra High'))
     expect(chosenFor('effort')).toBe('xhigh')
   })
 
@@ -126,23 +124,25 @@ describe.each(BOTH)('in the look %s', (drawn) => {
         ],
       },
     ])
-    expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
-    const level = get('[data-effort-level="Persistent"]')
-    expect(level.ariaLabel).toBe('Persistent')
-    const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
+    expect(hand().level('Ultra').textContent).toBe('Ultra')
+    const level = hand().level('Persistent')
+    const said =
+      'Works by itself for hours or days. Can use a lot of your limit.'
+    const by = level.getAttribute('aria-describedby')
+    // A slider has room for one: it says it of the level it is at.
+    if (by) expect(get(`[id="${by}"]`).textContent).toBe(said)
+    else expect(host.textContent).not.toContain(said)
     // The model's own words are the tooltip, as for every level.
-    expect(said.textContent).toBe(
-      'Works by itself for hours or days. Can use a lot of your limit.',
-    )
-    expect(level.textContent).not.toContain(words)
+    expect(host.textContent).not.toContain(words)
     // A narrow composer hides the level by this class, but never this one.
     const onButton = () =>
       renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
-    await click(get('[data-effort-level="Ultra"]'))
+    await click(hand().level('Ultra'))
     expect(onButton()).toContain('composer-model-effort')
     expect(onButton()).not.toContain('level-stays')
     await click(level)
     expect(chosenFor('effort')).toBe('persistent')
+    expect(host.textContent).toContain(said)
     expect(onButton()).toContain('Persistent')
     expect(onButton()).toContain('data-model-picker-level-stays')
     expect(onButton()).not.toContain('composer-model-effort')
@@ -180,7 +180,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
 
   it('has Ultracode and Fast a click away', async () => {
     await open()
-    const hand = () => handOf(look, (one) => document.querySelector(one))
+    await reveal()
     await click(hand().toggle('Ultracode', true))
     await click(hand().fast('Fast Mode'))
     expect(chosenFor('ultracode')).toBe(true)
@@ -194,15 +194,16 @@ describe.each(BOTH)('in the look %s', (drawn) => {
 
   it('draws an option it has never heard of', async () => {
     await open()
-    const mode = get('[aria-label="Mode: Ask first"]')
-    expect(mode.textContent).toContain('Ask first')
-    const hand = handOf(look, (one) => document.querySelector(one))
-    await click(hand.toggle('Show thinking', true))
+    await reveal()
+    expect(get('[aria-label^="Mode"]').textContent).toContain('Ask first')
+    await click(hand().toggle('Show thinking', true))
     expect(chosenFor('thinkingNotes')).toBe(true)
   })
 
   it('moves by arrows and by a letter', async () => {
     await open()
+    // A slider moves by the browser's own arrows.
+    if (host.querySelector('input[type="range"]')) return
     const press = (key: string) =>
       act(async () => {
         document.activeElement?.dispatchEvent(
@@ -222,7 +223,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
 
   it('says so when there is nothing to choose', async () => {
     await open([])
-    expect(host.textContent).toContain('No effort levels')
+    expect(host.textContent).toContain(hand().none)
     expect(host.querySelector('[role="radiogroup"]')).toBeNull()
   })
 })

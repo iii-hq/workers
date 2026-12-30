@@ -153,7 +153,7 @@ it('says automatic, and stores a model of any harness with its level', async () 
   expect(mocks.set).toHaveBeenLastCalledWith({
     new_chats: { default: { harness: 'acp-codex', model: 'codex::astra' } },
   })
-  await click('[data-effort-level="High"]')
+  await click('[aria-label="High reasoning effort"]')
   expect(mocks.set).toHaveBeenLastCalledWith({
     new_chats: {
       default: {
@@ -229,7 +229,7 @@ it('asks again once the harness has stored the pick', async () => {
       }),
   )
   await click(TRIGGER)
-  await click('[data-effort-level="High"]')
+  await click('[aria-label="High reasoning effort"]')
   expect(host.textContent).not.toContain('Schedules and chats')
   await act(async () => store())
   await settle()
@@ -243,7 +243,7 @@ it('says nothing of a refused change that a later one replaced', async () => {
     () => new Promise((_, no) => (refuse = () => no({ message: 'No' }))),
   )
   await click(TRIGGER)
-  await click('[data-effort-level="High"]')
+  await click('[aria-label="High reasoning effort"]')
   await click('[data-model-option="openai::luna"]')
   await act(async () => refuse())
   await settle()

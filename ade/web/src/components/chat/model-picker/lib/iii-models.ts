@@ -5,7 +5,9 @@
  */
 
 import { levelNote } from '@/lib/level-notes'
+import type { ConnectionKind } from '@/lib/provider-connection'
 import {
+  CATALOG_MODEL_KEY_SEP,
   DEFAULT_SPEED,
   type ModelId,
   type ModelOption,
@@ -171,6 +173,7 @@ export function pickerModels(
   options: ReadonlyArray<ModelOption>,
   input: {
     providerName: (providerId: string) => string
+    paidBy?: (providerId: string) => ConnectionKind
     current?: ModelId | null
     loading?: boolean
   },
@@ -185,6 +188,13 @@ export function pickerModels(
       name,
       ...(twice && provider
         ? { subProvider: input.providerName(provider) }
+        : {}),
+      // An id without a provider is the agent's own: nobody else serves it.
+      ...(provider && option.id.includes(CATALOG_MODEL_KEY_SEP)
+        ? {
+            provider: input.providerName(provider),
+            paidBy: input.paidBy?.(provider),
+          }
         : {}),
       ...(option.older ? { isLegacy: true } : {}),
       capabilities: { optionDescriptors: optionDescriptorsOf(option) },
