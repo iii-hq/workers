@@ -803,6 +803,9 @@ pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> 
             } else {
                 "url"
             };
+            if invite.contains("#idl_") || invite.starts_with("https://") {
+                members::knows_links(&ctx.iii).await?;
+            }
             let ask = json!({ how: invite, "name": board::trimmed(input.name.as_deref()) });
             match identity(&ctx.iii, "join", ask).await {
                 Ok(joined) => joined["server"].as_str().map(str::to_string),

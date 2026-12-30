@@ -79,11 +79,15 @@ export function Failed({ action }: { action: Action }) {
   if (!action.error) return null
   // Said at the field it is about.
   if (hasCode(action.error, 'NAME_REFUSED')) return null
-  if (hasCode(action.error, 'NO_IDENTITY_WORKER')) {
+  const old = hasCode(action.error, 'OLD_IDENTITY_WORKER')
+  if (old || hasCode(action.error, 'NO_IDENTITY_WORKER')) {
     return (
       <div className="kb-team-part" role="alert">
         <p className="kb-team-part__text">
-          A team needs the identity worker, which knows its people. Run this where your engine is, then try again:
+          {old
+            ? 'Invite links need a newer identity worker.'
+            : 'A team needs the identity worker, which knows its people.'}{' '}
+          Run this where your engine is, then try again:
         </p>
         <CopyLine label="Copy the command" text={ADD_IDENTITY} />
       </div>

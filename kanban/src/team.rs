@@ -885,6 +885,9 @@ pub async fn invite(ctx: Arc<Ctx>, input: InviteInput) -> Result<Invited, Error>
     // Anyone may add another machine of their own.
     only_admins(own && !input.admin)?;
     shared(&ctx, &ctx.members.roster())?;
+    if input.name.is_none() {
+        members::knows_links(&ctx.iii).await?;
+    }
     let mut ask = json!({ "name": input.name, "admin": input.admin });
     if let Some(member) = member {
         ask["invited_by"] = json!(member.name);

@@ -668,6 +668,25 @@ async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
     let proxy = Proxy::start(&engine).await;
     let server = Machine::server(&engine, &proxy.url()).await;
     let ana = Machine::beside(&engine, "ana", &server).await;
+    server.caller.register_function(
+        "identity::servers::list",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "servers": [] }))),
+    );
+    quiet().await;
+    // Where identity is older than such links, what to update is said.
+    let refused = server.refused("kanban::member::invite", json!({})).await;
+    assert_eq!(code(&refused), "OLD_IDENTITY_WORKER");
+    let link = json!({ "invite": "https://team.test/#idl_1", "name": "eva" });
+    let refused = ana.refused("kanban::team::join", link).await;
+    assert_eq!(code(&refused), "OLD_IDENTITY_WORKER");
+    for machine in [&server, &ana] {
+        machine.caller.register_function(
+            "identity::invite-page",
+            RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "body": "" }))),
+        );
+    }
+    quiet().await;
+
     let made = server.call("kanban::member::invite", json!({})).await;
     assert_eq!(made["name"], "");
     let invite = made["invite"].as_str().unwrap();
