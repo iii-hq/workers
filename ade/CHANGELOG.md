@@ -47,7 +47,8 @@
 - **A stray click beside a dialog no longer throws away what you typed.** Once a text field in it
   was changed, a click beside the dialog and Escape leave it open, in the console and on every
   worker's page; the X and Cancel close it as before. Take the text back, and the click closes it
-  again. Search fields don't count, and a dialog that asks by itself still does.
+  again. Search fields don't count, and a dialog that asks by itself still does. A new name for a
+  folder waits in the folder menu when that closes.
 
 ### Added
 

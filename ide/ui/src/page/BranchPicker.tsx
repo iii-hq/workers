@@ -49,6 +49,8 @@ import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
 import {
   CheckoutQuestionDialog,
   DeleteBranchDialog,
+  draftFor,
+  keptDraft,
   type MergeDraft,
   MergeForm,
   mergeable,
@@ -291,7 +293,7 @@ function BranchPicker({
     setOpen(next)
     if (!next) return
     setQuery('')
-    setMerging(null)
+    setMerging(keptDraft)
     setUnseen(false)
     // The first row after the current one: what a switch most likely wants.
     setActive(0)
@@ -341,7 +343,7 @@ function BranchPicker({
     }
   }
   const openMerge = (key: string, read: () => Promise<string>) => {
-    setMerging({ path: key, squash: true, message: '' })
+    setMerging(draftFor(key))
     void read().then((message) =>
       setMerging((draft) => (draft?.path === key && draft.message === '' ? { ...draft, message } : draft)),
     )
@@ -634,7 +636,7 @@ function BranchPicker({
               onChange={(event) => {
                 setQuery(event.target.value)
                 setActive(0)
-                setMerging(null)
+                setMerging(keptDraft)
               }}
               onKeyDown={onKeyDown}
               placeholder="Search or create a branch"

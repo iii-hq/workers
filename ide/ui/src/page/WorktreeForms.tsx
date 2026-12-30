@@ -133,7 +133,16 @@ export function BranchNameForm({
 
 export interface MergeDraft extends MergeOptions {
   path: string
+  /** Somebody changed the message: it stays when the menu around it closes. */
+  typed?: boolean
 }
+
+/** The draft a menu opens with again: the one somebody wrote in, or none. */
+export const keptDraft = (draft: MergeDraft | null) => (draft?.typed ? draft : null)
+
+/** The draft for a row's merge: the one already written there, or a fresh one. */
+export const draftFor = (path: string) => (draft: MergeDraft | null) =>
+  draft?.typed && draft.path === path ? draft : { path, squash: true, message: '' }
 
 export function MergeForm({
   draft,
@@ -165,7 +174,7 @@ export function MergeForm({
       <textarea
         className="shui-scm-message"
         value={draft.message}
-        onChange={(event) => onChange({ ...draft, message: event.target.value })}
+        onChange={(event) => onChange({ ...draft, message: event.target.value, typed: event.target.value.trim() !== '' })}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()

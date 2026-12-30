@@ -65,6 +65,8 @@ import {
   BranchNameForm,
   CheckoutQuestionDialog,
   DeleteBranchDialog,
+  draftFor,
+  keptDraft,
   type MergeDraft,
   MergeForm,
   mergeable,
@@ -358,7 +360,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
     if (!next) return
     setQuery('')
     setCreating(false)
-    setMerging(null)
+    setMerging(keptDraft)
     setPanel(null)
     setTopForm(null)
     setUnseen(false)
@@ -945,7 +947,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
   }
   const openBranchMerge = (branch: string) => {
     const key = `branch:${branch}`
-    setMerging({ path: key, squash: true, message: '' })
+    setMerging(draftFor(key))
     void ops
       .branchMergeMessage(branch)
       .then((message) =>
@@ -953,7 +955,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
       )
   }
   const openMerge = (wt: Worktree) => {
-    setMerging({ path: wt.path, squash: true, message: '' })
+    setMerging(draftFor(wt.path))
     void ops
       .mergeMessage(wt)
       .then((message) =>

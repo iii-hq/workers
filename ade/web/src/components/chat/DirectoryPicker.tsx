@@ -371,6 +371,7 @@ export function DirectoryPicker({
   const [query, setQuery] = useState('')
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [projectName, setProjectName] = useState('')
+  const [renamedFrom, setRenamedFrom] = useState('')
   // desktop "Add folder" dialog (phones browse inside the sheet instead)
   const [browseOpen, setBrowseOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -397,11 +398,12 @@ export function DirectoryPicker({
   const openPanel = useCallback(() => {
     setView('projects')
     setQuery('')
-    setRenamingPath(null)
+    // A new name somebody wrote and didn't save is still there.
+    if (projectName === renamedFrom) setRenamingPath(null)
     setError(externalError ?? null)
     setOpen(true)
     void refreshProjects()
-  }, [externalError, refreshProjects])
+  }, [externalError, projectName, refreshProjects, renamedFrom])
 
   useEffect(() => {
     void refreshProjects()
@@ -491,6 +493,7 @@ export function DirectoryPicker({
   const beginRename = useCallback((project: SavedFolder) => {
     setRenamingPath(project.path)
     setProjectName(project.name)
+    setRenamedFrom(project.name)
     setError(null)
   }, [])
 

@@ -218,6 +218,8 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- **A merge message you wrote is still there after a stray click.** The branch and the worktree menu
+  close as before, and open again with it. Cancel and the merge itself take it away.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
