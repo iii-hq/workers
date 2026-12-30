@@ -1,5 +1,6 @@
 /**
- * The dashboards page: whole screens (examples/dash-<id>.tsx), each a different kind of day, in four sections.
+ * The dashboards page: whole screens (examples/dash-<id>.tsx), each a different kind of day, in four sections. Each
+ * is composed twice, for a phone and for a computer: never the one stretched into the other.
  * `src/app/(show)/dashboards` draws them; their Markdown carries their source.
  */
 
@@ -38,8 +39,8 @@ export interface Dashboard {
   /** What is worth pressing. */
   look: string
   section: SectionId
-  /** Its card is as wide as two, and draws it as a wide window does. */
-  wide?: boolean
+  /** How much of a row its card takes, a third if it doesn't say. A larger one draws it as a computer does. */
+  card?: 'half' | 'wide'
 }
 
 export type SectionId = 'work' | 'street' | 'home' | 'fun'
@@ -65,7 +66,7 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'What the agents spent today, on which model, and who is still at it.',
     look: 'Press a day, or a model.',
     section: 'work',
-    wide: true,
+    card: 'wide',
   },
   {
     id: 'oncall',
@@ -94,7 +95,7 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'Who has waited longest comes first, whatever the inbox says.',
     look: 'Answer the first one.',
     section: 'work',
-    wide: true,
+    card: 'wide',
   },
   {
     id: 'coffee',
@@ -105,7 +106,6 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'Today against last Tuesday, the busy hours, and the beans that run out by Friday.',
     look: 'Press an hour of the week. Order more beans.',
     section: 'street',
-    wide: true,
   },
   {
     id: 'deliveries',
@@ -113,9 +113,10 @@ export const DASHBOARDS: Dashboard[] = [
     word: 'parcels',
     hue: 'yellow',
     icon: Package,
-    line: 'Three vans, each on its own road, and which one will be late.',
+    line: 'Three vans on the streets of a town, and which one will be late.',
     look: 'Give a late stop to another van.',
     section: 'street',
+    card: 'wide',
   },
   {
     id: 'cinema',
@@ -125,6 +126,7 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'Every seat of every room is a square you can press.',
     look: 'Pick two seats and sell them.',
     section: 'street',
+    card: 'wide',
   },
   {
     id: 'station',
@@ -135,7 +137,6 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'The next trains, and which two want the same platform.',
     look: 'Move the one that would have to wait.',
     section: 'street',
-    wide: true,
   },
   {
     id: 'energy',
@@ -143,10 +144,10 @@ export const DASHBOARDS: Dashboard[] = [
     word: 'sunshine',
     hue: 'green',
     icon: Sun,
-    line: 'What the roof makes, what the house takes, and when to charge the car.',
-    look: 'Turn the oven on. Slide the car’s charge.',
+    line: 'What the roof makes, what the house takes, and when the car is full.',
+    look: 'Turn the oven on and see its window light up.',
     section: 'home',
-    wide: true,
+    card: 'half',
   },
   {
     id: 'garden',
@@ -157,6 +158,7 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'Who is thirsty, and who was watered too much.',
     look: 'Water the basil.',
     section: 'home',
+    card: 'half',
   },
   {
     id: 'money',
@@ -184,7 +186,7 @@ export const DASHBOARDS: Dashboard[] = [
     hue: 'indigo',
     icon: Moon,
     line: 'The night on one line, against the thirty before it.',
-    look: 'Press a stretch of the night.',
+    look: 'Press a stretch of the night, or another night.',
     section: 'home',
   },
   {
@@ -196,7 +198,7 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'The match while it is played: who presses, who scores, what is left.',
     look: 'Wait for a goal.',
     section: 'fun',
-    wide: true,
+    card: 'wide',
   },
   {
     id: 'studio',
@@ -209,16 +211,6 @@ export const DASHBOARDS: Dashboard[] = [
     section: 'fun',
   },
   {
-    id: 'space',
-    name: 'Launch pad',
-    word: 'rockets',
-    hue: 'blue',
-    icon: Satellite,
-    line: 'A countdown that holds if you ask it to.',
-    look: 'Hold the count. Poll the room.',
-    section: 'fun',
-  },
-  {
     id: 'beats',
     name: 'Beat box',
     word: 'drums',
@@ -227,7 +219,17 @@ export const DASHBOARDS: Dashboard[] = [
     line: 'Five sounds, sixteen steps, and no noise at all.',
     look: 'Press the squares while it plays.',
     section: 'fun',
-    wide: true,
+  },
+  {
+    id: 'space',
+    name: 'Launch pad',
+    word: 'rockets',
+    hue: 'blue',
+    icon: Satellite,
+    line: 'A countdown that holds if you ask it to.',
+    look: 'Say go for each desk, or hold the count.',
+    section: 'fun',
+    card: 'wide',
   },
 ]
 

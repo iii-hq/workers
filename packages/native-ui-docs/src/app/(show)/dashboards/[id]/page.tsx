@@ -44,7 +44,7 @@ export default async function DashboardPage({ params }: Props) {
           </p>
           <Icon className="dash-hero-icon" size={64} aria-hidden />
         </header>
-        <WindowStage bundle={bundleOf(d)} start={d.wide ? 'computer' : 'phone'} height={720} />
+        <WindowStage bundle={bundleOf(d)} start="computer" height={720} />
       </section>
       <section className="sec sec-tight" aria-labelledby="source">
         <h2 className="pixel sec-title" id="source">
