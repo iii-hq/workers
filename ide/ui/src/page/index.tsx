@@ -271,6 +271,9 @@ export function ShellExplorerPage({
       mountedRef.current = false
     }
   }, [])
+  const currentChat = useCallback(() => (mountedRef.current ? (conversationIdRef.current ?? null) : undefined), [])
+  const [lateNote, setLateNote] = useState<{ text: string } | null>(null)
+  const onLateNote = useCallback((text: string | null) => setLateNote(text === null ? null : { text }), [])
   const acknowledgedWorkingDirRef = useRef<string | null>(null)
   const workingDirFollowRequestSeqRef = useRef(0)
   const workingDirFollowPendingRef = useRef<{ path: string; request: number } | null>(null)
@@ -2982,6 +2985,9 @@ export function ShellExplorerPage({
                 onClose={closeActiveTab}
                 onAddToChat={addReferenceToChat}
                 conversationId={conversationId}
+                currentChat={currentChat}
+                onLateNote={onLateNote}
+                lateNote={lateNote}
                 chatFolder={workingDir}
                 onQuickOpen={openQuickOpen}
               />

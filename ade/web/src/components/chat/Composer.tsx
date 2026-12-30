@@ -37,7 +37,7 @@ import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { copyOf, sameBytes } from '@/lib/attachments/copies'
+import { copyOf, sameBytes, withoutStored } from '@/lib/attachments/copies'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -1105,7 +1105,8 @@ export function Composer({
       const kept = held.filter((a) => !newer.has(a.id))
       if (kept.length < held.length) {
         for (const a of held) {
-          if (newer.has(a.id)) graveyardRef.current.set(a.id, a)
+          if (newer.has(a.id))
+            graveyardRef.current.set(a.id, withoutStored(a))
         }
         updateAttachments(kept, { reason: 'remove' })
       }
@@ -1160,7 +1161,7 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          graveyardRef.current.set(id, withoutStored(chip))
           next = next.filter((a) => a.id !== id)
           dropped = true
         }

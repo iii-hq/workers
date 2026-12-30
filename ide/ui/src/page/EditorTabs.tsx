@@ -127,7 +127,13 @@ function EditorTabsView({
         { id: 'copy-rel', label: 'Copy relative path', onSelect: () => onCopyPath(path, false) },
         // Of a diff or an old revision this would be another text than shown.
         ...(tab.target.kind === 'file'
-          ? [{ id: 'download', label: 'Download', onSelect: () => onDownload(path) } satisfies ContextMenuItem]
+          ? [
+              {
+                id: 'download',
+                label: dirtyPaths.has(path) ? 'Download the saved file' : 'Download',
+                onSelect: () => onDownload(path),
+              } satisfies ContextMenuItem,
+            ]
           : []),
         { type: 'separator', id: 's2' },
         { id: 'reveal', label: 'Reveal in explorer', disabled: outside, onSelect: () => onReveal(path) },
@@ -147,6 +153,7 @@ function EditorTabsView({
       onReveal,
       onCompare,
       onOpenFile,
+      dirtyPaths,
     ],
   )
 

@@ -24,6 +24,14 @@ export function isMissingFileError(raw: string): boolean {
   return detail.includes('not found or not accessible')
 }
 
+/** Why a listed file could not be read: the worker says the same of one that
+    is gone and one it protects. */
+export function readErrorMessage(raw: string): string {
+  return isMissingFileError(raw)
+    ? "The IDE can't read it: it was moved or deleted, or is one of the protected paths (Settings › IDE)."
+    : loadErrorMessage(raw)
+}
+
 export function loadErrorMessage(raw: string): string {
   if (isMissingFileError(raw)) return MISSING_FILE_MESSAGE
   const parsed = parseHandlerError(raw)

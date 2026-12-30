@@ -6,6 +6,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { readFileBytes } from './file-bytes'
+import { readErrorMessage } from './load-error'
 import { basename } from './paths'
 
 /** The page holds the whole file until the browser has it. */
@@ -75,7 +76,7 @@ export function useSaveFile(
           if (!mine()) return
           // With its folder: several often share a name.
           const label = several ? absPath.split('/').slice(-2).join('/') : name
-          failed.push({ name: label, message: errorMessage(error) })
+          failed.push({ name: label, message: readErrorMessage(errorMessage(error)) })
         }
       }
       dismiss()

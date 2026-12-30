@@ -7,6 +7,7 @@
 - **A file can be downloaded.** "Download" in the menu of a file in the
   explorer, or of its tab, saves it to the computer the browser runs on, also
   when iii runs on a server. Up to 512 MB; a large one shows how far it is.
+  With several files picked it saves them all, one after the other.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
@@ -24,12 +25,11 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
-  With several files picked it saves them all, one after the other.
 - **Several rows picked in the explorer stay picked** while at least two of them are
   listed. The next change on the disk left only the open file selected, and picking a range could open
   a file.
 - **The open file goes into the message with one click.** "Add to message" in the editor's header
-  attaches the file, a picture or a PDF too, for you to send. Added again, it replaces its older copy. Its chip shows the path in the project.
+  attaches the file, a picture or a PDF too, for you to send. Added again before a reload, it replaces its older copy. Its chip shows the path in the project.
   With unsaved changes it says that they go in. A protected or too large file is not added, and it
   says why.
 - **A `worker-compose.yaml` an agent writes is checked on the spot

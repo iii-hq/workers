@@ -6,6 +6,8 @@ vi.mock('@iii-dev/console-ui/format', () => ({
   errorMessage: (error: Error) => error.message,
 }))
 
+vi.mock('@iii-dev/console-ui', () => ({}))
+
 import { addFileToChat, attachToChat, fileForChat } from '../file-for-chat'
 
 const text = { savedContent: 'saved', draft: 'typed', readOnly: null, mode: null, size: 5 }
@@ -13,6 +15,7 @@ const bytes = { savedContent: '', draft: '', readOnly: 'binary' as const, mode: 
 
 function host(content = 'abc') {
   const call = vi.fn(async (_id: string, _payload: unknown) => ({
+    results: [{ success: true }],
     size: content.length,
     offset: 0,
     length: content.length,
@@ -29,7 +32,16 @@ describe('fileForChat', () => {
     const { call, host: h } = host()
     const file = await fileForChat(h, { ...at('a/config.json'), entry: text, draft: 'typed' })
     expect([file.name, await file.text()]).toEqual(['a/config.json', 'typed'])
-    expect(call).not.toHaveBeenCalled()
+    // Only asked whether it may still be read.
+    expect(call.mock.calls).toEqual([['coder::read-file', { paths: [{ path: '/w/a/config.json', stat: true }] }]])
+  })
+
+  it('keeps back the text of a file that was protected since, not of one that is gone', async () => {
+    const call = vi.fn(async () => ({ results: [{ success: false }] }))
+    const h = { iii: { call } } as unknown as Host
+    const open = { ...at('a.env'), entry: text, draft: 'typed' }
+    await expect(fileForChat(h, open)).rejects.toThrow('not accessible')
+    expect(await (await fileForChat(h, { ...open, missing: true })).text()).toBe('typed')
   })
 
   it.each([
@@ -68,7 +80,7 @@ describe('addFileToChat', () => {
     const compose = vi.fn((_draft: { files: File[] }) => 'composed')
     return { compose, host: { iii: { call: read }, chat: { compose } } as unknown as Host }
   }
-  const answer = { size: 3, offset: 0, length: 3, content: btoa('abc'), mtime: 1, eof: true }
+  const answer = { results: [{ success: true }], size: 3, offset: 0, length: 3, content: btoa('abc'), mtime: 1, eof: true }
   const picture = { ...at('a.png'), entry: bytes, draft: '', unsaved: false }
 
   it.each([
@@ -125,13 +137,12 @@ describe('attachToChat', () => {
     })
   })
 
-  it('among several chats takes the one the page belongs to, or none', () => {
-    const own = chat('ambiguous', 'composed')
+  it('goes to the chat of the page, else to the only one that is open', () => {
+    const own = chat('composed')
     expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe(true)
-    expect(own.compose.mock.calls[1][0]).toEqual({ files: [file], sources: ['/w/a.txt'], sessionId: 's1' })
-    expect(attachToChat(chat('ambiguous', 'unavailable').host, file, '/w/a.txt', 's1')).toBe(false)
-    const nobody = chat('ambiguous')
-    expect(attachToChat(nobody.host, file, '/w/a.txt', null)).toBe(false)
-    expect(nobody.compose).toHaveBeenCalledTimes(1)
+    expect(own.compose.mock.calls).toEqual([[{ files: [file], sources: ['/w/a.txt'], sessionId: 's1' }]])
+    expect(attachToChat(chat('unavailable', 'composed').host, file, '/w/a.txt', 's1')).toBe(true)
+    expect(attachToChat(chat('unavailable', 'ambiguous').host, file, '/w/a.txt', 's1')).toBe(false)
+    expect(attachToChat(chat('ambiguous').host, file, '/w/a.txt', null)).toBe(false)
   })
 })

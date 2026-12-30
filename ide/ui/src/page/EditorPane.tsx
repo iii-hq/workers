@@ -78,6 +78,7 @@ export type ReferenceDelivery = 'composed' | 'ambiguous'
 const REFERENCE_NOTE_MS = 4000
 
 const PLATFORM = quickOpenPlatform()
+const NO_CHAT = () => null
 
 export interface EditorCacheEntry {
   /** What the worker last gave (or accepted) for this file. */
@@ -160,6 +161,11 @@ interface EditorPaneProps {
   /** The chat beside this pane: Quick Edit (⌘I) uses the model its
       composer has picked. */
   conversationId?: string | null
+  /** The chat the page belongs to now; undefined once the page is gone. */
+  currentChat?: () => string | null | undefined
+  /** A note about a file whose tab was left meanwhile, for the next one. */
+  onLateNote?: (text: string | null) => void
+  lateNote?: { text: string } | null
   /** The folder that chat works in. */
   chatFolder?: string | null
   /** Open the page's go-to-file overlay. The editor body reclaims its
@@ -194,6 +200,9 @@ function EditorPaneView({
   onClose,
   onAddToChat,
   conversationId,
+  currentChat = NO_CHAT,
+  onLateNote,
+  lateNote = null,
   chatFolder,
 }: EditorPaneProps) {
   const absPath = joinPath(root, relPath)
@@ -420,18 +429,24 @@ function EditorPaneView({
     ]
   }, [onAddToChat, absPath, relPath])
   const [attaching, setAttaching] = useState(false)
-  const chatRef = useRef<string | null | undefined>(null)
+  const hereRef = useRef(true)
   useEffect(() => {
-    chatRef.current = conversationId ?? null
+    hereRef.current = true
     return () => {
-      chatRef.current = undefined
+      hereRef.current = false
     }
-  }, [conversationId])
+  }, [])
+  // What became of a file whose tab was left while it was read.
+  useEffect(() => {
+    if (!lateNote) return
+    setReferenceNote(lateNote.text)
+    onLateNote?.(null)
+  }, [lateNote, onLateNote])
   const addToMessage = async () => {
     const current = cache.get(relPath)
-    if (pane.phase !== 'ready' || !current) {
+    if (pane.phase !== 'ready' || !current || protectedPath) {
       const why =
-        pane.phase === 'error' && pane.locked
+        protectedPath || (pane.phase === 'error' && pane.locked)
           ? 'It is one of the protected paths (Settings › IDE).'
           : pane.phase === 'error'
             ? pane.message
@@ -443,8 +458,13 @@ function EditorPaneView({
     // In a chat that works in another folder, `config.json` would be its own.
     const name = chatFolder && chatFolder !== root ? absPath : relPath
     const unsaved = dirty || missing
-    const file = { absPath, relPath, name, entry: current, draft, unsaved }
-    setReferenceNote(await addFileToChat(host, file, () => chatRef.current))
+    const file = { absPath, relPath, name, entry: current, draft, unsaved, missing }
+    const note = await addFileToChat(host, file, currentChat)
+    if (!hereRef.current) {
+      onLateNote?.(note)
+      return
+    }
+    setReferenceNote(note)
     setAttaching(false)
   }
   const { confirm, dialog: confirmDialog } = useConfirm()

@@ -1,8 +1,10 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
+import { coderStatFiles } from './coder'
 import type { EditorCacheEntry } from './EditorPane'
 import { readFileBytes } from './file-bytes'
 import { imageMimeFromPath } from './file-kinds'
+import { readErrorMessage } from './load-error'
 
 /** What the message box takes by hand: 50 MB, a picture 32 MB. */
 const MAX_BYTES = 50 * 1024 * 1024
@@ -14,6 +16,14 @@ interface OpenFile {
   name?: string
   entry: EditorCacheEntry
   draft: string
+  /** It is gone from the disk, and only its text is left. */
+  missing?: boolean
+}
+
+/** The text of a file that was protected since it was opened stays here. */
+async function stillReadable(host: Host, absPath: string): Promise<void> {
+  const [answer] = await coderStatFiles(host, [absPath])
+  if (!answer?.success) throw new Error('file not found or not accessible')
 }
 
 /**
@@ -25,7 +35,7 @@ interface OpenFile {
  */
 export async function fileForChat(
   host: Host,
-  { absPath, relPath, name = relPath, entry, draft }: OpenFile,
+  { absPath, relPath, name = relPath, entry, draft, missing = false }: OpenFile,
 ): Promise<File> {
   const image = imageMimeFromPath(relPath)
   const limit = image ? MAX_IMAGE_BYTES : MAX_BYTES
@@ -34,6 +44,7 @@ export async function fileForChat(
   if (entry.readOnly === null) {
     const file = new File([draft], name, { type: 'text/plain' })
     if (file.size > limit) throw tooLarge(file.size)
+    if (!missing) await stillReadable(host, absPath)
     return file
   }
   if (entry.size != null && entry.size > limit) throw tooLarge(entry.size)
@@ -64,7 +75,7 @@ export async function addFileToChat(
     if (entry.readOnly !== null) return `Added ${relPath} to the message, as it is on the disk now.`
     return `Added ${relPath} to the message${unsaved ? ', as it is in the editor, with what is not saved' : ''}.`
   } catch (error: unknown) {
-    return `${relPath} was not added. ${errorMessage(error)}`
+    return `${relPath} was not added. ${readErrorMessage(errorMessage(error))}`
   }
 }
 
@@ -75,8 +86,8 @@ export function attachToChat(host: Host, file: File, absPath: string, conversati
   if (!compose) return false
   // Added again, it takes the place of the copy that is still in the message.
   const files = { files: [file], sources: [absPath] }
+  // The one this page belongs to, if it is open; else the only one that is.
+  if (conversationId && compose({ ...files, sessionId: conversationId }) === 'composed') return true
   const result = compose({ ...files, beside: 'ext:ide', ifUnambiguous: true })
-  if (result !== 'ambiguous') return result !== 'unavailable'
-  // Several chats are open: the one this page belongs to, if it is one of them.
-  return Boolean(conversationId) && compose({ ...files, sessionId: conversationId ?? undefined }) === 'composed'
+  return result !== 'ambiguous' && result !== 'unavailable'
 }

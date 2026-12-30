@@ -11,6 +11,14 @@ export function copyOf(
     : attachments.find((attachment) => attachment.source === source)
 }
 
+/** A chip that leaves the draft: what was stored of it is deleted then, so one
+    that comes back by undo is uploaded again. */
+export function withoutStored(chip: Attachment): Attachment {
+  if (!chip.file) return chip
+  const { attachmentId: _, ...own } = chip
+  return own
+}
+
 export async function sameBytes(
   a: File | undefined,
   b: File | undefined,
