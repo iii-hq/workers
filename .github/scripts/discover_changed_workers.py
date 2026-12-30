@@ -154,8 +154,13 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
-    "rbac-proxy/": ("identity",),
-    "secrets/": ("identity",),
+    # chat-client's run those, identity and chat-server.
+    "rbac-proxy/": ("identity", "chat-client"),
+    "secrets/": ("identity", "chat-client"),
+    "identity/Cargo.toml": ("chat-client",),
+    "identity/src/": ("chat-client",),
+    "chat-server/Cargo.toml": ("chat-client",),
+    "chat-server/src/": ("chat-client",),
     # Who sends and who reads messages by the form of their key. The ADE does too
     # (ADE_WEB_PREFIXES), and harness-tui, which has a workflow of its own.
     "harness/contracts/": ("provider-claude-code", "wrapped"),
