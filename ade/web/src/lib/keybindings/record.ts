@@ -81,18 +81,24 @@ export function whyNotKeys(
       !/^F\d+$/.test(parsed.key))
   )
     return platform === 'mac' ? 'add ⌃, ⌥ or ⌘' : 'add Ctrl or Alt'
-  if (isBrowserReserved(binding, platform)) return 'the browser owns it'
   if (global?.digitIndex && !/^[1-9]$/.test(parsed?.key ?? ''))
     return 'it needs a digit, which then stands for 1 to 9'
-  const reason = shortcutClaimReason(binding, platform, id)
-  if (reason) return reason
-  const identity = conflictIdentity(binding, platform)
-  const taken = pages.find(
-    (command) =>
-      command.id !== id &&
-      command.bindings.some(
-        (own) => conflictIdentity(own, platform) === identity,
-      ),
-  )
-  return taken ? `it is taken by "${taken.title}"` : null
+  const each = global?.digitIndex
+    ? [...'123456789'].map((digit) => binding.replace(/[1-9]$/, digit))
+    : [binding]
+  for (const one of each) {
+    if (isBrowserReserved(one, platform)) return 'the browser owns it'
+    const reason = shortcutClaimReason(one, platform, id)
+    if (reason) return reason
+    const identity = conflictIdentity(one, platform)
+    const taken = pages.find(
+      (command) =>
+        command.id !== id &&
+        command.bindings.some(
+          (own) => conflictIdentity(own, platform) === identity,
+        ),
+    )
+    if (taken) return `it is taken by "${taken.title}"`
+  }
+  return null
 }

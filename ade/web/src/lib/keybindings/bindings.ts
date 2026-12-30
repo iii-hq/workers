@@ -204,6 +204,11 @@ const SHIFTED_PUNCTUATION: Record<string, string> = {
   '/': '?',
 }
 
+/** The key a shifted character is printed on. */
+const UNSHIFTED = Object.fromEntries(
+  Object.entries(SHIFTED_PUNCTUATION).map(([key, shifted]) => [shifted, key]),
+)
+
 const BRACKETS = ['[', ']', '{', '}']
 
 export function bindingMatchesEvent(
@@ -313,15 +318,11 @@ export function conflictIdentity(binding: string, platform: Platform): string {
     resolved.meta ? 'meta' : '',
     resolved.ctrl ? 'ctrl' : '',
     resolved.alt ? 'alt' : '',
-    // Deliberately NOT the matching rule. `?` matches with or without shift,
-    // so it overlaps `Shift+?` even though the two match differently: register
-    // both and one keystroke fires both. They have to collide here. A key that
-    // is printed without Shift (`]`) is another chord with it.
-    resolved.shift &&
-    (!isPunctuationToken(parsed.key) || parsed.key in PHYSICAL_CODES)
-      ? 'shift'
-      : '',
-    parsed.key,
+    // Deliberately NOT the matching rule. `Ctrl+}` and `Ctrl+Shift+]` match
+    // differently, but one keystroke fires both, and so it is with `?`, which
+    // matches with or without Shift: they have to collide here.
+    resolved.shift || parsed.key in UNSHIFTED ? 'shift' : '',
+    UNSHIFTED[parsed.key] ?? parsed.key,
   ].join('+')
 }
 

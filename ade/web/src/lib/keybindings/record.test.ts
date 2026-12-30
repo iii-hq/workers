@@ -46,6 +46,22 @@ it('says why an action can’t have the keys', () => {
   expect(why('workspace.selectByIndex', 'Ctrl+Shift+4')).toBeNull()
 })
 
+it('knows a key by what Shift prints on it, too', () => {
+  const pressed = bindingFromEvent(event('}', 'cs', 'BracketRight'), 'other')
+  expect(pressed).toBe('Ctrl+}')
+  expect(whyNotKeys('workspace.create', pressed ?? '', 'other')).toContain(
+    'Go to next chat',
+  )
+  expect(whyNotKeys('chat.next', pressed ?? '', 'other')).toBeNull()
+})
+
+it('looks at all nine digits where one stands for them', () => {
+  setOwnKeys(readOwnKeys({ 'workspace.create': 'Ctrl+Shift+7' }))
+  expect(whyNotKeys('chat.selectByIndex', 'Ctrl+Shift+1', 'other')).toContain(
+    'New workspace',
+  )
+})
+
 it('knows the person’s own keys, and those of the open pages', () => {
   setOwnKeys(readOwnKeys({ 'workspace.close': 'Alt+J' }))
   expect(whyNotKeys('workspace.create', 'Alt+J', 'other')).toContain(
