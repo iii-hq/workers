@@ -318,6 +318,24 @@ async fn what_is_written_lands_in_order_in_a_field_that_changes_it() {
         .await;
     assert_eq!(now(&state), "4242 1234 5679 012", "{state}");
 
+    // A letter that is two in the page's small ones: what follows is after it.
+    on.page("notes.oninput = () => (notes.value = notes.value.toLowerCase()); true")
+        .await;
+    on.tap("notes").await;
+    let notes = on.field("Notes").await;
+    let (id, rev) = (&notes["field"]["id"], &notes["rev"]);
+    let state = on
+        .edit(
+            id,
+            json!([
+                { "rev": rev, "from": 0, "to": 0, "text": "\u{130}" },
+                { "rev": rev, "from": 1, "to": 1, "text": "x" },
+            ]),
+        )
+        .await;
+    assert_eq!(now(&state), "i\u{307}x", "{state}");
+    on.page("notes.oninput = null; notes.value = ''; true").await;
+
     // An email has no selection of its own: the caret is kept for it.
     on.tap("mail").await;
     let mail = on.field("Email").await;
@@ -630,8 +648,8 @@ async fn a_password_never_leaves_its_page() {
 }
 
 /// What the page does not take is told by its number, however many and
-/// whatever the page makes of the field meanwhile; an address that is too long
-/// is the one the field holds.
+/// whatever the page makes of the field meanwhile. An address that is full
+/// takes no more, as from a keyboard.
 #[tokio::test]
 async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
     let Some(h) = boot("").await else {
@@ -640,7 +658,8 @@ async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
     };
     let mut on = Typing::on(&h, FORM).await;
     on.page(
-        "mail.maxLength = 5; card.addEventListener('keydown', () => (card.type = 'date')); true",
+        "mail.maxLength = 5; card.addEventListener('keydown', () => (card.type = 'date'));\
+         notes.addEventListener('beforeinput', () => rich.focus()); true",
     )
     .await;
     on.tap("mail").await;
@@ -648,20 +667,52 @@ async fn an_edit_the_page_does_not_take_is_refused_by_its_number() {
     let write = |field: &Value, text: &str| json!([{ "rev": field["rev"], "from": 0, "to": 0, "text": text }]);
     let state = on.edit(&mail["field"]["id"], write(&mail, "abcdef")).await;
     assert_eq!(state["field"]["value"], "abcde");
+    let state = on.edit(&mail["field"]["id"], write(&state, "x")).await;
+    assert_eq!(state["field"]["value"], "abcde");
     assert_eq!(on.page("mail.value").await, "abcde");
+
+    on.tap("notes").await;
+    let notes = on.field("Notes").await;
+    let state = on.edit(&notes["field"]["id"], write(&notes, "a")).await;
+    assert_eq!(state["refused"], json!({ VIEWER_ID: [3] }), "{state}");
+    assert_eq!(on.page("notes.value + rich.textContent").await, "Dear all");
 
     on.tap("card").await;
     let card = on.field("Card").await;
     let state = on.edit(&card["field"]["id"], write(&card, "4")).await;
-    assert_eq!(state["refused"], json!({ VIEWER_ID: [2] }), "{state}");
+    assert_eq!(state["refused"], json!({ VIEWER_ID: [3, 4] }), "{state}");
     assert_eq!(state["ack"], on.ack());
 
     let many: Vec<Value> = (0..65).map(|_| json!({ "text": "a" })).collect();
     let state = on.edit(&card["field"]["id"], json!(many)).await;
     let refused = state["refused"][VIEWER_ID].as_array().unwrap();
-    // All of these; the one before was told already.
-    assert_eq!((refused.len(), &refused[0]), (65, &json!(3)));
+    // All of these; those before were told already.
+    assert_eq!((refused.len(), &refused[0]), (65, &json!(5)));
     assert_eq!(state["ack"], on.ack());
+    on.client.shutdown_async().await;
+}
+
+/// The frame of a card's number stands in its form: the field before it leads
+/// there, and says so.
+#[tokio::test]
+async fn a_frame_in_a_form_is_a_field_of_it_to_come() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let page = "<!doctype html><meta name=viewport content='width=device-width'><body>\
+        <form><label>Holder <input id=holder></label>\
+        <iframe height=90 srcdoc='<label>Number <input></label>'></iframe></form>\
+        <iframe height=90 srcdoc='An ad'></iframe>";
+    let mut on = Typing::on(&h, page).await;
+    on.tap("holder").await;
+    let holder = on.field("Holder").await["field"].clone();
+    let place = |field: &Value| (field["index"].clone(), field["count"].clone());
+    assert_eq!(place(&holder), (json!(1), json!(2)), "{holder}");
+    assert_eq!(holder["action"], "next");
+    let number = on.step(&holder["id"], 1).await["field"].clone();
+    assert_eq!(number["label"], "Number");
+    assert_eq!(place(&number), (json!(2), json!(2)), "{number}");
     on.client.shutdown_async().await;
 }
 
