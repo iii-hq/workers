@@ -115,7 +115,8 @@ export interface TicketRow {
 }
 
 export interface RowContext {
-  agents: ReadonlyMap<string, { name: string; color: string | null }>
+  /** Agents and, on a team's board, its people. */
+  agents: ReadonlyMap<string, { name: string; color: string | null; person?: boolean }>
   projects: ReadonlyMap<string, { name: string; color: string | null }>
   columns: ReadonlyMap<string, string>
   stages: ReadonlyMap<string, Stage>
@@ -136,6 +137,8 @@ export interface RowContext {
   /** Parent id → its subtasks; null while the board is partial (the counts would be short). */
   subs: ReadonlyMap<string, { done: number; total: number }> | null
   asks: ReadonlyMap<string, readonly OpenAsk[]>
+  /** Ticket id → how many of its open questions wait for somebody else of the team. */
+  others?: ReadonlyMap<string, number>
   /** Ticket id → what waits for the person in it, besides a question; and who is at work on it. */
   needs: ReadonlyMap<string, Need>
   work: ReadonlyMap<string, Working>
@@ -268,7 +271,7 @@ function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, 
 
 export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const ask = ctx.asks.get(t.id)?.[0]
-  const asks = !!ask || t.open_questions > 0
+  const asks = !!ask || t.open_questions > (ctx.others?.get(t.id) ?? 0)
   const need = asks ? undefined : ctx.needs.get(t.id)
   const work = ctx.work.get(t.id)
   const stage = ctx.stages.get(t.status)
@@ -280,7 +283,11 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const rank = priorityRank(t.priority, ctx.priorities)
   const agent = t.assignee ? ctx.agents.get(t.assignee) : undefined
   const mine = t.assignee === 'user'
-  const who = mine ? 'You' : (agent?.name ?? t.assignee ?? '')
+  const name = agent?.name ?? t.assignee ?? ''
+  const owner = t.assignee_owner
+  // Two of a team can have an agent of the same name.
+  const theirs = owner && owner !== 'user' && owner !== t.assignee ? ` · ${ctx.agents.get(owner)?.name ?? owner}` : ''
+  const who = mine ? 'You' : `${name}${theirs}`
   const parent = t.parent_id ? ctx.keys.get(t.parent_id) : undefined
   const subs = ctx.subs?.get(t.id)
   const question = going?.words ?? (ask ? cut(headline(ask), 200) : WAITS)
@@ -344,8 +351,8 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     who: who || 'Nobody yet',
     // An Avatar with a name and no colour picks one from it: the person's stays plain.
     whoName: mine ? '' : who,
-    whoIcon: mine ? 'user-round' : 'bot',
-    whoHue: mine ? 'none' : faceHue(who, agent?.color),
+    whoIcon: mine || agent?.person ? 'user-round' : 'bot',
+    whoHue: mine ? 'none' : faceHue(name, agent?.color),
     nobody: !t.assignee,
     somebody: !!t.assignee,
     project: project?.name ?? '',
@@ -409,6 +416,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     total: number
     titled: boolean | undefined
     acts: boolean | undefined
+    others: number
     row: TicketRow
   }
   const cache = new Map<string, Entry>()
@@ -427,6 +435,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     const chosen = ctx.chosen.size > 0 && ctx.chosen.has(id)
     const picking = ctx.picking === true
     const { titled, acts } = ctx
+    const others = ctx.others?.get(id) ?? 0
     const hit = cache.get(id)
     if (
       !hit ||
@@ -440,10 +449,11 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
       hit.done !== done ||
       hit.total !== total ||
       hit.titled !== titled ||
-      hit.acts !== acts
+      hit.acts !== acts ||
+      hit.others !== others
     ) {
       const row = ticketRow(ticket, ctx)
-      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, row })
+      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, others, row })
       return row
     }
     // Only a mark on it changed: all of them can at once (choose all), so the words aren't worked out again.
