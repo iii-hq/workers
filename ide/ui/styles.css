@@ -4241,6 +4241,7 @@
     display: grid;
     place-items: center;
     overflow: auto;
+    overflow-wrap: anywhere;
     background: var(--color-bg);
   }
   .shui-xterm-host,
