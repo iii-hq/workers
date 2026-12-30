@@ -212,7 +212,8 @@ export interface ConversationBadges {
   issues?: ReactNode
   /** The pull requests by name, for the foot of the hover card. */
   pullRequestList?: ReactNode
-  /** The badges in words, for the row's description. */
+  /** The badges in words, for the row's description. The checks aren't in it:
+   *  they change by themselves, and the badge's own name has them. */
   label?: string
 }
 
