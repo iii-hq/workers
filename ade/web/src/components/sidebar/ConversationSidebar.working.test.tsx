@@ -206,21 +206,20 @@ describe('the Working section', () => {
     expect(headers()).toEqual(['Pinned1', 'Snoozed1'])
   })
 
-  it.each([
-    'none',
-    'project',
-    'harness',
-  ])('stands below every group when grouped by %s', (grouping) => {
-    localStorage.setItem('iii-chat-grouping-chosen', '1')
-    setChatCapabilitiesForTests({ needsYou: true, harnesses: true })
-    setView({ grouping, workingSection: true })
-    render([
-      works('a', { workingDir: '/w/x' }),
-      chat('b', { workingDir: '/w/x' }),
-    ])
-    expect(ids()).toEqual(['b'])
-    expect(headers().at(-1)).toBe('Working1')
-  })
+  it.each(['none', 'project', 'harness'])(
+    'stands below every group when grouped by %s',
+    (grouping) => {
+      localStorage.setItem('iii-chat-grouping-chosen', '1')
+      setChatCapabilitiesForTests({ needsYou: true, harnesses: true })
+      setView({ grouping, workingSection: true })
+      render([
+        works('a', { workingDir: '/w/x' }),
+        chat('b', { workingDir: '/w/x' }),
+      ])
+      expect(ids()).toEqual(['b'])
+      expect(headers().at(-1)).toBe('Working1')
+    },
+  )
 
   it('names the rest of an ungrouped list too, as the archive does', () => {
     localStorage.setItem('iii-chat-grouping-chosen', '1')
