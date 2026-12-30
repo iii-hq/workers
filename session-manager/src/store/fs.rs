@@ -42,7 +42,7 @@
 //! mid-append) is tolerated with a warning; malformed lines are
 //! warn-and-skipped.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -843,17 +843,19 @@ impl TrimCopy {
 }
 
 impl Trim {
-    fn run(mut self, cache: &std::sync::Weak<Mutex<Cache>>) {
+    /// `true` when the new file is in place.
+    fn run(mut self, cache: &std::sync::Weak<Mutex<Cache>>) -> bool {
         let result = self.write(cache).and_then(|copy| self.swap(cache, copy));
+        let trimmed = matches!(result, Ok(true));
         // First of all: the copy may be what filled the disk.
-        if !matches!(result, Ok(true))
+        if !trimmed
             && let Some(own) = self.own.take()
             && names_file(&self.tmp, &own).unwrap_or(false)
         {
             let _ = std::fs::remove_file(&self.tmp);
         }
         let Some(cache) = cache.upgrade() else {
-            return;
+            return trimmed;
         };
         let mut cache = lock_cache(&cache);
         cache.trimming = false;
@@ -872,6 +874,7 @@ impl Trim {
                 "could not trim the session file; it stays as it is"
             );
         }
+        trimmed
     }
 
     fn write(&mut self, cache: &std::sync::Weak<Mutex<Cache>>) -> Result<TrimCopy, StoreError> {
@@ -1276,29 +1279,30 @@ impl<'a> Replay<'a> {
         }))
     }
 
-    /// Read one line; `false` at the end of the file.
-    fn step(&mut self) -> Result<bool, StoreError> {
-        let line = &mut self.line;
-        line.clear();
-        let read = self
-            .reader
-            .read_until(b'\n', line)
-            .map_err(|e| StoreError(format!("read {}: {e}", self.path.display())))?;
-        if read == 0 {
-            return Ok(false);
-        }
+    /// Read the next line into `line`; `false` at the end of the file.
+    fn read_on(&mut self) -> Result<bool, StoreError> {
+        self.line.clear();
+        self.reader
+            .read_until(b'\n', &mut self.line)
+            .map(|read| read > 0)
+            .map_err(|e| StoreError(format!("read {}: {e}", self.path.display())))
+    }
+
+    /// Apply the line just read.
+    fn take_in(&mut self) {
+        let line = &self.line;
         let loc = Loc {
             offset: self.offset,
             len: line.strip_suffix(b"\n").unwrap_or(line).len() as u64,
         };
-        self.offset += read as u64;
+        self.offset += line.len() as u64;
         self.number += 1;
         // A torn last line does not count: the next append cuts it.
         if line.ends_with(b"\n") {
             self.loaded.next_line = self.offset;
         }
         if line.trim_ascii().is_empty() {
-            return Ok(true);
+            return;
         }
         match serde_json::from_slice::<Record>(line) {
             Ok(record) => self.loaded.apply(record, loc),
@@ -1315,7 +1319,6 @@ impl<'a> Replay<'a> {
                 );
             }
         }
-        Ok(true)
     }
 }
 
@@ -1334,6 +1337,9 @@ pub struct FsStore {
     uploads: std::sync::Arc<Uploads>,
     #[cfg(test)]
     after_replay: Option<ReplayHook>,
+    /// After each line a look read, before it is judged.
+    #[cfg(test)]
+    after_look_line: Option<ReplayHook>,
     #[cfg(test)]
     before_commit: Option<ReplayHook>,
     /// Between opening the file and writing the line.
@@ -1373,6 +1379,8 @@ impl FsStore {
             attachment_index: Mutex::new(None),
             #[cfg(test)]
             after_replay: None,
+            #[cfg(test)]
+            after_look_line: None,
             #[cfg(test)]
             before_commit: None,
             #[cfg(test)]
@@ -1478,7 +1486,9 @@ impl FsStore {
         let Some(mut replay) = Replay::of_file(path, session_id)? else {
             return Ok(LoadedSession::default());
         };
-        while replay.step()? {}
+        while replay.read_on()? {
+            replay.take_in();
+        }
         Ok(replay.loaded)
     }
 
@@ -1742,7 +1752,7 @@ impl FsStore {
     /// Look at every session file of the folder and trim, one after the
     /// other, those that are mostly superseded lines (see [`Trim`]). Only
     /// [`trim_timer`](crate::trim_timer) calls it, on the blocking pool: no
-    /// read or write of a session starts a trim. It stops early once the store
+    /// read or write of a session starts a trim. It ends early once the store
     /// is retired.
     ///
     /// `seen` holds the length each large file had at the last look. A file is
@@ -1755,11 +1765,12 @@ impl FsStore {
             let cache = self.lock();
             (cache.retired.clone(), cache.trim_min_dead)
         };
-        let before = std::mem::take(seen);
+        let stopped = || retired.load(Ordering::SeqCst);
+        let mut listed = HashSet::new();
         let err = |e| StoreError(format!("read data_dir {}: {e}", self.dir.display()));
         for dent in std::fs::read_dir(&self.dir).map_err(err)? {
-            if retired.load(Ordering::SeqCst) {
-                break;
+            if stopped() {
+                return Ok(());
             }
             let path = dent.map_err(err)?.path();
             let name = path.file_name().and_then(std::ffi::OsStr::to_str);
@@ -1773,7 +1784,7 @@ impl FsStore {
             if len < min_dead {
                 continue;
             }
-            if before.get(&path) != Some(&len) {
+            if seen.get(&path) != Some(&len) {
                 let Some(session_id) = decode_session_id(stem) else {
                     continue;
                 };
@@ -1781,12 +1792,13 @@ impl FsStore {
                     tracing::warn!(session_id, error = %e, "could not look for superseded lines");
                     true
                 });
-                if !settled || retired.load(Ordering::SeqCst) {
-                    continue;
+                if settled && !stopped() {
+                    seen.insert(path.clone(), len);
                 }
             }
-            seen.insert(path, len);
+            listed.insert(path);
         }
+        seen.retain(|path, _| listed.contains(path));
         Ok(())
     }
 
@@ -1794,55 +1806,80 @@ impl FsStore {
     /// superseded lines, and more of them than live ones. An entry line
     /// outweighs its `commit` line, so a file just trimmed never does.
     /// `false` when the next look must ask again though the length is the
-    /// same, as when the cached index lacks lines of the file.
+    /// same: the file was left as it is, and for now.
+    ///
+    /// The index of a session that is not cached is read from the file off the
+    /// cache lock, so a write can overlap that read. Two rules keep it true.
+    /// It ends at the first line without a newline, which may be half written:
+    /// the trim copies all that comes after the index as it is. And, as in
+    /// [`loaded`](Self::loaded), it does not count once the session was cached
+    /// meanwhile, as every write does: then the cached index is taken, and
+    /// after an eviction the file is left for the next look.
     fn trim_if_worth(&self, session_id: &str, len: u64) -> Result<bool, StoreError> {
         let path = self.file_path(session_id);
         let mut cache = self.lock();
         if !cache.may_trim(session_id, len) {
             return Ok(false);
         }
-        let min_dead = cache.trim_min_dead;
-        let worth = |session: &LoadedSession| {
-            let live = session.line_bytes + session.meta_bytes;
-            let dead = session.next_line.saturating_sub(live);
-            !session.unread_lines && dead >= min_dead && dead > live
-        };
-        // Noted before the file is read: a rewrite after this drops the trim.
-        let rewrites = cache.rewrites(session_id);
-        let (session, whole) = if let Some(slot) = cache.slots.get(session_id) {
-            let session = &slot.session;
-            // Else another process wrote lines: a replay has to find them.
-            let whole = !session.unread_lines && session.next_line >= len;
-            ((whole && worth(session)).then(|| session.clone()), whole)
-        } else {
+        let mut read = None;
+        if !cache.slots.contains_key(session_id) {
+            let evictions = cache.evictions(session_id);
             let retired = cache.retired.clone();
             drop(cache);
-            // Not put in the cache, where it could push out sessions in use.
             let Some(mut replay) = Replay::of_file(&path, session_id)? else {
                 return Ok(false);
             };
-            while replay.step()? {
+            while replay.read_on()? {
+                #[cfg(test)]
+                if let Some(hook) = &self.after_look_line {
+                    hook(session_id);
+                }
+                if !replay.line.ends_with(b"\n") {
+                    break;
+                }
                 if retired.load(Ordering::SeqCst) {
                     return Ok(false);
                 }
+                replay.take_in();
             }
             #[cfg(test)]
             if let Some(hook) = &self.after_replay {
                 hook(session_id);
             }
             cache = self.lock();
-            (Some(replay.loaded).filter(worth), true)
+            if !cache.slots.contains_key(session_id) {
+                if cache.evictions(session_id) != evictions {
+                    return Ok(false);
+                }
+                // Not put in the cache, where it could push out sessions in use.
+                read = Some(replay.loaded);
+            }
+        }
+        let cached = cache.slots.get(session_id).map(|slot| &slot.session);
+        let Some(session) = cached.or(read.as_ref()) else {
+            return Ok(false);
         };
-        let Some(session) = session.filter(|_| cache.may_trim(session_id, len)) else {
-            return Ok(whole);
-        };
+        // A cached index lacks what another process wrote.
+        if cached.is_some() && (session.unread_lines || session.next_line < len) {
+            return Ok(false);
+        }
+        let live = session.line_bytes + session.meta_bytes;
+        let dead = session.next_line.saturating_sub(live);
+        if session.unread_lines || dead < cache.trim_min_dead || dead <= live {
+            return Ok(true);
+        }
+        if !cache.may_trim(session_id, len) {
+            return Ok(false);
+        }
+        let session = session.clone();
+        drop(read);
         cache.trimming = true;
         let trim = Trim {
             session_id: session_id.to_string(),
             tmp: path.with_extension("jsonl.trim"),
             path,
             end: session.next_line,
-            rewrites,
+            rewrites: cache.rewrites(session_id),
             session,
             retired: cache.retired.clone(),
             own: None,
@@ -1850,8 +1887,7 @@ impl FsStore {
             before_swap: self.before_trim_swap.clone(),
         };
         drop(cache);
-        trim.run(&std::sync::Arc::downgrade(&self.cache));
-        Ok(true)
+        Ok(trim.run(&std::sync::Arc::downgrade(&self.cache)))
     }
 
     async fn mutate_snapshot(
@@ -1874,7 +1910,7 @@ impl FsStore {
 
     /// Persist a full snapshot: rewrite the file atomically (tmp +
     /// rename), or remove it when the session state is empty. Used by
-    /// the delete paths; an append at most starts a [`Trim`].
+    /// the delete paths.
     fn persist_snapshot(
         &self,
         session_id: &str,
@@ -4888,6 +4924,7 @@ mod tests {
         let mut same = FsStore::new(store.dir()).unwrap();
         same.cache = store.cache.clone();
         same.after_replay = store.after_replay.clone();
+        same.after_look_line = store.after_look_line.clone();
         same.before_trim_swap = store.before_trim_swap.clone();
         std::thread::spawn(move || look(&same))
     }
@@ -5207,11 +5244,11 @@ mod tests {
         assert!(seen.is_empty());
     }
 
-    // Prevents: a file that changed while a look read it being replaced by
-    // what the look had read.
+    // Prevents: a chat that changed while a look read its file being replaced
+    // by what the look had read.
     #[tokio::test]
     async fn a_change_while_a_look_reads_the_file_is_kept() {
-        for deleted in [false, true] {
+        for (deleted, evicted) in [(false, false), (false, true), (true, false), (true, true)] {
             let dir = tempfile::tempdir().unwrap();
             bloat(&FsStore::new(dir.path()).unwrap()).await;
             let (mut store, _) = reopened(dir.path());
@@ -5227,21 +5264,73 @@ mod tests {
                 same.delete_active_leaf("s_1").await.unwrap();
                 same.delete_entries("s_1").await.unwrap();
             }
-            let new = entry("e_new", None, &"n".repeat(50_000), 0);
-            same.put_entry("s_1", &new).await.unwrap();
+            let new = entry("e_new", None, "new", 0);
+            same.commit_append("s_1", &new, false).await.unwrap();
             let changed = readable(&same).await;
             let rewrites = same.lock().rewrites("s_1");
+            if evicted {
+                same.set_index_cache_bytes(0);
+                assert!(same.lock().slots.is_empty());
+            }
             go_on.send(()).unwrap();
             looking.join().unwrap();
 
+            // An index that was read before the change is not used.
             let trims = same.lock().rewrites("s_1") - rewrites;
-            assert_eq!(trims, u64::from(!deleted));
+            assert_eq!(trims, u64::from(!deleted && !evicted));
             assert!(same.lock().trim_after.is_empty(), "no failed trim");
             assert_eq!(readable(&same).await, changed);
             let fresh = FsStore::new(dir.path()).unwrap();
             assert_eq!(readable(&fresh).await, changed);
             let tmp = same.file_path("s_1").with_extension("jsonl.trim");
             assert!(!tmp.exists());
+
+            look(&same);
+            assert_eq!(readable(&same).await, changed);
+        }
+    }
+
+    // Prevents: a message lost in a trim, as the look read the first half of
+    // its line, then the rest as a line of its own.
+    #[tokio::test]
+    async fn a_line_that_a_look_reads_half_written_is_kept() {
+        // Half a record, and a whole one that only lacks its newline.
+        for missing in [40, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            bloat(&FsStore::new(dir.path()).unwrap()).await;
+            let (mut store, _) = reopened(dir.path());
+            let path = store.file_path("s_1");
+            let lines = std::fs::read(&path).unwrap();
+            let last = lines.iter().filter(|byte| **byte == b'\n').count();
+            let record = Record::Append {
+                entry: entry("e_late", Some("e_2"), "late", 0),
+                meta: meta("s_1", "session"),
+            };
+            let line = serde_json::to_string(&record).unwrap() + "\n";
+            let read = std::sync::atomic::AtomicUsize::new(0);
+            store.after_look_line = Some(std::sync::Arc::new({
+                let (path, line) = (path.clone(), line.clone());
+                move |_: &str| {
+                    let (half, rest) = line.split_at(line.len() - missing);
+                    // The look has read the last line there is, then half of
+                    // the next one.
+                    let part = match read.fetch_add(1, Ordering::SeqCst) + 1 {
+                        n if n == last => half,
+                        n if n == last + 1 => rest,
+                        _ => return,
+                    };
+                    let file = std::fs::OpenOptions::new().append(true).open(&path);
+                    file.unwrap().write_all(part.as_bytes()).unwrap();
+                }
+            }));
+            look(&store);
+
+            assert_eq!(store.lock().rewrites("s_1"), 1);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.ends_with(&line), "missing {missing}: the line is gone");
+            let after = readable(&store).await;
+            assert_eq!(after.leaf.as_deref(), Some("e_late"));
+            assert_eq!(after.entries.len(), 3);
         }
     }
 

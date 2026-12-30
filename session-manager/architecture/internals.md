@@ -206,7 +206,13 @@ Record per line, discriminated by `type`:
   time. A look takes the lengths of the files and reads one of 16 MiB or more
   only when its length changed since the last look, or asks the index when the
   session is cached. It caches nothing, and the next one waits for it to end.
-  The live lines go to
+- **The index of a trim.** A file that is not cached is read off the cache lock,
+  so an append can overlap that read. The index ends at the first line without a
+  newline, which may be half written, and all after it is copied as it is. It
+  counts only when no write of this process came in between: once the session is
+  cached, the cached index is taken, and after an eviction the file waits for
+  the next look.
+- **The swap.** The live lines go to
   `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
   meanwhile are copied after them, and the file is renamed into place under
   the lock. All but the last few lines are synced before the rename, those
