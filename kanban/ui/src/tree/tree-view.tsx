@@ -58,8 +58,6 @@ import {
   useState,
 } from 'react'
 import { type StatusStep, statusStep } from '../board-state'
-import { useBoardFresh } from '../live-board'
-import { noteOwnWrite } from '../page-state'
 import { FolderGlyph } from '../plan/parts'
 import { NewProjectDialog } from '../plan-dialogs'
 import {
@@ -67,10 +65,11 @@ import {
   api,
   type BoardData,
   type GlyphTone,
+  noteOwnWrite,
   type ProjectView,
   type TicketSummary,
 } from '../shared'
-import { assigneeName } from '../ui/avatar'
+import { assigneeName, signedName } from '../ui/avatar'
 import { Empty, Notice } from '../ui/feedback'
 import { ColumnStatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
@@ -161,7 +160,6 @@ export type TreeViewProps = {
  * the sessions.
  */
 export function TreeView({ host, data, project, agents, paneKey, onOpenTicket, onOpenProject, screen }: TreeViewProps) {
-  const fresh = useBoardFresh()
   const { sessions, links, prompted, loading, error, reload } = useAgentSessions(host.iii, true, project?.id ?? null)
   // The card whose chat is open beside the tree: it stays marked (and in view) while you read.
   const [selectedId, setSelectedId] = usePaneState<string | null>(`kanban:tree-selected:${paneKey}`, null)
@@ -256,14 +254,7 @@ export function TreeView({ host, data, project, agents, paneKey, onOpenTicket, o
     return byId
   }, [tree])
   const focusHold = useRef<(() => void) | null>(null)
-  const revealTimer = useRef<number | undefined>(undefined)
-  useEffect(
-    () => () => {
-      focusHold.current?.()
-      window.clearTimeout(revealTimer.current)
-    },
-    [],
-  )
+  useEffect(() => () => focusHold.current?.(), [])
 
   /** One root: the project on screen, or "All projects" over one node per project. */
   const root: GroupNode | null = useMemo(() => {
@@ -392,8 +383,7 @@ export function TreeView({ host, data, project, agents, paneKey, onOpenTicket, o
 
   /** Once the chat column has opened (the tree's pane narrows), bring the selected card back into view. */
   const revealSoon = (id: string) => {
-    window.clearTimeout(revealTimer.current)
-    revealTimer.current = window.setTimeout(() => {
+    window.setTimeout(() => {
       const el = chartRef.current?.querySelector(`[data-node-id="${CSS.escape(id)}"] > .kb-chart__card`)
       camera.reveal(el ?? null)
     }, 420)
@@ -440,8 +430,6 @@ export function TreeView({ host, data, project, agents, paneKey, onOpenTicket, o
    * project under "All projects" opens that project.
    */
   const openChat = (node: Node) => {
-    if (!fresh && node.kind === 'ticket') return onOpenTicket(node.ticket.key)
-    if (!fresh && node.id === root?.id) return
     if (node.kind === 'ticket') {
       setSelectedId(node.id)
       // From the whole tree, not the filtered one: Hide done must not hide the ticket's finished conversation.
@@ -568,7 +556,7 @@ export function TreeView({ host, data, project, agents, paneKey, onOpenTicket, o
   }
 
   const { stats } = tree
-  const canChat = fresh && Boolean(host.chat?.openDraft || host.chat?.selectConversation)
+  const canChat = Boolean(host.chat?.openDraft || host.chat?.selectConversation)
   const summary = [
     `${stats.tickets} ${stats.tickets === 1 ? 'ticket' : 'tickets'}`,
     `${stats.sessions} ${stats.sessions === 1 ? 'agent' : 'agents'}`,
@@ -1056,7 +1044,6 @@ function GroupCard({
   onEditProject,
   onCreateProject,
 }: ItemProps & { node: GroupNode; open: boolean; count: number }) {
-  const fresh = useBoardFresh()
   const p = node.project
   const counts = tally(node)
   const total = p ? p.total : node.children.length
@@ -1087,7 +1074,7 @@ function GroupCard({
       }
       actions={
         <>
-          {!fresh ? null : p ? (
+          {p ? (
             <CardAction label="Edit project" onClick={() => onEditProject(p)}>
               <Pencil size={16} />
             </CardAction>
@@ -1206,7 +1193,7 @@ function TicketCard({
       live={live}
       name={ticket.key}
       open={open}
-      sub={assigneeName(ticket.assignee, agents)}
+      sub={signedName(ticket.assignee, ticket.assignee_owner, agents)}
       tile={
         <ColumnStatusIcon
           canceledStatus={data.canceled_status}

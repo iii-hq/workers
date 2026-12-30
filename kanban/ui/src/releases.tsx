@@ -17,7 +17,7 @@ import {
   ShadcnSkeleton,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ChevronRight,
@@ -32,7 +32,6 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { BoardFresh, useBoardFresh, useLiveBoard } from './live-board'
 import { Callout, Crumbs, Prop, Section } from './plan/parts'
 import { TicketRows } from './plan/ticket-rows'
 import {
@@ -46,6 +45,7 @@ import {
   takePanelRequest,
   useAgents,
   useInlineEdit,
+  usePlanBoard,
 } from './plan-dialogs'
 import {
   byProgress,
@@ -72,6 +72,7 @@ import {
   type ReleaseView,
   type TicketSummary,
 } from './shared'
+import { BoardSwitcher, withBoards } from './team/boards'
 import { Empty, Notice } from './ui/feedback'
 import { ColumnStatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
@@ -84,7 +85,7 @@ const STATUS_TITLE = {
   released: 'Derived: marked as released',
 } as const
 
-export function ReleasesPage({
+export const ReleasesPage = withBoards(function ReleasesPage({
   host,
   onRequestClose,
   panelContext,
@@ -94,7 +95,7 @@ export function ReleasesPage({
   commands,
 }: PageRenderProps & { host: Host }) {
   const paneKey = paneId || tabId || 'default'
-  const { data, loading, error, refresh: reload, fresh } = useLiveBoard(host)
+  const { data, loading, error, reload } = usePlanBoard(host)
   const agents = useAgents(host)
   const { ref, narrow } = useContainerNarrow({ below: 720 })
   const [stored, setStored] = usePaneState<string | null>(`kanban:release:${paneKey}`, null)
@@ -127,7 +128,6 @@ export function ReleasesPage({
   // Other screens open a release (or a dialog) through `host.panels.open({ pageId, context })`.
   // The host hands the last context to every mount of the page: each request is acted on once.
   useEffect(() => {
-    if (!fresh) return
     const request = takePanelRequest(panelContext)
     if (request.id) {
       setStored(request.id)
@@ -135,16 +135,16 @@ export function ReleasesPage({
     }
     if (request.action === 'new') setCreating(true)
     if (request.action === 'convert') setConverting(true)
-  }, [fresh, panelContext, setStored, setDrilled])
+  }, [panelContext, setStored, setDrilled])
 
   // What is on screen is remembered by id: a release reached by name survives a rename.
   // (A ref that is not loaded yet, a release just created, is never dropped.)
   useEffect(() => {
-    if (fresh && selected && selected.id !== stored) setStored(selected.id)
-  }, [fresh, selected, stored, setStored])
+    if (selected && selected.id !== stored) setStored(selected.id)
+  }, [selected, stored, setStored])
 
   useEffect(
-    () => commands?.register([{ id: 'refresh', title: 'Refresh releases', run: () => reload() }]),
+    () => commands?.register([{ id: 'refresh', title: 'Refresh releases', run: () => void reload() }]),
     [commands, reload],
   )
 
@@ -155,28 +155,30 @@ export function ReleasesPage({
       actions={
         narrow ? (
           detailShown ? null : (
-            <IconAction label="New release" disabled={!fresh} onClick={() => setCreating(true)} variant="default">
+            <IconAction label="New release" onClick={() => setCreating(true)} variant="default">
               <Plus size={16} />
             </IconAction>
           )
         ) : (
           <>
-            <ShadcnButton disabled={!fresh} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
+            <ShadcnButton disabled={!data} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
               <Tag size={16} />
               Create from a label
             </ShadcnButton>
-            <ShadcnButton disabled={!fresh} onClick={() => setCreating(true)} size="sm" type="button">
+            <ShadcnButton onClick={() => setCreating(true)} size="sm" type="button">
               <Plus size={16} />
               New release
             </ShadcnButton>
           </>
         )
       }
-      description={data && !fresh ? (error ?? 'Updating…') : data ? `${plural(releases.length, 'release')} · ${data.id_prefix}` : undefined}
+      description={data ? `${plural(releases.length, 'release')} · ${data.id_prefix}` : undefined}
       icon={<Milestone size={16} />}
       onClose={onRequestClose}
       title="Releases"
-    />
+    >
+      <BoardSwitcher />
+    </PageHeader>
   )
 
   let body: ReactNode
@@ -185,7 +187,7 @@ export function ReleasesPage({
       <Notice
         actionLabel="Retry"
         detail={error}
-        onAction={() => reload()}
+        onAction={() => void reload()}
         title="The releases could not be read"
       />
     ) : (
@@ -200,11 +202,11 @@ export function ReleasesPage({
       <Empty
         action={
           <div className="kb-plan-empty-actions">
-            <ShadcnButton disabled={!fresh} onClick={() => setConverting(true)} size="sm" type="button" variant="outline">
+            <ShadcnButton onClick={() => setConverting(true)} size="sm" type="button" variant="outline">
               <Tag size={16} />
               Create from a label
             </ShadcnButton>
-            <ShadcnButton disabled={!fresh} onClick={() => setCreating(true)} size="sm" type="button">
+            <ShadcnButton onClick={() => setCreating(true)} size="sm" type="button">
               <Plus size={16} />
               New release
             </ShadcnButton>
@@ -273,7 +275,7 @@ export function ReleasesPage({
     )
   }
 
-  const page = (
+  return (
     <PageShell className="kb kb-shell kb-plan" data-narrow={narrow ? 'true' : undefined} ref={ref}>
       {header}
       <PageBody side={panelSide}>
@@ -291,7 +293,7 @@ export function ReleasesPage({
           setStored(release.id)
           setDrilled(true)
           announce(`Created ${release.name}`)
-          reload()
+          void reload(true)
         }}
         onOpenChange={setCreating}
         open={creating}
@@ -308,7 +310,7 @@ export function ReleasesPage({
               setDrilled(true)
             }
             announce(outcome.text)
-            reload()
+            void reload(true)
           }}
           onOpenChange={setConverting}
           open={converting}
@@ -327,7 +329,7 @@ export function ReleasesPage({
                   ? ` · ${plural(moved.length, 'ticket')} moved to ${to.name}`
                   : ` · ${plural(moved.length, 'ticket')} taken out of any release`
             announce(`${release.name} marked as released${where}`)
-            reload()
+            void reload(true)
           }}
           open={shipping}
           release={selected}
@@ -337,8 +339,7 @@ export function ReleasesPage({
       <LiveRegion announcement={announcement} />
     </PageShell>
   )
-  return <BoardFresh value={fresh}>{page}</BoardFresh>
-}
+})
 
 /* ── one row of the list ──────────────────────────────────────────────── */
 
@@ -415,7 +416,7 @@ function ReleaseDetail({
   tickets: TicketSummary[]
   agents: AgentProfile[]
   canOpenPane: boolean
-  reload: () => void
+  reload: (quiet?: boolean) => Promise<void>
   announce: (text: string) => void
   onError: (message: string | null) => void
   onShip: () => void
@@ -425,14 +426,12 @@ function ReleaseDetail({
   const columns = data.columns
   const released = release.status === 'released'
   const [showDone, setShowDone] = useState(false)
-  const fresh = useBoardFresh()
-  const [saving, setBusy] = useState(false)
-  const busy = !fresh || saving
+  const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
 
   /** One action at a time: a second click while one runs, or while its confirmation is open, does nothing. */
   const guarded = async (work: () => Promise<void>) => {
-    if (!fresh || busyRef.current) return
+    if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     onError(null)
@@ -449,17 +448,15 @@ function ReleaseDetail({
   const patch = async (changes: Record<string, unknown>) => {
     await api.updateRelease(host.iii, { id: release.id, ...changes })
     announcePlanChange()
-    reload()
+    await reload(true)
   }
   const rename = useInlineEdit({
-    entityId: release.id,
     emptyAllowed: false,
     label: 'name',
     onSave: (name) => patch({ name }),
     value: release.name,
   })
   const retarget = useInlineEdit({
-    entityId: release.id,
     label: 'target date',
     mono: true,
     onSave: (next) => patch({ target_at: next === '' ? null : next }),
@@ -468,7 +465,6 @@ function ReleaseDetail({
     value: release.target_at ?? '',
   })
   const describe = useInlineEdit({
-    entityId: release.id,
     label: 'description',
     multiline: true,
     onSave: (description) => patch({ description }),
@@ -499,7 +495,7 @@ function ReleaseDetail({
       const result = await api.convertLabel(host.iii, { label: release.source_label, into: 'release', id: release.id })
       announcePlanChange()
       announce(`Added ${plural(result.tickets.length, 'ticket')} to ${release.name}`)
-      reload()
+      await reload(true)
     })
 
   const reopen = () =>
@@ -514,7 +510,7 @@ function ReleaseDetail({
       await api.reopenRelease(host.iii, release.id)
       announcePlanChange()
       announce(`Reopened ${release.name}`)
-      reload()
+      await reload(true)
     })
 
   const remove = () =>
@@ -533,13 +529,13 @@ function ReleaseDetail({
         // Deleted tickets are not on this page: the worker's "move them" has nothing to point at.
         const message = errorMessage(caught)
         throw message.includes('(deleted ones included)')
-          ? Object.assign(new Error(`${message.split(';')[0]}. Restore or move those tickets first.`), { code: errorCode(caught) })
+          ? new Error(`${message.split(';')[0]}. Restore or move those tickets first.`)
           : caught
       }
       announcePlanChange()
       announce(`Deleted ${release.name}`)
       onDeleted()
-      reload()
+      await reload(true)
     })
 
   const projectName = (id: string | null) =>
@@ -567,7 +563,7 @@ function ReleaseDetail({
           Reopen…
         </ShadcnButton>
       ) : (
-        <ShadcnButton disabled={!fresh} onClick={onShip} size="sm" type="button">
+        <ShadcnButton onClick={onShip} size="sm" type="button">
           <CircleCheck size={16} />
           Mark as released…
         </ShadcnButton>
@@ -582,7 +578,7 @@ function ReleaseDetail({
         </ShadcnDropdownMenuTrigger>
         <ShadcnDropdownMenuContent align="end" className="kb-menu">
           <ShadcnDropdownMenuGroup>
-            <ShadcnDropdownMenuItem disabled={!fresh} onClick={rename.start}>
+            <ShadcnDropdownMenuItem onClick={rename.start}>
               <Pencil size={16} />
               Rename…
             </ShadcnDropdownMenuItem>
@@ -625,7 +621,7 @@ function ReleaseDetail({
           rename.editor
         ) : (
           <h2 className="kb-plan-title">
-            <button className="kb-plan-title__edit" disabled={!fresh} onClick={rename.start} title="Rename" type="button">
+            <button className="kb-plan-title__edit" onClick={rename.start} title="Rename" type="button">
               {release.name}
             </button>
           </h2>
@@ -633,11 +629,11 @@ function ReleaseDetail({
         {describe.editing ? (
           describe.editor
         ) : hasDescription ? (
-          <button className="kb-plan-desc" disabled={!fresh} onClick={describe.start} title="Edit the description" type="button">
+          <button className="kb-plan-desc" onClick={describe.start} title="Edit the description" type="button">
             {release.description}
           </button>
         ) : (
-          <button className="kb-plan-desc" data-empty="true" disabled={!fresh} onClick={describe.start} type="button">
+          <button className="kb-plan-desc" data-empty="true" onClick={describe.start} type="button">
             Add a description…
           </button>
         )}
@@ -752,7 +748,7 @@ function ReleaseDetail({
               {retarget.editing ? (
                 retarget.editor
               ) : (
-                <button className="kb-plan-value" disabled={!fresh} onClick={retarget.start} title="Edit the target date" type="button">
+                <button className="kb-plan-value" onClick={retarget.start} title="Edit the target date" type="button">
                   {release.target_at ? (
                     <>
                       <span>{formatDay(release.target_at)}</span>

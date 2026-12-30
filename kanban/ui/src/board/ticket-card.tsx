@@ -2,7 +2,6 @@ import { ShadcnCard } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { ArrowUpRight, ChevronRight, ListTree, MessageSquare } from '@iii-workers/icons'
 import { type DragEvent, memo } from 'react'
-import { useBoardFresh } from '../live-board'
 import { type AgentProfile, type Column, NeedsYouMark, Pills, type TicketSummary } from '../shared'
 import { AssigneeName } from '../ui/avatar'
 import { PriorityIcon } from '../ui/glyphs'
@@ -78,7 +77,6 @@ export const TicketCard = memo(function TicketCard({
   onStatus,
   onDragStart,
 }: TicketCardProps) {
-  const fresh = useBoardFresh()
   // A parent in the done status with subtasks still open says so.
   const openSubs = subs && ticket.status === doneStatus ? subs.total - subs.done : 0
   const subsLabel = subs
@@ -101,7 +99,7 @@ export const TicketCard = memo(function TicketCard({
       data-dragging={dragging ? 'true' : undefined}
       data-ticket-card=""
       data-ticket-id={ticket.id}
-      draggable={fresh}
+      draggable
       onClick={() => onOpen(ticket.key)}
       onDragStart={(event) => onDragStart(ticket, event)}
       onKeyDown={(event) => {
@@ -151,14 +149,13 @@ export const TicketCard = memo(function TicketCard({
             </IconAction>
           </span>
         ) : null}
-        <AssigneeName agents={agents} id={ticket.assignee} />
+        <AssigneeName agents={agents} id={ticket.assignee} owner={ticket.assignee_owner} />
       </div>
       <div className="tw:flex tw:items-start tw:gap-2">
         <StatusMenu
           canceledStatus={canceledStatus}
           columns={columns}
           doneStatus={doneStatus}
-          disabled={!fresh}
           iconOnly
           onChange={(status) => onStatus(ticket, status)}
           status={ticket.status}

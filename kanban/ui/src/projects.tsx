@@ -32,9 +32,9 @@ import {
   Plus,
   RotateCcw,
   Tag,
+  Users,
 } from '@iii-workers/icons'
-import { type ReactNode, useMemo, useRef, useState } from 'react'
-import { useBoardFresh } from './live-board'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Callout, Crumbs, FolderGlyph, LeadPicker, Prop, Section, TonePicker } from './plan/parts'
 import { TicketRows } from './plan/ticket-rows'
 import {
@@ -47,6 +47,7 @@ import {
   takePanelRequest,
   useAgents,
   useInlineEdit,
+  usePlanBoard,
 } from './plan-dialogs'
 import { byProgress, groupProjects, plural, resolveEntity, topLabels } from './plan-rules'
 import {
@@ -59,6 +60,7 @@ import {
   RELEASES_PAGE_ID,
   type TicketSummary,
 } from './shared'
+import { useBoards } from './team/boards'
 import { assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { IconAction } from './ui/icon-action'
@@ -89,7 +91,7 @@ export function ProjectsOverview({
   agents: AgentProfile[]
   error: string | null
   loading: boolean
-  reload: () => void
+  reload: (quiet?: boolean) => Promise<void>
   /** The project picked in the header; null = the list of every project. */
   project: ProjectView | null
   onSelect: (id: string | null) => void
@@ -104,7 +106,6 @@ export function ProjectsOverview({
   const [actionError, setActionError] = useState<{ project: string; message: string } | null>(null)
   const projects = useMemo(() => data?.projects ?? [], [data])
   const groups = useMemo(() => groupProjects(projects), [projects])
-  const fresh = useBoardFresh()
   const tickets = useMemo(() => (data?.columns ?? []).flatMap((column) => column.tickets), [data])
   const canOpenPane = Boolean(host.panels?.open)
   const withoutProject = tickets.filter((ticket) => !ticket.project_id).length
@@ -115,7 +116,7 @@ export function ProjectsOverview({
       <Notice
         actionLabel="Retry"
         detail={error}
-        onAction={() => reload()}
+        onAction={() => void reload()}
         title="The projects could not be read"
       />
     ) : (
@@ -162,11 +163,11 @@ export function ProjectsOverview({
       <Empty
         action={
           <div className="kb-plan-empty-actions">
-            <ShadcnButton disabled={!fresh} onClick={onConvert} size="sm" type="button" variant="outline">
+            <ShadcnButton onClick={onConvert} size="sm" type="button" variant="outline">
               <Tag size={16} />
               Create from a label
             </ShadcnButton>
-            <ShadcnButton disabled={!fresh} onClick={onNewProject} size="sm" type="button">
+            <ShadcnButton onClick={onNewProject} size="sm" type="button">
               <Plus size={16} />
               New project
             </ShadcnButton>
@@ -326,23 +327,22 @@ function ProjectDetail({
   tickets: TicketSummary[]
   agents: AgentProfile[]
   canOpenPane: boolean
-  reload: () => void
+  reload: (quiet?: boolean) => Promise<void>
   announce: (text: string) => void
   onError: (message: string | null) => void
   onOpenBoard: (project: string, layout?: 'list') => void
   onOpenTicket: (key: string) => void
 }) {
-  const fresh = useBoardFresh()
+  const boards = useBoards()
   const { confirm, dialog } = useConfirm()
   const archived = project.status === 'archived'
-  const [saving, setBusy] = useState(false)
-  const busy = !fresh || saving
+  const [busy, setBusy] = useState(false)
   const [showDone, setShowDone] = useState(false)
   const busyRef = useRef(false)
 
   /** One action at a time: a second click while one runs, or while its confirmation is open, does nothing. */
   const guarded = async (work: () => Promise<void>) => {
-    if (!fresh || busyRef.current) return
+    if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     onError(null)
@@ -359,11 +359,10 @@ function ProjectDetail({
   const patch = async (changes: Record<string, unknown>) => {
     await api.updateProject(host.iii, { id: project.id, ...changes })
     announcePlanChange()
-    reload()
+    await reload(true)
   }
   /** A picker change has no field to show an error in: it goes to the page. */
   const patchQuietly = async (changes: Record<string, unknown>) => {
-    if (!fresh) return
     onError(null)
     try {
       await patch(changes)
@@ -372,14 +371,12 @@ function ProjectDetail({
     }
   }
   const rename = useInlineEdit({
-    entityId: project.id,
     emptyAllowed: false,
     label: 'name',
     onSave: (name) => patch({ name }),
     value: project.name,
   })
   const describe = useInlineEdit({
-    entityId: project.id,
     label: 'description',
     multiline: true,
     onSave: (description) => patch({ description }),
@@ -387,7 +384,6 @@ function ProjectDetail({
     value: project.description,
   })
   const repositories = useInlineEdit({
-    entityId: project.id,
     label: 'repositories',
     multiline: true,
     onSave: (repos) => patch({ repos: repos ? repos.split(/\s+/) : null }),
@@ -440,7 +436,7 @@ function ProjectDetail({
       await api.archiveProject(host.iii, project.id)
       announcePlanChange()
       announce(`Archived ${project.name}`)
-      reload()
+      await reload(true)
     })
 
   const restore = () =>
@@ -448,7 +444,7 @@ function ProjectDetail({
       await api.restoreProject(host.iii, project.id)
       announcePlanChange()
       announce(`Restored ${project.name}`)
-      reload()
+      await reload(true)
     })
 
   const hasDescription = project.description.trim() !== ''
@@ -464,7 +460,7 @@ function ProjectDetail({
             title={archived ? 'Derived: archived' : 'Derived: not archived'}
             tone={archived ? 'ghost' : 'ink'}
           >
-            {archived ? 'Archived' : 'Active'}
+            {project.moved_to ? 'Moved' : archived ? 'Archived' : 'Active'}
           </StatusBadge>
           {project.source_label ? (
             <span className="kb-plan-head__source">
@@ -492,11 +488,17 @@ function ProjectDetail({
               </ShadcnDropdownMenuTrigger>
               <ShadcnDropdownMenuContent align="end" className="kb-menu">
                 <ShadcnDropdownMenuGroup>
-                  <ShadcnDropdownMenuItem disabled={!fresh} onClick={rename.start}>
+                  <ShadcnDropdownMenuItem onClick={rename.start}>
                     <Pencil size={16} />
                     Rename…
                   </ShadcnDropdownMenuItem>
-                  {archived ? (
+                  {boards?.share && !archived ? (
+                    <ShadcnDropdownMenuItem onClick={() => boards.share?.({ name: project.name, project: project.id })}>
+                      <Users size={16} />
+                      Move to the team board…
+                    </ShadcnDropdownMenuItem>
+                  ) : null}
+                  {project.moved_to ? null : archived ? (
                     <ShadcnDropdownMenuItem disabled={busy} onClick={() => void restore()}>
                       <RotateCcw size={16} />
                       Restore
@@ -516,7 +518,7 @@ function ProjectDetail({
           rename.editor
         ) : (
           <h2 className="kb-plan-title">
-            <button className="kb-plan-title__edit" disabled={!fresh} onClick={rename.start} title="Rename" type="button">
+            <button className="kb-plan-title__edit" onClick={rename.start} title="Rename" type="button">
               {project.name}
             </button>
           </h2>
@@ -524,11 +526,11 @@ function ProjectDetail({
         {describe.editing ? (
           describe.editor
         ) : hasDescription ? (
-          <button className="kb-plan-desc" disabled={!fresh} onClick={describe.start} title="Edit the description" type="button">
+          <button className="kb-plan-desc" onClick={describe.start} title="Edit the description" type="button">
             {project.description}
           </button>
         ) : (
-          <button className="kb-plan-desc" data-empty="true" disabled={!fresh} onClick={describe.start} type="button">
+          <button className="kb-plan-desc" data-empty="true" onClick={describe.start} type="button">
             Add a description…
           </button>
         )}
@@ -536,7 +538,25 @@ function ProjectDetail({
 
       <div className="kb-plan-detail__grid">
         <div className="kb-plan-detail__main">
-          {archived ? (
+          {project.moved_to ? (
+            <Callout
+              action={
+                boards?.remote ? (
+                  <ShadcnButton
+                    onClick={() => boards.change('team', { project: project.moved_to ?? undefined })}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Open it there
+                  </ShadcnButton>
+                ) : null
+              }
+              detail="Its tickets went with it. The old keys still find them."
+              icon={Users}
+              title="This project is on the team board"
+            />
+          ) : archived ? (
             <Callout
               action={
                 <ShadcnButton disabled={busy} onClick={() => void restore()} size="sm" type="button" variant="outline">
@@ -621,7 +641,6 @@ function ProjectDetail({
           <Section title="Details">
             <Prop label="Lead">
               <LeadPicker
-                disabled={!fresh}
                 agents={agents}
                 onChange={(next) => void patchQuietly({ lead: next })}
                 quiet
@@ -630,7 +649,6 @@ function ProjectDetail({
             </Prop>
             <Prop label="Color">
               <TonePicker
-                disabled={!fresh}
                 allowNone
                 onChange={(next) => void patchQuietly({ color: next })}
                 quiet
@@ -645,7 +663,7 @@ function ProjectDetail({
           <Section
             action={
               repositories.editing ? null : (
-                <ShadcnButton disabled={!fresh} onClick={repositories.start} size="sm" type="button" variant="ghost">
+                <ShadcnButton onClick={repositories.start} size="sm" type="button" variant="ghost">
                   Edit
                 </ShadcnButton>
               )

@@ -1,27 +1,22 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { subscribeChanges } from '../page-state'
+import { subscribeChanges } from '../shared'
 import { type AgentSession, type SessionRow, type TreeLink, toAgentSession } from './agent-tree'
 
 /** One `session::list` page; the store clamps larger asks to its own maximum. */
 const PAGE = 200
 /** Pages read at most: the newest 1,000 sessions cover every live run, and the tree never pages on its own. */
 const MAX_PAGES = 5
-/** A message landed in a session: a prompt reaching an agent, or its reply. */
-const MESSAGE_EVENT = 'session::on-message-added'
-/** session-manager's events after which the tree reads again: a session started, got a message, changed state, was
- * renamed or went away. That it happened is enough, so nothing of the event is asked for: a message of any chat may
- * be a tool's whole output. */
-const CHANGES = [
+/** session-manager's events: a session started, changed state, was renamed or went away. */
+const STATE_EVENTS = [
   'session::on-created',
-  MESSAGE_EVENT,
   'session::on-status-changed',
   'session::on-meta-updated',
   'session::on-deleted',
-].map((function_id) => ({ function_id, capture: [] }))
-/** What a person or a parent agent says to a session. */
-const PROMPTS = { function_id: MESSAGE_EVENT, filters: { 'input.message.role': { $eq: 'user' } } }
+]
+/** A message landed in a session: a prompt reaching an agent, or its reply. */
+const MESSAGE_EVENT = 'session::on-message-added'
 /** Reads at most this often while events keep coming (a burst is one read, a stream is one a second). */
 const MIN_READ_GAP_MS = 1000
 
@@ -30,10 +25,10 @@ let instances = 0
 
 type ListResponse = { sessions?: SessionRow[]; next_cursor?: string | null }
 type LinksResponse = { links?: TreeLink[] }
-type MessageAdded = { session_id?: string }
+type MessageAdded = { session_id?: string; message?: { role?: string }; timestamp?: number }
 
 /** Every session a person or an automation runs (e2e suites stay out), newest first. */
-async function readSessions(iii: ExtensionIii, active: () => boolean): Promise<AgentSession[]> {
+async function readSessions(iii: ExtensionIii): Promise<AgentSession[]> {
   const rows: SessionRow[] = []
   let cursor: string | null | undefined
   for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -44,7 +39,7 @@ async function readSessions(iii: ExtensionIii, active: () => boolean): Promise<A
     )
     rows.push(...(reply?.sessions ?? []))
     cursor = reply?.next_cursor
-    if (!cursor || !active()) break
+    if (!cursor) break
   }
   return rows.map(toAgentSession)
 }
@@ -106,7 +101,7 @@ export function useAgentSessions(iii: ExtensionIii, enabled: boolean, projectId:
     const token = seq.current
     lastRead.current = Date.now()
     try {
-      const [next, nextLinks] = await Promise.all([readSessions(iii, () => token === seq.current), readLinks(iii, projectId)])
+      const [next, nextLinks] = await Promise.all([readSessions(iii), readLinks(iii, projectId)])
       if (token !== seq.current) return
       setSessions(next)
       if (nextLinks !== undefined) setLinks(nextLinks)
@@ -142,16 +137,19 @@ export function useAgentSessions(iii: ExtensionIii, enabled: boolean, projectId:
     if (!enabled) return
     void read()
     const n = ++instances
-    const changeHandler = `iii::kanban-ui::sessions-${n}`
-    const promptHandler = `iii::kanban-ui::prompts-${n}`
-    const offChange = iii.on(changeHandler, () => schedule())
-    const offPrompt = iii.on<MessageAdded>(promptHandler, (event) => {
-      const id = event?.session_id
-      if (id) setPrompted((current) => new Map(current).set(id, Date.now()))
+    const stateHandler = `iii::kanban-ui::sessions-${n}`
+    const messageHandler = `iii::kanban-ui::messages-${n}`
+    const offState = iii.on(stateHandler, () => schedule())
+    const offMessage = iii.on<MessageAdded>(messageHandler, (event) => {
+      if (event?.message?.role === 'user' && event.session_id) {
+        const id = event.session_id
+        setPrompted((current) => new Map(current).set(id, Date.now()))
+      }
+      schedule()
     })
     const offObservers = [
-      ...CHANGES.map((source) => iii.observe(source, `${changeHandler}::${iii.browserId}`)),
-      iii.observe(PROMPTS, `${promptHandler}::${iii.browserId}`),
+      ...STATE_EVENTS.map((fn) => iii.observe(fn, `${stateHandler}::${iii.browserId}`)),
+      iii.observe(MESSAGE_EVENT, `${messageHandler}::${iii.browserId}`),
     ]
     // A ticket write may carry a new link (its activity names the session that made it).
     const offKanban = subscribeChanges(iii, () => schedule())
@@ -162,8 +160,8 @@ export function useAgentSessions(iii: ExtensionIii, enabled: boolean, projectId:
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       for (const off of offObservers) off()
-      offChange()
-      offPrompt()
+      offState()
+      offMessage()
       offKanban()
       window.clearTimeout(timer.current)
       timer.current = undefined

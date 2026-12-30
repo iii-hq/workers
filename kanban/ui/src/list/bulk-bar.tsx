@@ -10,7 +10,7 @@ import {
   type ReleaseView,
   type TicketSummary,
 } from '../shared'
-import { assigneeName } from '../ui/avatar'
+import { assigneeName, assigneeRows } from '../ui/avatar'
 import { PriorityIcon, StatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
 import { OptionMenu } from '../ui/option-menu'
@@ -35,7 +35,7 @@ export type BulkBarProps = {
   labels: string[]
   projects: ProjectView[]
   releases: ReleaseView[]
-  /** Every live ticket on the board: where the parent candidates come from. */
+  /** Every live ticket on the board (the view over the pool): where the parent candidates come from. */
   known: Map<string, TicketSummary>
   /** Ids that have subtasks. */
   parents: Set<string>
@@ -43,6 +43,8 @@ export type BulkBarProps = {
   onField: (field: Field, value: string) => void
   onFacet: (facet: 'release' | 'project', id: string) => void
   onParent: (parent: TicketSummary | null) => void
+  /** The parent picker opened: refresh the pool. */
+  onOpenParents: () => void
   onLabel: (label: string) => void
   onDelete: () => void
   onClear: () => void
@@ -89,6 +91,7 @@ export function BulkBar({
   onField,
   onFacet,
   onParent,
+  onOpenParents,
   onLabel,
   onDelete,
   onClear,
@@ -132,9 +135,7 @@ export function BulkBar({
   }))
   const assigneeOpts: PickerOption[] = [
     { value: '', label: 'Unassigned' },
-    ...[...agents]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((agent) => ({ value: agent.id, label: agent.name })),
+    ...assigneeRows(agents),
     ...strayAssignees.map((id) => ({ value: id, label: assigneeName(id, agents) })),
   ]
   // Released releases and archived projects are not offered: the board does not move tickets into them from here.
@@ -251,6 +252,9 @@ export function BulkBar({
         label={`Set the parent of ${n === 1 ? '1 ticket' : `${n} tickets`}`}
         note={PARENT_HINT}
         onChange={(id) => onParent(id ? (known.get(id) ?? null) : null)}
+        onOpenChange={(open) => {
+          if (open) onOpenParents()
+        }}
         options={parentOpts}
         searchPlaceholder="Find by key or title…"
         trigger={<Action icon={<GitBranch size={16} />}>Parent</Action>}

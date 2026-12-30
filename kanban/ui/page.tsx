@@ -1,7 +1,7 @@
 import type { Host, PageCommand } from '@iii-dev/console-ui'
-import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
-import { Columns3, Folder, Milestone, Ticket } from '@iii-workers/icons'
+import { BoardPage } from './src/board'
 import { KanbanConfigForm } from './src/overlays'
+import { ReleasesPage } from './src/releases'
 import {
   createKanbanObserverRenderer,
   createPlanRenderer,
@@ -15,40 +15,28 @@ import {
   RELEASES_PAGE_ID,
   TICKET_PAGE_ID,
 } from './src/shared'
+import { watchNotices } from './src/team/inbox'
+import { TicketPage } from './src/ticket'
 
 export default function setup(host: Host) {
-  const page = (title: string, Icon: typeof Columns3, className: string) =>
-    pageFromModule<typeof import('./page-body')>(host, 'kanban/page-body.js', {
-      title,
-      icon: <Icon size={16} />,
-      className,
-    })
-  const Board = page('Kanban', Columns3, 'kb kb-shell kb-hub')
-  const Projects = page('Projects', Folder, 'kb kb-shell kb-hub')
-  const Releases = page('Releases', Milestone, 'kb kb-shell kb-plan')
-  const TicketDetail = page('Ticket', Ticket, 'kb kb-shell')
-
   host.pages.register({
     id: BOARD_PAGE_ID,
     title: 'Kanban',
     configurationId: COLUMNS_CONFIGURATION_ID,
-    resumable: true,
-    render: (props) => <Board {...props} entry="board" />,
+    render: (props) => <BoardPage {...props} host={host} />,
   })
 
   host.pages.register({
     id: TICKET_PAGE_ID,
     title: 'Ticket',
-    resumable: true,
-    render: (props) => <TicketDetail {...props} entry="ticket" />,
+    render: (props) => <TicketPage {...props} host={host} />,
   })
 
   host.pages.register({
     id: RELEASES_PAGE_ID,
     title: 'Releases',
     configurationId: COLUMNS_CONFIGURATION_ID,
-    resumable: true,
-    render: (props) => <Releases {...props} entry="releases" />,
+    render: (props) => <ReleasesPage {...props} host={host} />,
   })
 
   host.pages.register({
@@ -56,8 +44,7 @@ export default function setup(host: Host) {
     title: 'Projects',
     configurationId: COLUMNS_CONFIGURATION_ID,
     // The same hub as the board, opened on the Overview: projects, their boards and trees are one place.
-    resumable: true,
-    render: (props) => <Projects {...props} entry="projects" />,
+    render: (props) => <BoardPage {...props} entry="projects" host={host} />,
   })
 
   // Palette rows that work while the page is closed: they open it and hand it the action to start.
@@ -82,4 +69,5 @@ export default function setup(host: Host) {
   host.observerRenderers?.register(createKanbanObserverRenderer(host))
   // `@kanban(id="…")` chat mentions preview as the ticket card.
   host.mentions?.registerRenderer(createTicketMentionRenderer(host))
+  watchNotices(host)
 }

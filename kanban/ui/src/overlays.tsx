@@ -27,17 +27,19 @@ import { useEffect, useRef, useState } from 'react'
 import {
   type AgentProfile,
   api,
+  CONFIG_EVENT,
   type Column,
   type ConfigInfo,
   PLAN_CHANGED_EVENT,
   statusLabel,
+  subscribeChanges,
   type Ticket,
 } from './shared'
 import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, resolveDefaults } from './subtask-rules'
+import { BackupsSection } from './team/backups'
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
-  fresh: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   host: Host
@@ -55,7 +57,6 @@ type CreateTicketDialogProps = {
 }
 
 export function CreateTicketDialog({
-  fresh,
   host,
   open,
   onOpenChange,
@@ -157,7 +158,7 @@ export function CreateTicketDialog({
 
   const submit = async () => {
     const trimmed = title.trim()
-    if (!fresh || !trimmed || busy) return
+    if (!trimmed || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -296,7 +297,7 @@ export function CreateTicketDialog({
             Cancel
           </ShadcnButton>
           <ShadcnButton
-            disabled={!fresh || busy || title.trim().length === 0}
+            disabled={busy || title.trim().length === 0}
             onClick={() => void submit()}
             size="sm"
             type="button"
@@ -341,6 +342,8 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   const priorities = readPriorities(record)
   const dataPath = typeof record.data_path === 'string' ? record.data_path : ''
   const agentsPath = typeof record.agents_path === 'string' ? record.agents_path : ''
+  const onTeamBoard = Boolean(record.remote)
+  const team = record.team === true
   const idPrefix = typeof record.id_prefix === 'string' ? record.id_prefix : ''
   const defaultStatus = typeof record.default_status === 'string' ? record.default_status : ''
   // Read the way the worker repairs them, so the form shows what the board uses. Canceled: a missing key means the
@@ -367,14 +370,21 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   useEffect(() => {
     let cancelled = false
-    void api
-      .config(iii)
-      .then((result) => {
-        if (!cancelled) setInfo(result)
-      })
-      .catch(() => undefined)
+    const read = () =>
+      void api
+        .config(iii)
+        .then((result) => {
+          if (!cancelled) setInfo(result)
+        })
+        .catch(() => undefined)
+    read()
+    // A save, and the team board coming or going, change what is shown under the form.
+    const off = subscribeChanges(iii, (event) => {
+      if (event?.event === CONFIG_EVENT) read()
+    })
     return () => {
       cancelled = true
+      off()
     }
   }, [])
 
@@ -423,7 +433,53 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
 
   return (
     <>
-      <SettingsSection description="Relative paths start at the project root." title="Storage">
+      <SettingsSection
+        description="To join a team, invite people or share this board, open Kanban and pick Team… in its menu."
+        title="Team"
+      >
+        <SettingsList>
+          <SettingsField
+            data-field="team"
+            description={
+              info?.id_prefix === 'KAN' && !team
+                ? 'Not set up yet. Start in Kanban, with Team… in its menu.'
+                : 'Everybody on the team of this engine sees and edits it.'
+            }
+            error={errors?.get('/team')}
+            field={fieldFocus('team')}
+            id="kanban-team"
+            label="The team uses the board of this machine"
+            renderControl={(controlProps) => (
+              <ShadcnSwitch
+                {...controlProps}
+                checked={team}
+                disabled={!team && info?.id_prefix === 'KAN'}
+                onCheckedChange={(next: boolean) => update({ team: next })}
+              />
+            )}
+          />
+          {info?.remote ? (
+            <SettingsRow
+              description={
+                info.remote.connected
+                  ? `On ${info.remote.host}. You are ${info.remote.user}.`
+                  : (info.remote.error ?? `Connecting to ${info.remote.host}…`)
+              }
+              label="Your team’s board"
+              layout="stacked"
+            />
+          ) : null}
+        </SettingsList>
+      </SettingsSection>
+
+      <SettingsSection
+        description={
+          onTeamBoard
+            ? 'For the board on this machine; the team’s has its own. Relative paths start at the project root.'
+            : 'Relative paths start at the project root.'
+        }
+        title="Storage"
+      >
         <SettingsList>
           <SettingsField
             data-field="data_path"
@@ -575,7 +631,11 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             Add column
           </Button>
         }
-        description="Left to right on the board."
+        description={
+          onTeamBoard
+            ? 'For the board on this machine; the team’s has its own. Left to right on the board.'
+            : 'Left to right on the board.'
+        }
         title="Columns"
       >
         <SettingsDeck
@@ -700,6 +760,8 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
           />
         </SettingsList>
       </SettingsSection>
+
+      <BackupsSection iii={iii} />
     </>
   )
 }

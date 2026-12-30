@@ -15,7 +15,6 @@ import {
 } from '@iii-dev/console-ui'
 import { ChevronsUpDown, Columns3, LayoutGrid, Milestone, Network, Plus } from '@iii-workers/icons'
 import { useState } from 'react'
-import { useBoardFresh } from './live-board'
 import { FolderGlyph } from './plan/parts'
 import type { ProjectView } from './shared'
 
@@ -55,7 +54,6 @@ export function ProjectSwitcher({
 }) {
   // Controlled: a radio row keeps a Base UI menu open, and picking a project should close it.
   const [open, setOpen] = useState(false)
-  const fresh = useBoardFresh()
   const active = projects.filter((project) => project.status === 'active')
   const archived = projects.filter((project) => project.status === 'archived')
   const row = (project: ProjectView) => (
@@ -114,7 +112,7 @@ export function ProjectSwitcher({
         </ShadcnDropdownMenuRadioGroup>
         <ShadcnDropdownMenuSeparator />
         <ShadcnDropdownMenuGroup>
-          <ShadcnDropdownMenuItem className="kb-menu__row" disabled={!fresh} onClick={onNewProject}>
+          <ShadcnDropdownMenuItem className="kb-menu__row" onClick={onNewProject}>
             <Plus size={16} />
             New project
           </ShadcnDropdownMenuItem>
