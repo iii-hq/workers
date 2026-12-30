@@ -493,7 +493,15 @@ async fn a_corner_preview_still_watches_its_tab() {
     let id = open(&client, &serve_html(ONE_COLOUR)).await;
     let corner = json!({ "session_id": id, "preview": true });
     call(&client, "browser::screencast::start", corner.clone()).await;
-    sleep(Duration::from_millis(5_000)).await;
+    // A cell whose app was killed: it neither renews nor stops.
+    let mut gone = Cell::of(&client, &id, "gone");
+    let start = json!({
+        "session_id": id, "viewer_id": "gone", "lease_ms": 5_000, "preview": true, "every_ms": 1_000,
+    });
+    call(&client, "browser::screencast::start", start).await;
+    gone.sees(RED).await;
+    sleep(Duration::from_millis(8_000)).await;
+    assert_eq!(gone.ask(0).await["active"], false);
     assert!(screencast_active(&client, &id).await);
     call(&client, "browser::screencast::stop", corner).await;
     assert!(!screencast_active(&client, &id).await);
