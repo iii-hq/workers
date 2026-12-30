@@ -3,6 +3,8 @@
    blob store, so the page only names the turn and, optionally, the files. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { basename } from './paths'
+import { type SessionTurnSummary, turnTitle } from './turns'
 
 export interface RevertFileResult {
   path: string
@@ -48,6 +50,41 @@ export function describeTurnRevert(unlisted?: string | null): string {
   if (unlisted) parts.push(`The turn may have changed more, and that stays as it is now: ${unlisted}.`)
   parts.push('Later edits to files that go back are lost.')
   return parts.join(' ')
+}
+
+/** The newest of `turns` that changed a file: one that only answered has nothing to
+    put back. */
+export function lastWithChanges(turns: readonly SessionTurnSummary[]): SessionTurnSummary | undefined {
+  return turns.find((turn) => turn.file_count > 0)
+}
+
+/** What to ask before a turn, or only `paths` of it, goes back. `turns` are the
+    chat's, newest first; `unsaved` is how many files have edits in the editor that
+    go as well: all of them with a turn, only its own with a file. One question for
+    both, since a second one would open with the focus where the first was
+    confirmed. */
+export function revertQuestion(
+  turns: readonly SessionTurnSummary[],
+  turnId: string,
+  paths?: readonly string[],
+  unsaved = 0,
+): { title: string; description: string; confirmLabel: string } {
+  if (paths?.length === 1) {
+    return {
+      title: `Revert ${basename(paths[0])}?`,
+      description: `The file goes back to how it was before this turn, and later edits to it are lost${unsaved === 0 ? '' : ', also the unsaved ones'}. A new file that a command made or changed stays.`,
+      confirmLabel: 'Revert file',
+    }
+  }
+  const index = turns.findIndex((turn) => turn.turn_id === turnId)
+  const turn = turns[index]
+  const also =
+    unsaved === 0 ? '' : ` So are the unsaved changes in ${unsaved} open ${unsaved === 1 ? 'file' : 'files'}.`
+  return {
+    title: turn ? `Revert "${turnTitle(turn, turns.length - index)}"?` : 'Revert this turn?',
+    description: `${describeTurnRevert(turn?.unlisted)}${also}`,
+    confirmLabel: 'Revert turn',
+  }
 }
 
 /** How many files a status note names. */

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { describeRevert, describeTurnRevert, type RevertFileResult } from '../turn-revert'
+import {
+  describeRevert,
+  describeTurnRevert,
+  lastWithChanges,
+  type RevertFileResult,
+  revertQuestion,
+} from '../turn-revert'
 
 const done = (path: string): RevertFileResult => ({ path, kind: 'modified', action: 'restored', success: true })
 const left = (path: string): RevertFileResult => ({
@@ -74,5 +80,59 @@ describe('the question before undoing a turn', () => {
     expect(describeTurnRevert('the turn changed more files than its list holds')).toMatch(
       /The turn may have changed more, and that stays as it is now: the turn changed more files than its list holds\. Later edits/,
     )
+  })
+})
+
+const turns = [
+  { turn_id: 'new', title: null, started_at: 2, ended_at: 3, file_count: 1, files: [] },
+  { turn_id: 'old', title: 'Tidy up', started_at: 0, ended_at: 1, file_count: 3, files: [] },
+]
+
+describe('the question every way to undo asks', () => {
+  it('names the turn as the timeline does', () => {
+    expect(revertQuestion(turns, 'old')).toEqual({
+      title: 'Revert "Tidy up"?',
+      description: describeTurnRevert(),
+      confirmLabel: 'Revert turn',
+    })
+    // Without a title it is counted from the oldest.
+    expect(revertQuestion(turns, 'new').title).toBe('Revert "Turn 2"?')
+  })
+
+  it('says why the list may not hold all of it', () => {
+    const full = [{ ...turns[1], unlisted: 'the list was full' }]
+    expect(revertQuestion(full, 'old').description).toBe(describeTurnRevert('the list was full'))
+  })
+
+  it('still asks about a turn that is no longer on the list', () => {
+    expect(revertQuestion(turns, 'gone')).toMatchObject({
+      title: 'Revert this turn?',
+      description: describeTurnRevert(),
+    })
+  })
+
+  it('says in the same question that unsaved changes go too', () => {
+    expect(revertQuestion(turns, 'old', undefined, 2).description).toMatch(
+      /files that go back are lost\. So are the unsaved changes in 2 open files\.$/,
+    )
+    expect(revertQuestion(turns, 'new', undefined, 1).description).toMatch(/changes in 1 open file\.$/)
+    expect(revertQuestion(turns, 'old', ['/w/a.ts'], 1).description).toMatch(
+      /later edits to it are lost, also the unsaved ones\. A new file/,
+    )
+  })
+
+  it('is about the last turn that changed something', () => {
+    const answered = { ...turns[0], turn_id: 'answered', file_count: 0 }
+    expect(lastWithChanges([answered, ...turns])?.turn_id).toBe('new')
+    expect(lastWithChanges([answered])).toBeUndefined()
+  })
+
+  it('names a single file, also of a turn that is not on the list', () => {
+    expect(revertQuestion([], 'gone', ['/w/src/a.ts'])).toEqual({
+      title: 'Revert a.ts?',
+      description:
+        'The file goes back to how it was before this turn, and later edits to it are lost. A new file that a command made or changed stays.',
+      confirmLabel: 'Revert file',
+    })
   })
 })

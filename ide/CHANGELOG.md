@@ -345,6 +345,13 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **Every way to undo a turn asks first.** The Revert button in the diff of a
+  turn's file and the command "Revert the last turn" put the files back at
+  once, and edits made to them after the turn were gone without a word. Both
+  now ask the question the Timeline asks. It also names unsaved changes,
+  which used to be a question of their own, and the command takes the last turn
+  that changed a file. Undoing one file no longer takes the unsaved mark from
+  the others, whose edits then went with their tab.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say
