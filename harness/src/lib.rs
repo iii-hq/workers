@@ -15,6 +15,7 @@ pub mod ask;
 pub mod ask_settlement;
 pub mod ask_store;
 pub mod autocompact;
+pub mod background;
 pub mod bindings;
 pub mod budget;
 pub mod call;
