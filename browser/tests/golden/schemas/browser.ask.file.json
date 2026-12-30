@@ -35,7 +35,7 @@
         ],
         "properties": {
           "at": {
-            "description": "Where the piece begins. `0` begins the file again.",
+            "description": "Where the piece begins. `0` begins the file again, and that of file 0 the whole choice: those that came before are dropped.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0.0
@@ -53,7 +53,7 @@
             ]
           },
           "n": {
-            "description": "Which file: 0, 1, 2…",
+            "description": "Which file: 0, 1, 2…, in order.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0.0
