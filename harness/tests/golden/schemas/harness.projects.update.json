@@ -59,6 +59,15 @@
           "null"
         ]
       },
+      "icon": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Its icon: `{kind: \"emoji\", emoji}`, `{kind: \"symbol\", name}`, `{kind: \"picture\", data}` with a PNG, JPEG or WebP of at most 48 KB as a data URL, `{kind: \"letters\", text}` with one or two letters or digits, `{kind: \"folder\"}` for only the coloured folder, or `{kind: \"none\"}` for the automatic one. Anything else is `bad_icon`. Left out, the stored icon stays.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "id": {
         "type": "string"
       },
@@ -129,6 +138,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "icon": {
+            "additionalProperties": true,
+            "description": "The icon a person set: `{kind: \"emoji\", emoji}`, `{kind: \"symbol\", name}` or `{kind: \"letters\", text}` (both drawn in `color`), `{kind: \"folder\"}` (the folder in `color`) or `{kind: \"picture\", version}`, whose bytes `harness::projects::icon` answers. Absent: automatic, the icon in its repository, else letters from its name.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "id": {
             "description": "`prj_` + a ULID, made by the server.",

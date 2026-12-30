@@ -280,6 +280,7 @@ export function rowProject(
       name: project.name,
       color: project.color,
       path: path ?? undefined,
+      chatProject: project,
     }
   if (!path || path === normalizeProjectPath(defaultFolder)) return null
   return { name: baseName(path), path }

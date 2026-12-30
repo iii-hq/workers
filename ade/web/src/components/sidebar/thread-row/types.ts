@@ -9,6 +9,7 @@
  * attributes. No props for groups, settling, jump hints or several selected.
  */
 import type { ComponentProps, MouseEvent, ReactNode, Ref } from 'react'
+import type { IconProject } from '@/components/projects/ProjectIcon'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
@@ -22,6 +23,8 @@ export interface SidebarRowProject {
   readonly color?: ProjectColor
   /** The folder the chat works in; absent when it has none. */
   readonly path?: string
+  /** The chat project it is, for its icon; absent for a plain folder. */
+  readonly chatProject?: IconProject
 }
 
 export interface SidebarThreadRowProps {

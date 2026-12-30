@@ -106,6 +106,14 @@
             },
             "type": "array"
           },
+          "icon": {
+            "additionalProperties": true,
+            "description": "The icon a person set: `{kind: \"emoji\", emoji}`, `{kind: \"symbol\", name}` or `{kind: \"letters\", text}` (both drawn in `color`), `{kind: \"folder\"}` (the folder in `color`) or `{kind: \"picture\", version}`, whose bytes `harness::projects::icon` answers. Absent: automatic, the icon in its repository, else letters from its name.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "id": {
             "description": "`prj_` + a ULID, made by the server.",
             "type": "string"
