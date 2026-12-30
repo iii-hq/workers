@@ -38,6 +38,8 @@ import {
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
 import { requestChatShown } from '@/lib/chat-requests'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { becomeWindow } from '@/lib/chat-window-target'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -204,6 +206,7 @@ export function PaletteHost({
     active,
     backend,
     presentProviders,
+    openConversation,
   } = useConversationsCtx()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
@@ -239,13 +242,17 @@ export function PaletteHost({
   // rows below only know titles (and only the most recent forty).
   const openChat = useCallback(
     (id: string) => {
+      if (chatWindowSession() !== null) {
+        openConversation(id)
+        return
+      }
       select(id)
       // The chat screen may mount for this, in another workspace: its pane
       // then opens on this chat, not on the one it showed last.
       requestChatShown(id)
       openScreen('chat')
     },
-    [select, openScreen],
+    [select, openScreen, openConversation],
   )
   // Read when an answer lands, never a dependency of the search: the list
   // changes with every token a chat streams, and a search that started over
@@ -455,6 +462,10 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
+          if (chatWindowSession() !== null) {
+            void becomeWindow('#/', { kind: 'dialog', dialog: 'new-chat' })
+            return
+          }
           requestChatShown(createNew())
           openScreen('chat')
         },

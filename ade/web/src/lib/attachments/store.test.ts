@@ -81,6 +81,22 @@ describe('uploadAttachments', () => {
     expect(same.blocks.map((b) => b.name)).toEqual(['image-2.png', 'image.png'])
   })
 
+  it('says of a file the session has lost that the message goes without it', async () => {
+    const lost = {
+      id: 'n',
+      name: 'numbers.csv',
+      size: 8,
+      type: 'text/csv',
+      notInDraft: 'the session does not take it any more',
+    }
+    expect(hasStorableAttachments([lost])).toBe(true)
+    expect(await uploadAttachments('s-1', [lost], vi.fn())).toEqual({
+      blocks: [],
+      uploaded: [],
+      failures: [{ name: 'numbers.csv', reason: lost.notInDraft }],
+    })
+  })
+
   it('stores every attachment with bytes and returns its file block', async () => {
     const call = vi.fn(async (_fn: string, payload: Record<string, unknown>) =>
       stored(

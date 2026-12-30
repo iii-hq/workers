@@ -33,6 +33,8 @@ import {
   publishChatDraftSeeds,
   registerChatDraftRetirer,
 } from '@/lib/chat-draft-seeds'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { readChatWindowLayout } from '@/lib/chat-window-layout'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   withPaneTabActivated,
@@ -236,6 +238,10 @@ function withPlacedSizes(
 }
 
 function loadLocal(): LocalState {
+  // A chat's own window has its layout at hand: the shared one's local copy
+  // must not flash up in it first.
+  const chatId = chatWindowSession()
+  if (chatId !== null) return workspaceState(readChatWindowLayout(chatId))
   const fallback: LocalState = {
     tabs: defaultTabs(),
     activeTabId: defaultTabs()[0].id,

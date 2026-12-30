@@ -127,8 +127,12 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
-  /** The send was refused after `signal` aborted, when the stream is over. */
-  onSendFailed?: (error: Error) => void
+  /**
+   * How the send ended: `null` once the harness has the message. Called once,
+   * always, also when `signal` aborted meanwhile: that ends the stream, not
+   * the send.
+   */
+  onSendEnded?: (error: Error | null) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
