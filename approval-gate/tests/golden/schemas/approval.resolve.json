@@ -98,7 +98,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "resolved": {
-        "description": "false: unknown/already-resolved pending call, or one held at another `pending_at` than the request's.",
+        "description": "false: unknown/already-resolved pending call, or one held at another `pending_at` than the request's. With a `pending_at`, also a call the harness no longer waits on.",
         "type": "boolean"
       },
       "turn_resumed": {

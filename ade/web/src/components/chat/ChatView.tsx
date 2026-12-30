@@ -4469,17 +4469,15 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
-  // The waiting row last clicked or focused: the one the approve, deny and
-  // always commands answer, wherever the focus went since. The click counts
-  // by itself, since Safari does not focus a button on one.
+  // The row last clicked or focused, waiting or not: the only one the approve,
+  // deny and always commands answer, wherever the focus went since. The click
+  // counts by itself, since Safari does not focus a button on one.
   const usedRowRef = useRef<string | undefined>(undefined)
   const rememberUsedRow = (event: { target: EventTarget }) => {
     const row = (event.target as Element).closest<HTMLElement>(
       '[data-message-row]',
     )
-    if (row?.querySelector('[data-approval-actions]')) {
-      usedRowRef.current = row.dataset.messageRow
-    }
+    if (row) usedRowRef.current = row.dataset.messageRow
   }
   useEffect(() => {
     if (!commands) return
@@ -4497,7 +4495,7 @@ export function ChatView({
       )
       if (button && !button.disabled) button.click()
     }
-    // The row last used, and none once it no longer waits; with no row used,
+    // The row last used, and none while it does not wait; with no row used,
     // the only waiting call. Two are a choice the keyboard must not make.
     const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
       const used = usedRowRef.current

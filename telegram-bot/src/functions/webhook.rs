@@ -499,6 +499,9 @@ async fn handle_callback(
 
 const NOT_WAITING: &str = "Nothing was decided: this request is not waiting any more";
 
+/// How long the gate may take to answer: the call it let run goes on meanwhile.
+const LONGEST_CALL_MS: u64 = 60 * 60 * 1000;
+
 /// Answer the hold the buttons `token` were sent for. Returns what to tell the
 /// person.
 pub async fn resolve_callback(
@@ -514,33 +517,51 @@ pub async fn resolve_callback(
     let Some(data) = kv::load_approval_callback(deps, token).await else {
         return Ok(NOT_WAITING);
     };
+    let mut answer = Box::pin(answer_hold(
+        deps.clone(),
+        token.to_string(),
+        data,
+        decision,
+        approve_always,
+        cfg.timeout_ms,
+    ));
+    let wait = std::time::Duration::from_millis(cfg.timeout_ms);
+    if let Ok(told) = tokio::time::timeout(wait, &mut answer).await {
+        return told;
+    }
+    // The person is told now; the buttons and the rule wait for the gate.
+    tokio::spawn(async move {
+        if let Err(error) = answer.await {
+            tracing::warn!(%error, "approval answer failed");
+        }
+    });
+    Ok("Sent. The call may still be running")
+}
+
+async fn answer_hold(
+    deps: Deps,
+    token: String,
+    data: ApprovalCallbackData,
+    decision: ResolveDecision,
+    approve_always: bool,
+    timeout_ms: u64,
+) -> Result<&'static str, Error> {
     let allow = decision == ResolveDecision::Allow;
     let answer = approval::resolve(
         &deps.iii,
         approval::ResolveRequest {
             session_id: data.session_id.clone(),
-            function_call_id: data.function_call_id.clone(),
+            function_call_id: data.function_call_id,
             decision,
             reason: (!allow).then(|| "rejected via telegram".into()),
             namespace: data.namespace.clone(),
             pending_at: data.pending_at,
         },
-        cfg.timeout_ms,
+        LONGEST_CALL_MS,
     )
-    .await;
-    let settled = match answer {
-        Ok(answer) => answer.resolved,
-        // The gate answers an approval when the call it let run is over.
-        Err(error) if allow && timed_out(&error) => {
-            if !runs(deps, &data, cfg).await {
-                return Err(error);
-            }
-            true
-        }
-        Err(error) => return Err(error),
-    };
-    kv::delete_approval_callback(deps, token).await;
-    if !settled {
+    .await?;
+    kv::delete_approval_callback(&deps, &token).await;
+    if !answer.resolved {
         return Ok(NOT_WAITING);
     }
     if !approve_always {
@@ -552,7 +573,7 @@ pub async fn resolve_callback(
         &data.session_id,
         &data.function_id,
         data.namespace.as_deref(),
-        cfg.timeout_ms,
+        timeout_ms,
     );
     Ok(match rule.await {
         Ok(()) => "Approved always",
@@ -560,21 +581,6 @@ pub async fn resolve_callback(
             tracing::warn!(%error, "approve always failed");
             "Approved once: the rule was not saved"
         }
-    })
-}
-
-/// Also when it was the gate that waited: its error tells only in words.
-fn timed_out(error: &Error) -> bool {
-    matches!(error, Error::Timeout) || error.to_string().contains("timed out")
-}
-
-/// Whether the hold of these buttons was approved, and its call runs.
-async fn runs(deps: &Deps, data: &ApprovalCallbackData, cfg: &WorkerConfig) -> bool {
-    let pending = approval::list_pending(&deps.iii, &data.session_id, cfg.timeout_ms).await;
-    pending.unwrap_or_default().iter().any(|held| {
-        held.approved
-            && held.function_call_id == data.function_call_id
-            && (data.pending_at.is_none() || held.pending_at == data.pending_at)
     })
 }
 

@@ -35,7 +35,7 @@ they wait until a human resolves or the turn/session is purged.
 
 This worker codes against the harness contracts
 (`harness::hook::on-pre-call`, `harness::hook::on-post-call`,
-`harness::function::resolve`, `harness::on-turn-completed`,
+`harness::function::resolve`, `harness::status`, `harness::on-turn-completed`,
 `harness::filesystem::grant`/`grants` — see harness.md § Hooks / § API
 Reference) and session-manager's `session::on-deleted`. Its observers of the
 harness and session-manager functions stay `pending` while a sibling is not
@@ -88,7 +88,8 @@ iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=deny rea
 A call can be held again under the same ids, for example for a folder. Send the
 `pending_at` of the record the person was shown and the answer settles that hold
 only: when the call is held at another time by then, it changes nothing and
-returns `resolved: false`. Without `pending_at` it settles the hold there is.
+returns `resolved: false`. It returns that too when the harness no longer waits
+on the call. Without `pending_at` it settles the hold there is.
 
 ## Permission model
 
@@ -429,6 +430,7 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 | `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
+When the harness no longer waits on the call (`harness::status`), they grant nothing.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

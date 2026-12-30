@@ -182,9 +182,6 @@ pub struct PendingApprovalRecord {
     /// When the call was held: what tells one hold of a call from another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_at: Option<i64>,
-    /// Somebody approved it, and it runs.
-    #[serde(default)]
-    pub approved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

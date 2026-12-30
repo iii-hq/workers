@@ -109,8 +109,9 @@ The callback token is random and of one message. `approval::resolve` is sent the
 `pending_at` that message was for, so buttons left from an earlier hold of the
 same call decide nothing and store no rule: the toast says "Nothing was
 decided", as it does for a token already consumed (a double tap, a redelivery).
-The gate answers an approval only when the released call is over: when the wait
-runs out, `approval::list-pending` tells whether that hold was approved and runs.
+The gate answers an approval only when the released call is over. A tap waits
+`timeout_ms` for it, then the toast says "Sent": the token and the rule of
+"Approve always" are settled in the background when the gate answers.
 `catch_up_approvals` reconciles any pending
 approvals that have no keyboard message yet (e.g. created while the bot was down).
 

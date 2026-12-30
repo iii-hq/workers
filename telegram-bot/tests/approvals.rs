@@ -25,8 +25,8 @@ struct World {
     _engine: fake_engine::FakeEngine,
 }
 
-/// The gate holds `c1` at `held_at` only. With `runs`, the call it let run is
-/// not over: it marks the record and does not answer.
+/// The gate holds `c1` at `held_at` only. With `runs`, it answers once the call
+/// it let run is over ([`World::over`]).
 async fn world(held_at: i64, runs: bool) -> World {
     let state = Arc::new(Mutex::new(BTreeMap::from([(
         "session:s1:chat".to_string(),
@@ -34,6 +34,7 @@ async fn world(held_at: i64, runs: bool) -> World {
     )])));
     let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let (kept, seen) = (state.clone(), asked.clone());
+    let mut late = Vec::new();
     let engine = fake_engine::start(move |message| {
         if message["type"] != "invokefunction" {
             return Vec::new();
@@ -47,21 +48,26 @@ async fn world(held_at: i64, runs: bool) -> World {
             "state::set" => state.insert(key, data["value"].clone()).unwrap_or_default(),
             "state::delete" => state.remove(&key).unwrap_or_default(),
             "approval::resolve" => json!({ "resolved": data["pending_at"] == held_at }),
+            // A request for a folder is never marked as approved.
             "approval::list-pending" => json!({ "pending": [{ "session_id": "s1",
                 "function_call_id": "c1", "function_id": "shell::exec",
-                "pending_at": held_at, "approved": runs }] }),
+                "pending_at": held_at }] }),
             _ => Value::Null,
         };
         if function.starts_with("approval::") {
             seen.lock().unwrap().push((function.clone(), data));
         }
+        let reply = json!({ "type": "invocationresult",
+            "invocation_id": message["invocation_id"], "function_id": function, "result": result });
         if runs && function == "approval::resolve" {
+            late.push(reply);
             return Vec::new();
         }
-        vec![
-            json!({ "type": "invocationresult", "invocation_id": message["invocation_id"],
-            "function_id": function, "result": result }),
-        ]
+        let mut replies = vec![reply];
+        if function == "test::over" {
+            replies.append(&mut late);
+        }
+        replies
     })
     .await;
     let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
@@ -116,6 +122,32 @@ impl World {
     fn asked(&self) -> Vec<(String, Value)> {
         self.asked.lock().unwrap().clone()
     }
+
+    fn rules(&self) -> usize {
+        let asked = self.asked();
+        let rules = asked
+            .iter()
+            .filter(|(f, _)| f == "approval::approve-always");
+        rules.count()
+    }
+
+    /// The call is over: the gate answers, and the bot is done with the buttons.
+    async fn over(&self) {
+        let over = iii_sdk::CallRequest {
+            function_id: "test::over".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(2_000),
+        };
+        self.deps.iii.call(over).await.unwrap();
+        for _ in 0..200 {
+            if self.buttons().is_empty() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the buttons stayed");
+    }
 }
 
 #[tokio::test]
@@ -146,11 +178,7 @@ async fn approve_always_stores_a_rule_only_when_the_answer_counted() {
         let told = world.approve(token, true).await;
         assert!(told.starts_with("Nothing was decided"), "{told}");
     }
-    let asked = world.asked();
-    assert!(
-        asked.iter().all(|(f, _)| f != "approval::approve-always"),
-        "{asked:?}"
-    );
+    assert_eq!(world.rules(), 0);
 
     let current = world.hold(2).await;
     assert_eq!(world.approve(&current, true).await, "Approved always");
@@ -165,24 +193,31 @@ async fn approve_always_stores_a_rule_only_when_the_answer_counted() {
     assert_eq!(rule["function_id"], "shell::exec");
 }
 
+/// The call runs longer than a tap may wait.
 #[tokio::test]
-async fn approve_always_counts_while_the_call_still_runs() {
+async fn approve_always_stores_its_rule_when_a_long_call_is_over() {
     let world = world(1, true).await;
     let token = world.hold(1).await;
-    assert_eq!(world.approve(&token, true).await, "Approved always");
-    let asked = world.asked();
-    assert_eq!(asked.last().unwrap().0, "approval::approve-always");
-    assert!(world.buttons().is_empty());
+    let told = world.approve(&token, true).await;
+    assert!(told.starts_with("Sent"), "{told}");
+    assert_eq!(world.rules(), 0);
+    world.over().await;
+    for _ in 0..200 {
+        if world.rules() == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no rule: {:?}", world.asked());
 }
 
 #[tokio::test]
-async fn an_answer_that_ran_out_of_time_for_another_hold_stores_no_rule() {
+async fn a_late_answer_for_another_hold_stores_no_rule() {
     let world = world(2, true).await;
     let token = world.hold(1).await;
-    let cfg = world.deps.cfg().await;
-    let allow = ResolveDecision::Allow;
-    let answer = webhook::resolve_callback(&world.deps, &token, allow, true, &cfg).await;
-    assert!(answer.is_err(), "{answer:?}");
-    assert_eq!(world.asked().last().unwrap().0, "approval::list-pending");
-    assert_eq!(world.buttons(), [token], "the person can tap again");
+    let told = world.approve(&token, true).await;
+    assert!(told.starts_with("Sent"), "{told}");
+    world.over().await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(world.rules(), 0);
 }

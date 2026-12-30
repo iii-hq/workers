@@ -29,7 +29,8 @@ Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/state_unavailable`, `approval/harness_unavailable`. An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly), and so does
-a `pending_at` that is not the held record's.
+a `pending_at` that is not the held record's, or one whose call the harness no
+longer waits on.
 `session_id` / `function_call_id` must not contain `/`.
 
 ## Event functions

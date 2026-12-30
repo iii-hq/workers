@@ -23,7 +23,10 @@
 //!
 //! An answer may name the hold it is for with `pending_at`. It is compared
 //! with the record read, before anything else: when they differ, the answer
-//! is `resolved: false` and nothing is written.
+//! is `resolved: false` and nothing is written. `resolved` is then also false
+//! when the harness no longer held the call; the record goes all the same. The
+//! harness is not told `pending_at`: a `deny` sent while the call it is for
+//! already runs can still settle the folder hold that call ends in.
 //!
 //! Crash ordering: `harness::function::resolve` FIRST, then delete, then
 //! emit — a crash between the first two leaks one record until turn/session
@@ -36,8 +39,9 @@
 //! (falling back to once-style `fs_scope.grants` on failure so the user's click
 //! still works), and `always` additionally best-effort persists the root into
 //! the `shell` deployment configuration. For a call held in another namespace,
-//! `session`/`always` act as `once`. `access_duration` on a plain `function`
-//! record — or on a `deny` decision — is ignored (logged).
+//! or one the harness no longer holds, `session`/`always` act as `once`.
+//! `access_duration` on a plain `function` record — or on a `deny` decision —
+//! is ignored (logged).
 
 use serde_json::{Value, json};
 
@@ -210,12 +214,13 @@ async fn resolve_record(
     // A floor refusal claims the record with no compare-and-set, so of two
     // allows that both met the floor, the one whose delivery the harness
     // found already settled (`resolved: false` there) reports it.
-    let acknowledged = floor.is_none()
-        || reply
-            .get("resolved")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-    if !acknowledged {
+    let acknowledged = reply
+        .get("resolved")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    // An answer that names no hold is told what it was told before.
+    let resolved = acknowledged || req.pending_at.is_none();
+    if floor.is_some() && !acknowledged {
         // A resolve that settled the call itself cleans up and reports the
         // real outcome once its own harness call returns: give it a head
         // start, so this one normally collects only what a failed delete
@@ -246,7 +251,7 @@ async fn resolve_record(
                 "pending record verification failed after resolve; preserving it for retry or purge"
             );
             return Ok(ResolveResponse {
-                resolved: true,
+                resolved,
                 turn_resumed,
             });
         }
@@ -263,21 +268,21 @@ async fn resolve_record(
     } else {
         match pending::delete_with_gate(iii, &req.session_id, &req.function_call_id).await {
             Ok(Some(deleted)) => {
+                let (outcome, reason) = match (req.decision, &floor) {
+                    // The call ended some other way: nothing was decided here.
+                    _ if !acknowledged => (ResolvedOutcome::Aborted, None),
+                    (_, Some(envelope)) => (ResolvedOutcome::Deny, Some(envelope.reason.clone())),
+                    (ResolveDecision::Deny, None) => (ResolvedOutcome::Deny, req.reason.clone()),
+                    (ResolveDecision::Allow, None) => (ResolvedOutcome::Allow, None),
+                };
                 deps.sink
                     .pending_resolved(&PendingResolvedEvent {
                         session_id: deleted.session_id,
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: match (req.decision, &floor) {
-                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
-                            _ => ResolvedOutcome::Deny,
-                        },
-                        reason: match (req.decision, &floor) {
-                            (_, Some(envelope)) => Some(envelope.reason.clone()),
-                            (ResolveDecision::Deny, None) => req.reason.clone(),
-                            (ResolveDecision::Allow, None) => None,
-                        },
+                        outcome,
+                        reason,
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
@@ -300,7 +305,7 @@ async fn resolve_record(
     }
 
     Ok(ResolveResponse {
-        resolved: true,
+        resolved,
         turn_resumed,
     })
 }
@@ -530,6 +535,12 @@ async fn build_grant_allow_payload(
     }
 
     let iii = deps.iii.as_ref();
+    // These stay after the call, so a late answer must not leave them.
+    let duration = if duration != AccessDuration::Once && !harness::holds(iii, record).await {
+        AccessDuration::Once
+    } else {
+        duration
+    };
     match duration {
         AccessDuration::Once => once_payload(req, &record.turn_id, grant),
         AccessDuration::Session => {
@@ -1351,6 +1362,37 @@ mod tests {
         .await;
     }
 
+    /// The record outlived the hold: the call ended before the answer reached
+    /// the harness. It goes all the same, and nobody is told it was decided.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_the_harness_did_not_take_decides_nothing_and_cleans_up() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                    seed_record(&stack.iii).await;
+                    let res = handle(&stack.deps, answer(decision, 100)).await.unwrap();
+                    assert!(!res.resolved, "{decision:?}");
+                    assert!(
+                        state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                            .await
+                            .is_null(),
+                        "{decision:?}"
+                    );
+                }
+                assert!(wait_for(3_000, || log_snapshot(&stack.resolved).len() == 2).await);
+                for event in log_snapshot(&stack.resolved) {
+                    assert_eq!(event["outcome"], json!("aborted"), "{event}");
+                }
+                // An answer that names no hold is told what it was told before.
+                seed_record(&stack.iii).await;
+                let unnamed = req(ResolveDecision::Allow, None);
+                assert!(handle(&stack.deps, unnamed).await.unwrap().resolved);
+            },
+        )
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn unknown_call_returns_resolved_false() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -1520,6 +1562,67 @@ mod tests {
             let denied = state_get(&stack.iii, filesystem_access_state::DENIED_SCOPE, "s_1").await;
             assert!(denied.is_null(), "{denied}");
         })
+        .await;
+    }
+
+    /// A folder stays open after the call, so only a call that still waits
+    /// opens one for the session or for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_answer_for_a_call_that_no_longer_waits_opens_nothing() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                register_shell_configuration(&stack).await;
+                register_filesystem_grant_fake(&stack, false);
+                let status = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+                let told = status.clone();
+                stack.iii.register_function(
+                    "harness::status",
+                    iii_sdk::RegisterFunction::new_async(move |_: Value| {
+                        let told = told.lock().unwrap().clone();
+                        async move { Ok::<_, iii_sdk::errors::Error>(told) }
+                    }),
+                );
+                let waits = |turn: &str, status: &str, calls: &[&str]| json!({ "turn_id": turn, "status": status, "pending_function_calls": calls });
+                let grants = || {
+                    let calls = log_snapshot(&stack.harness_calls);
+                    calls.iter().filter(|c| c["__fn"].is_string()).count()
+                };
+                for ended in [
+                    Value::Null,
+                    waits("t_10", "awaiting_functions", &["c_1"]),
+                    waits("t_9", "awaiting_functions", &[]),
+                    // A stopped turn keeps the call it was held on.
+                    waits("t_9", "cancelled", &["c_1"]),
+                ] {
+                    *status.lock().unwrap() = ended.clone();
+                    for scope in [AccessDuration::Session, AccessDuration::Always] {
+                        seed_filesystem_access_record(&stack.iii, "/a/b").await;
+                        let late = ResolveRequest {
+                            pending_at: Some(100),
+                            ..grant_req(Some(scope))
+                        };
+                        assert!(!handle(&stack.deps, late).await.unwrap().resolved);
+                        assert_eq!(grants(), 0, "{ended}");
+                    }
+                }
+                let shell_cfg = crate::testkit::call(
+                    &stack.iii,
+                    "configuration::get",
+                    json!({ "id": "project-ide-custom", "raw": true }),
+                )
+                .await
+                .unwrap();
+                assert!(shell_cfg["value"]["fs"].is_null(), "{shell_cfg}");
+
+                *status.lock().unwrap() = waits("t_9", "awaiting_functions", &["c_1"]);
+                seed_filesystem_access_record(&stack.iii, "/a/b").await;
+                handle(&stack.deps, grant_req(Some(AccessDuration::Session)))
+                    .await
+                    .unwrap();
+                assert_eq!(grants(), 1);
+            },
+        )
         .await;
     }
 

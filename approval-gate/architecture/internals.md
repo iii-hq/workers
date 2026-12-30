@@ -192,7 +192,9 @@ live value and double-emit.
 Resolve order: read the record, compare its `pending_at` with the one the
 answer names, if any (another one ends it here: `resolved: false`, nothing
 written), then the approval mark (an `allow` on a `function` record only), then `harness::function::resolve`, then delete,
-then emit. An `allow` the floor refuses asks the harness to deny the call;
+then emit. When the harness answers `resolved: false`, an answer that names its
+hold returns that too, and the event's outcome is `aborted`. An `allow` the
+floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that
 describes that hold and emits its event with outcome `aborted` (the call

@@ -146,12 +146,25 @@ describe('the approve command', () => {
     expect(mocks.answered).toEqual(['deny b'])
   })
 
-  it('answers the only waiting call when no card was used', () => {
+  it('answers the only waiting call when no row was used', () => {
     draw(plain('m') + waiting('a'))
-    press(at('[data-message-row="m"] p'))
-    at('[data-message-row="m"]').focus()
+    at('[contenteditable="true"]').focus()
     expect(run('approve')).toBe(true)
     expect(mocks.answered).toEqual(['approve a'])
+  })
+
+  it.each([
+    ['clicked', () => press(at('[data-message-row="b"] p'))],
+    ['focused', () => at('[data-message-row="b"]').focus()],
+  ])('answers no other call when the row %s last does not wait', (_, use) => {
+    draw(waiting('a') + plain('b'))
+    use()
+    expect(run('approve')).toBe(false)
+    // Neither the one used before it.
+    button('a').focus()
+    use()
+    expect(run('approve')).toBe(false)
+    expect(mocks.answered).toEqual([])
   })
 
   it('is not offered when two calls wait and none was used', () => {
