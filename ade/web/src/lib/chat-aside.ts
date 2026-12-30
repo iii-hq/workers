@@ -1501,7 +1501,8 @@ export function withCounts(
   return rows.map((row) => {
     const fresh = counts[pullRequestKey(row)]
     if (fresh === undefined || isOver(row)) return row
-    if (fresh === 'old') return { ...row, checksOld: true }
+    // One without checks has none that could be old.
+    if (fresh === 'old') return row.checks ? { ...row, checksOld: true } : row
     return {
       ...row,
       counts: fresh,
