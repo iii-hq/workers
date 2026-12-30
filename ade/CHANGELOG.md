@@ -107,7 +107,7 @@
   suggestion at most, last. The words you repeat are kept in this browser only.
 - **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
   used last there. The filter "Projects" shows them alone.
-- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘G (Alt+Shift+G
   on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
   asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
   "or start without a project" in a new chat shows that key.
