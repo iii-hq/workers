@@ -421,6 +421,6 @@ cd native-ui && pnpm run build && pnpm test
   that it was skipped.
 - `tests/whole.rs` is the whole way on an engine: `III_ENGINE_BIN` or `iii`. With
   `WIDGETS_TEST_HARNESS=<url>` and `WIDGETS_TEST_SESSION=<id>` it runs against a
-  real harness.
+  real harness, and `WIDGETS_TEST_OTHER=<id>` is a second conversation there.
 - `tests/golden/schemas/` are the schemas the engine gets: `UPDATE_GOLDENS=1
   cargo test --test schemas` writes them again.

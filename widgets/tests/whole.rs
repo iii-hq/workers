@@ -4,8 +4,10 @@
 //!
 //! The harness is a stand-in here. With `WIDGETS_TEST_HARNESS=<url>` and
 //! `WIDGETS_TEST_SESSION=<id>` it is a real one, at `url`, where that
-//! conversation asks before `photos::delete` and nothing else of `photos::*`.
+//! conversation may observe, and asks before `photos::delete` and nothing else of
+//! `photos::*`.
 //! There, one test at a time (`--exact`): a second `photos` on it is refused.
+//! `WIDGETS_TEST_OTHER=<id>` is another conversation there.
 
 mod support;
 
@@ -330,6 +332,57 @@ async fn a_feed_is_of_who_may_observe_and_ends_with_the_widget() {
     stack.tell(json!({ "moved": 3 })).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(got.lock().unwrap().len(), 1);
+}
+
+/// Each conversation's calls leave the harness by the same door, so a widget that
+/// observes a function could hear what another one was answered. Only a real
+/// harness can tell them apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_another_conversation_was_answered_is_no_event() {
+    let Ok(other) = std::env::var("WIDGETS_TEST_OTHER") else {
+        return;
+    };
+    let stack = stack().await.unwrap();
+    let share = RegisterFunction::new(|given: Value| Ok::<_, Error>(given))
+        .description("An album was shared")
+        .metadata(json!({ "tells_only": true }));
+    stack.iii.register_function("photos::on-share", share);
+    let widget = json!({
+        "title": "Shared", "text": "Shared", "observes": ["photos::on-share"],
+        "source": PHOTOS.replace("photos::on-progress", "photos::on-share"),
+        "calls": ["photos::progress", "photos::pause", "photos::delete"],
+    });
+    let written = stack.write(widget).await;
+    let open = json!({ "widget_id": written["widget_id"] });
+    let opened = call(&stack.iii, "widgets::open", open).await.unwrap();
+    let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let kept = got.clone();
+    let on_feed = move |observed: iii_sdk::Observed| {
+        kept.lock()
+            .unwrap()
+            .push(observed.output.unwrap_or_default());
+        Ok::<_, Error>(json!({}))
+    };
+    let iii = &stack.iii;
+    iii.register_function("test-app::on-feed", RegisterFunction::new(on_feed));
+    let source = iii_sdk::Source::function("widget::feed")
+        .args(json!({ "pass": opened["pass"], "fn": "photos::on-share" }))
+        .capture([iii_sdk::protocol::Capture::Output]);
+    let options = iii_sdk::ObserverOptions::default().id("test-other");
+    let observer = iii.observe_with(source, "test-app::on-feed", options);
+    observer.ready().await.unwrap();
+    for (session_id, album) in [(&other, "theirs"), (&stack.session_id, "ours")] {
+        let share = json!({ "session_id": session_id, "by": "widget:w_test@1",
+            "function_id": "photos::on-share", "arguments": { "album": album } });
+        let shared = call(iii, "harness::outside::call", share).await.unwrap();
+        assert_eq!(shared["outcome"], "done", "{shared}");
+    }
+    until("our own", || async { !got.lock().unwrap().is_empty() }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        *got.lock().unwrap(),
+        [json!({ "event": { "album": "ours" } })]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

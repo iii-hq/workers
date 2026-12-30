@@ -40,8 +40,16 @@ struct Drawn {
 
 /// A widget that observes [`TELLS`], drawn in an app that observes for it.
 async fn drawn(more: Value) -> Drawn {
+    let drawn = observed_by_the_app(TELLS, more, |_| {}).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    drawn
+}
+
+/// `meanwhile`: between the widget's writing and its drawing.
+async fn observed_by_the_app(id: &str, more: Value, meanwhile: impl FnOnce(&Bench)) -> Drawn {
     let bench = bench();
-    let written = bench.worker.write(observing(&[TELLS])).await;
+    let written = bench.worker.write(observing(&[id])).await;
+    meanwhile(&bench);
     let widget_id = written
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .widget
@@ -53,7 +61,7 @@ async fn drawn(more: Value) -> Drawn {
     feed::register(&iii, &bench.worker);
     let is_feed = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == feed::FEED;
     mini.wait("widget::feed", is_feed).await;
-    let mut args = json!({ "pass": pass, "fn": TELLS });
+    let mut args = json!({ "pass": pass, "fn": id });
     args.as_object_mut()
         .unwrap()
         .extend(more.as_object().unwrap().clone());
@@ -62,14 +70,12 @@ async fn drawn(more: Value) -> Drawn {
         "revision": 2, "observer": { "id": THEIRS, "args": args, "filters": {},
             "target": "app::on-feed", "capture": ["output"] } }),
     );
-    let drawn = Drawn {
+    Drawn {
         mini,
         bench,
         widget_id,
         _iii: iii,
-    };
-    assert_eq!(drawn.answered().await, Value::Null);
-    drawn
+    }
 }
 
 impl Drawn {
@@ -143,6 +149,23 @@ async fn an_archived_conversation_hears_nothing_more() {
     drawn.happens(json!("after"));
     assert_eq!(drawn.refused().await, "archived");
     assert_eq!(drawn.passed_on().await, [json!("before")]);
+}
+
+/// Written when it was still so.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_so_no_longer_is_not_observed() {
+    let says_nothing = |bench: &Bench| bench.fake.say(|said| said.functions.clear());
+    let drawn = observed_by_the_app("orders::on-new", json!({}), says_nothing).await;
+    assert_eq!(drawn.answered().await, "not_allowed");
+    let archived = |bench: &Bench| bench.fake.talk(false, true);
+    let drawn = observed_by_the_app(TELLS, json!({}), archived).await;
+    assert_eq!(drawn.answered().await, "archived");
+    assert!(
+        drawn
+            .mini
+            .all(|frame| frame["type"] == "observe")
+            .is_empty()
+    );
 }
 
 /// Without a touch and unasked, a route, a trigger on a table and a place in a
