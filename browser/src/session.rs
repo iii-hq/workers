@@ -2081,14 +2081,15 @@ impl Session {
     /// `density`, described in CSS pixels. Refused (to be
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
-    /// as a frame of the new one.
+    /// as a frame of the new one. With the URL of the page that it is of.
     pub(crate) async fn capture_frame(
         &self,
         quality: i64,
         density: f64,
-    ) -> Result<ScreencastFrameEvent, String> {
-        // First, as a click that this waits for may scroll the page.
+    ) -> Result<(ScreencastFrameEvent, String), String> {
+        // First, as a click that this waits for may scroll the page, or leave it.
         let posing = self.pose(Some(density)).await;
+        let url = self.tab.url();
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -2178,7 +2179,7 @@ impl Session {
         if !self.frame_fits(&frame, &bytes, density) {
             return Err("the capture came out at another size than its viewport".to_string());
         }
-        Ok(frame)
+        Ok((frame, url))
     }
 
     /// Whether a frame's JPEG is the picture its metadata names. In the
@@ -4058,7 +4059,6 @@ impl Sessions {
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
                 let density = session.frame_limits().0;
-                let url = session.tab.url();
                 let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
@@ -4070,7 +4070,7 @@ impl Sessions {
                 match captured {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
-                    Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
+                    Ok((frame, url)) if !session.has_fresh_frame(since) && current(&frame) => {
                         let published = session.publish_frame(Arc::new(frame), density, url).await;
                         tracing::debug!(
                             session_id = %session.id,
@@ -4130,9 +4130,8 @@ impl Sessions {
                 return Some(latest);
             }
             let density = session.frame_limits().0;
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
-            let frame = captured
+            let (frame, url) = captured
                 .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
                 .ok()?;
             let mut slot = session
@@ -4212,11 +4211,10 @@ impl Sessions {
             // and the picture.
             let emulation = session.emulation.lock().await;
             let density = session.sharp_density();
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
             drop(emulation);
             match captured {
-                Ok(frame) => {
+                Ok((frame, url)) => {
                     failed = 0;
                     let now = tokio::time::Instant::now();
                     session.rest.captured(&capture, now, || {
