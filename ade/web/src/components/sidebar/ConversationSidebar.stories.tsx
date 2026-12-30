@@ -189,6 +189,9 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           onSelect={setActiveId}
           onRename={fn()}
           onRemove={fn()}
+          onImport={fn()}
+          onExport={fn()}
+          onExportAll={fn()}
           finishedUnseen={FINISHED_UNSEEN}
         />
       </PageSidebar>

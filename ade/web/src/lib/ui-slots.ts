@@ -472,6 +472,27 @@ export function setUiAssetsStatus(status: UiAssetsStatus): void {
   uiAssetsStatusStore.set(status)
 }
 
+/**
+ * Resolves once the workers' UI is registered (or the engine serves none),
+ * for a reader outside React that needs all of it. Rejects when it takes
+ * longer than `timeoutMs`.
+ */
+export function whenUiAssetsSettled(timeoutMs = 15_000): Promise<void> {
+  if (uiAssetsStatusStore.get() !== 'loading') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      off()
+      reject(new Error('Worker pages are still loading. Try again.'))
+    }, timeoutMs)
+    const off = uiAssetsStatusStore.subscribe(() => {
+      if (uiAssetsStatusStore.get() === 'loading') return
+      clearTimeout(timer)
+      off()
+      resolve()
+    })
+  })
+}
+
 /** Whether this tab leaves out its engine's worker pages (lib/ui-loader.tsx). */
 export function getWorkerPagesOff(): boolean {
   return workerPagesOffStore.get()
@@ -548,6 +569,11 @@ export function useExtMessageBlockRenderers(): ReadonlyMap<
 
 export function useExtPages(): readonly RegisteredPage[] {
   return useSyncExternalStore(pagesStore.subscribe, pagesStore.get, () => EMPTY)
+}
+
+/** The renderers registered now, for a reader outside React. */
+export function getExtRenderers(): readonly RegisteredRenderer[] {
+  return renderersStore.get()
 }
 
 export function useExtRenderers(): readonly RegisteredRenderer[] {

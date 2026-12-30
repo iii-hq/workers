@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { useChatExport } from '@/hooks/use-chat-export'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
@@ -57,6 +58,7 @@ import {
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { ChatExportStatus } from './ChatExportStatus'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -592,6 +594,8 @@ export function ChatPanel({
     [conversations, performRemoval],
   )
 
+  const chatExport = useChatExport(conversations)
+
   const cancelRemoval = useCallback(() => {
     if (removalWaitRef.current) return
     setPendingRemoval(null)
@@ -763,6 +767,9 @@ export function ChatPanel({
               onSelect={handleSelect}
               onRename={rename}
               onRemove={requestRemoval}
+              onExport={(id, kind) => chatExport.start({ kind, id })}
+              onExportAll={() => chatExport.start({ kind: 'all' })}
+              exporting={chatExport.running}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
@@ -858,6 +865,7 @@ export function ChatPanel({
           }
         />
       ) : null}
+      <ChatExportStatus chatExport={chatExport} />
       <ConfirmDialog
         open={pendingRemoval !== null}
         onOpenChange={(open) => {

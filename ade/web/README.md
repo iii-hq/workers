@@ -104,7 +104,12 @@ normal auto-lock resumes after all activity finishes or is cancelled.
   Double-click a row (or F2) to open Conversation details: name,
   description and project, written with one `session::patch-meta`
   (`session::set-meta` on an engine without it);
-  hover to reveal the delete affordance (`session::delete`).
+  the row's ⋯ menu deletes the chat (`session::delete`) and exports it as
+  Markdown (copied, or a file, also with its sub-agents' chats).
+- **Export all chats**, beside Import: one zip with every chat of the engine,
+  archived ones, automations and sub-agents too. `markdown/` is to read,
+  `json/` (`format: "iii-chat"`) is to convert for another app, `files/` has
+  what was attached. An export hides what a worker's `redactRaw` hides.
 - **Worktree surface** backed by the optional
   [worktree](../../worktree) worker: a worktrees tab in the
   working-directory picker (picking validates the path and claims the

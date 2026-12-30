@@ -16,8 +16,8 @@ import type {
 } from '@/types/chat'
 import {
   buildExportFilename,
+  conversationForExport,
   conversationToMarkdown,
-  fetchWorkerVersions,
   formatTimestamp,
   messagesToMarkdown,
 } from './export-session'
@@ -230,53 +230,6 @@ describe('conversationToMarkdown', () => {
   })
 })
 
-describe('conversationToMarkdown — workers block', () => {
-  it('renders sorted name: version bullets after the message count', () => {
-    const out = conversationToMarkdown(baseConversation(), [
-      { name: 'llm-router', version: '1.3.3' },
-      { name: 'console', version: '1.7.2' },
-      { name: 'harness', version: '1.5.2' },
-    ])
-    const idx = out.indexOf('- Workers:')
-    expect(idx).toBeGreaterThan(out.indexOf('- Message count: 0'))
-    expect(out).toContain(
-      '- Workers:\n  - console: 1.7.2\n  - harness: 1.5.2\n  - llm-router: 1.3.3',
-    )
-  })
-
-  it('collapses exact name: version duplicates', () => {
-    const out = conversationToMarkdown(baseConversation(), [
-      { name: 'harness', version: '1.5.2' },
-      { name: 'harness', version: '1.5.2' },
-      { name: 'harness', version: '1.5.1' },
-    ])
-    expect(out).toContain('- Workers:\n  - harness: 1.5.1\n  - harness: 1.5.2')
-    expect(out.match(/ {2}- harness: 1\.5\.2/g)).toHaveLength(1)
-  })
-
-  it('renders (no version) when a worker has no version', () => {
-    const out = conversationToMarkdown(baseConversation(), [
-      { name: 'browser' },
-    ])
-    expect(out).toContain('- Workers:\n  - browser: (no version)')
-  })
-
-  it('renders _(unavailable)_ when workers is null', () => {
-    const out = conversationToMarkdown(baseConversation(), null)
-    expect(out).toContain('- Workers: _(unavailable)_')
-  })
-
-  it('renders _(none connected)_ when workers is an empty array', () => {
-    const out = conversationToMarkdown(baseConversation(), [])
-    expect(out).toContain('- Workers: _(none connected)_')
-  })
-
-  it('omits the Workers line entirely when workers is undefined', () => {
-    const out = conversationToMarkdown(baseConversation())
-    expect(out).not.toContain('- Workers')
-  })
-})
-
 describe('buildExportFilename', () => {
   it('uses the first 8 chars of the conversation id', () => {
     const filename = buildExportFilename(baseConversation())
@@ -290,52 +243,6 @@ describe('buildExportFilename', () => {
   })
 })
 
-describe('fetchWorkerVersions', () => {
-  beforeEach(() => {
-    mockCall.mockReset()
-  })
-
-  it('calls engine::workers::list with a 2s timeout and maps name/version', async () => {
-    mockCall.mockResolvedValue({
-      workers: [
-        { id: 'w1', name: 'harness', version: '1.5.2', status: 'connected' },
-        { id: 'w2', name: null, version: '0.2.4', status: 'connected' },
-        { id: 'w3', name: 'browser', version: null, status: 'connected' },
-      ],
-    })
-    const out = await fetchWorkerVersions()
-    expect(mockCall).toHaveBeenCalledWith(
-      'engine::workers::list',
-      {},
-      { timeoutMs: 2000 },
-    )
-    expect(out).toEqual([
-      { name: 'harness', version: '1.5.2' },
-      { name: 'w2', version: '0.2.4' },
-      { name: 'browser', version: undefined },
-    ])
-  })
-
-  it('returns null when the call rejects (timeout or error)', async () => {
-    mockCall.mockRejectedValue(new Error('timeout'))
-    await expect(fetchWorkerVersions()).resolves.toBeNull()
-  })
-
-  it('returns null when the response has no workers array', async () => {
-    mockCall.mockResolvedValue({ nope: true })
-    await expect(fetchWorkerVersions()).resolves.toBeNull()
-  })
-
-  it('skips malformed entries but keeps valid ones', async () => {
-    mockCall.mockResolvedValue({
-      workers: [null, 42, { version: '9.9.9' }, { id: 'ok', version: '1.0.0' }],
-    })
-    await expect(fetchWorkerVersions()).resolves.toEqual([
-      { name: 'ok', version: '1.0.0' },
-    ])
-  })
-})
-
 describe('buildExportFilename with suffix', () => {
   it('inserts the suffix between id and timestamp', () => {
     const filename = buildExportFilename(baseConversation(), 'full')
@@ -343,23 +250,34 @@ describe('buildExportFilename with suffix', () => {
   })
 })
 
-describe('conversationToMarkdown — sub-agents bullet', () => {
-  it('renders the count after the workers block', () => {
-    const out = conversationToMarkdown(baseConversation(), [], 3)
-    const workersIdx = out.indexOf('- Workers:')
-    const subIdx = out.indexOf('- Sub-agents: 3')
-    expect(workersIdx).toBeGreaterThan(-1)
-    expect(subIdx).toBeGreaterThan(workersIdx)
+describe('conversationToMarkdown header', () => {
+  it('counts the sub-agents only in an export that has them', () => {
+    expect(conversationToMarkdown(baseConversation(), 2)).toContain(
+      '- Sub-agents: 2',
+    )
+    expect(conversationToMarkdown(baseConversation())).not.toContain(
+      'Sub-agents',
+    )
   })
 
-  it('renders _(unavailable)_ when discovery failed (null)', () => {
-    const out = conversationToMarkdown(baseConversation(), [], null)
-    expect(out).toContain('- Sub-agents: _(unavailable)_')
+  it('leaves out a model the chat does not have', () => {
+    const chat = { ...baseConversation(), model: null }
+    expect(conversationToMarkdown(chat)).not.toContain('Model')
   })
 
-  it('omits the bullet entirely when undefined', () => {
-    const out = conversationToMarkdown(baseConversation(), [])
-    expect(out).not.toContain('- Sub-agents')
+  it('names the pictures of a reply, without a size that is not known', () => {
+    const picture = { id: 'p', name: 'chart.png', size: 0, type: 'image/png' }
+    const out = messagesToMarkdown([
+      {
+        id: 'a',
+        role: 'assistant',
+        content: '',
+        createdAt: 1,
+        pictures: [picture],
+      },
+    ])
+    expect(out).toContain('`chart.png` (image/png)')
+    expect(out).not.toContain('_(empty)_')
   })
 })
 
@@ -380,5 +298,57 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp(Date.UTC(2025, 0, 1, 12, 0, 0))).toBe(
       '2025-01-01T12:00:00.000Z',
     )
+  })
+})
+
+describe('conversationForExport', () => {
+  beforeEach(() => {
+    mockCall.mockReset()
+  })
+
+  const stored = {
+    messages: [
+      {
+        entry_id: 'e1',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'the whole story' }],
+          timestamp: 1,
+        },
+      },
+    ],
+  }
+
+  it('reads the transcript of a chat that was listed but never opened', async () => {
+    mockCall.mockResolvedValue(stored)
+    const out = await conversationForExport({
+      ...baseConversation(),
+      hydrated: false,
+    })
+    expect(mockCall).toHaveBeenCalledWith(
+      'session::messages',
+      expect.objectContaining({
+        session_id: 'conv-12345678-abcd',
+        include_image_data: false,
+      }),
+      undefined,
+    )
+    expect(conversationToMarkdown(out)).toContain('the whole story')
+  })
+
+  it('uses a window that already holds everything as is', async () => {
+    const whole = { ...baseConversation(), hydrated: true }
+    expect(await conversationForExport(whole)).toBe(whole)
+    expect(mockCall).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['never opened', { hydrated: false }],
+    ['paged', { hydrated: true, history: { hasMore: true } }],
+  ])('rejects rather than hand on a partial chat: %s', async (_, extra) => {
+    mockCall.mockRejectedValue(new Error('engine offline'))
+    await expect(
+      conversationForExport({ ...baseConversation(), ...extra }),
+    ).rejects.toThrow('engine offline')
   })
 })

@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Message } from '@/types/chat'
+import { loadExportRedactor } from './export-redaction'
+import {
+  registerExtObserverActivityRenderer,
+  registerExtRenderer,
+  setUiAssetsStatus,
+} from './ui-slots'
+
+const cleanups: Array<() => void> = []
+const hide = (value: unknown) =>
+  JSON.parse(JSON.stringify(value).replaceAll('rt_secret', '[hidden]'))
+const register = (redactRaw: (value: unknown) => unknown) => {
+  cleanups.push(
+    registerExtRenderer({
+      renderer: {
+        id: 'runner',
+        isMatch: (id) => id === 'runner::exec',
+        tryRender: () => null,
+        redactRaw,
+      },
+      scope: 'runner',
+      path: 'runner/ui.js',
+    }),
+    registerExtObserverActivityRenderer({
+      renderer: {
+        id: 'runner',
+        isMatch: (id) => id === 'runner::on-exit',
+        tryRender: () => null,
+        redactRaw,
+      },
+      scope: 'runner',
+      path: 'runner/ui.js',
+    }),
+  )
+}
+
+const call = (functionId: string): Message => ({
+  id: functionId,
+  role: 'function-call',
+  functionId,
+  input: { runtime_id: 'rt_secret' },
+  output: { ok: 'rt_secret' },
+  createdAt: 1,
+})
+
+beforeEach(() => {
+  setUiAssetsStatus('ready')
+})
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  setUiAssetsStatus('unavailable')
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('loadExportRedactor', () => {
+  it('hides what the worker hides, in its own calls only', async () => {
+    register(hide)
+    const redact = await loadExportRedactor()
+    const [own, other] = redact([call('runner::exec'), call('other::exec')])
+    expect(JSON.stringify(own)).not.toContain('rt_secret')
+    expect(JSON.stringify(own)).toContain('[hidden]')
+    expect(other).toEqual(call('other::exec'))
+  })
+
+  it('withholds the values when the worker cannot hide them', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    register(() => {
+      throw new Error('broken')
+    })
+    const redact = await loadExportRedactor()
+    expect(JSON.stringify(redact([call('runner::exec')]))).not.toContain(
+      'rt_secret',
+    )
+  })
+
+  it('hides an observed event in the notification that brought it', async () => {
+    register(hide)
+    const redact = await loadExportRedactor()
+    const [notification] = redact([
+      {
+        id: 'n',
+        role: 'user',
+        notification: true,
+        observerId: 'sub_1',
+        content: '[notification] exit: {"runtime_id":"rt_secret"}',
+        createdAt: 1,
+      },
+      {
+        id: 'f',
+        role: 'system',
+        kind: 'observer-fired',
+        content: 'exit',
+        observer: {
+          observer_id: 'sub_1',
+          function_id: 'runner::on-exit',
+          target: 'harness::send',
+          once: true,
+          retired: true,
+          fired_at: 1,
+        },
+        createdAt: 1,
+      },
+    ])
+    expect(notification).toMatchObject({
+      content: '[notification] exit: {"runtime_id":"[hidden]"}',
+    })
+  })
+
+  it('waits for the workers’ UI, which knows what to hide', async () => {
+    setUiAssetsStatus('loading')
+    const loading = loadExportRedactor()
+    register(hide)
+    setUiAssetsStatus('ready')
+    const redact = await loading
+    expect(JSON.stringify(redact([call('runner::exec')]))).not.toContain(
+      'rt_secret',
+    )
+  })
+
+  it('gives up rather than export what a worker would hide', async () => {
+    vi.useFakeTimers()
+    setUiAssetsStatus('loading')
+    const loading = expect(loadExportRedactor()).rejects.toThrow(
+      'Worker pages are still loading',
+    )
+    await vi.advanceTimersByTimeAsync(15_000)
+    await loading
+  })
+})

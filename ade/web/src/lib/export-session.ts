@@ -5,7 +5,7 @@
  * attachments listed by metadata only (no base64 payload).
  */
 
-import { getIiiClient } from '@/lib/iii-client'
+import { saveBlob } from '@/lib/save-blob'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 import type {
@@ -42,8 +42,10 @@ function formatJson(value: unknown): string {
 function renderAttachments(attachments: readonly Attachment[]): string {
   // dataUrl is intentionally omitted — base64 payloads would balloon the
   // markdown and aren't useful for an AI doing transcript analysis.
+  // A picture read without its bytes has no size to name.
   const items = attachments.map(
-    (a) => `\`${a.name}\` (${a.type || 'unknown'}, ${formatBytes(a.size)})`,
+    (a) =>
+      `\`${a.name}\` (${a.type || 'unknown'}${a.size > 0 ? `, ${formatBytes(a.size)}` : ''})`,
   )
   return `**Attachments:** ${items.join(', ')}`
 }
@@ -62,7 +64,13 @@ function renderMessage(message: Message): string {
       if (message.model) meta.push(message.model)
       const header =
         meta.length > 0 ? `## Assistant (${meta.join(', ')})` : '## Assistant'
-      return `${header}\n${message.content || '_(empty)_'}`
+      const pictures = message.pictures ?? []
+      const parts = [header]
+      if (message.content || pictures.length === 0) {
+        parts.push(message.content || '_(empty)_')
+      }
+      if (pictures.length > 0) parts.push('', renderAttachments(pictures))
+      return parts.join('\n')
     }
     case 'thought': {
       return `## Thought\n${message.content || '_(empty)_'}`
@@ -116,74 +124,15 @@ export function messagesToMarkdown(messages: Message[]): string {
   return messages.map(renderMessage).join('\n\n')
 }
 
-/** One connected worker as reported by `engine::workers::list`. */
-export interface WorkerVersion {
-  name: string
-  version?: string
-}
-
-const WORKERS_LIST_RPC = 'engine::workers::list'
-const WORKERS_LIST_TIMEOUT_MS = 2000
-
-/**
- * Best-effort snapshot of connected workers for the export header.
- * Lenient by design: `null` on any failure (offline engine, timeout,
- * malformed payload) — the caller renders `_(unavailable)_` and the
- * export proceeds. Deliberately does not reuse the zod schema in
- * `components/chat/engine/parsers.ts` (lib must not import components).
- */
-export async function fetchWorkerVersions(): Promise<WorkerVersion[] | null> {
-  try {
-    const client = await getIiiClient()
-    const res = await client.call<unknown>(
-      WORKERS_LIST_RPC,
-      {},
-      { timeoutMs: WORKERS_LIST_TIMEOUT_MS },
-    )
-    const workers = (res as { workers?: unknown } | null)?.workers
-    if (!Array.isArray(workers)) return null
-    const out: WorkerVersion[] = []
-    for (const entry of workers) {
-      if (typeof entry !== 'object' || entry === null) continue
-      const rec = entry as { id?: unknown; name?: unknown; version?: unknown }
-      const name =
-        typeof rec.name === 'string' && rec.name !== ''
-          ? rec.name
-          : typeof rec.id === 'string' && rec.id !== ''
-            ? rec.id
-            : null
-      if (name === null) continue
-      out.push({
-        name,
-        version:
-          typeof rec.version === 'string' && rec.version !== ''
-            ? rec.version
-            : undefined,
-      })
-    }
-    return out
-  } catch {
-    return null
-  }
-}
-
-/**
- * `- Workers:` metadata bullet. `null` means the fetch failed (best-effort
- * export still proceeds); `[]` means the engine answered with no workers.
- */
-function renderWorkersBlock(workers: WorkerVersion[] | null): string[] {
-  if (workers === null) return ['- Workers: _(unavailable)_']
-  if (workers.length === 0) return ['- Workers: _(none connected)_']
-  const lines = workers.map(
-    (w) => `  - ${w.name}: ${w.version ?? '(no version)'}`,
-  )
-  return ['- Workers:', ...Array.from(new Set(lines)).sort()]
-}
+/** What an export says of a chat; a listed session has as much. */
+export type ExportedChat = Pick<
+  Conversation,
+  'id' | 'title' | 'model' | 'createdAt' | 'updatedAt' | 'messages'
+>
 
 export function conversationToMarkdown(
-  conversation: Conversation,
-  workers?: WorkerVersion[] | null,
-  subagentCount?: number | null,
+  conversation: ExportedChat,
+  subagentCount?: number,
 ): string {
   const header: string[] = [
     `# Session: ${conversation.title}`,
@@ -191,16 +140,9 @@ export function conversationToMarkdown(
     `- ID: \`${conversation.id}\``,
     `- Created: ${formatTimestamp(conversation.createdAt)}`,
     `- Updated: ${formatTimestamp(conversation.updatedAt)}`,
-    `- Model: \`${conversation.model}\``,
+    ...(conversation.model ? [`- Model: \`${conversation.model}\``] : []),
     `- Message count: ${conversation.messages.length}`,
-    ...(workers !== undefined ? renderWorkersBlock(workers) : []),
-    ...(subagentCount !== undefined
-      ? [
-          subagentCount === null
-            ? '- Sub-agents: _(unavailable)_'
-            : `- Sub-agents: ${subagentCount}`,
-        ]
-      : []),
+    ...(subagentCount !== undefined ? [`- Sub-agents: ${subagentCount}`] : []),
     '',
     '---',
     '',
@@ -218,7 +160,7 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n)
 }
 
-function timestampSlug(now: Date = new Date()): string {
+export function timestampSlug(now: Date = new Date()): string {
   const y = now.getFullYear()
   const m = pad2(now.getMonth() + 1)
   const d = pad2(now.getDate())
@@ -236,28 +178,14 @@ export function buildExportFilename(
   return `iii-session-${shortId}${tag}-${timestampSlug()}.md`
 }
 
-/**
- * Starts a browser download of the rendered markdown. Fetches connected
- * worker versions first (best-effort, ≤2 s) so the header records the stack.
- * Returns the filename so callers can announce it (e.g. via a live region).
- */
-
-/** Blob + anchor download shared by both export entry points. */
 export function startMarkdownDownload(
   markdown: string,
   filename: string,
 ): void {
-  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  // Revoke on the next tick so Safari has time to honour the click.
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  saveBlob(
+    new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
+    filename,
+  )
 }
 
 /**
@@ -267,43 +195,26 @@ export function startMarkdownDownload(
  * newest page, scrolling up loads more, and collapsed function-call runs arrive
  * as placeholders with no arguments or results (`unloaded`). An export from
  * that window would be a file with a hole at the top and empty calls in the
- * middle. When the window is partial — pages above it, or a placeholder in
- * it — the whole active path is read again, pictures included, since a
- * markdown file cannot fetch a thumbnail later. A window that already holds
- * everything is used as is, and a failed read falls back to it rather than
- * failing the download.
+ * middle. When the window is partial — pages above it, a placeholder in it,
+ * or a chat listed but not open (never hydrated, or stale since it left the
+ * screen) — the whole active path is read again, without the pictures'
+ * bytes: Markdown only names them. A window that already holds everything is
+ * used as is. A failed read rejects: a file with a hole in it
+ * looks complete to whoever opens it.
  */
 export async function conversationForExport(
   conversation: Conversation,
 ): Promise<Conversation> {
   const partial =
+    conversation.hydrated === false ||
     conversation.history?.hasMore === true ||
     conversation.messages.some(
       (m) => m.role === 'function-call' && m.unloaded === true,
     )
   if (!partial) return conversation
-  try {
-    const items = await fetchTranscript(conversation.id, {
-      includeImageData: true,
-    })
-    return {
-      ...conversation,
-      messages: transcriptToMessages(items, conversation.id),
-    }
-  } catch {
-    return conversation
+  const items = await fetchTranscript(conversation.id)
+  return {
+    ...conversation,
+    messages: transcriptToMessages(items, conversation.id),
   }
-}
-
-export async function downloadConversationAsMarkdown(
-  conversation: Conversation,
-): Promise<string> {
-  const workers = await fetchWorkerVersions()
-  const markdown = conversationToMarkdown(
-    await conversationForExport(conversation),
-    workers,
-  )
-  const filename = buildExportFilename(conversation)
-  startMarkdownDownload(markdown, filename)
-  return filename
 }

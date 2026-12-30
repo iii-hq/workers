@@ -59,6 +59,34 @@ describe('ConversationSidebar kind filter', () => {
   })
 })
 
+describe('ConversationSidebar export', () => {
+  const button = (list: Conversation[], exporting = false) => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={list}
+          activeId={null}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+          onExportAll={vi.fn()}
+          exporting={exporting}
+        />
+      </TooltipProvider>,
+    )
+    return html.match(/<button[^>]*aria-label="Export all chats"[^>]*>/)?.[0]
+  }
+  const isDisabled = (tag?: string) => /\sdisabled(=|\s|>)/.test(tag ?? '')
+
+  it('offers every chat beside Import, once there is one and none runs', () => {
+    const list = [conversation('a', 'A chat')]
+    expect(button(list)).toBeDefined()
+    expect(isDisabled(button(list))).toBe(false)
+    expect(isDisabled(button(list, true))).toBe(true)
+    expect(isDisabled(button([]))).toBe(true)
+  })
+})
+
 describe('ConversationSidebar drafts', () => {
   it('leaves an unsent new chat off the list until its first send', () => {
     const html = renderToStaticMarkup(

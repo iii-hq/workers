@@ -6,6 +6,7 @@ import {
   Plus,
   Search,
   Sidebar,
+  Upload,
 } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -30,6 +31,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { ChatExportKind } from '@/hooks/use-chat-export'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -111,6 +113,12 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** "Export" in a row's menu. */
+  onExport?: (id: string, kind: ChatExportKind) => void
+  /** Export every chat of the engine — the action beside Import. */
+  onExportAll?: () => void
+  /** An export runs: another cannot start. */
+  exporting?: boolean
   /**
    * The engine's chat projects (chat-projects §1.3.1); absent on an engine
    * without them, where Project groups by folder as before.
@@ -269,6 +277,9 @@ export function ConversationSidebar({
   onSelect,
   onRename,
   onRemove,
+  onExport,
+  onExportAll,
+  exporting = false,
   chatProjects,
   defaultFolder,
   onSaveDetails,
@@ -596,6 +607,12 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
+  /* Every parent, whatever the filters hide: an export can still include
+     sub-agents the list does not show. */
+  const parentIds = useMemo(
+    () => new Set(conversations.map((c) => c.parentId)),
+    [conversations],
+  )
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -908,6 +925,8 @@ export function ConversationSidebar({
         onSelect={() => onSelect(c.id)}
         onRename={(title) => onRename(c.id, title)}
         onRemove={() => onRemove(c.id)}
+        onExport={onExport ? (kind) => onExport(c.id, kind) : undefined}
+        hasSubagents={parentIds.has(c.id)}
         onSaveDetails={
           onSaveDetails ? (draft) => onSaveDetails(c.id, draft) : undefined
         }
@@ -1211,6 +1230,17 @@ export function ConversationSidebar({
               onClick={onImport}
             >
               <Download className="size-4" aria-hidden />
+            </IconButton>
+          ) : null}
+          {onExportAll ? (
+            <IconButton
+              label="Export all chats"
+              tooltip={narrow ? false : undefined}
+              size={narrow ? 'touch' : 'sm'}
+              disabled={exporting || started.length === 0}
+              onClick={onExportAll}
+            >
+              <Upload className="size-4" aria-hidden />
             </IconButton>
           ) : null}
           <ConversationFilterMenu

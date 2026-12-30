@@ -47,6 +47,11 @@
 
 ### Added
 
+- **Take your chats with you.** Export all chats, beside Import chats, saves one zip with every chat of
+  the engine, archived ones and sub-agents too: Markdown to read, JSON to convert for another app, and
+  the attached files. **Export** in a chat's menu copies that chat as Markdown or downloads it, also
+  with its sub-agents. An export hides the values a worker keeps out of the raw view, and one that
+  can't read everything says what is missing.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.

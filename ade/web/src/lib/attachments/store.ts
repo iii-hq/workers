@@ -69,6 +69,8 @@ export interface PutAttachmentResponse {
 export interface GetAttachmentResponse {
   attachment: AttachmentMeta
   data: string | null
+  /** Where `data` starts in the file; absent when it is the whole file. */
+  offset?: number
 }
 
 export interface UploadedAttachments {
@@ -270,9 +272,15 @@ function describeStoreFailure(err: unknown): string {
  * yields a binary string; copying it byte by byte is what keeps the result
  * identical to what was uploaded, not a UTF-8 re-encoding of it.
  */
-export function base64ToBlob(data: string, mime: string): Blob {
+export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return new Blob([bytes], { type: mime || 'application/octet-stream' })
+  return bytes
+}
+
+export function base64ToBlob(data: string, mime: string): Blob {
+  return new Blob([base64ToBytes(data)], {
+    type: mime || 'application/octet-stream',
+  })
 }
