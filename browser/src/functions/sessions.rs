@@ -104,6 +104,10 @@ pub struct SessionInfo {
     /// True while the tab has its page open. A sleeping tab (false) is
     /// listed and usable; the next call on it reopens the page at `url`.
     pub active: bool,
+    /// Of a window that a site opened: the tab whose page opened it, while
+    /// that is there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opener: Option<String>,
     /// Lifetime the tab was opened with, when any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
