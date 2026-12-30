@@ -18,6 +18,7 @@
 //! person installs later wins without anyone deleting anything.
 
 pub mod install;
+pub mod oopif;
 pub mod provided;
 pub mod provider;
 

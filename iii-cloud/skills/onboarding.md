@@ -239,8 +239,10 @@ own GitHub login. Run `iii-cloud::status {refresh: true}` to see the pull reques
 Your job ends when `check {run: true}` passed on the commit. Tell the person
 to review and deploy on the page: the "Merge and deploy…" button for production
 (its dialog merges and deploys), "Deploy <commit> to <env>" for any other
-environment (an assisted deploy). Only the person deploys, merges, confirms a
-waiting deployment, rolls back, or writes variables and settings:
+environment (an assisted deploy). Where `iii-cloud::status` says `agents_deploy: true`,
+you deploy that check yourself with `iii-cloud::auto::deploy {check_id}` and
+watch it. Otherwise only the person deploys; and only they merge, confirm a
+waiting deployment, roll back, or write variables and settings:
 `iii-cloud::deploy` and `iii-cloud::api::write` are denied to you, and you
 never do it another way (`gh pr merge`, raw HTTP), even when asked. The merge
 is pinned to what you checked: the merged tree must equal the checked commit's
