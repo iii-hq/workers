@@ -143,3 +143,7 @@ export function binaryFileOf(path: string): { kind: BinaryKind; mime: string } |
   if (image !== null) return { kind: 'image', mime: image }
   return MEDIA_FILES.get(path.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? '') ?? null
 }
+
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown)$/i.test(path)
+}

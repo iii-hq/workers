@@ -112,6 +112,7 @@ import { paneScopeToken, paneStateKey } from './pane-scope'
 import { parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
+import { isMarkdownPath } from './file-kinds'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
@@ -1019,7 +1020,8 @@ export function ShellExplorerPage({
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
         applyTreeChanges([{ rel, kind: 'created', dir: kind === 'folder' }])
         afterDiskChange()
-        if (kind === 'file') openFileTab(rel, { pin: true })
+        // At its first line: to be written, so in its source.
+        if (kind === 'file') openFileTab(rel, { pin: true, line: 1 })
       },
       rename: async (from, to, isDir) => {
         const currentRoot = rootRef.current
@@ -2959,6 +2961,7 @@ export function ShellExplorerPage({
                 onOutdated={refreshPath}
                 createObjectUrl={objectUrlsRef.current.create}
                 releaseUrl={objectUrlsRef.current.release}
+                richPreview={editorPrefs.renderMarkdown && isMarkdownPath(activeFilePath)}
                 wordWrap={diffOptions.wordWrap}
                 reveal={revealLineRequest?.path === activeFilePath ? revealLineRequest : null}
                 onRevealHandled={onRevealHandled}

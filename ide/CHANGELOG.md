@@ -43,6 +43,9 @@
 - **A file that stops the page does so only once.** When the page did not get
   through the preview of a file, it says so after the reload and waits for
   Open anyway, instead of stopping again.
+- **Markdown can open as finished text.** Settings › IDE › "Open Markdown as finished text"
+  opens a `.md` file as its preview instead of its source; off by default. The button in
+  the editor's header switches a file, and a link to a line still opens the source.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
