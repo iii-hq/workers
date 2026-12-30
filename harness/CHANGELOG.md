@@ -77,7 +77,7 @@
   answers `side_chat_unsupported`, as before.
 - **A recording a person attaches reaches the model.** A model that takes audio
   gets the file in every request of the turn its message belongs to, and in no
-  later turn. For any other model `voice` writes a WAV down on this machine,
+  later turn. For any other model `voice` writes it down on this machine,
   and the transcript stays in the conversation as quoted material. Everything
   else keeps the note that names the file. A `recording` entry says which it
   was. The SDK copies the payloads into traces unless

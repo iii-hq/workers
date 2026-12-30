@@ -341,15 +341,11 @@ impl Recordings {
             {
                 continue;
             }
-            let transcript = match recording.sent_type() {
-                // The only format `voice::transcribe` reads.
-                Some("audio/wav") => tokio::select! {
-                    made = transcribe(deps, session, record, &id) => made,
-                    _ = tokio::time::sleep_until(deadline) => None,
-                    // Nothing is decided: the step ends at its next check.
-                    _ = stopped(deps, &record.turn_id) => return Ok(this),
-                },
-                _ => None,
+            let transcript = tokio::select! {
+                made = transcribe(deps, session, record, &id) => made,
+                _ = tokio::time::sleep_until(deadline) => None,
+                // Nothing is decided: the step ends at its next check.
+                _ = stopped(deps, &record.turn_id) => return Ok(this),
             };
             let sent_as = match transcript {
                 Some(_) => SentAs::Transcript,
@@ -534,9 +530,9 @@ async fn stopped(deps: &Deps, turn_id: &str) {
     }
 }
 
-/// What is said in a WAV file, from `voice` with a model on this machine.
-/// `agreed: []` has it refuse a service; a build from before that field would
-/// ignore it, so it is not asked.
+/// What is said in the file, from `voice` with a model on this machine. It
+/// refuses a format it can't read. `agreed: []` has it refuse a service; a
+/// build from before that field would ignore it, so it is not asked.
 async fn transcribe(
     deps: &Deps,
     session: &SessionClient,

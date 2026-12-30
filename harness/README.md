@@ -1814,7 +1814,7 @@ of three ways, and the chat says which on the file:
 - **As a recording,** when `router::models::supports` answers `audio_input` for
   the model. It goes with every request of the turn the message belongs to, and
   with no later turn. All recordings of a turn share 50 MiB of base64.
-- **As a transcript,** when the model takes no audio and the file is a WAV that
+- **As a transcript,** when the model takes no audio and the file is one that
   `voice::transcribe` can write down with a model on this machine. The harness
   calls it with `agreed: []`, so voice refuses any service. The transcript stays
   in the conversation as quoted material, after the file's note.

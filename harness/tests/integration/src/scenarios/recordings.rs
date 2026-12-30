@@ -153,6 +153,7 @@ pub(super) fn written_down() -> ScenarioFixture {
         "recording-as-transcript",
         "A model that takes no audio reads a recording's transcript, made once, on this machine only, and kept for later turns.",
         "local",
+        ("memo.m4a", "audio/mp4"),
     )
     .verify(|run| {
         let requests = run.step_zero_requests();
@@ -165,8 +166,8 @@ pub(super) fn written_down() -> ScenarioFixture {
         anyhow::ensure!(
             content.as_array().is_some_and(|blocks| blocks.len() == 3)
                 && content[0]["text"] == HEAR
-                && is_note(&content[1], "memo.wav")
-                && inside == Some(json!({ "file": "memo.wav", "text": SAID })),
+                && is_note(&content[1], "memo.m4a")
+                && inside == Some(json!({ "file": "memo.m4a", "text": SAID })),
             "the model got {content:#}"
         );
         expect_asked_once(run)?;
@@ -185,6 +186,7 @@ pub(super) fn written_down_elsewhere() -> ScenarioFixture {
         "recording-transcribed-elsewhere",
         "A transcript that names a backend other than this machine's reaches neither the model nor the conversation.",
         "openai",
+        ("memo.wav", "audio/wav"),
     )
     .verify(|run| {
         let requests = run.step_zero_requests();
@@ -206,7 +208,13 @@ pub(super) fn written_down_elsewhere() -> ScenarioFixture {
 }
 
 /// A recording to a model that takes no audio, then a turn of text.
-fn transcribed_by(id: &str, slug: &str, description: &str, backend: &str) -> Scenario {
+fn transcribed_by(
+    id: &str,
+    slug: &str,
+    description: &str,
+    backend: &str,
+    (name, mime): (&str, &str),
+) -> Scenario {
     let key = format!("integration-{}", &id[4..]);
     Scenario::new(
         id,
@@ -226,7 +234,7 @@ fn transcribed_by(id: &str, slug: &str, description: &str, backend: &str) -> Sce
     .send(first_send(&key))
     .terminal_turns(3)
     .expect_traces(3)
-    .probe_send_file_after(1, "memo.wav", "audio/wav", HEARD, HEAR)
+    .probe_send_file_after(1, name, mime, HEARD, HEAR)
     .probe_after(2, "harness::send", text_send(&key, NEXT))
     .generation(
         Generation::new(1)
