@@ -59,7 +59,7 @@ export const SEQ_STEPS: SeqStep[] = [
     to: 'proxy',
     label: 'intercept',
     title: 'gate · prefix · hook · middleware · override',
-    desc: 'the proxy runs access resolution, applies the namespace prefix, runs registration hooks and middleware, and marks engine:: discovery calls for rewriting.',
+    desc: 'the proxy runs access resolution, applies the namespace prefix, runs registration hooks and middleware, and lets engine:: discovery calls through, to filter their results.',
   },
   {
     from: 'proxy',
@@ -97,11 +97,11 @@ export const OVERRIDE_STAGES: RevealStage[] = [
     ],
   },
   {
-    label: 'record',
+    label: 'forward',
     tone: 'ink',
-    caption: 'the proxy records the invocation_id in its pending-override map and forwards the request unchanged.',
+    caption: 'the proxy checks that the worker may call it and forwards the request unchanged.',
     rows: [
-      { k: 'override', v: 'a1b2c3 → workers::list' },
+      { k: 'allowed', v: 'workers::list' },
       { k: 'forwarded', v: 'as-is' },
     ],
   },
