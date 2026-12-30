@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import type { SessionDirectoryHandlers } from '@/lib/sessions/events'
 import { type ConversationsApi, useConversations } from './use-conversations'
@@ -25,13 +25,14 @@ let connection: (state: IIIConnectionState) => void
 let engine: string[]
 let onOlderPage: () => Promise<void>
 const unreadable = new Set<string>()
+let metadata: Record<string, Record<string, unknown>>
 
 const meta = (id: string) => ({
   session_id: id,
   title: id,
   description: '',
   status: 'done',
-  metadata: {},
+  metadata: metadata[id] ?? {},
   created_at: 1,
   updated_at: 100 - Number(id.slice(1)),
   message_count: 1,
@@ -63,12 +64,20 @@ function Probe() {
 const ids = () => api.conversations.filter((c) => !c.draft).map((c) => c.id)
 const loadOlder = () => act(async () => api.olderConversations.load())
 
+const readById = (...sessions: string[]) =>
+  act(async () => api.olderConversations.read(sessions))
+const reads = () =>
+  call.mock.calls
+    .filter(([fn]) => fn === 'session::get')
+    .map(([, input]) => input.session_id)
+
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
   unreadable.clear()
   engine = ['c1', 'c2', 'c3', 'c4', 'c5']
   onOlderPage = async () => {}
+  metadata = {}
   vi.mocked(getIiiClient).mockResolvedValue({
     call,
     addConnectionStateListener: (listener: typeof connection) => {
@@ -139,6 +148,17 @@ const archive = (id: string, at: number | null, timestamp: number) =>
       timestamp,
     } as never),
   )
+
+it('reads a pinned chat again after an unarchive, if it is still missing', async () => {
+  unreadable.add('c5')
+  await readById('c5')
+  expect(ids()).toEqual(['c1', 'c2'])
+  unreadable.clear()
+  await archive('c2', 150, 200)
+  await archive('c2', null, 300)
+  await readById('c5')
+  expect(ids()).toEqual(['c1', 'c2', 'c5'])
+})
 
 it('starts over after an unarchive, and skips nothing that moved up', async () => {
   expect(ids()).toEqual(['c1', 'c2'])
@@ -232,4 +252,180 @@ it('a page asked for before a reconnect neither counts nor blocks', async () => 
   onOlderPage = async () => {}
   await loadOlder()
   expect(ids()).toEqual(['c1', 'c2', 'c3', 'c4'])
+})
+
+it('reads single chats past the end, each once, behind the newer ones', async () => {
+  await readById('c5')
+  await readById('c5', 'c4')
+  expect(reads()).toEqual(['c5', 'c4'])
+  expect(ids()).toEqual(['c1', 'c2', 'c4', 'c5'])
+  // The list still goes on where its page ended.
+  expect(api.olderConversations.hasMore).toBe(true)
+  await loadOlder()
+  expect([...ids()].sort()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5'])
+})
+
+it('leaves out a single chat that is gone, archived or a sub-agent', async () => {
+  metadata = {
+    c3: { archived_at: 5 },
+    c4: { parent_session_id: 'c5' },
+    c5: { side_chat_of: 'c1' },
+  }
+  await readById('c3', 'c4', 'c5', 'c9')
+  expect(ids()).toEqual(['c1', 'c2'])
+})
+
+it('shows a side chat that was kept, unless its conversation is archived', async () => {
+  const kept = (of: string) => ({ side_chat_of: of, side_chat_keep: true })
+  engine = [...engine, 'c6']
+  metadata = { c4: kept('c1'), c5: kept('c6'), c6: { archived_at: 5 } }
+  await readById('c4', 'c5')
+  expect(ids()).toEqual(['c1', 'c2', 'c4'])
+})
+
+it('does not show a kept side chat while its conversation cannot be read', async () => {
+  engine = [...engine, 'c6']
+  metadata = {
+    c5: { side_chat_of: 'c6', side_chat_keep: true },
+    c6: { archived_at: 5 },
+  }
+  unreadable.add('c6')
+  await readById('c5')
+  expect(ids()).toEqual(['c1', 'c2'])
+})
+
+it('tries a single chat again after a failure, and not on every render', async () => {
+  vi.useFakeTimers()
+  try {
+    call.mockImplementationOnce(async () => {
+      throw new Error('offline')
+    })
+    await readById('c4')
+    await readById('c4')
+    expect(reads()).toEqual(['c4'])
+    expect(ids()).toEqual(['c1', 'c2'])
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(ids()).toEqual(['c1', 'c2', 'c4'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+describe('a chat that could not be read', () => {
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  const unread = () => api.olderConversations.unread
+  const warn = vi.spyOn(console, 'warn')
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    warn.mockImplementation(() => {})
+    unreadable.add('c5')
+    await readById('c5')
+    await pass(61_000)
+    expect(unread()).toEqual([])
+    await pass(1_000)
+    expect(unread()).toEqual(['c5'])
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+  afterEach(() => {
+    warn.mockReset()
+    vi.useRealTimers()
+  })
+
+  it('is read again when asked, and only then', async () => {
+    // A page without it doesn't forget it, and nobody asks again by themselves.
+    await act(async () => api.olderConversations.load())
+    await readById('c5')
+    expect(reads()).toHaveLength(6)
+    expect(unread()).toEqual(['c5'])
+
+    let answer = () => {}
+    call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ meta: meta('c5') })
+        }),
+    )
+    await act(async () => api.olderConversations.readUnread())
+    await act(async () => api.olderConversations.readUnread())
+    expect(reads()).toHaveLength(7)
+    expect(api.olderConversations.readingUnread).toBe(true)
+    expect(unread()).toEqual(['c5'])
+    await act(async () => answer())
+    expect(api.olderConversations.readingUnread).toBe(false)
+    expect(unread()).toEqual([])
+    expect(ids()).toContain('c5')
+  })
+
+  it('stays missing when that fails too, and can be asked for once more', async () => {
+    await act(async () => api.olderConversations.readUnread())
+    await pass(62_000)
+    expect(reads()).toHaveLength(12)
+    expect(api.olderConversations.readingUnread).toBe(false)
+    expect(unread()).toEqual(['c5'])
+    await act(async () => api.olderConversations.readUnread())
+    expect(reads()).toHaveLength(13)
+  })
+
+  it('is not missed once it is deleted', async () => {
+    await act(async () =>
+      events.handlers?.onDeleted?.({ session_id: 'c5' } as never),
+    )
+    expect(unread()).toEqual([])
+  })
+
+  it('is not missed once it is archived', async () => {
+    await act(async () =>
+      events.handlers?.onMetaUpdated?.({
+        session_id: 'c5',
+        timestamp: 200,
+        metadata: { archived_at: 200 },
+      } as never),
+    )
+    expect(unread()).toEqual([])
+  })
+
+  it('is not missed when it is deleted while it is read again', async () => {
+    await act(async () => api.olderConversations.readUnread())
+    await act(async () =>
+      events.handlers?.onDeleted?.({ session_id: 'c5' } as never),
+    )
+    await pass(62_000)
+    expect(reads()).toHaveLength(12)
+    expect(unread()).toEqual([])
+    expect(api.olderConversations.readingUnread).toBe(false)
+  })
+
+  it('is not missed once a page brings it', async () => {
+    await act(async () => api.olderConversations.load())
+    await act(async () => api.olderConversations.load())
+    expect(ids()).toContain('c5')
+    expect(unread()).toEqual([])
+  })
+
+  it('is forgotten when the list starts over', async () => {
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('connected'))
+    expect(unread()).toEqual([])
+  })
+})
+
+it('drops a single chat read before a reconnect: it may be gone since', async () => {
+  let answer = () => {}
+  call.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({ meta: meta('c4') })
+      }),
+  )
+  await readById('c4')
+  await act(async () => connection('disconnected'))
+  engine = engine.filter((id) => id !== 'c4')
+  await act(async () => connection('connected'))
+  await act(async () => answer())
+  expect(ids()).toEqual(['c1', 'c2'])
 })

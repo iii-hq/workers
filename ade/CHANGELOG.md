@@ -128,6 +128,8 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -160,6 +162,12 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
@@ -194,12 +202,6 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
-- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
-  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
-  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
-  opens like any other, among the best 100 matches (30 before). Conversations archived with
-  `session::archive` and side chats stay out, as before. A search also no longer starts over with
-  every token another chat streams.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
