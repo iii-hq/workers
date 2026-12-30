@@ -403,8 +403,11 @@ export function useDraftState(
       const sends = waitsForFiles.current !== null
       const whole = take(found ?? []) !== false
       waitsForFiles.current = null
+      const gone = found === null || found.includes(null)
+      // Neither does a send go without them that was held for the chat before.
+      if ((gone || !whole) && waiting.current?.own) setWaiting(null)
       if (!whole) return
-      if (found === null || found.includes(null)) {
+      if (gone) {
         setNotice('A file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
         waitsForFiles.current = textRef.current
@@ -414,7 +417,7 @@ export function useDraftState(
         submitRef.current()
       }
     },
-    [editorRef],
+    [editorRef, setWaiting],
   )
   const submitRef = useRef(submit)
   submitRef.current = submit
