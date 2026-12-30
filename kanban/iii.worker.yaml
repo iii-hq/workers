@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: kanban
 tags: [kanban, tickets, board, agents, console-ui]
-description: File-backed kanban board — tickets, threaded comments, agent assignment, the kanban::on-change and kanban::on-comment event functions, and an injectable console board with agent profiles for planning and review.
+description: File-backed kanban board, with a team's next to one's own — tickets, threaded comments, assignment to agents and people, an inbox, the kanban::on-change and kanban::on-comment event functions, and an injectable console board with agent profiles for planning and review.
 
 runtime:
   kind: rust
@@ -43,3 +43,5 @@ dependencies:
   # ui-runtime runs this worker's screen in the iii app (src/native_ui.rs) for an iPhone or iPad, which run no script
   # themselves (iii-hq/app projects/worker-ui-on-engine).
   ui-runtime: "latest"
+  # Who is on a team: with it here from the start, the link of an invite is all somebody needs to join one.
+  identity: "latest"
