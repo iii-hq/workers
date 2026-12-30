@@ -728,16 +728,19 @@ session::on-deleted  each time
 session::on-message-added  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  asks
 session::read-attachment  asks
+session::reopen  asks
 session::search  asks
 session::set-active-leaf  asks
 session::set-draft  each time
 session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
+session::settle  asks
 session::sizes  read
 session::snooze  asks
 session::store::add-attachment  never

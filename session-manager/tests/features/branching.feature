@@ -76,7 +76,7 @@ Feature: session::set-active-leaf — branch switching within a session
     Then the call fails with code "session/entry_not_found"
 
   # Prevents: set_active_leaf emitting spurious events — the spec gives
-  # it none of the six event functions.
+  # it none of the seven event functions.
   Scenario: a branch switch emits no events
     Given an observer "b1" of "session::on-message-added" delivering to "obs::all"
     And an observer "b2" of "session::on-meta-updated" delivering to "obs::all"

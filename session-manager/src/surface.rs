@@ -21,15 +21,16 @@ use crate::configuration::{
 };
 use crate::events::{
     self, EventEnvelope, MessageAddedEvent, MessageUpdatedEvent, MetaUpdatedEvent,
-    SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
+    SessionCreatedEvent, SessionDeletedEvent, SettledChangedEvent, StatusChangedEvent,
+    WithSessionMetadata,
 };
 use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
     fork, get, get_attachment, get_message, groups_assign, groups_delete, groups_list, groups_save,
     list, list_attachments, mention, messages, messages_range, messages_tail, patch_meta,
-    put_attachment, read_attachment, search, set_active_leaf, set_draft, set_harness, set_meta,
-    set_status, sizes, snooze, store_protocol, unarchive, unsnooze, update_message, upload_abort,
-    upload_chunk, upload_finish, upload_start, upload_status,
+    put_attachment, read_attachment, reopen, search, set_active_leaf, set_draft, set_harness,
+    set_meta, set_status, settle, sizes, snooze, store_protocol, unarchive, unsnooze,
+    update_message, upload_abort, upload_chunk, upload_finish, upload_start, upload_status,
 };
 use crate::store::{AppendedUpload, FinishedUpload, StartedUpload};
 use crate::types::{SessionEntry, SessionMeta};
@@ -80,6 +81,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         event_spec::<MessageUpdatedEvent>(events::ON_MESSAGE_UPDATED_FN),
         event_spec::<StatusChangedEvent>(events::ON_STATUS_CHANGED_FN),
         event_spec::<MetaUpdatedEvent>(events::ON_META_UPDATED_FN),
+        event_spec::<SettledChangedEvent>(events::ON_SETTLED_CHANGED_FN),
         event_spec::<SessionDeletedEvent>(events::ON_DELETED_FN),
         spec::<EventEnvelope, EventEnvelope>(events::STORE_ON_EVENTS_FN),
         // 1. internal store protocol (register_store_protocol order)
@@ -121,6 +123,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<patch_meta::PatchMetaRequest, patch_meta::PatchMetaResponse>("session::patch-meta"),
         spec::<archive::ArchiveRequest, archive::ArchiveResponse>(archive::FUNCTION_ID),
         spec::<unarchive::UnarchiveRequest, unarchive::UnarchiveResponse>(unarchive::FUNCTION_ID),
+        spec::<settle::SettleRequest, settle::SettleResponse>(settle::FUNCTION_ID),
+        spec::<reopen::ReopenRequest, reopen::ReopenResponse>(reopen::FUNCTION_ID),
         spec::<snooze::SnoozeRequest, snooze::SnoozeResponse>(snooze::FUNCTION_ID),
         spec::<unsnooze::UnsnoozeRequest, unsnooze::UnsnoozeResponse>(unsnooze::FUNCTION_ID),
         spec::<groups_list::ListGroupsRequest, groups_list::ListGroupsResponse>(

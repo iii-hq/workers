@@ -216,7 +216,9 @@ rules:
   # never an agent's. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
-  # So are snoozing one and sorting them into groups.
+  # So are settling one, snoozing it and sorting them into groups.
+  - '!session::settle'
+  - '!session::reopen'
   - '!session::snooze'
   - '!session::unsnooze'
   - '!session::groups::save'
