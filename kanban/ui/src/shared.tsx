@@ -238,10 +238,29 @@ export type Person = {
   active: boolean
 }
 
-export type Invite = { id: string; name: string; admin: boolean; expires_at: string }
+/** `anyone`: a link that lets in whoever has it; its `name` is empty. Absent from a team on an older worker. */
+export type Invite = {
+  id: string
+  name: string
+  anyone?: boolean
+  used?: number
+  admin: boolean
+  expires_at: string
+}
+
+/** What `kanban::member::invite` made: `invite` to paste, `link` to click. An older worker makes no link. */
+export type MadeInvite = { name: string; invite: string; link?: string | null; existing: boolean }
 
 /** 'kanban::member::list': who works on a board. `team` false: only you. */
-export type People = { team: boolean; people: Person[]; admin: boolean; url: string | null; invites: Invite[] }
+export type People = {
+  team: boolean
+  people: Person[]
+  admin: boolean
+  url: string | null
+  /** Where the team knows accounts: the link for whoever has one. No secret in it. */
+  team_link?: string | null
+  invites: Invite[]
+}
 
 export type NoticeKind = 'assigned' | 'question' | 'mention' | 'reply' | 'comment'
 
@@ -403,13 +422,14 @@ export const api = {
     return { ...profiles, agents: [...asProfiles(team), ...(profiles.agents ?? [])] }
   },
   people: (iii: ExtensionIii) => iii.call<People>('kanban::member::list', {}),
-  invite: (iii: ExtensionIii, payload: { name: string; admin?: boolean }) =>
-    iii.call<{ name: string; invite: string; existing: boolean }>('kanban::member::invite', payload),
+  /** Without a name: for anybody who has it. */
+  invite: (iii: ExtensionIii, payload: { name?: string; admin?: boolean }) =>
+    iii.call<MadeInvite>('kanban::member::invite', payload),
   /** A member, or an open invite by its id. */
   removeMember: (iii: ExtensionIii, who: string) => iii.call<People>('kanban::member::remove', { who }),
   setupTeam: (iii: ExtensionIii, payload: { name?: string; url?: string; prefix?: string }) =>
     iii.call<{ host: string; prefix: string; rekeyed: number }>('kanban::team::setup', payload),
-  joinTeam: (iii: ExtensionIii, payload: { invite: string } | { server: string }) =>
+  joinTeam: (iii: ExtensionIii, payload: { invite: string; name?: string; switch?: boolean } | { server: string }) =>
     iii.call<RemoteInfo>('kanban::team::join', payload, { timeoutMs: 90_000 }),
   leaveTeam: (iii: ExtensionIii) => iii.call<{ left: boolean }>('kanban::team::leave', {}),
   /** The teams this machine is on, whatever they share. Empty without an identity worker. */
@@ -418,6 +438,12 @@ export const api = {
       .call<{ servers: { server: string; host?: string; name?: string }[] }>('identity::servers::list', {})
       .then((answer) => answer.servers ?? [])
       .catch(() => []),
+  /** What to offer as the person's name on a team: this computer's user. */
+  suggestedName: (iii: ExtensionIii) =>
+    iii
+      .call<{ suggested_name?: string | null }>('identity::servers::list', {})
+      .then((answer) => answer.suggested_name ?? '')
+      .catch(() => ''),
   /** Whether this engine is a team's, whatever it shares with it. */
   hasTeam: (iii: ExtensionIii) =>
     iii

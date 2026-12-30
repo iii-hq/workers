@@ -44,7 +44,10 @@ export function TeamPage() {
   const [people, setPeople] = createSignal<{ of: Which; list: People } | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [invite, setInvite] = createSignal('')
+  const [name, setName] = createSignal('')
   const [busy, setBusy] = createSignal(false)
+  /** The link for everybody: whoever joins with it says who they are. */
+  const asksName = () => /(#|%23)idl_/.test(invite())
 
   let asked = 0
   /** The people of the board on screen or, when only oneself is on that one, of the team's. */
@@ -94,7 +97,7 @@ export function TeamPage() {
 
   const join = () =>
     run(async () => {
-      await kanban.join(invite().trim())
+      await kanban.join(invite().trim(), asksName() ? name().trim() : undefined)
       setInvite('')
       await readRemote()
       void switchBoard('team')
@@ -102,29 +105,61 @@ export function TeamPage() {
       iii.nav.popToRoot()
     }, "Couldn't join")
 
-  const send = async (name: string, of: Which) => {
+  /** Without a name it is for everybody who gets it. */
+  const send = async (name: string | null, of: Which) => {
     const text = await kanban.invite(name, of)
     await read()
+    const how = await handOver(
+      text,
+      name ? `Invite for ${name}` : 'Invite link',
+      name
+        ? `Send it privately: whoever opens it first is ${name}. It works once and is not shown again.`
+        : 'Whoever has it can join, for a week: post it only where your team reads. It is not shown again.',
+    )
+    if (how === 0) return
+    // Dismissed too: it is not shown again, and the clipboard is where it can still be found.
+    await iii.clipboard.writeText(text)
+    toast(name ? `Copied the invite for ${name}` : 'Copied the invite link')
+  }
+
+  /** Shares it, or answers what else was picked: 1 is to copy it. */
+  const handOver = async (text: string, title: string, subtitle: string) => {
     const how = await iii.ui.actionMenu(null, {
-      title: `Invite for ${name}`,
-      subtitle: `Send it privately: whoever opens it first is ${name}. It works once and is not shown again.`,
+      title,
+      subtitle,
       actions: [
         { label: 'Share', icon: 'share-2' },
         { label: 'Copy', icon: 'copy' },
       ],
     })
     if (how === 0) await iii.share({ text, title: 'Kanban invite' })
-    else {
-      // Dismissed too: it is not shown again, and the clipboard is where it can still be found.
-      await iii.clipboard.writeText(text)
-      toast(`Copied the invite for ${name}`)
-    }
+    return how
+  }
+
+  const giveLink = async (link: string) => {
+    const how = await handOver(
+      link,
+      'Team link',
+      'For everybody who has an account on that server. It has no secret in it. In this app it is pasted under Team.',
+    )
+    if (how !== 1) return
+    await iii.clipboard.writeText(link)
+    toast('Copied the team link')
   }
 
   const inviteSomebody = async (of: Which) => {
+    const whom = await iii.ui.actionMenu(null, {
+      title: 'Invite',
+      actions: [
+        { label: 'Link for everybody', icon: 'link' },
+        { label: 'One person by name', icon: 'user-plus' },
+      ],
+    })
+    if (whom === 0) return void (await run(() => send(null, of), "Couldn't make the invite"))
+    if (whom !== 1) return
     const name = await iii.ui.prompt({
       title: 'Invite',
-      message: 'Their name, in one word. It signs what they write and cannot change later.',
+      message: 'Their name, in one word. It signs what they write and cannot change later. The invite works once.',
       placeholder: 'bruno',
       confirm: 'Make an invite',
     })
@@ -144,13 +179,24 @@ export function TeamPage() {
     await run(() => send(who, of), "Couldn't make the invite")
   }
 
+  const turnOff = async (of: Which, id: string) => {
+    const yes = await iii.ui.confirm({
+      title: 'Turn off this invite link?',
+      message: 'Nobody else joins with it. Who joined already stays.',
+      confirm: 'Turn it off',
+      destructive: true,
+    })
+    if (yes)
+      await run(async () => setPeople({ of, list: await kanban.removeMember(id, of) }), "Couldn't turn off the link")
+  }
+
   const remove = async (of: Which, who: string, name: string, member: boolean) => {
     const yes = await iii.ui.confirm(
       member
         ? {
             title: `Remove ${name}?`,
             message:
-              'Their machines lose this board and everything else the team shares on that engine, such as its chat. What they wrote stays.',
+              'Their machines lose this board and everything else the team shares on that engine, such as its chat. Invite links stop working too, since they may have one. What they wrote stays.',
             confirm: 'Remove',
             destructive: true,
           }
@@ -189,7 +235,7 @@ export function TeamPage() {
             <Column gap={8}>
               <Text role="strong">Join a team</Text>
               <Text role="small" tone="muted">
-                Paste the invite somebody on the team sent you, or only the address if the team knows your account. Your
+                Paste the link somebody on the team sent you, or only the address if the team knows your account. Your
                 board here stays as it is.
               </Text>
               <TextField
@@ -197,10 +243,23 @@ export function TeamPage() {
                 label="Invite"
                 value={invite()}
                 onChange={setInvite}
-                placeholder="wss://…#…"
+                placeholder="https://…/#…"
                 keyboard="url"
                 imeAction="done"
               />
+              <TextField
+                testTag="join-name"
+                label="Your name on the team"
+                visible={asksName()}
+                value={name()}
+                onChange={setName}
+                placeholder="One word, such as ana"
+                imeAction="done"
+              />
+              <Text role="small" tone="faint" visible={asksName()}>
+                It signs what you write and cannot change later. Left empty, it is the name of the user on your engine’s
+                computer.
+              </Text>
               <Button
                 testTag="join"
                 kind="primary"
@@ -238,6 +297,15 @@ export function TeamPage() {
                     People
                   </Text>
                   <Button
+                    testTag="team-link"
+                    small
+                    icon="link"
+                    visible={Boolean(p().list.link)}
+                    onPress={() => void giveLink(p().list.link ?? '')}
+                  >
+                    Team link
+                  </Button>
+                  <Button
                     testTag="invite-somebody"
                     small
                     icon="user-plus"
@@ -271,17 +339,24 @@ export function TeamPage() {
                 <For each={p().list.invites}>
                   {(open) => (
                     <ListRow
-                      testTag={`invited:${open.name}`}
-                      title={open.name}
-                      subtitle={`Invited, until ${shortDate(open.expires_at) ?? 'it is used'}`}
-                      leading={<Icon name="mail" size={18} tone="faint" />}
+                      testTag={open.anyone ? 'invite-link' : `invited:${open.name}`}
+                      title={open.anyone ? 'Invite link' : open.name}
+                      subtitle={
+                        open.anyone
+                          ? `${open.used ? `${open.used} joined, open` : 'Open'} until ${shortDate(open.expires_at) ?? 'it is turned off'}`
+                          : `Invited, until ${shortDate(open.expires_at) ?? 'it is used'}`
+                      }
+                      leading={<Icon name={open.anyone ? 'link' : 'mail'} size={18} tone="faint" />}
                       trailing={
                         <IconButton
                           icon="x"
-                          label={`Take back the invite for ${open.name}`}
+                          testTag={open.anyone ? 'turn-off-link' : `take-back:${open.name}`}
+                          label={open.anyone ? 'Turn off this invite link' : `Take back the invite for ${open.name}`}
                           visible={p().list.admin}
                           enabled={online() && !busy()}
-                          onPress={() => void remove(p().of, open.id, open.name, false)}
+                          onPress={() =>
+                            void (open.anyone ? turnOff(p().of, open.id) : remove(p().of, open.id, open.name, false))
+                          }
                         />
                       }
                     />

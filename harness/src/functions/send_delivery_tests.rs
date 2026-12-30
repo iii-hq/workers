@@ -4020,9 +4020,10 @@ mod child_reports {
         for class in named.map(Some).into_iter().chain([None]) {
             let stack = Stack::new().await;
             parent_agent(&stack, TurnStatus::Completed).await;
-            let about = class.map_or(json!({"why": "It shapes the runner."}), |class| {
-                json!({ "class": class })
-            });
+            let about = class.map_or(
+                json!({"why": "It shapes the runner."}),
+                |class| json!({ "class": class }),
+            );
             let entry = child_asks_with(&stack, json!({ "about": about })).await;
             let class = class.unwrap_or("none named");
             assert_eq!(entry.waits_on, None, "{class}");

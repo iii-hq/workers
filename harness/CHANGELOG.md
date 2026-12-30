@@ -39,6 +39,9 @@
   doesn't finish. One its parent agent answered is missing from that harness's
   lists, and its entry stays when the chat is deleted there. Starting this
   version again puts both right.
+- **`harness::harnesses::list` says which agents read a file's name in the
+  sentence** (`capabilities.attachment_mentions`): an app writes
+  `@attachment(id="…")` into a message only for those. iii's own does.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
