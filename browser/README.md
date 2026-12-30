@@ -74,8 +74,9 @@ in a browser. Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
 visited pages, back/forward stack) and come back after a worker restart.
 
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
-  the optional `ttl_ms` it was opened with elapses. The console opens tabs
-  with no lifetime.
+  the optional `ttl_ms` it was opened with elapses: not while a person has it
+  or was asked for something there, nor in the two minutes after. The console
+  opens tabs with no lifetime.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
@@ -128,7 +129,12 @@ visited pages, back/forward stack) and come back after a worker restart.
   `ok`/`error`, not thrown. An `https://` url on localhost, `*.localhost`, or
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
-  downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+  downgrade. A certificate error (`ERR_CERT_*`) is reported too, and never
+  retried over `http://`. The worker's own Chromium takes a self-signed
+  certificate on localhost, `*.localhost` and loopback addresses; any other
+  host needs one Chromium trusts. When a person chooses to proceed on
+  Chromium's warning page, the profile remembers it for that host. Pages see
+  a plain Chrome user agent, never `HeadlessChrome`.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -202,7 +208,21 @@ download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
-Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
+Chrome ships the profile and keeps its sandbox.
+
+The [scraping functions](#fetching-sessions-and-crawl) start Chromium in its
+sandbox too. They go without it in the case above, as root on Linux, and when
+Chromium finds at its start that it has none. That can be a configured or system
+one, or any where `chroot`, PID or network namespaces are denied, as by a
+container's seccomp profile or a systemd unit; the worker then starts it once
+more with `--no-sandbox`, before any page is open in it. Each such start writes a
+warning to the worker's log, and `browser::doctor` lists an issue for scraping,
+in the last case once a start has failed. Where the machine denies user
+namespaces to every program, the next starts of that Chromium go without the
+sandbox straight away until the worker restarts; elsewhere each one tries the
+sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
+
+When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
@@ -541,18 +561,23 @@ one, so it reaches the real profile with its logins and extensions. It opens
 a fresh tab the session owns, or adopts an existing tab by URL substring and
 releases it untouched on stop; `browser::tabs::list` enumerates a running
 browser's tabs. Attach reaches logged-in state, so it is off unless
-`allow_attach` is set in config, and adoption is exclusive per tab.
+`allow_attach` is set in config, and adoption is exclusive per tab. An
+attached browser follows its own certificate rules, on localhost too.
 
-`browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
-2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
-the live view with one button (`confirm_label`, by default `Continue`), and
-the call blocks until the human presses it, a `browser::handoff::confirm`
-call resolves it, or the timeout elapses. `browser::on-handoff-requested`
-announces it, `browser::on-handoff-resolved` its end, and
-`browser::sessions::list` carries the ones still waiting, for a viewer that
-opens later. A tab with a window of its own (`headful`, or attached) also
-gets a banner in the page; a headless one does not, so nothing covers the
-site. Human acknowledgment is not proof, so the caller verifies the
+`browser::handoff` asks a human for a step only they can do (CAPTCHA, 2FA,
+payment, sign-in). The Browser page shows `instructions` in a bar above the
+live view with one button (`confirm_label`, by default `Continue`), and the
+call waits until the human presses it, or a `browser::handoff::confirm` call
+says that it is done. It waits 25 s unless `timeout_ms` says otherwise, 280 s
+at most. Then it returns `via: "timeout"` and the request stays for ten more
+minutes: another call with its `handoff_id` goes on waiting, and hears of it
+too when it was done in between. Until then no other act of an agent is done
+on that page (see [Who has a page](#who-has-a-page)).
+`browser::on-handoff-requested` announces it, `browser::on-handoff-resolved`
+its end, and `browser::sessions::list` carries the ones still waiting, for a
+viewer that opens later. A tab with a window of its own (`headful`, or
+attached) also gets a banner in the page; a headless one does not, so nothing
+covers the site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
 `browser::recording::start` / `browser::recording::stop` record a tab's page
@@ -921,7 +946,7 @@ Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 |---|---|---|
 | `fetch` | safe: reqwest/rustls; compat: frozen curl-impersonate | static pages, APIs — no browser, fastest |
 | `dynamic-fetch` | frozen Chrome over raw CDP | the page needs JavaScript to render |
-| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence | the site sniffs for automation |
+| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence, in its sandbox where the machine gives it one | the site sniffs for automation |
 
 ```bash
 iii call browser::fetch --json '{
@@ -1101,7 +1126,8 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences. Persistent browser sessions, proxy rotation, remote CDP,
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is
 no silent fallback from compat to safe.
@@ -1257,15 +1283,15 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do). One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its `holder` did ([Who has a page](#who-has-a-page)) | `{ session_id, active, url, title, holder, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
 | `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
-| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
-| `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
+| `browser::on-handoff-requested` | none; filter on `input.session_id` | An agent asked a human for a step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
+| `browser::on-handoff-resolved` | none; filter on `input.session_id` | What was asked for is over: done, no longer waited for (`timeout`), or gone with its tab or for another request (`cancelled`) | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
 | `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
@@ -1740,6 +1766,10 @@ three functions can be observed. A date or a colour that counts as a password
   minute. `{ ok: false, again: false }` answers this one, and the page's next
   ones at once, until the tab goes to another page. A page that is left is asked
   to end what it asks first.
+- **An agent doesn't answer for the person who watches.** Its answer to a
+  `confirm`, a `prompt` or a `leave` is not taken while a person watches the
+  page: it is `{ ok: false, held: true, detail }`. `browser::handoff` waits
+  until the person answered.
 - **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
   `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
   1 GB a question. A piece can be sent again, and `at: 0` begins its file
@@ -1814,6 +1844,64 @@ Limits:
 - In a browser with a window (`headless: false`), closing one there takes a
   second to be noticed.
 - Lightpanda and Obscura have no such windows.
+
+## Who has a page
+
+Agents and the person who watches use the same pages. The person's fingers,
+keys, address and Back always go to the page, and take it from nobody: the
+answer to the agent's next call, whatever it calls, has `person_acted: true`,
+and `detail` says once what they did ("2 touches, and typing"), never what they
+wrote. To have a page to themselves, a person takes it:
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::sessions::take` | `{ session_id, viewer_id, by: "person" }` | `{ ok, holder }` |
+| `browser::sessions::give_back` | `{ session_id, by: "person" }` | `{ ok, holder }` |
+
+Only a person's screens call these. `holder`, in `browser::sessions::list` and
+in `browser::on-session-updated`, says who has a page now:
+
+| `holder` | Since | Until | An agent's act |
+|---|---|---|---|
+| `null` | | | Done |
+| `{ kind: "agent", conversation?, since }` | Its first act | 2 minutes after its last | Done |
+| `{ kind: "asked", conversation?, since, request }` | `browser::handoff` asked for something | The person says that it is done, or 10 minutes after the last call that waited for it, or their last touch | Not done |
+| `{ kind: "person", conversation?, since, viewer_id, request? }` | They took it | They give it back, 3 minutes after the last screen that showed the page is gone, or 10 minutes after their last touch or key | Not done |
+
+- **What is not done.** `act`, `navigate`, `history`, `evaluate`, `execute`,
+  `run`, `upload`, `download::remove`, `resize`, `zoom`, `find-in-page`,
+  `styles::write`, `ask::answer`, `cookies::set` and `clear`, `clear-data`,
+  `sessions::stop`, and `clear-browser-data` while any page is a person's. They
+  answer at once:
+  `ok: false`, `held: true`, and in `detail` (`reason` in `browser::run`) why,
+  and how to go on. One that has no `ok` fails with these words. An act that
+  was under way ends, one that waited for its turn is not done any more (not
+  after the person gave the page back either), and `browser::run` stops before
+  its next step, with `status: "held"`.
+- **What is.** An agent can look all the time: snapshots, screenshots, the
+  console, the network and the lists. `detail` says that a person has the page.
+  A recording is a look too (`recording::start`, `stop` and `read`): an agent may
+  always have one, of a page that a person has as well.
+- **To wait for it**, an agent calls `browser::handoff` without `instructions`
+  or `handoff_id`. It returns once no person has the page and nobody asks them
+  for anything there, with `via: "given_back"` (or how its own request went),
+  where the page is now and where it `was`.
+- **It always comes back**, and with the tab when that closes. A worker that
+  starts again keeps a page a person's (in `tabs.json`, but for an incognito
+  tab, which is gone then) and counts its times anew.
+- **A window** that a page opens while a person has it is theirs with it.
+
+**Who calls.** A call that carries a conversation (`__harness_session` in its
+metadata, or `iii.session.id` in its baggage, as every call from a turn of the
+harness does) is that conversation's agent. The worker's own screens say
+`by: "person"` in their calls, which any function here takes (and
+`browser::sessions::take` and `give_back` ask for), and what comes over the
+video is a person's. Anybody else is an agent: of the tab's
+conversation, which `browser::sessions::start` and `attach` take in
+`conversation_id` (an agent in a shell passes `$III_SESSION_ID`). A row has it,
+with the name of that conversation in `conversation`. All of this decides who
+goes first and what the screen says. It is no permission: any caller can use any
+tab, and one in a shell could call itself a person.
 
 ## Element picking
 

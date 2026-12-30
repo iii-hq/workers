@@ -495,7 +495,7 @@ pub fn own_namespace() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(crate) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())

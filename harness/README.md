@@ -1454,10 +1454,17 @@ the writes are denied to them, whatever their policy and approvals say. So are
 those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
 worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
 of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
-a person changes those, in the console. A call an observer delivers, a
+a person changes those, in the console. State writes in the scopes where
+workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
+`workflow_session_index`, `workflow_idem`) and a worker's private state
+(`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are
+denied too: those records are the worker's, and it answers through its own
+functions. A call an observer delivers, a
 post-turn validator's too, and one named inside another (a pipe, a batch, a
 schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
-held to the same.
+held to the same. `queue::replace` is denied in the same way: it changes a call
+that is stored in the queue, so an agent queues a corrected message and discards
+the old one, or asks the person.
 
 A call named inside another is refused as well when no agent makes it itself
 (`approval::*`), and when it writes files (`coder::*`, `shell::fs::*`,
@@ -1742,6 +1749,36 @@ that starts such a conversation calls `approval::let-through { session_id, limit
 and the gate leaves what only its mode would hold to these limits. Releasing a call these
 limits held runs no hook again, for all of them ran before it was held.
 
+**While approval-gate is away** (it crashed, is being updated or was stopped), the calls of
+agents in a project that has it wait for it, all together for about 10 seconds, and are then
+refused at once until it is back. The agent reads why, and what the person can do. A project
+has the gate when its compose file declares it (a container named `approval-gate`, or one
+whose `worker` is that package or a folder of that name), or when this harness saw it
+observe the `pre_call` hook. A project that never had one does not wait, and its calls go by
+the function policy.
+
+- Stopping approval-gate does not turn approvals off. To go on without them, remove it from
+  the project (`compose::remove`): the next call runs, with no restart.
+- The gate counts from the moment it is in the compose file, so also while it is installed or
+  built, and when it fails to start.
+- A gate run by hand, which the compose file does not declare, is expected until the harness
+  restarts. So is one declared under another name with a `worker` that does not name it
+  (`path://.`), once it ran.
+- What an observer calls is refused too, and so are the functions of its conditions. A one-shot
+  observer whose target is refused, or one at its last fire, is used up and its event is lost;
+  a fire that stops at a condition is only skipped. A notification to the chat still arrives.
+- A call the person allows on the gate's own card runs, whether the gate is there or not. Two
+  ask the gate once more as they run, and get no yes while it is away: `harness::observe` with
+  a target or conditions, and `coder::scaffold-worker` for the start of its worker.
+- A call that another hook or a side chat's card held is refused when the gate is away as the
+  person allows it: the agent has to make it again. When the hook that held it does not
+  observe `pre_call` (any more), the gate judges the call before it runs.
+- Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
+  also while the gate is away. So a call that waited for it is held to the chat's folder.
+- A call is also refused when the gate leaves while the hooks judge it, even if the gate had
+  just let it go on.
+- Stopping the turn ends the wait of its call, but not the one of those two that ask again.
+
 **The policy stays.** One that has `ask` (even an empty list) or `ask_each` is the
 conversation's from the message that brings it on, for the turn that is running too. A later
 send whose policy does not ask (a chat client's `allow: ["*"]`), a notification and a queued
@@ -1750,7 +1787,7 @@ while messages sent under an earlier one may be on their way (a call that sends 
 sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's, or
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
 no other sender would ever be past. No agent sends one (`limits_not_yours`), and in no conversation does an agent write
-the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
+the `harness_*` and `approval_*` scopes of the state worker, or those of workflow's runs, whatever the policy allows. A
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
@@ -2832,7 +2869,8 @@ every mode and past an allow rule, a trust entry, an "approve always" grant
 or its policy function's allow (a `never` pattern, a deny rule or the
 policy's deny still denies it), and where the gate observes the
 pre-call hook the harness starts one only when the gate's hold released it.
-Without approval-gate, delegation follows the engine's trust like every
+While the project's gate is away no sub-agent starts, like any other call. In a
+project without approval-gate, delegation follows the engine's trust like every
 other agent call: the spawn starts with no approval. Either way, every other
 guard here stands, and the child's permission questions come to the person
 as Chat cards. The task is typed into the agent's terminal as a message: it
@@ -3140,6 +3178,24 @@ iii.observe(
 );
 ```
 
+A post-turn validator made through `harness::observe`, by an agent in its turn or
+by a person or a worker that names the session, is called like what the session's
+observers call. Where approval-gate runs, the gate must allow its target without
+asking: the harness asks when the validator is made, and again before each call with
+the payload that goes out. So `fp::pipe` as a validator needs an allow rule, an
+"approve always" in that chat, or a mode that allows it. The conversation's limits are
+checked again before each call, and a validator that works in a folder (`shell::*`,
+`coder::*`, `fp::pipe`, `fp::batch`) gets the session's folder and grants as its
+`fs_scope`. All of that is judged for the session that made the validator, also when it
+gates a child: then the parent's approval mode, limits, folder and grants count, not the
+child's. A session that has not run a turn yet has nothing to judge by, so its validator
+fails until it has. The checks run inside the validator's `timeout_ms`, the call gets the
+time that is left, and a refusal or a check that does not finish follows `on_error`. A
+target that would be refused, one that writes files included, is refused when the
+validator is made. A validator that a worker registers itself with the SDK's
+`iii.observe` is called as before: the gate is not asked, and its payload goes out as
+registered. It too makes no call that writes files.
+
 An `on-post-call` target may move the session's working directory: it answers
 `{ "decision": "continue", "mutations": { "fs_scope": { "root": "/abs/path" } } }`.
 The `ide` worker does this after a `shell::exec` that created a git worktree
@@ -3268,7 +3324,8 @@ delivered call skips the pre-call hook that stamps the caller's folder. Allowing
 private event source (`state::on-changed`, `shell::on-job-finished`,
 `harness::on-timer`) lets the agent observe it, never call it, and it is not
 offered as a function to call. Bindings stored by harness versions before 0.26 are
-translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
+translated at boot, or retired with a notice to their owner, and so is a stored
+binding whose source is a worker's private state. `harness::observers::list { session_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
 read and teardown over a session's observers, and `harness::observers::waiting {}`
 lists every session a live observer will notify (the chat list's "waiting on an

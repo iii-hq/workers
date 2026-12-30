@@ -806,10 +806,15 @@ export function FunctionCallCard({
   // payload underneath; pending approvals open themselves because they
   // require action.
   const expandedSurface = open || pending
-  const [submitting, setSubmitting] = useState<
-    'approve' | 'deny' | 'always_allow' | null
-  >(null)
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  // Kept for one hold: a call held again starts with live buttons, and a late
+  // answer to the hold before leaves them alone.
+  const [answer, setAnswer] = useState<{
+    pendingAt?: number
+    submitting?: 'approve' | 'deny' | 'always_allow'
+    error?: string
+  }>({})
+  const { submitting, error: submitError } =
+    answer.pendingAt === message.pendingAt ? answer : {}
 
   // A `content` list is how a result comes. A request that has one is shown as
   // it is sent.
@@ -888,16 +893,18 @@ export function FunctionCallCard({
     const handler =
       kind === 'approve' ? onApprove : kind === 'deny' ? onDeny : onAlwaysAllow
     if (!handler || submitting) return
-    setSubmitError(null)
-    setSubmitting(kind)
+    const { pendingAt } = message
+    setAnswer({ pendingAt, submitting: kind })
     try {
       await handler()
       // Leave `submitting` set; the message patches once the resurrected
       // execution emits real events (pendingApproval flips off, output
       // arrives), at which point this whole pending block stops rendering.
     } catch (err) {
-      setSubmitting(null)
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      const error = err instanceof Error ? err.message : String(err)
+      setAnswer((current) =>
+        current.pendingAt === pendingAt ? { pendingAt, error } : current,
+      )
     }
   }
 
@@ -1202,9 +1209,9 @@ export function FunctionCallCard({
       {pending && filesystemAccess ? (
         <FilesystemAccessPrompt
           // A held call can be re-parked with a fresh access request (same
-          // function_call_id, different root) — remount so submitting/confirm
-          // state from the previous round never wedges the buttons.
-          key={`${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
+          // function_call_id) — remount so submitting/confirm state from the
+          // previous round never wedges the buttons or answers this one.
+          key={`${message.pendingAt} ${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
           requestedRoot={filesystemAccess.requestedRoot}
           workingDir={workingDir}
           namespace={message.namespace}
@@ -1253,6 +1260,8 @@ export function FunctionCallCard({
             </Button>
             {onAlwaysAllow ? (
               <AlwaysAllowButton
+                // An open confirmation is for the request it was opened on.
+                key={message.pendingAt}
                 functionId={message.functionId}
                 namespace={message.namespace}
                 onConfirm={() => void runResolve('always_allow')}

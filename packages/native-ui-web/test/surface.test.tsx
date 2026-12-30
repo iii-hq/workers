@@ -791,21 +791,18 @@ describe('what this host does not draw', () => {
   it('is some of what catalogue 5 added, and Video', () => {
     const missing = [...typesByName.keys()].filter((name) => !ALL_COMPONENTS[name])
     expect(missing.sort()).toEqual(
-      [
-        ...['Countdown', 'DataGrid', 'Dial', 'Diff', 'Flow', 'Slider', 'TimePicker'],
-        ...['Treemap', 'ValueView', 'Video'],
-      ].sort(),
+      ['DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video'].sort(),
     )
   })
 
   it('says so in its place, and logs a prop that a type got later', async () => {
     r = await renderApp(
       app(
-        `defineApp({ catalog: 7, pages: { root: () => <Page><Slider testTag="slider" label="Rate" value={1} /><Divider now /></Page> } })`,
-        ', Divider, Slider',
+        `defineApp({ catalog: 7, pages: { root: () => <Page><TimePicker testTag="time" value="09:00" /><Divider now /></Page> } })`,
+        ', Divider, TimePicker',
       ),
     )
-    expect(r.byTag('slider').textContent).toBe('Slider: only in the iii app')
+    expect(r.byTag('time').textContent).toBe('TimePicker: only in the iii app')
     expect(r.host.logs.map((l) => l.text)).toContain(
       'Divider.now is not drawn in the browser preview: the iii app draws it',
     )
