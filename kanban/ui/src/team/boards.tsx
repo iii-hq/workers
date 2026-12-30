@@ -20,6 +20,7 @@ import {
   Activity,
   type ComponentType,
   createContext,
+  Fragment,
   type ReactNode,
   type RefObject,
   useContext,
@@ -43,6 +44,7 @@ export type Opening = { ticket?: string; project?: string }
 export type Boards = {
   client: ExtensionIii
   identity?: string
+  drafts: Map<string, string>
   which: Which
   /** The team board this machine opened; null without one, undefined until that is known. */
   remote: RemoteInfo | null | undefined
@@ -98,26 +100,22 @@ function forgetInvite() {
 
 /** The team board of this machine. Read again when the worker says that it changed. */
 function useTeamBoard(host: Host) {
-  const [remote, setRemote] = useState<RemoteInfo | null>()
-  const [file, setFile] = useState<string>()
-  const [team, setTeam] = useState<string>()
-  const [error, setError] = useState<string | null>(null)
+  const [settings, setSettings] = useState<{ file: string; remote: RemoteInfo | null }>()
+  // Undefined while reading, null after a successful read.
+  const [error, setError] = useState<string | null>()
   const [attempt, retry] = useState(0)
   useLayoutEffect(() => {
     let revision = 0
     const read = async () => {
       const request = ++revision
-      setRemote(undefined)
+      setError(undefined)
       try {
         const info = await api.config(host.iii)
         if (request !== revision) return
         setError(null)
-        setFile(info.board_file ?? '')
-        setTeam(info.remote ? JSON.stringify([info.remote.server, info.remote.user]) : undefined)
-        setRemote(info.remote ?? null)
+        setSettings({ file: info.board_file ?? '', remote: info.remote ?? null })
       } catch (caught) {
         if (request !== revision) return
-        setRemote(undefined)
         setError(errorMessage(caught))
       }
     }
@@ -127,19 +125,28 @@ function useTeamBoard(host: Host) {
     })
     return () => {
       revision++
-      setRemote(undefined)
+      setError(undefined)
       off()
     }
   }, [host, attempt])
-  return { remote, file, team, error, retry: () => retry((n) => n + 1) }
+  const remote = settings?.remote
+  const file = settings?.file
+  const team = remote ? JSON.stringify([remote.server, remote.user]) : undefined
+  const notice = error === undefined ? <div aria-busy="true">Reading board settings…</div> : error === null ? null : (
+    <Notice title="Could not read the board settings" detail={error} actionLabel="Retry" onAction={() => retry((n) => n + 1)} />
+  )
+  return {
+    remote, notice,
+    local: useMemo(() => ({ identity: file, drafts: new Map<string, string>() }), [file]),
+    team: useMemo(() => ({ identity: team, drafts: new Map<string, string>() }), [team]),
+  }
 }
 
 /** Everything under it is on one board; the dialogs that go from one board to the other are here, over both. */
 function OnBoard({
   host,
   which,
-  remote,
-  identity,
+  settings,
   change,
   invite,
   onInviteDone,
@@ -147,8 +154,7 @@ function OnBoard({
 }: {
   host: Host
   which: Which
-  identity?: string
-  remote: RemoteInfo | null | undefined
+  settings: ReturnType<typeof useTeamBoard>
   change: (which: Which) => void
   /** One to ask the person about. */
   invite?: string | null
@@ -159,9 +165,10 @@ function OnBoard({
   const [managing, setManaging] = useState(false)
   const [sharing, setSharing] = useState<ShareWhat | null>(null)
   const opening = useRef<Opening | null>(null)
+  const { remote, notice, local, team } = settings
   const boards: Boards = {
     client: host.iii,
-    identity,
+    ...settings[which],
     which,
     remote,
     opening,
@@ -172,12 +179,16 @@ function OnBoard({
     manage: () => setManaging(true),
     share: which === 'local' && remote?.connected ? setSharing : null,
   }
+  if (remote === undefined) return notice
   return (
     <BoardsContext.Provider value={boards}>
-      {/* Keep editors mounted, but do not read this board until its identity is known again. */}
-      {remote === undefined ? <div aria-busy="true">Reading board settings…</div> : null}
-      <Activity mode={remote === undefined ? 'hidden' : 'visible'}>{children(scoped)}</Activity>
-      {managing && remote !== undefined ? <TeamDialog boards={boards} host={host} onOpenChange={setManaging} open /> : null}
+      {notice}
+      <Activity mode={notice ? 'hidden' : 'visible'}>
+        <Fragment key={JSON.stringify([which, boards.identity])}>{children(scoped)}</Fragment>
+        {managing ? (
+          <TeamDialog boards={boards} host={host} key={JSON.stringify(['people', local.identity, team.identity])} onOpenChange={setManaging} open />
+        ) : null}
+      </Activity>
       {invite && onInviteDone ? (
         <JoinDialog
           host={host}
@@ -210,14 +221,13 @@ export function withBoards<P extends PageProps>(Page: ComponentType<P>) {
     const { host, panelContext, paneId, tabId } = props
     const pane = paneId || tabId || 'default'
     const [stored, setStored] = usePaneState<Which>(`kanban:which:${pane}`, 'local')
-    const { remote, file, team, error, retry } = useTeamBoard(host)
+    const settings = useTeamBoard(host)
     const request = panelContext && !followed.has(panelContext.id) ? panelContext : null
     const asked = boardIn(request?.context)
     const [invite, setInvite] = useState<string | null>(null)
     // Applied in this render already: the page below acts on the request as soon as it is there.
     const wanted = asked ?? (stored === 'team' ? 'team' : 'local')
-    const which: Which = wanted === 'team' && remote !== null ? 'team' : 'local'
-    const identity = which === 'local' ? file : team
+    const which: Which = wanted === 'team' && settings.remote ? 'team' : 'local'
     useEffect(() => {
       if (!request) return
       followed.add(request.id)
@@ -228,19 +238,9 @@ export function withBoards<P extends PageProps>(Page: ComponentType<P>) {
         forgetInvite()
       }
     }, [request, asked, setStored])
-    if (error) return <Notice title="Could not read the board settings" detail={error} actionLabel="Retry" onAction={retry} />
-    if (file === undefined) return <div aria-busy="true">Reading board settings…</div>
     return (
-      <OnBoard
-        change={setStored}
-        host={host}
-        identity={identity}
-        invite={invite}
-        onInviteDone={() => setInvite(null)}
-        remote={remote}
-        which={which}
-      >
-        {(scoped) => <Page {...props} host={scoped} key={JSON.stringify([which, identity])} paneId={which === 'team' ? `${pane}:team` : paneId} />}
+      <OnBoard change={setStored} host={host} invite={invite} onInviteDone={() => setInvite(null)} settings={settings} which={which}>
+        {(scoped) => <Page {...props} host={scoped} paneId={which === 'team' ? `${pane}:team` : paneId} />}
       </OnBoard>
     )
   }
@@ -288,13 +288,11 @@ export function TicketOnItsBoard({
   waiting: ReactNode
   children: (scoped: Host) => ReactNode
 }) {
-  const { remote, file, team, error, retry } = useTeamBoard(host)
+  const settings = useTeamBoard(host)
   const which = useBoardOf(host, id, boardIn(context))
-  if (error) return <Notice title="Could not read the board settings" detail={error} actionLabel="Retry" onAction={retry} />
-  if (!which || file === undefined) return waiting
-  const identity = which === 'local' ? file : team
+  if (!which) return waiting
   return (
-    <OnBoard change={onBoardPage} host={host} key={JSON.stringify([which, identity])} remote={remote} which={which}>
+    <OnBoard change={onBoardPage} host={host} settings={settings} which={which}>
       {(scoped) => <TicketMoves onTicket={onTicket}>{children(scoped)}</TicketMoves>}
     </OnBoard>
   )

@@ -30,9 +30,7 @@ import { Bell, CircleAlert, Info, Milestone, RotateCcw, Tag } from '@iii-workers
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -40,6 +38,7 @@ import {
   useState,
 } from 'react'
 import { useBoardFresh } from './live-board'
+import { useOnOpen } from './overlays'
 import { Crumbs, FolderGlyph, LeadPicker, PickerButton, PROJECT_TONES } from './plan/parts'
 import {
   allClosed,
@@ -199,9 +198,6 @@ export function DrillBar({ root, name, onBack }: { root: string; name: string; o
   return <Crumbs name={name} onBack={onBack} root={root} />
 }
 
-// Keep edits with the pane while its current plan is unavailable.
-export const PlanDrafts = createContext<Map<string, string> | null>(null)
-
 /**
  * Edit one field in place: the caller draws the value and a pencil, and swaps in `editor` while `editing`.
  * Enter or leaving the field saves a single line; a multi-line field has Save and Cancel (⌘↵ saves) so a stray
@@ -229,9 +225,8 @@ export function useInlineEdit({
   emptyAllowed?: boolean
 }) {
   const fresh = useBoardFresh()
-  const drafts = useContext(PlanDrafts)
-  const boards = useBoards()
-  const key = JSON.stringify([boards?.which, boards?.identity, entityId, label])
+  const drafts = useBoards()?.drafts
+  const key = JSON.stringify([entityId, label])
   const [editing, setEditing] = useState(() => drafts?.has(key) ?? false)
   const opening = useRef(value)
   const [draft, updateDraft] = useState(() => drafts?.get(key) ?? '')
@@ -423,14 +418,13 @@ export function NewReleaseDialog({
   const [error, setError] = useState<string | null>(null)
   const uid = useId()
 
-  useEffect(() => {
-    if (!open) return
+  useOnOpen(open, () => {
     setName('')
     setTarget('')
     setDescription('')
     setBusy(false)
     setError(null)
-  }, [open])
+  })
 
   const targetProblem = target.trim() !== '' && !isIsoDay(target.trim()) ? 'Use the form YYYY-MM-DD' : null
   const canSubmit = useBoardFresh() && name.trim().length > 0 && !targetProblem && !busy
@@ -547,8 +541,7 @@ export function NewProjectDialog({
   const openedLead = useRef<string | undefined>(undefined)
   const colorLabel = useId()
 
-  useEffect(() => {
-    if (!open) return
+  useOnOpen(open, () => {
     // Read once as the dialog opens: a board reload under it must not undo what is being typed.
     setName(project?.name ?? '')
     setDescription(project?.description ?? '')
@@ -558,7 +551,7 @@ export function NewProjectDialog({
     setBusy(false)
     setError(null)
     setMove(true)
-  }, [open])
+  })
 
   const canSubmit = useBoardFresh() && name.trim().length > 0 && !busy
 
@@ -717,12 +710,11 @@ export function ShipDialog({
   const [error, setError] = useState<string | null>(null)
   const unfinished = notDone(release)
 
-  useEffect(() => {
-    if (!open) return
+  useOnOpen(open, () => {
     setDest(nextRef.current ? 'move' : 'remove')
     setTargetId(nextRef.current?.id)
     setError(null)
-  }, [open])
+  })
 
   const target = targets.find((candidate) => candidate.id === targetId) ?? null
   const to = unfinished > 0 && dest === 'move' ? target : null
@@ -942,8 +934,7 @@ export function ConvertDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!open) return
+  useOnOpen(open, () => {
     setLabel(undefined)
     setMode('new')
     setNames({})
@@ -957,7 +948,7 @@ export function ConvertDialog({
     setPreviews({})
     setBusy(false)
     setError(null)
-  }, [open])
+  })
 
   const switchMode = (next: 'new' | 'existing') => {
     setMode(next)

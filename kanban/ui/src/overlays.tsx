@@ -39,6 +39,15 @@ import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, re
 import { BackupsSection } from './team/backups'
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
+// Returning to an open dialog runs its effects again. Only a new opening starts a new draft.
+export function useOnOpen(open: boolean, reset: () => void) {
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (open && !wasOpen.current) reset()
+    wasOpen.current = open
+  }, [open, reset])
+}
+
 type CreateTicketDialogProps = {
   fresh: boolean
   open: boolean
@@ -91,26 +100,22 @@ export function CreateTicketDialog({
   // it is open never wipes what was typed.
   const defaultsRef = useRef(defaults)
   defaultsRef.current = defaults
-  const defaultStatusRef = useRef(defaultStatus)
-  defaultStatusRef.current = defaultStatus
-  const prioritiesRef = useRef(priorities)
-  prioritiesRef.current = priorities
-
-  useEffect(() => {
-    if (!open) return
+  const seeding = useRef(true)
+  useOnOpen(open, () => {
+    seeding.current = true
     setTitle('')
     setDescription('')
-    setStatus(defaultsRef.current?.status ?? defaultStatusRef.current)
+    setStatus(defaults?.status ?? defaultStatus)
     // The worker files a ticket without a priority under the first configured one.
-    setPriority(prioritiesRef.current[0] ?? 'medium')
+    setPriority(priorities[0] ?? 'medium')
     setAssignee(undefined)
     setFacets(NO_FACETS)
     setSeeded(NO_FACETS)
-    setLaneLabel(defaultsRef.current?.lane ?? null)
+    setLaneLabel(defaults?.lane ?? null)
     setPlan(null)
     setError(null)
     setBusy(false)
-  }, [open])
+  })
 
   // Projects, releases and the tickets a new one can hang from: read when the dialog opens and again when a
   // project or release is written elsewhere. Only the first read seeds the facets; later ones keep the user's
@@ -118,7 +123,6 @@ export function CreateTicketDialog({
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    let seeding = true
     let latest = 0
     const read = () => {
       const request = ++latest
@@ -132,8 +136,8 @@ export function CreateTicketDialog({
             tickets: board.columns.flatMap((column) => column.tickets),
           }
           setPlan(next)
-          if (seeding) {
-            seeding = false
+          if (seeding.current) {
+            seeding.current = false
             const seed = resolveDefaults(next, defaultsRef.current)
             setFacets(seed)
             setSeeded(seed)
@@ -143,7 +147,7 @@ export function CreateTicketDialog({
         })
         // Without the board the facets stay empty; the ticket can still be created.
         .catch(() => {
-          if (!cancelled && request === latest && seeding) setPlan({ projects: [], releases: [], tickets: [] })
+          if (!cancelled && request === latest && seeding.current) setPlan({ projects: [], releases: [], tickets: [] })
         })
     }
     read()
