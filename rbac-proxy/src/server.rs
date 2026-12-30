@@ -18,7 +18,7 @@ use anyhow::Context;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::http::StatusCode;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Router};
 use hyper::server::conn::http1;
@@ -32,6 +32,8 @@ use crate::configuration::ConfigCell;
 use crate::endpoints::{self, Endpoint};
 use crate::engine_overrides::CatalogCache;
 use crate::{channels, proxy};
+
+const PAGE_TIMEOUT_MS: u64 = 10_000;
 
 /// Shared runtime state for every connection (all fields are cheap `Arc`
 /// clones).
@@ -77,6 +79,7 @@ pub fn router(state: ProxyState) -> Router {
 async fn endpoint(
     State(state): State<ProxyState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -96,6 +99,12 @@ async fn endpoint(
         return not_found();
     }
     let Ok(ws) = ws else {
+        if let Some(id) = &cfg.page_function_id
+            && kind == Endpoint::Worker
+            && (method == Method::GET || method == Method::HEAD)
+        {
+            return page(&state.iii, id).await;
+        }
         return (
             StatusCode::UPGRADE_REQUIRED,
             "this endpoint takes a WebSocket upgrade",
@@ -134,6 +143,44 @@ async fn endpoint(
             ws.on_upgrade(move |socket| proxy::telemetry_relay(socket, state, uri, deadline))
         }
     }
+}
+
+/// What `page_function_id` answers.
+#[derive(serde::Deserialize)]
+struct Page {
+    #[serde(default)]
+    status_code: Option<u16>,
+    #[serde(default)]
+    headers: std::collections::BTreeMap<String, String>,
+    body: String,
+}
+
+/// The operator's page for a browser. The function is told nothing of the
+/// visitor, who is nobody yet, and what goes wrong is for the log here.
+async fn page(iii: &IIIClient, id: &str) -> Response {
+    let answer = iii
+        .call(iii_sdk::CallRequest {
+            function_id: id.to_string(),
+            payload: serde_json::json!({}),
+            action: None,
+            timeout_ms: Some(PAGE_TIMEOUT_MS),
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|value| serde_json::from_value::<Page>(value).map_err(|e| e.to_string()))
+        .and_then(|page| {
+            let mut response = Response::builder().status(page.status_code.unwrap_or(200));
+            for (name, value) in &page.headers {
+                response = response.header(name, value);
+            }
+            response
+                .body(axum::body::Body::from(page.body))
+                .map_err(|error| error.to_string())
+        });
+    answer.unwrap_or_else(|error| {
+        tracing::warn!(function_id = id, %error, "page_function_id gave no page");
+        (StatusCode::BAD_GATEWAY, "this page is not available now").into_response()
+    })
 }
 
 fn not_found() -> Response {
