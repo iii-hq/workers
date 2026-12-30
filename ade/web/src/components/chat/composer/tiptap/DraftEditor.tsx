@@ -17,6 +17,7 @@ import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
+import { pastesIntoCode } from './code-position'
 import { compositionEnd } from './composition-end'
 import {
   attachmentIds,
@@ -60,6 +61,12 @@ export interface DraftEditorHandle {
    * On its own it can leave the caret where the person has it.
    */
   append: (text: string, inline: boolean, keepCaret?: boolean) => void
+  /**
+   * Put a mention's token where the caret is, with a space behind it, and take
+   * the focus. Selected words stay, it goes behind them. Code holds only text:
+   * from there it goes to the end of the draft.
+   */
+  mention: (token: string) => void
   insertChips: (
     ids: readonly string[],
     placement: ChipPlacement,
@@ -363,6 +370,32 @@ export function DraftEditor(props: DraftEditorProps) {
         } else {
           write()
         }
+      },
+      mention: (token) => {
+        if (!onPage(editor)) return
+        const { view } = editor
+        // First behind the selected words: whether that is code counts, not
+        // where the selection began.
+        editor.commands.setTextSelection(editor.state.selection.to)
+        const { doc } = editor.state
+        if (pastesIntoCode(editor.state)) {
+          if (doc.lastChild?.type.name !== 'paragraph') {
+            // The line it needs is part of it: one undo takes both.
+            insertDraftText(editor, `${token} `, {
+              newLineAt: doc.content.size,
+            })
+            view.focus()
+            return
+          }
+          caretToEnd(editor, false)
+        }
+        const before = editor.state.selection.$from.nodeBefore
+        const touches =
+          before?.isInline &&
+          before.type.name !== 'hardBreak' &&
+          !/[\s(]$/.test(before.text ?? '')
+        insertDraftText(editor, `${touches ? ' ' : ''}${token} `)
+        view.focus()
       },
       insertChips: (ids, placement, spaced) => {
         if (onPage(editor)) insertChips(editor, ids, placement, spaced)

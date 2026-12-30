@@ -17,6 +17,7 @@ import {
 } from '@/lib/attachments/from-files'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { formatMention } from '@/lib/mentions/token'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -30,7 +31,7 @@ import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
 import { StarterPrompts } from '../../StarterPrompts'
-import { useFileDrop } from '../../use-file-drop'
+import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
@@ -103,6 +104,12 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     anchorRef: shellRef,
     disabled: state.blocked,
     onFiles: (picked) => void state.attachFiles(picked),
+    ...mentionDroppedChat({
+      sessionId: chat.sessionId,
+      chatTitle: host.commands.chatTitle,
+      mention: (provider, id) =>
+        editorRef.current?.mention(formatMention(provider, id)),
+    }),
   })
 
   const openFile = files.onOpenMention
@@ -230,7 +237,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         >
           {dragging ? (
             <p className="border-b border-border px-3 py-2 text-center text-xs text-ink-faint">
-              Drop to attach, up to {formatMegabytes(MAX_ATTACHMENT_BYTES)} each
+              {dragging === 'chat'
+                ? 'Drop to mention this chat'
+                : `Drop to attach, up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </p>
           ) : state.notice ? (
             <div
