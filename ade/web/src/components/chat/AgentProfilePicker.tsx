@@ -28,7 +28,7 @@ import {
   PopoverTrigger,
 } from '@/components/shadcn/popover'
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
-import { AgentProfilePickerContent as PopoverContent } from '@/components/ui/AgentProfilePickerParts'
+import { AgentProfilePickerContent } from '@/components/ui/AgentProfilePickerParts'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -810,7 +810,7 @@ export function AgentProfilePicker({
       }}
     >
       <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
-      <PopoverContent
+      <AgentProfilePickerContent
         keepMounted
         align="start"
         side="top"
@@ -822,7 +822,7 @@ export function AgentProfilePicker({
           {lockNote}
         </div>
         {body}
-      </PopoverContent>
+      </AgentProfilePickerContent>
     </Popover>
   )
 }

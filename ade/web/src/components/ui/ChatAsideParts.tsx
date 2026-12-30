@@ -41,7 +41,9 @@ export function SideChatOptionsSheet(
   )
 }
 
-/** Full-height panel tab with the existing ink rule on its bottom edge. */
+/** A panel tab: the header's full height, a 2px ink rule under the chosen
+ *  one on the header's bottom edge, quiet otherwise. The weight never
+ *  changes between states, so switching tabs shifts nothing. */
 export function ChatAsideTab(
   props: Omit<ComponentProps<typeof TabsTrigger>, 'className'>,
 ) {

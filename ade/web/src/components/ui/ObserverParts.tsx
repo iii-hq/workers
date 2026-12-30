@@ -9,6 +9,10 @@ import { cn } from '@/lib/utils'
 import { CollapsibleCard, CollapsibleCardTrigger } from './CollapsibleCard'
 import { ObserverIcon } from './ObserverIcon'
 
+// viewport: phone chrome — the sm utility here is the console's
+// phone-vs-desktop presentation (touch sizes), not pane layout;
+// see viewport-breakpoint-conformance.test.ts.
+
 export function ObserverDialogContent(
   props: Omit<ComponentProps<typeof DialogContent>, 'className'>,
 ) {
@@ -98,7 +102,7 @@ export function ObserverActivityTrigger({
       className={
         fired
           ? 'group observer-activity-collapsible__trigger select-none'
-          : 'select-none'
+          : 'p-4 select-none sm:p-3'
       }
     />
   )
