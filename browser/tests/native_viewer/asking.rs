@@ -216,7 +216,7 @@ async fn a_question_waits_for_who_watches_and_takes_one_answer() {
     on.tap("naming").await;
     let ask = on.ask("prompt").await;
     assert_eq!(
-        (&ask["message"], &ask["value"]),
+        (&ask["message"], &ask["secret_value"]),
         (&json!("A new name"), &json!("Ana"))
     );
     let missing = on.try_answer(&ask, json!({ "value": "Bia" })).await;
@@ -325,6 +325,15 @@ async fn a_page_with_nobody_to_ask_never_stands_still() {
     let detail = act["detail"].as_str().unwrap();
     assert!(detail.contains("browser::navigate"), "{detail}");
     assert_eq!(on.page("field.value").await, "x");
+    // Nor from a click after a step within the page, which left nothing.
+    on.page("history.pushState(null, '', '#step'), field.value = 'x'")
+        .await;
+    let back = json!({ "session_id": on.id, "action": "back" });
+    let back = call(&on.client, "browser::history", back).await;
+    assert_eq!(back["moved"], true, "{back}");
+    let act = json!({ "session_id": on.id, "action": "click", "x": link[0], "y": link[1] });
+    let act = call(&on.client, "browser::act", act).await;
+    assert_eq!(act["asked"], leave(false), "{act}");
     let start = Instant::now();
     let go = json!({ "session_id": on.id, "url": next });
     let went = call(&on.client, "browser::navigate", go).await;
@@ -443,7 +452,7 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.page("day.autocomplete = 'new-password'").await;
     on.tap("day").await;
     let ask = on.ask("date").await;
-    assert_eq!(ask["value"], "", "{ask}");
+    assert_eq!(ask["secret_value"], "", "{ask}");
     assert!(on.answer(&ask, json!({ "ok": false })).await);
     on.nothing().await;
     on.page("day.replaceWith(day.cloneNode())").await;
@@ -453,7 +462,7 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.tap("day").await;
     let ask = on.ask("date").await;
     assert_eq!(
-        (&ask["type"], &ask["value"]),
+        (&ask["type"], &ask["secret_value"]),
         (&json!("date"), &json!("2026-12-24"))
     );
     assert_eq!(
@@ -764,7 +773,7 @@ async fn files_are_chosen_with_nobody_watching() {
     };
     let url = serve_html(
         "<!doctype html><title>Files</title><meta name=viewport content='width=device-width'>\
-         <input id=proof type=file style='width:300px;height:40px'><script>\
+         <input id=proof type=file style='width:300px;height:40px'><input id=other type=file><script>\
          proof.onchange = async () => document.title = await proof.files[0].text();\
          proof.oncancel = () => document.title = 'Nothing'</script>",
     );
@@ -790,6 +799,12 @@ async fn files_are_chosen_with_nobody_watching() {
         let piece = piece(0, "proof.txt", b"Ana was here", at, end);
         let taken = on.piece(&ask, piece).await.unwrap();
         assert_eq!(taken["ok"], true, "{at}: {taken}");
+        // More folders of an agent's than a tab keeps.
+        for _ in 0..17 {
+            let files = json!([{ "name": "a.txt", "data": "YQ==" }]);
+            let upload = json!({ "session_id": on.id, "selector": "#other", "files": files });
+            call(&on.client, "browser::upload", upload).await;
+        }
     }
     assert!(on.answer(&ask, json!({ "ok": true })).await);
     wait_for(&on.client, &on.id, "document.title === 'Ana was here'").await;

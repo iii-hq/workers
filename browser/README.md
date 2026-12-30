@@ -1683,11 +1683,11 @@ secure?, by, rect? }` and, by its `kind`:
 |---|---|---|
 | `alert` | `message`, `often?` | `{ ok: true }` |
 | `confirm` | `message`, `often?` | `{ ok }` |
-| `prompt` | `message`, `value`, `often?` | `{ ok: true, value }` |
+| `prompt` | `message`, `secret_value`, `often?` | `{ ok: true, value }` |
 | `leave` | `message?` | `{ ok: true }` leaves, `false` stays |
 | `list` | `label`, `multiple`, `options: [{ i, text, group?, disabled?, selected? }]` (at most 5000) | `{ ok: true, picked: [i] }` |
-| `date` | `label`, `type`, `value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
-| `color` | `label`, `value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
+| `date` | `label`, `type`, `secret_value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
+| `color` | `label`, `secret_value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
 | `file` | `label`, `accept`, `multiple`, `folder`, `capture?` | `{ ok: true }` after the files; `{ holding: true }` keeps it open ten minutes more |
 
 `{ ok: false }` closes any of them with nothing chosen.
@@ -1722,7 +1722,8 @@ is asked about without its value.
   1 GB a question. A piece can be sent again, and `at: 0` begins its file
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
   leaves it is refused. The worker keeps them in a folder of the tab's, which
-  goes with it. Whoever chooses files may be away from the page for it: after
+  goes with it, or once sixteen newer ones came after the page got its files, as
+  those of `browser::upload` do. Whoever chooses files may be away from the page for it: after
   `{ holding: true }`, and after each piece, the question stays for ten minutes
   with nobody watching, and the tab does not sleep.
 - A list that the page draws itself (`appearance: base-select`, or a widget of

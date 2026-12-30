@@ -252,16 +252,20 @@ const EARLY_ENDS_CAP: usize = 16;
 /// still read their files.
 const UPLOAD_DIRS_CAP: usize = 16;
 
-fn remove_oldest_upload_dir(upload_dirs: &mut Vec<PathBuf>) -> Result<(), String> {
-    let Some(oldest) = upload_dirs.first() else {
+/// But for those `in_use`, whose files are still coming.
+fn remove_oldest_upload_dir(
+    upload_dirs: &mut Vec<PathBuf>,
+    in_use: &[PathBuf],
+) -> Result<(), String> {
+    let Some(oldest) = upload_dirs.iter().position(|dir| !in_use.contains(dir)) else {
         return Ok(());
     };
-    match std::fs::remove_dir_all(oldest) {
+    match std::fs::remove_dir_all(&upload_dirs[oldest]) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("remove oldest upload staging dir failed: {error}")),
     }
-    upload_dirs.remove(0);
+    upload_dirs.remove(oldest);
     Ok(())
 }
 
@@ -1519,11 +1523,13 @@ impl Session {
     /// (`document_settled`). A phone's first look at a page is that case: its
     /// `resize` changes the mode, and it reloads the page and starts its
     /// stream at once. Nor does a page that asks something let the tab go.
-    pub async fn leave_document(&self) {
+    /// What it gives is kept until the tab is there.
+    pub async fn leave_document(&self) -> crate::field::ask::Sent<'_> {
         self.end_asks().await;
-        self.sent_on(true);
+        let sent = self.sent_on();
         let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
         self.leaving.send_replace(Some(tokio::time::Instant::now()));
+        sent
     }
 
     /// Back when no navigation of the worker's is between two documents, or
@@ -1580,7 +1586,7 @@ impl Session {
         url: &str,
         held: NavigationTurn,
     ) -> Result<Option<String>, CdpError> {
-        self.leave_document().await;
+        let sent = self.leave_document().await;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1612,7 +1618,7 @@ impl Session {
         });
         let result = navigation.await.map_err(|_| CdpError::NoResponse)?;
         // From here on it is another page, or the page itself, that asks.
-        self.sent_on(false);
+        drop(sent);
         let result = result?;
         Ok(result.result.error_text.clone())
     }
@@ -1700,17 +1706,18 @@ impl Session {
     /// the page the tab stayed on gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
-        self.leave_document().await;
+        let _sent = self.leave_document().await;
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
+        let in_use = self.asks().folders();
         let mut upload_dirs = self
             .upload_dirs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if upload_dirs.len() >= UPLOAD_DIRS_CAP {
-            remove_oldest_upload_dir(&mut upload_dirs)?;
+            remove_oldest_upload_dir(&mut upload_dirs, &in_use)?;
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
@@ -7082,11 +7089,18 @@ mod tests {
         }
         let oldest = upload_dirs[0].clone();
 
-        remove_oldest_upload_dir(&mut upload_dirs).unwrap();
+        remove_oldest_upload_dir(&mut upload_dirs, &[]).unwrap();
 
         assert_eq!(upload_dirs.len(), UPLOAD_DIRS_CAP - 1);
         assert!(!oldest.exists());
         assert_eq!(upload_dirs[0], root.join("1"));
+
+        remove_oldest_upload_dir(&mut upload_dirs, &[root.join("1")]).unwrap();
+        assert!(root.join("1").exists() && !root.join("2").exists());
+        assert_eq!(upload_dirs[..2], [root.join("1"), root.join("3")]);
+        let all = upload_dirs.clone();
+        remove_oldest_upload_dir(&mut upload_dirs, &all).unwrap();
+        assert_eq!(upload_dirs, all);
         std::fs::remove_dir_all(root).unwrap();
     }
 

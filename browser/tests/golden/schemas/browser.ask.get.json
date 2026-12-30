@@ -138,6 +138,13 @@
             "maxItems": 4,
             "minItems": 4
           },
+          "secret_value": {
+            "description": "`prompt`, `date`, `color`: what is there now.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "secure": {
             "description": "That document came over https.",
             "type": "boolean"
@@ -164,13 +171,6 @@
           },
           "type": {
             "description": "`date`: `date`, `time`, `datetime-local`, `month` or `week`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "value": {
-            "description": "`prompt`, `date`, `color`: what is there now.",
             "type": [
               "string",
               "null"

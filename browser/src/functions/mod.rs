@@ -3647,13 +3647,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // The page asks whether to leave it, or was told to stay.
                 let stays = || session.asks().until_it_stays(from);
                 let mut stayed = false;
+                let mut sent = None;
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
-                        session.leave_document().await;
+                        sent = Some(session.leave_document().await);
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3720,7 +3721,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
-                                session.leave_document().await;
+                                sent = Some(session.leave_document().await);
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3775,6 +3776,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                drop(sent);
                 if stayed {
                     return Ok(history::HistoryOutput {
                         ok: true,

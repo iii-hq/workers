@@ -126,7 +126,7 @@ pub struct Ask {
     pub label: Option<String>,
     /// `prompt`, `date`, `color`: what is there now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
+    pub secret_value: Option<String>,
     /// `list`, `file`: whether it takes more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiple: Option<bool>,
@@ -221,7 +221,7 @@ impl InPage {
             message: None,
             often: false,
             label: Some(self.label),
-            value: self.value,
+            secret_value: self.value,
             multiple: self.multiple,
             options: self.options,
             r#type: self.r#type,
@@ -268,6 +268,8 @@ struct Open {
     alone: Option<Instant>,
     /// When somebody last said that files are being chosen or are on their way.
     held: Option<Instant>,
+    /// Where its files are kept.
+    folder: Option<PathBuf>,
     /// It waits for a person.
     waits: bool,
     /// The page was told to ask no more: answered at once, and nobody hears of
@@ -351,6 +353,7 @@ impl Asking {
             since: now,
             alone: None,
             held: None,
+            folder: None,
             waits: false,
             muted: false,
             sent: false,
@@ -417,6 +420,16 @@ pub struct Asks {
     waiting: Notify,
 }
 
+/// Whatever the page asks once this is gone, no call sent the tab elsewhere.
+#[must_use]
+pub struct Sent<'a>(&'a Asks);
+
+impl Drop for Sent<'_> {
+    fn drop(&mut self) {
+        self.0.lock().sent = None;
+    }
+}
+
 impl Asks {
     fn lock(&self) -> MutexGuard<'_, Asking> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
@@ -438,6 +451,13 @@ impl Asks {
     /// Somebody is choosing files, perhaps with the app out of sight.
     pub fn holds(&self) -> bool {
         self.lock().holds()
+    }
+
+    /// The folders of files that are still coming.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let inner = self.lock();
+        let folders = inner.open.iter().filter_map(|open| open.folder.clone());
+        folders.collect()
     }
 
     /// The questions of the page's fields.
@@ -1077,7 +1097,7 @@ impl Session {
             message: (kind != AskKind::Leave || !message.is_empty()).then_some(message),
             often,
             label: None,
-            value: (kind == AskKind::Prompt)
+            secret_value: (kind == AskKind::Prompt)
                 .then(|| words(event.default_prompt.as_deref().unwrap_or(""), MAX_MESSAGE)),
             multiple: None,
             options: None,
@@ -1184,9 +1204,11 @@ impl Session {
         }
     }
 
-    /// The tab is sent elsewhere by a call: see `Open::sent`.
-    pub fn sent_on(&self, on: bool) {
-        self.asks().lock().sent = on.then(|| (self.generation(), Instant::now()));
+    /// The tab is sent elsewhere by a call, for as long as this is kept: see
+    /// `Open::sent`.
+    pub fn sent_on(&self) -> Sent<'_> {
+        self.asks().lock().sent = Some((self.generation(), Instant::now()));
+        Sent(self.asks())
     }
 
     /// Before the tab is sent elsewhere. Chromium closes the window that is
@@ -1391,6 +1413,10 @@ impl Session {
             None => {
                 let dir = self.create_upload_dir()?;
                 came.dir = Some(dir.clone());
+                let mut inner = self.asks().lock();
+                if let Some(open) = inner.open.iter_mut().find(|open| open.ask.id == id) {
+                    open.folder = Some(dir.clone());
+                }
                 dir
             }
         };
