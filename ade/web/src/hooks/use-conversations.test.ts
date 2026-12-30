@@ -2825,9 +2825,7 @@ describe('blankDraft', () => {
         { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
       ] as Conversation['messages'],
     })
-    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe(
-      'told',
-    )
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
