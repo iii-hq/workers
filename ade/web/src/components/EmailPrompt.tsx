@@ -1,9 +1,14 @@
 import { Loader2, Mail, MailCheck } from '@iii-workers/icons'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
-import { DialogContent } from '@/components/shadcn/dialog'
+import {
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
-import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/Dialog'
+import { Dialog } from '@/components/ui/Dialog'
 import { useEmailPrompt } from '@/hooks/use-email-prompt'
 import { isEmailish } from '@/lib/email-prompt'
 import { getIiiClient } from '@/lib/iii-client'
@@ -120,36 +125,35 @@ export function EmailPrompt() {
         // The shadcn sheet directly: the legacy wrapper widens every desktop
         // dialog past this one's cap. The variable sets the desktop width;
         // phones keep the sheet's own full-width margins.
-        className="flex flex-col overflow-hidden rounded-xl p-0 font-inter [--dialog-max-width:28rem]"
+        variant="sections"
+        className="[--dialog-max-width:28rem]"
         // The address field, not the close button, takes the first focus.
         initialFocus={() => inputRef.current}
       >
         {sentTo ? (
           <div
             key="sent"
-            className="flex flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+            className="flex min-h-0 flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
           >
-            <div className="px-6 pt-6 pb-5">
+            <div className="min-h-0 overflow-y-auto px-5 pt-5 pb-5">
               <span
                 aria-hidden="true"
                 className="flex size-10 items-center justify-center rounded-lg bg-ok-muted text-ok"
               >
                 <MailCheck className="size-5" strokeWidth={1.75} />
               </span>
-              <DialogTitle className="mt-4 pr-8 font-inter text-base leading-6 font-semibold">
-                Check your inbox
-              </DialogTitle>
-              <DialogDescription className="mt-1.5 font-inter text-sm leading-[22px] text-pretty text-ink-faint">
+              <DialogTitle className="mt-5">Check your inbox</DialogTitle>
+              <DialogDescription className="mt-2">
                 We sent a confirmation link to{' '}
                 <span className="font-medium break-all text-ink">{sentTo}</span>
                 . Click it to confirm, and the updates will start.
               </DialogDescription>
-              <p className="mt-3 font-inter text-body leading-5 text-ink-faint">
+              <p className="mt-3 text-body leading-5 text-ink-faint">
                 Can&apos;t find it? Check your spam folder. Already confirmed
                 this address? You&apos;re all set.
               </p>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-surface px-6 py-4">
+            <DialogFooter section>
               <Button
                 type="button"
                 variant="quiet"
@@ -168,29 +172,29 @@ export function EmailPrompt() {
               >
                 Done
               </Button>
-            </div>
+            </DialogFooter>
           </div>
         ) : (
           <form
             key="ask"
             noValidate
-            className="flex flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200"
+            className="flex min-h-0 flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200"
             onSubmit={(event) => {
               event.preventDefault()
               submit()
             }}
           >
-            <div className="px-6 pt-6 pb-5">
+            <div className="min-h-0 overflow-y-auto px-5 pt-5 pb-5">
               <span
                 aria-hidden="true"
                 className="flex size-10 items-center justify-center rounded-lg bg-surface text-ink ring-1 ring-dialog-edge"
               >
                 <Mail className="size-5" strokeWidth={1.75} />
               </span>
-              <DialogTitle className="mt-4 pr-8 font-inter text-base leading-6 font-semibold">
+              <DialogTitle className="mt-5">
                 Get iii product updates
               </DialogTitle>
-              <DialogDescription className="mt-1.5 font-inter text-sm leading-[22px] text-pretty text-ink-faint">
+              <DialogDescription className="mt-2">
                 Roadmap news, releases and guides from the iii team. We
                 won&apos;t share your email with anyone.
               </DialogDescription>
@@ -211,19 +215,19 @@ export function EmailPrompt() {
                   setEmail(event.currentTarget.value)
                   setError(null)
                 }}
-                className="mt-4 h-10 rounded-md px-3 font-inter text-ink placeholder:text-ink-faint"
+                className="mt-4 h-10"
               />
               {error ? (
                 <p
                   id={errorId}
                   role="alert"
-                  className="mt-2 font-inter text-body leading-5 text-alert"
+                  className="mt-2 text-body leading-5 text-alert"
                 >
                   {error}
                 </p>
               ) : null}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-surface px-6 py-4">
+            <DialogFooter section>
               <Button
                 type="button"
                 variant="quiet"
@@ -265,7 +269,7 @@ export function EmailPrompt() {
                   )}
                 </Button>
               </div>
-            </div>
+            </DialogFooter>
           </form>
         )}
       </DialogContent>
