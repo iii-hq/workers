@@ -4,6 +4,8 @@
 
 ### Added
 
+- **A Mermaid file opens as its diagram.** A click on a `.mmd` or `.mermaid`
+  file shows the drawing, as in a reply. Show source goes to the text.
 - **A CSV or TSV file opens as a table.** A click on one, in a chat or in the
   explorer, shows its rows and columns with the header in view, instead of
   the raw text. The delimiter (comma, semicolon, tab or bar) is found from the
