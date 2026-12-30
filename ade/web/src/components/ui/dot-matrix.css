@@ -1,7 +1,7 @@
 /* The chat list's 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
    pitch in a 16px box. The grid is always drawn dim in the state's tone; lit
-   dots run the state's pattern. Only opacity and a dot's fill change, on 25
-   tiny elements, so many rows can animate at once. */
+   dots run the state's pattern. Only opacity changes (`draw` grows a dot too),
+   which the browser does without painting: many rows can animate at once. */
 
 .dot-matrix {
   --dm-base: 0.2;
@@ -50,14 +50,6 @@
   --dm-lit: 0.8;
 }
 
-/* Light ground: a white-hot head would vanish, so the head deepens instead. */
-.dot-matrix {
-  --dm-hot: color-mix(in oklab, currentColor 80%, var(--color-ink));
-}
-
-:where(.dark, [data-theme="dark"]) .dot-matrix {
-  --dm-hot: color-mix(in oklab, currentColor 40%, var(--color-ink));
-}
 :where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="grey"] {
   --dm-base: 0.26;
 }
@@ -94,15 +86,12 @@
   animation-fill-mode: both;
 }
 
-/* The head arrives hot, the tail cools over the next stretch of the path. */
+/* A bright head, and a tail that fades over the next stretch of the path. A
+   colour in these keyframes would cost work on every dot in every frame. */
 @keyframes dm-comet {
-  0% {
-    opacity: 1;
-    background: var(--dm-hot);
-  }
+  0%,
   8% {
     opacity: 1;
-    background: currentColor;
   }
   30% {
     opacity: 0.55;
@@ -120,11 +109,9 @@
   }
   45% {
     opacity: 1;
-    background: var(--dm-hot);
   }
   60% {
     opacity: 0.85;
-    background: currentColor;
   }
 }
 
