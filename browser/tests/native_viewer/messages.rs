@@ -175,11 +175,9 @@ async fn a_conversation_whose_turn_is_over_is_told_once_that_its_page_is_free() 
     );
     is_stopped(&agent).await;
     shop.give_back().await;
-    // Not by its title, which would come to the agent as a person's words.
-    let url = shop.row(&shop.id).await["url"].clone();
-    let site = url.as_str().unwrap().trim_start_matches("http://");
-    let site = site.trim_end_matches('/');
-    let page = format!("the page at {site} (`session_id` `{}`)", shop.id);
+    // Not by its title or its address, which would come to the agent as a person's
+    // words.
+    let page = format!("the page `{}` (`session_id`)", shop.id);
     let told = talk.message().await;
     assert_eq!(
         told,
@@ -317,7 +315,6 @@ async fn an_agent_in_a_shell_is_told_where_its_tab_names_its_conversation() {
     let start = json!({
         "url": serve_html("<title>Theirs</title>"),
         "conversation_id": "s_1",
-        "incognito": true,
     });
     let started = call(&shop.client, "browser::sessions::start", start).await;
     for (id, is_told) in [(&started["session_id"], true), (&json!(shop.id), false)] {
@@ -340,8 +337,7 @@ async fn an_agent_in_a_shell_is_told_where_its_tab_names_its_conversation() {
         call(&shop.client, "browser::sessions::give_back", give).await;
         if is_told {
             let words = talk.message().await["message"].clone();
-            // A conversation is kept, and where a private tab was is not.
-            let page = format!(": the page (`session_id` `{}`) is", id.as_str().unwrap());
+            let page = format!("the page `{}` (`session_id`)", id.as_str().unwrap());
             assert!(words.as_str().unwrap().contains(&page), "{words}");
         }
     }

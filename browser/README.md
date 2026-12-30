@@ -1955,10 +1955,11 @@ in `browser::on-session-updated`, says who has a page now:
   that it is part of. One whose turn a person stopped gets none, nor does an
   archived one or one below it. An agent that
   names no conversation (see below) can't be written to, so it waits with
-  `browser::handoff`, or a person tells it. The message has the site
-  (`shop.example`, but for an incognito tab) and the tab's id, and no word of the
-  page's: it comes to the agent as a person's messages do. Without a harness, or with one that
-  refuses, the page is free all the same, and the worker's log has a warning.
+  `browser::handoff`, or a person tells it. The message names the page by the
+  tab's id alone, not by its title or its address: it comes to the agent as a
+  person's messages do, and a page doesn't get to write in those. Without a
+  harness, or with one that refuses, the page is free all the same, and the
+  worker's log has a warning.
 - **It always comes back**, and with the tab when that closes. A worker that
   starts again keeps a page a person's (in `tabs.json`, but for an incognito
   tab, which is gone then) and counts its times anew.
