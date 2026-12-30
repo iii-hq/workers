@@ -128,10 +128,10 @@ function List({
   )
 }
 
-/** One line per chat: the title and the sign of its status. */
+/** One line per chat: the title and its status. */
 export const OneLine: Story = { render: () => <List width={280} /> }
 
-/** The same on a phone, where the menu stays beside the sign. */
+/** The same on a phone, where the menu stays beside the status. */
 export const OneLineNarrow: Story = {
   render: () => <List width={375} narrow />,
 }

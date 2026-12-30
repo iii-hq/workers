@@ -85,11 +85,11 @@ function render(conversations: Conversation[]) {
 const search = (
   text: string,
   signal = new AbortController().signal,
-): Promise<PaletteEntry[]> =>
+): ReturnType<PaletteLiveSearch> =>
   (mocks.live as PaletteLiveSearch)({
     text,
     signal,
-  } as never) as Promise<PaletteEntry[]>
+  } as never)
 
 beforeEach(() => {
   ;(
@@ -120,7 +120,7 @@ afterEach(() => {
 
 it('finds and opens a chat the sidebar has not loaded', async () => {
   render([chat('new')])
-  const rows = await search('older')
+  const { entries: rows } = await search('older')
   expect(rows.map((row) => row.title)).toEqual(['Older than the list'])
   rows[0].run()
   expect(mocks.select).toHaveBeenCalledWith('old')
@@ -156,8 +156,41 @@ it('reads nothing more for a search typed past', async () => {
       },
     ],
   })
-  expect(await search('older', AbortSignal.abort())).toEqual([])
+  expect(await search('older', AbortSignal.abort())).toEqual({
+    entries: [],
+    unread: 0,
+  })
   expect(mocks.call).toHaveBeenCalledTimes(1)
+})
+
+it('counts a match it could not read, and logs it unless it was typed past', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  render([chat('new')])
+  const typedPast = new AbortController()
+  let late: AbortController | undefined
+  mocks.call.mockImplementation(async (id: string) => {
+    if (id === 'session::search')
+      return {
+        results: [
+          {
+            session_id: 'sub',
+            parent_session_id: 'above',
+            title: 'sub',
+            updated_at: 1,
+            matched_in: 'title',
+            title_ranges: [],
+          },
+        ],
+      }
+    late?.abort()
+    throw new Error('offline')
+  })
+  expect(await search('older')).toEqual({ entries: [], unread: 1 })
+  expect(warn).toHaveBeenCalledTimes(1)
+  late = typedPast
+  await search('older', typedPast.signal)
+  expect(warn).toHaveBeenCalledTimes(1)
+  warn.mockRestore()
 })
 
 it('opens a new chat also where the chat page has to mount for it', () => {

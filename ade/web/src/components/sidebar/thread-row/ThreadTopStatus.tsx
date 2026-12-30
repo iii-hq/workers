@@ -85,7 +85,7 @@ function resolveThreadStatusPresentation(input: {
       return {
         label: 'Input',
         icon: 'input',
-        className: 'text-warn-strong',
+        className: 'text-person',
       } as const
     case 'limited':
       return {
