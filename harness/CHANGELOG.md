@@ -23,6 +23,9 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **`harness::ask::list` says when it is incomplete.** `unreadable` counts the
+  stored entries this harness could not read. They were left out with a line in
+  the log, so a caller could take the list for every open question.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
