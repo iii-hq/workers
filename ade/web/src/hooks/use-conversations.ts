@@ -2673,7 +2673,7 @@ export function useConversations(
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
   /** The stored files a session came with, before this tab changed its list. */
-  const loadedDraftFilesRef = useRef(new Map<string, string[]>())
+  const loadedDraftFilesRef = useRef(new Map<string, Attachment[]>())
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -2707,7 +2707,8 @@ export function useConversations(
     const files = draftAttachmentsRef.current.get(id)
     if (files) {
       if (hasUnstoredDraftAttachments(files)) return true
-      const known = saved?.attachmentIds ?? loadedDraftFilesRef.current.get(id)
+      const came = loadedDraftFilesRef.current.get(id)
+      const known = saved?.attachmentIds ?? (came && draftAttachmentIds(came))
       if (known && !sameIds(draftAttachmentIds(files), known)) return true
     }
     const typed = draftTextsRef.current.get(id)
@@ -5338,7 +5339,7 @@ export function useConversations(
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
       if (!draftAttachmentsRef.current.get(id))
-        loadedDraftFilesRef.current.set(id, draftAttachmentIds(previous))
+        loadedDraftFilesRef.current.set(id, previous)
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -5388,6 +5389,7 @@ export function useConversations(
     conversationsRef,
     draftTextsRef,
     draftAttachmentsRef,
+    loadedDraftFilesRef,
     lastSavedDraftRef,
     isSaving: savesDraft,
     setConversations,
