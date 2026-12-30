@@ -1034,6 +1034,7 @@ dependencies = [
  "iii-native-ui",
  "iii-sdk",
  "iii-worker-paths",
+ "percent-encoding",
  "rusqlite",
  "schemars",
  "serde",

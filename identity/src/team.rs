@@ -565,6 +565,7 @@ impl Team {
             team: self.is_set_up(),
             host: self.host.clone(),
             url: self.url.clone(),
+            accounts: None,
             members: self
                 .members
                 .iter()
@@ -658,6 +659,10 @@ pub struct Roster {
     pub host: Option<String>,
     /// The address the others reach it at.
     pub url: Option<String>,
+    /// Whose accounts come in with the address alone, without an invite: the `provider` of that engine. Null: only
+    /// who has an invite does, or its worker is older than this field.
+    #[serde(default)]
+    pub accounts: Option<String>,
     /// Everybody who ever joined, the host left out.
     pub members: Vec<RosterMember>,
     pub invites: Vec<OpenInvite>,

@@ -349,6 +349,7 @@ impl Machine {
     }
 
     /// A provider of accounts, as the `iii-cloud` worker is one, with somebody signed in to it here: `<who>-<machine>`.
+    /// Only a team's server has to name it: whoever comes has the one.
     async fn accounts(&self, signed_in: &'static str) {
         const UNTIL: &str = "2099-01-01T00:00:00Z";
         self.iii.register_function(
@@ -375,6 +376,9 @@ impl Machine {
                 }))
             }),
         );
+    }
+
+    async fn takes_accounts(&self) {
         self.answers("configuration::list").await;
         let id = json!({ "id": "identity" });
         let mut value = self.get("configuration::get", id).await["value"].take();
@@ -747,11 +751,15 @@ async fn who_has_an_account_joins_by_the_address_on_each_machine() {
         bia.accounts("bia-laptop"),
         desktop.accounts("bia-desktop"),
     );
+    server.takes_accounts().await;
     let team = server.get("identity::team::get", json!({})).await;
     let address = team["url"].as_str().unwrap();
 
     ana.join(&server, "ana").await;
-    bia.join_with_account(address).await;
+    // The team's link, pasted.
+    let link = "http://localhost:3113/#/worker/chat-client/chat-client?context=%7B%22join%22%3A%22";
+    bia.join_with_account(&format!("{link}{address}%22%7D"))
+        .await;
     for person in [&ana, &bia] {
         person.stage("new_person").await;
         person.get("chat-client::setup::create", json!({})).await;
@@ -767,7 +775,7 @@ async fn who_has_an_account_joins_by_the_address_on_each_machine() {
     bia.say("@ana", "Entrei com a minha conta").await;
     ana.sees("@bia", &["Entrei com a minha conta"]).await;
 
-    // An invite would outlast the account, so there is none: the page shows the address in its place.
+    // An invite would outlast the account, so there is none: the page shows the team's link in its place.
     let host = address.trim_start_matches("ws://");
     let invite = json!({ "name": "bia", "server": host });
     let refused = bia.ask("identity::member::invite", invite).await;
