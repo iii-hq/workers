@@ -71,7 +71,7 @@ stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
 wins over a seed that loads, too; when the seed's `never`, `always_ask`,
-`needs_no_human` or `policy` differ from it, the gate logs that they were not applied. Change a
+`needs_no_human`, `ask_unmarked_in_full` or `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
@@ -117,15 +117,19 @@ implementation):
 9. a write to the gate's own configuration entry that all of this allows →
    **hold**, in every mode
 10. a call that is still allowed, of a function its own worker marks as
-    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`. An
+    needing a person (`metadata.needs_human`) → **hold** in `manual` and `auto`,
+    and in `full` with `ask_unmarked_in_full`. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
     be read; `needs_no_human` lifts it always (below)
+11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
+    function without a mark → **hold** (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
 Inline `rules` are the operator's explicit lines and always win; the policy
 decides the rest, so it can judge what a glob cannot (a call's arguments,
-which functions write). `approval::*` targets never reach it.
+which functions write). It is also asked about a function that would say what a
+held call does (`approval_describe`, below), with `args: { arguments, within_ms }`. `approval::*` targets never reach it.
 The gate calls the policy function in its own namespace with
 
 ```jsonc
@@ -295,7 +299,9 @@ there as before. Human-only, as the rest of `approval::*`.
 In `manual` and `auto`, unless `needs_no_human` lists it, a function its worker
 marks (`needs_human`) holds wherever this table says allow, except in the columns
 with `approved_always`. There only `"each_time"` and a mark that cannot be read
-hold it. `full` doesn't read the mark.
+hold it. `full` doesn't read the mark, unless `ask_unmarked_in_full` is on. Then
+it does the same, and its last two columns also hold a function nobody marked,
+unless a `rules` line allows the call.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -331,7 +337,8 @@ A worker says so itself when it registers the function:
 
 The gate then holds each call in `manual` and `auto`, past allow rules, trust
 entries and the policy's allow. In `full` it runs like any other: that mode is
-for people who don't want to be asked. An "approve always" grant for the
+for people who don't want to be asked (`ask_unmarked_in_full`, below, changes
+that). An "approve always" grant for the
 function in this session lifts it. The gate reads the mark from the
 engine right before it would let a call run, for the namespace the call runs
 in; when it cannot read it, the call holds. `approval::evaluate` answers with
@@ -342,6 +349,26 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   a surface offers no "always" for it, and `summary`: the first paragraph of the
   function's description as one line of at most 300 characters, for the person
   to read. For what can't be undone.
+- **What this very call would do:** a function can name another one in its
+  metadata, `approval_describe: "pay::describe"`. When the gate holds a call, for
+  whatever reason, it asks that function once, with
+  `{ arguments, within_ms }`: the call's arguments and how long the answer still
+  counts. A credential, as the `policy` function's request knows them, arrives as
+  the string `"<redacted>"` whatever its type was, so read `arguments` loosely.
+  When the gate can't follow the function's own schema, any value may be one, and
+  it doesn't ask. The answer's
+  `summary` ("Send 10 € to Ada") goes on the pending record in place of the
+  description, as one line of at most 300 characters. The
+  gate asks before anybody said yes, so only a function the same worker connection
+  registered, marked `read_only: true` and not `private`, that no `needs_human`,
+  `never`, `always_ask` or `deny` rule covers. Where a `policy` function is
+  configured and no `allow` rule covers the second function, the gate asks it
+  about that one too, and only its `allow` counts. That time is part of the two
+  seconds. The harness's rules and other `on-pre-call` hooks aren't asked. To keep
+  the gate from asking, use `never` or a `deny` rule. Otherwise, and without
+  an answer within two seconds, the call waits without the sentence.
+  It is the worker's word: the gate doesn't check it, and it can contain what
+  else stands in the arguments.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A
   function without a mark is decided as before.
@@ -350,8 +377,16 @@ an error then (`approval/mark_unavailable`), not with a verdict.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
+- **Mode `full` can ask, about functions nobody marked too:** set
+  `ask_unmarked_in_full` (default `false`). A marked function then waits as in
+  the other modes, and a call that nothing but the mode allows also waits when
+  its function has no mark or `false`. An `allow` line in
+  `rules`, an "always" given in the chat and `needs_no_human` are your own word
+  about a function, so those calls run. `manual` and `auto` ask about unmarked
+  functions either way.
 - **A worker can see whether this gate heeds its mark:** the metadata of
-  `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
+  `approval::gate` lists `marks`: `needs_human`, `needs_human:each_time` and
+  `approval_describe`. An
   older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
   that must ask in any case, in `full` too, use `always_ask`.
@@ -526,7 +561,8 @@ stored values are never overwritten except to add a missing `rules` field.
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
-  "needs_no_human": ["mail::draft"] // ignore these functions' own needs_human mark (default [])
+  "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
+  "ask_unmarked_in_full": false    // true: mode full asks about marked functions and those nobody marked (default false)
 }
 ```
 

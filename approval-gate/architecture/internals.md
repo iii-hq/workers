@@ -13,6 +13,7 @@ For maintainers changing this worker. The integration contract lives in
 | `decision.rs` | **Pure** evaluation order (no I/O): human-only prefix check, mode/allow-list short-circuits, `*`-glob matching. |
 | `ladder.rs` | The decision ladder over one config + settings snapshot (`decide`), shared by `approval::gate` and `approval::evaluate` so the probe cannot drift from the hook. Returns allow / deny / hold with the cause; writes nothing. |
 | `policy.rs` | The optional policy function: the contract lookup and request shape (args whole but for credentials, see `credentials.rs`), reply parsing (only `decision` is strict) and the clipping of its text, a constraint value dropped when its field names a credential, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
+| `describe.rs` | What a held call would do, in its worker's words: which function may be asked (`approval_describe`), without which values, and the two-second question |
 | `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
 | `permissions/` | Inline rule compiler + evaluator (first match wins; no match → hold). Built-in default: deny `approval::*` only. |
 | `denial.rs` | `DenialEnvelope` assembly + text rendering; reason strings ported verbatim from the prior art. |
@@ -107,11 +108,12 @@ adapt to).
    glob (seed entries are documented as "ids / globs"); `approved_always`
    entries match by equality only, since an approval prompt stores the held
    call's id as it arrived.
-   Outside `full`, whatever would continue here or below first reads the function's own mark
+   Outside `full`, and in it with `ask_unmarked_in_full`, whatever would continue here or below first reads the function's own mark
    (`ladder::mark`: `metadata.needs_human` from `engine::functions::info`, at
    most 500 ms; marked or unread → **hold**, unless `needs_no_human` lists the
    function). An `approved_always` grant lifts `true`, not `"each_time"` and not
-   an unread mark.
+   an unread mark. With that setting, an unmarked function that only
+   mode `full` allows holds too (`ladder::only_full_allows`).
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list
@@ -158,7 +160,10 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
      another turn still holds.
    - `session::get` soft-fetch, detached, under what is left of the hook's
      5 s after 750 ms is kept back for the write (at most 1 s); context
-     fields are omitted on any failure. With nothing left, the call is
+     fields are omitted on any failure. Beside it the gate reads the
+     function's mark and asks its worker what the call would do
+     (`describe::sentence`, at most 2 s of the same rest; without an answer
+     the record has none). With nothing left, the call is
      denied (`gate_unavailable`) and no record is written.
    - Record written **synchronously before returning hold** — write failure
      → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
@@ -264,7 +269,7 @@ update it **re-fetches** via `configuration::get` (ignoring the delivered
 event) and swaps the cell, only for a stored value that validates: a failed
 read, an invalid value and a `null` entry all keep the previous snapshot
 (`configuration::reloaded`), since the built-in default after startup would
-drop `never`, `always_ask`, `needs_no_human` and `policy`. The observer of `harness::hook::on-pre-call` is
+drop `never`, `always_ask`, `needs_no_human`, `ask_unmarked_in_full` and `policy`. The observer of `harness::hook::on-pre-call` is
 fixed at worker startup (`["*"]`, 5s, fail-closed). The config
 parse is **strict** (`deny_unknown_fields`): an unparseable stored value is
 rejected and the last-good snapshot kept, so a typo'd operator edit can't

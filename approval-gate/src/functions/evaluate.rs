@@ -171,6 +171,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::MarkUnread => format!(
             "{function_id} requires human approval: the gate could not read whether its worker says a person must allow it"
         ),
+        HoldCause::Unmarked => format!(
+            "{function_id} requires human approval on this deployment: its worker does not say whether a person must allow it"
+        ),
         HoldCause::ForeignSpawn => format!(
             "{function_id} into another harness requires human approval every time: its agent \
              runs with the person's own permissions there"
@@ -234,6 +237,7 @@ mod tests {
             HoldCause::ForeignSpawn,
             HoldCause::OwnEntry,
             HoldCause::Marked,
+            HoldCause::Unmarked,
             HoldCause::MarkedEachTime { description: None },
         ];
         for cause in holds {

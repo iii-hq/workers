@@ -41,9 +41,15 @@
 //!      it could list a marked function in `needs_no_human`
 //!  10. a call that is still allowed: a function its own worker marks
 //!      `metadata.needs_human` → hold, and so does one whose mark cannot be
-//!      read. Not in mode full, where the mark is not read. An approved_always
-//!      grant lifts the mark, unless it is `each_time`; `needs_no_human` lifts
-//!      every mark: the person's word over the worker's
+//!      read. Not in mode full, where the mark is not read, unless
+//!      `ask_unmarked_in_full` is on. An approved_always grant lifts the mark,
+//!      unless it is `each_time`; `needs_no_human` lifts every mark: the
+//!      person's word over the worker's
+//!  11. with `ask_unmarked_in_full`, a call that only mode full (step 4)
+//!      allows, of a function without a mark → hold. An allow rule, an
+//!      approved_always grant and `needs_no_human` are the person's own word
+//!      about the function, so those calls run. The worker's `false` is not:
+//!      it counts as no mark
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
@@ -146,6 +152,9 @@ pub enum HoldCause {
     MarkedEachTime { description: Option<String> },
     /// Whether the function is marked could not be read.
     MarkUnread,
+    /// Only mode full allows the call, nobody marked its function, and the
+    /// deployment asks about those (`ask_unmarked_in_full`).
+    Unmarked,
 }
 
 /// The longest the ladder waits to read a function's mark.
@@ -187,8 +196,8 @@ pub async fn decide_since(
     if writes_own_entry(call.function_id, call.arguments) {
         return Outcome::Hold(HoldCause::OwnEntry);
     }
-    // Full is for people who don't want to be asked.
-    if settings.mode == PermissionMode::Full {
+    // Full is for people who don't want to be asked, unless they say otherwise.
+    if settings.mode == PermissionMode::Full && !cfg.ask_unmarked_in_full {
         return Outcome::Allow;
     }
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -210,6 +219,9 @@ async fn mark(
         return Outcome::Allow;
     }
     match client.needs_human(id, ns.or(implicit), timeout_ms).await {
+        Ok(Mark::None) if only_full_allows(cfg, settings, call) => {
+            Outcome::Hold(HoldCause::Unmarked)
+        }
         Ok(Mark::None) => Outcome::Allow,
         Ok(Mark::NeedsHuman) if decision::approved_always_hit(settings, ns, implicit, id) => {
             Outcome::Allow
@@ -223,6 +235,20 @@ async fn mark(
             Outcome::Hold(HoldCause::MarkUnread)
         }
     }
+}
+
+/// Step 11: whether the deployment asks about unmarked functions in mode full
+/// and nothing but that mode allows this call: no grant for the function and no
+/// allow rule. A `rules` list that is not valid as a whole allows nothing.
+fn only_full_allows(cfg: &WorkerConfig, settings: &ApprovalSettings, call: &CallView<'_>) -> bool {
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    cfg.ask_unmarked_in_full
+        && settings.mode == PermissionMode::Full
+        && !decision::approved_always_hit(settings, ns, implicit, id)
+        && !cfg.rules_if_valid().is_some_and(|rules| {
+            let decision = rules.check_call(ns, implicit, id, call.arguments, settings.mode);
+            matches!(decision, Decision::Allow { .. })
+        })
 }
 
 /// Whether `needs_no_human` lists the function, so that its mark says nothing.
@@ -385,6 +411,55 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
         return Some(Denial::FloorGuard);
     }
     None
+}
+
+/// Whether the deployment denies or holds this call by name, in any mode: what
+/// the gate itself may then not call either. Stricter than for an agent's call:
+/// every spelling of the namespace counts, and a list that is not valid as a
+/// whole blocks. The policy isn't asked.
+pub(crate) fn is_blocked(
+    cfg: &WorkerConfig,
+    namespace: Option<&str>,
+    function_id: &str,
+    arguments: &Value,
+) -> bool {
+    use crate::types::PermissionMode::{Auto, Full, Manual};
+    let call = CallView {
+        session_id: "",
+        function_id,
+        namespace,
+        implicit_namespace: None,
+        arguments,
+        limited: false,
+    };
+    let always_ask = cfg.always_ask_patterns();
+    let held = always_ask.map_or(true, |list| {
+        list.matching(namespace, None, function_id).is_some()
+    });
+    let denied = cfg.rules_if_valid().is_none_or(|rules| {
+        [Manual, Auto, Full].into_iter().any(|mode| {
+            let decision = rules.check_call(namespace, None, function_id, arguments, mode);
+            matches!(decision, Decision::Deny { .. })
+        })
+    });
+    decision::is_human_only(function_id) || floor_denial(cfg, &call).is_some() || held || denied
+}
+
+/// Whether an inline rule lets everybody make this call, in every mode. Such a
+/// line is the operator's own, so the policy isn't asked.
+pub(crate) fn is_allowed_by_rule(
+    cfg: &WorkerConfig,
+    namespace: Option<&str>,
+    function_id: &str,
+    arguments: &Value,
+) -> bool {
+    use crate::types::PermissionMode::{Auto, Full, Manual};
+    cfg.rules_if_valid().is_some_and(|rules| {
+        [Manual, Auto, Full].into_iter().all(|mode| {
+            let decision = rules.check_call(namespace, None, function_id, arguments, mode);
+            matches!(decision, Decision::Allow { .. })
+        })
+    })
 }
 
 /// Step 2, after `never`: a sub-agent in another harness, which the person
@@ -691,6 +766,115 @@ pub(crate) mod tests {
                 );
                 let p = allowing_marked(Ok(Mark::None));
                 assert_eq!(run(&cfg, &s, "mail::send", &p).await, Outcome::Allow);
+            }
+        }
+    }
+
+    fn asking_unmarked(cfg: WorkerConfig) -> WorkerConfig {
+        WorkerConfig {
+            ask_unmarked_in_full: true,
+            ..cfg
+        }
+    }
+
+    /// With `ask_unmarked_in_full`, mode full alone no longer runs a function
+    /// nobody marked. Without it, it does.
+    #[tokio::test]
+    async fn full_asks_about_an_unmarked_function_when_the_deployment_wants_it() {
+        let p = allowing_marked(Ok(Mark::None));
+        let full = settings(PermissionMode::Full, &[]);
+        let off = config(vec![], None);
+        assert_eq!(run(&off, &full, "mail::send", &p).await, Outcome::Allow);
+        // Rules about other functions, a deny (mode full reads none) and a
+        // list that cannot be read as a whole are no yes to this one.
+        for rules in [
+            vec![],
+            vec![json!("bank::*")],
+            vec![json!("!mail::*")],
+            vec![json!("mail::*"), json!({ "function": "x", "action": "?" })],
+        ] {
+            assert_eq!(
+                run(
+                    &asking_unmarked(config(rules.clone(), Some("p::check"))),
+                    &full,
+                    "mail::send",
+                    &p
+                )
+                .await,
+                Outcome::Hold(HoldCause::Unmarked),
+                "{rules:?}"
+            );
+        }
+        assert!(p.asked().is_empty(), "mode full asks no policy");
+    }
+
+    /// What a person said about the function counts: a grant in this chat, an
+    /// allow rule, or `needs_no_human`.
+    #[tokio::test]
+    async fn the_persons_word_answers_for_an_unmarked_function() {
+        let p = allowing_marked(Ok(Mark::None));
+        let full = settings(PermissionMode::Full, &[]);
+        let granted = settings(PermissionMode::Full, &["mail::send"]);
+        let closed = || asking_unmarked(config(vec![], None));
+        assert_eq!(
+            run(&closed(), &granted, "mail::send", &p).await,
+            Outcome::Allow
+        );
+        let ruled = asking_unmarked(config(vec![json!("mail::*")], None));
+        assert_eq!(run(&ruled, &full, "mail::send", &p).await, Outcome::Allow);
+        let listed = WorkerConfig {
+            needs_no_human: vec!["mail::send".into()],
+            ..closed()
+        };
+        assert_eq!(run(&listed, &full, "mail::send", &p).await, Outcome::Allow);
+        assert_eq!(
+            run(&listed, &full, "mail::wipe", &p).await,
+            Outcome::Hold(HoldCause::Unmarked)
+        );
+        // A rule for another mode, or for other arguments, says nothing here.
+        for rule in [
+            json!({ "function": "mail::*", "action": "allow", "modes": ["auto"] }),
+            json!({ "function": "mail::*", "action": "allow", "args": { "account": { "equals": "home" } } }),
+        ] {
+            assert_eq!(
+                run(
+                    &asking_unmarked(config(vec![rule], None)),
+                    &full,
+                    "mail::send",
+                    &p
+                )
+                .await,
+                Outcome::Hold(HoldCause::Unmarked)
+            );
+        }
+    }
+
+    /// The setting only adds questions: whatever it is, the other modes decide
+    /// as before, and so do the lists in mode full, which then heeds marks too.
+    #[tokio::test]
+    async fn asking_about_unmarked_functions_only_turns_an_allow_into_a_question() {
+        for mode in MODES {
+            for marked in [Mark::None, Mark::NeedsHuman] {
+                let p = allowing_marked(Ok(marked.clone()));
+                let s = settings(mode, &[]);
+                for cfg in [
+                    config(vec![], None),
+                    config(vec![], Some("p::check")),
+                    config(vec![json!("!mail::*")], None),
+                    floored(&["mail::*"], &[]),
+                    floored(&[], &["mail::*"]),
+                ] {
+                    let before = run(&cfg, &s, "mail::send", &p).await;
+                    let after = run(&asking_unmarked(cfg), &s, "mail::send", &p).await;
+                    let expected = match (&before, mode) {
+                        (Outcome::Allow, PermissionMode::Full) if marked == Mark::None => {
+                            Outcome::Hold(HoldCause::Unmarked)
+                        }
+                        (Outcome::Allow, PermissionMode::Full) => Outcome::Hold(HoldCause::Marked),
+                        _ => before.clone(),
+                    };
+                    assert_eq!(after, expected, "{mode:?} {marked:?}");
+                }
             }
         }
     }

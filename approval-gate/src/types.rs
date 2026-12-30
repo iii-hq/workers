@@ -196,8 +196,9 @@ pub struct PendingApprovalRecord {
     /// does not cover the next one, so a surface offers none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub each_time: bool,
-    /// What the function's worker says it does, in one line: the start of its
-    /// description. Only with `each_time`. The worker's words, not checked.
+    /// What this call would do, in one line: the answer of the function's
+    /// `approval_describe`, else, for a function marked `each_time`, the start of
+    /// its description. The worker's words, not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// ms epoch

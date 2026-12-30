@@ -59,13 +59,17 @@ and, for a `filesystem_access` hold, `access_request`. For a function marked `ne
 `each_time` is `true` and `summary` is the first paragraph of the function's own
 description. Both are missing on a `filesystem_access` hold, when
 `needs_no_human` lists the function and when the mark could not be read in time;
-`summary` also when the function has no description. `each_time` is `true` as well
+`summary` also when the function has no description. A function that names an
+`approval_describe` has that function's answer about this very call as `summary`
+instead, marked or not. `each_time` is `true` as well
 for a write to the gate's own configuration entry. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for
+`summary`: leave it out where a worker's own words should not go. A worker's
+sentence can repeat an argument unmasked.
 
 ### `approval::on-pending-resolved`
 
@@ -158,7 +162,8 @@ the gate hold/deny.
   read-merge-write to edit one field. When `rules` is omitted, the built-in
   shipped defaults apply. Every field hot-reloads via snapshot swap.
 - **Policy function (optional)**: set `policy.function_id` to have the gate
-  ask a function of your own about a call no inline rule matched. It is
+  ask a function of your own about a call no inline rule matched, and about a
+  function that would say what a held call does (`approval_describe`). It is
   called in the gate's namespace with
   `{ function_id, namespace?, session_id, args, args_withheld? }` (args
   whole, credentials replaced: values under credential-named keys, values

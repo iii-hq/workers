@@ -252,6 +252,13 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "needs_no_human_schema")]
     pub needs_no_human: Vec<String>,
+    /// In mode full, heed `metadata.needs_human` as the other modes do, and
+    /// also ask about a function whose worker does not say whether a person
+    /// must allow its calls (missing or `false`), unless `rules` allow it,
+    /// `needs_no_human` lists it, or an `approved_always` grant covers it.
+    /// Default false: mode full runs all of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_unmarked_in_full: bool,
 }
 
 impl WorkerConfig {
@@ -457,6 +464,7 @@ impl Default for WorkerConfig {
             never: Vec::new(),
             always_ask: Vec::new(),
             needs_no_human: Vec::new(),
+            ask_unmarked_in_full: false,
         }
     }
 }
@@ -574,6 +582,7 @@ mod tests {
             "never",
             "always_ask",
             "needs_no_human",
+            "ask_unmarked_in_full",
         ] {
             assert!(
                 props.get(field).is_some(),
@@ -743,6 +752,7 @@ mod tests {
         assert!(stored.get("never").is_none(), "{stored}");
         assert!(stored.get("always_ask").is_none(), "{stored}");
         assert!(stored.get("needs_no_human").is_none(), "{stored}");
+        assert!(stored.get("ask_unmarked_in_full").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],
