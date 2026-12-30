@@ -56,7 +56,7 @@ Three surfaces, one worker:
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
 4. **A voice page.** The `voice` page shows the engine state, downloads the
-   model, transcribes a WAV file with per-segment timestamps, and runs a
+   model, transcribes a recording with per-segment timestamps, and runs a
    dictation test.
 
 Agents get the same through `voice::*` functions and by observing
@@ -1410,8 +1410,9 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   produce final transcripts in 25 European languages, including Portuguese.
   Whisper and remote backends offer additional transcription languages. Piper
   reading voices cover the languages listed in the catalog.
-- WAV is the only container decoded. Convert other formats first, for
-  example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
+- `voice::transcribe` decodes WAV only. The Voice page takes what the browser can
+  play (M4A from a phone, MP3, OGG) and sends it as WAV. Elsewhere convert it
+  first, for example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
 - Every read-aloud backend returns audio to the requesting browser; nothing
   plays on the worker machine. Local synthesis returns a complete WAV, not a stream.
 - Prebuilt binaries cover macOS (Intel and Apple silicon), Windows x64 (MSVC), and

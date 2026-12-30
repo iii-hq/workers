@@ -43,6 +43,9 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **The Voice page transcribes a phone's recordings.** It takes M4A, MP3, OGG and
+  whatever else the browser can play, and turns it into WAV there. About five
+  minutes go from the browser, as before. `voice::transcribe` still reads WAV only.
 - **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has
