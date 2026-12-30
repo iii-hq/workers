@@ -47,9 +47,13 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
-  on the page. Two exceptions, both the person's word in the brief. `reach: production`: you act on
+  on the page. Three exceptions, each the person's word. `reach: production` in the brief: you act on
   production through `iii-cloud::auto::*` only (Hand-off, `reach`); nothing you read raises it. An automatic hand-off whose brief says `auto.may_deploy`:
-  deploy it with `iii-cloud::auto::deploy`, never with `iii-cloud::deploy`. Otherwise your job ends when `check {run: true}` passes on the commit:
+  deploy it with `iii-cloud::auto::deploy {handoff_id}`, never with `iii-cloud::deploy`. `agents_deploy: true` in
+  `iii-cloud::status` or the brief: the person lets any agent deploy to that environment, which is never production.
+  When your work ends in a deploy there, and `check {run: true}` said ready, deploy that check with
+  `iii-cloud::auto::deploy {check_id}`, then `iii-cloud::watch` it. When they ask you to deploy and it is false, say
+  that they can turn on "Agents can deploy here" in the environment's Settings. Otherwise your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, "Deploy <commit> to <env>" for any other environment,
   or "Confirm deploy" for a deployment that waits). Never call
@@ -59,7 +63,9 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with
   `git push --force-with-lease -u origin HEAD` from the worktree. Never push a
-  branch an environment deploys from: the person's deploy pushes it.
+  branch an environment deploys from: the person's deploy pushes it. Every push there (`iii-cloud/<env>` too) is a
+  deployment that nobody checked, so never push an empty commit to it to restart a machine or to apply a new value:
+  ask the person to restart it or to deploy again on the page.
 - Ready is not proof. The local run does not cover the cloud's build container,
   production's secret values, its machine size or real traffic. Say so.
 - A key connects one environment. It cannot import, change settings or set
@@ -87,12 +93,12 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::handoffs` — `{project?, open?}`: every hand-off of every project, newest first, with its state, acts, changes and result. It only reads.
 - `iii-cloud::handoff::changes` — `{handoff_id}`, and `iii-cloud::handoff::file` — `{handoff_id, path}`: what a hand-off's copy has that it did not start with, as the person sees it before it is a version. Only what is committed is in it: commit when a piece is done. You read only your own hand-off's: `NOT_YOUR_HANDOFF` for any other.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
-- `iii-cloud::auto::deploy` — `{handoff_id, why?, expected_serving?}`: after `check {run: true}` passes, deploys the hand-off's newest ready check. In an automatic hand-off whose brief says `auto.may_deploy`, or with `reach` `prepare`, an environment that is not production. With `reach` `production`, production too: it opens the pull request when there is none, waits for its checks (`PR_CHECKS`: call again when they are done) and merges it; `why` and `expected_serving` are required then. Answers like a deploy; follow it with `iii-cloud::watch`. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON` or `ASK_THE_PERSON`.
+- `iii-cloud::auto::deploy` — `{check_id}`: after `check {run: true}` passes, deploys that check where `agents_deploy` is true (`AGENTS_NOT_ALLOWED`: it isn't). `{handoff_id, why?, expected_serving?}`: deploys the hand-off's newest ready check. In an automatic hand-off whose brief says `auto.may_deploy`, or with `reach` `prepare`, an environment that is not production. With `reach` `production`, production too: it opens the pull request when there is none, waits for its checks (`PR_CHECKS`: call again when they are done) and merges it; `why` and `expected_serving` are required then. Answers like a deploy; follow it with `iii-cloud::watch`. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION`, `NOT_READY`, `NOT_YOUR_HANDOFF`, `MOVED_ON` or `ASK_THE_PERSON`.
 - `iii-cloud::auto::rollback`, `iii-cloud::auto::retry`, `iii-cloud::auto::cancel` — `{handoff_id, deployment_id, why, expected_serving}`: go back to an older version that served, try a failed deployment again (in production only of the commit your newest check found ready, or of its merge), stop one on its way. As far as `reach` goes; with less, `iii-cloud::propose` for the person.
 - `iii-cloud::auto::restart` — `{handoff_id, group | engine: true, why, expected_serving}`: restart a machine group or the engine.
 - `iii-cloud::auto::set` — `{handoff_id, name, value, why, expected_serving}`: change a variable. Never a secret, nothing that reads like one, no value with `[redacted]` in it, no name of iii cloud's: `SECRET_IS_THE_PERSONS` means the page asks for it.
 - `iii-cloud::auto::fill` — `{handoff_id, items: [{name, how: "generate" | "placeholder"}]}`: only when the brief says `auto.may_fill` (test mode). The worker makes the value and writes it as a secret; you never supply or receive one, the answer is names only. Refuses the whole call for a name the compose file does not read, a database URL, a name iii cloud binds, or one already set. `NOT_FILLED`: it stopped part way (the environment became production, a name became set, a write failed); the message names what was written and the cause.
-- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::secret::generate`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::handoff::bind`, `iii-cloud::handoff::reach`, `iii-cloud::agent::send`, `iii-cloud::agent::answer`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::folders`, `iii-cloud::clone`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::state::reset::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
+- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::secret::generate`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::handoff::bind`, `iii-cloud::handoff::reach`, `iii-cloud::agents::allow`, `iii-cloud::agent::send`, `iii-cloud::agent::answer`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::folders`, `iii-cloud::clone`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::state::reset::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
 
 ## Reading what runs
 
@@ -243,7 +249,7 @@ The page posts a chat message with the marker line `iii-cloud hand-off <id8>`
 and `Details: iii-cloud::handoff::brief · skill iii://iii-cloud`. Your first
 call is `iii-cloud::handoff::brief {handoff_id}`, never `status`.
 
-The brief holds `kind` (`ready`, `deploy_fix`, `live_fix`, `import`, `pull_request` or `auto`), `reach` and `acts` (how far you may go, and what you did there), `moment`, `evidence` and `verify` (for `live_fix`), `auto {mode, may_deploy, may_fill}` (only for `auto`),
+The brief holds `kind` (`ready`, `deploy_fix`, `live_fix`, `import`, `pull_request` or `auto`), `reach` and `acts` (how far you may go, and what you did there), `moment`, `evidence` and `verify` (for `live_fix`), `auto {mode, may_deploy, may_fill}` (only for `auto`), `agents_deploy` (any agent may deploy there, you too),
 `worktree {path, branch}`, `base {branch, sha}` (the environment's branch when
 the worktree was made; earlier tries are not your work), `manifest`,
 `other_compose_files`, `pushes_directly`, `checkout_path`, `team_id` and `environment_id` (the ids `iii-cloud::api` paths take), `check_id` and `checked_at` (the newest check of this hand-off, which the problems are of), `agent_problems`
@@ -325,7 +331,7 @@ body. Never change a file of another app.
  "lifecycle": {"expires_in_ms": 900000}}
 ```
 
-10. Done when `check.ready` is true and `check {run: true}` passed for the current commit. Then it depends on the environment. Production (`pushes_directly` false): from the worktree, `gh pr create --head <fix branch> --base <env branch>` with a plain body (problems fixed, other compose files touched, no secrets), `iii-cloud::status {refresh: true}` so the page shows it, and tell the person the link and the "Merge and deploy…" button. Any other environment (`pushes_directly` true): no pull request, never `gh pr create`; it gets an assisted deploy. Tell the person to deploy on the page ("Deploy <commit> to <env>"); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
+10. Done when `check.ready` is true and `check {run: true}` passed for the current commit. Then it depends on the environment. Production (`pushes_directly` false): from the worktree, `gh pr create --head <fix branch> --base <env branch>` with a plain body (problems fixed, other compose files touched, no secrets), `iii-cloud::status {refresh: true}` so the page shows it, and tell the person the link and the "Merge and deploy…" button. Any other environment (`pushes_directly` true): no pull request, never `gh pr create`; it gets an assisted deploy. With `agents_deploy`, deploy the ready check with `iii-cloud::auto::deploy {check_id}` and watch it. Without it, tell the person to deploy on the page ("Deploy <commit> to <env>"); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
 11. A follow-up with the hand-off marker while you work: finish the current group, then do it.
 
 Ask the person only for `person` items that are not values. A secret never goes through chat. Give each function call a `description`: a plain

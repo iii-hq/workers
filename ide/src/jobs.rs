@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+use crate::background::Background;
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum JobStatus {
@@ -16,6 +18,28 @@ pub enum JobStatus {
     Killed,
     Failed,
 }
+
+/// Who ended a job that did not end by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StoppedBy {
+    /// The person, from the Chat.
+    User,
+    /// `shell::kill`.
+    Agent,
+    /// The host's hard cap, or a sandbox call's timeout.
+    Timeout,
+}
+
+/// What a model reads beside a job the person stopped (chat-activity D8): a
+/// killed job otherwise looks like a failure to repair.
+pub const STOPPED_BY_USER_NOTE: &str =
+    "The person stopped this job. It did not fail: do not start it again unless they ask.";
+
+/// The same, when the job's command had ended and what it left running was
+/// stopped.
+pub const LEFT_STOPPED_BY_USER_NOTE: &str = "The person stopped what this job had left running. \
+     It did not fail: do not start it again unless they ask.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobRecord {
@@ -29,6 +53,24 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Who stopped it, once someone did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
+}
+
+impl JobRecord {
+    /// What to tell the model about how the job ended, when the status alone
+    /// misleads it.
+    pub fn note(&self) -> Option<&'static str> {
+        if self.stopped_by != Some(StoppedBy::User) {
+            return None;
+        }
+        match self.status {
+            JobStatus::Killed => Some(STOPPED_BY_USER_NOTE),
+            JobStatus::Finished | JobStatus::Failed => Some(LEFT_STOPPED_BY_USER_NOTE),
+            JobStatus::Running => None,
+        }
+    }
 }
 
 pub struct JobHandle {
@@ -47,12 +89,48 @@ pub struct JobHandle {
     /// directly (that risked SIGKILLing a reused pid after `wait()` reaped the
     /// child); see [`kill_signal_for`] and the drain task.
     pub host_pid: Option<u32>,
-    /// Harness session that started the job, stamped by the harness on
-    /// `shell::exec_bg`. `harness::stop` reaps a stopped tree's jobs by it
-    /// (`shell::kill-session-jobs`); `None` (console, other workers) never
-    /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
-    /// caller-neutral.
-    pub owner_session_id: Option<String>,
+    /// Set for a job whose call names a harness session: the session, and what
+    /// the person's Chat shows of the job when the harness vouches for it.
+    /// `harness::stop` reaps a stopped tree's jobs by that session
+    /// (`shell::kill-session-jobs`), vouched for or not; `None` (console, other
+    /// workers) never matches. Internal only: not on `JobRecord`, so
+    /// `shell::list` stays caller-neutral.
+    pub background: Option<Arc<Background>>,
+}
+
+impl JobHandle {
+    /// Whether the job runs, or something its command left in the process group,
+    /// which only the job of a session is followed for.
+    pub fn runs(&self) -> bool {
+        self.record.status == JobStatus::Running || self.left_running()
+    }
+
+    fn left_running(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| b.left_running())
+    }
+
+    /// When nothing of the job ran any more; `None` while something does.
+    pub fn ended_at_ms(&self) -> Option<u64> {
+        if !self.finalized || self.left_running() {
+            return None;
+        }
+        let left = self.background.as_ref().and_then(|b| b.left_ended_at_ms());
+        left.or(self.record.finished_at_ms)
+    }
+
+    /// Publishes the end of a job that is being killed, before its process is
+    /// gone. Whoever asked first keeps the blame. One whose command had ended
+    /// keeps that end: only what it left running is being killed.
+    pub fn killed(&mut self, by: Option<StoppedBy>) {
+        if self.record.status == JobStatus::Running {
+            self.record.status = JobStatus::Killed;
+            self.record.finished_at_ms = Some(now_ms());
+        }
+        self.record.stopped_by = self.record.stopped_by.or(by);
+        if let Some(background) = &self.background {
+            background.stopping();
+        }
+    }
 }
 
 pub struct Jobs {
@@ -268,6 +346,11 @@ async fn snapshot() -> Vec<(String, Arc<Mutex<JobHandle>>)> {
     guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+/// Every retained job.
+pub async fn handles() -> Vec<Arc<Mutex<JobHandle>>> {
+    snapshot().await.into_iter().map(|(_, h)| h).collect()
+}
+
 pub async fn remove_old(retention_secs: u64) {
     let now = now_ms();
     let threshold_ms = retention_secs.saturating_mul(1000);
@@ -277,10 +360,7 @@ pub async fn remove_old(retention_secs: u64) {
         let h = handle.lock().await;
         // A kill request can precede the final output. Keep its ID reserved
         // until the old finalize task can no longer update the record.
-        if !h.finalized {
-            continue;
-        }
-        if let Some(fin) = h.record.finished_at_ms
+        if let Some(fin) = h.ended_at_ms()
             && now.saturating_sub(fin) > threshold_ms
         {
             to_remove.push((id, handle.clone()));
@@ -310,15 +390,16 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the running jobs owned by any of `session_ids`.
+/// Ids of the jobs owned by any of `session_ids` that run, or left something
+/// running.
 pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
-        if h.record.status == JobStatus::Running
-            && h.owner_session_id
+        if h.runs()
+            && h.background
                 .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
+                .is_some_and(|b| session_ids.iter().any(|id| id == b.session_id()))
         {
             out.push(id);
         }
@@ -476,10 +557,11 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
         }
     }
 
@@ -522,7 +604,7 @@ mod tests {
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

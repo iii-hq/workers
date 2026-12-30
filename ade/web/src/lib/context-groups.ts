@@ -11,7 +11,7 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   // harness or another (chat harnesses D8); the id stays `subagents` for the
   // saved layout.
   subagents: 'Related chats',
-  prs: 'Pull requests',
+  prs: 'Pull requests and issues',
   links: 'Links',
   attachments: 'Attachments',
   images: 'Images',
