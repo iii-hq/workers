@@ -171,7 +171,7 @@
   call, in every conversation, even with Skip permission prompts on. Such a
   connection now ends after a minute without a byte.
 - **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
-  macOS) or the most the system allows, as the ide worker does.
+  macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
   signed in from the app and nobody had opened it yet, the yes on the folder card
   led nowhere: Claude Code, opened to trust the folder, showed its first screens (a

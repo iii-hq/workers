@@ -1641,7 +1641,7 @@ mod tests {
         let mut question = Vec::new();
         target.read_to_end(&mut question).await.unwrap();
         assert_eq!(question, b"question");
-        // Ten times the limit in all, and never the limit without a byte.
+        // More than ten times the limit in all, and never the limit without a byte.
         for _ in 0..11 {
             tokio::time::sleep(HALF_CLOSED_IDLE - Duration::from_secs(1)).await;
             target.write_all(b"x").await.unwrap();
