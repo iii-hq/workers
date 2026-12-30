@@ -225,14 +225,14 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
         )
     };
     let last = crate::child_report::read_child(deps, session_id, None).await?;
-    let picked = match &last {
-        Some(last) => account::next_account(deps, last)
-            .await
-            .ok()
-            .flatten()
-            .map(|account| account.id),
-        None => None,
-    };
+    let mut picked = None;
+    if let Some(last) = &last
+        && let Ok(Some(next)) = account::next_account(deps, last).await
+        // Else it goes there at once: what it would wait for is the old one's time.
+        && !account::by_rule(deps, last, &next).await
+    {
+        picked = Some(next.id);
+    }
     let now = AgentMessage::now_ms();
     let wait = store::update(deps, session_id, |wait| {
         let seen = wait.filter(|wait| wait.shown.turn_id == req.turn_id);

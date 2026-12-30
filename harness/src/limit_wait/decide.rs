@@ -413,12 +413,14 @@ pub(super) fn move_to(wait: &mut Wait, to: &str, now: i64) {
         return;
     };
     // Moved once more before it started, it still comes from the first.
-    let moved = wait.moved.take().unwrap_or(Moved {
+    let mut moved = wait.moved.take().unwrap_or(Moved {
         from,
         due_at_ms,
         step,
         refused: wait.refused,
+        told: false,
     });
+    moved.told = false;
     // At its own time it starts as it would have.
     wait.moved = Some(moved).filter(|moved| moved.due_at_ms > now);
     wait.refused = 0;

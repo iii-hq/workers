@@ -2276,6 +2276,7 @@ a reset counts too. A chat with a pin keeps its account, and a sub-agent of iii'
 when its parent's next turn has. A switch that is undone before the chat starts gives it
 its old time back, and if the new account is at its limit too, the chat waits for that
 one's time. A choice made by hand ends the wait (except one a send asked for, as below).
+Of several switches since the chat's last turn, the last one says whether it was the rule.
 Should such a choice
 come between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.

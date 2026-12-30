@@ -1356,7 +1356,7 @@ async fn a_waiting_chat_follows_the_rule_at_once_and_says_so_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_matching_automatic_default_switch_changes_the_wait() {
     for case in [
-        "manual", "session", "project", "off", "provider", "from", "to",
+        "manual", "session", "project", "off", "provider", "to",
     ] {
         let (stack, _dir) = rule_chat().await;
         hit(&stack).await;
@@ -1408,7 +1408,6 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
                 .await
                 .unwrap();
             }
-            "from" => stack.data.lock().unwrap().tmux["last_switch"]["from"] = json!("other"),
             "to" => stack.data.lock().unwrap().tmux["last_switch"]["to"] = json!("other"),
             _ => unreachable!(),
         }
@@ -1424,6 +1423,36 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
             assert_eq!(state(&stack).await, Some(WaitState::Off), "{case}");
             assert_eq!(stack.calls(TURN).len(), 1, "{case}");
         }
+    }
+}
+
+// Prevents: a chat that stops waiting because the rule switched twice before anybody
+// looked, or that waits for the old account though a person pressed "carry on" after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_switch_or_a_press_after_the_switch_moves_the_chat_too() {
+    for pressed in [false, true] {
+        let (stack, _dir) = rule_chat().await;
+        set_carry_on(&stack.deps, !pressed).await;
+        let failed = hit(&stack).await;
+        let mut switched = rule_accounts("work", true, "limit");
+        if !pressed {
+            switched["last_switch"]["from"] = json!("third");
+        }
+        stack.data.lock().unwrap().tmux = switched;
+        if pressed {
+            assert_eq!(state(&stack).await, Some(WaitState::Off));
+            let press = CarryOnRequest {
+                session_id: "s1".into(),
+                turn_id: failed,
+            };
+            carry_on(&stack.deps, press).await.unwrap();
+        }
+        follow_rule(&stack.deps).await;
+        round(&stack).await;
+        let turns = stack.calls(TURN);
+        assert_eq!(turns.len(), 2, "{pressed}");
+        assert_eq!(turns[1]["account"]["id"], "work");
+        assert_eq!(switch_notices(&stack).len(), 1);
     }
 }
 

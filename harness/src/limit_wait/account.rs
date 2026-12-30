@@ -1,5 +1,7 @@
 //! The account a chat at its usage limit would go on with.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use super::{AskedBy, Trier, Wait, decide, store};
@@ -88,61 +90,81 @@ fn compare(wait: &Wait, account: Option<&TurnAccount>) -> TryAccount {
     }
 }
 
-/// A switch of a family's default account by the person's automatic rule that still stands.
-struct Switch {
-    family: String,
-    from: String,
-    to: String,
-}
-
-impl Switch {
-    fn read(family: &str, default: Option<&str>, last: &Value) -> Option<Switch> {
-        let (from, to) = (last["from"].as_str()?, last["to"].as_str()?);
-        (last["auto"] == true && default == Some(to)).then(|| Switch {
-            family: family.into(),
-            from: from.into(),
-            to: to.into(),
-        })
-    }
-}
-
-/// The switches of all families whose accounts can be read now.
-async fn switches(deps: &Deps) -> Vec<Switch> {
+/// The families whose default account the person's automatic rule switched last, to the one
+/// it still is.
+async fn switched_by_rule(deps: &Deps) -> Vec<String> {
     use crate::accounts_facade::{ask, owned_families, owner_family, tmux};
-    let mut found = Vec::new();
-    if !deps.function_known_absent(tmux::LIST_ID).await {
+    let stands = |default: Option<&str>, last: &Value| {
+        last["auto"] == true && default.is_some() && last["to"].as_str() == default
+    };
+    let of_tmux = async {
+        if deps.function_known_absent(tmux::LIST_ID).await {
+            return false;
+        }
         let timeout = deps.cfg().await.session_timeout_ms;
         match ask(deps, tmux::LIST_ID, json!({}), timeout).await {
-            Ok(listed) => found.extend(Switch::read(
-                PROVIDER,
-                listed["global"].as_str(),
-                &listed["last_switch"],
-            )),
-            Err(error) => tracing::debug!(%error, "could not read the last switch of accounts"),
+            Ok(listed) => stands(listed["global"].as_str(), &listed["last_switch"]),
+            Err(error) => {
+                tracing::debug!(%error, "could not read the last switch of accounts");
+                false
+            }
         }
-    }
-    for family in owned_families(deps).await {
-        if family == PROVIDER {
-            continue;
-        }
-        match owner_family(deps, &family).await {
+    };
+    let mut owned = owned_families(deps).await;
+    owned.retain(|family| family != PROVIDER);
+    let others = futures_util::future::join_all(owned.iter().map(|family| async move {
+        match owner_family(deps, family).await {
             Ok(Some(listed)) => {
                 let last = listed.switch.and_then(|switch| switch.last);
-                let last = last.unwrap_or_default();
-                found.extend(Switch::read(&family, listed.default.as_deref(), &last));
+                stands(listed.default.as_deref(), &last.unwrap_or_default())
             }
-            Ok(None) => {}
+            Ok(None) => false,
             Err(error) => {
                 tracing::debug!(%family, %error, "could not read the last switch of accounts");
+                false
             }
         }
-    }
-    found
+    }));
+    let (of_tmux, others) = tokio::join!(of_tmux, others);
+    let others = owned.into_iter().zip(others).filter(|(_, stands)| *stands);
+    of_tmux
+        .then(|| PROVIDER.to_string())
+        .into_iter()
+        .chain(others.map(|(family, _)| family))
+        .collect()
 }
 
-/// Take the waiting chats along with the person's automatic rule: one whose account it
-/// switched away from goes on with the account its next turn would use now. True while a
-/// chat waits that a later switch could move: without an open client, nobody tells of one.
+/// The default account the chat's `last` turn ran on: none for a pin.
+fn ran_on_default(last: &ChildTurn) -> Option<&TurnAccount> {
+    let account = match last {
+        ChildTurn::Iii(turn) => turn.account.as_ref(),
+        ChildTurn::Foreign(turn) => turn.account.as_ref(),
+    };
+    account.filter(|account| account.source == AccountSource::Global)
+}
+
+/// Whether `next` is another default of the same family than the one `last` ran on.
+fn is_new_default(last: &ChildTurn, next: &TurnAccount) -> bool {
+    next.source == AccountSource::Global
+        && ran_on_default(last)
+            .is_some_and(|ran| ran.family() == next.family() && ran.id != next.id)
+}
+
+/// Whether the person's automatic rule takes the chat from the account of its `last` turn
+/// to `next`, the one of its next turn. Of several switches in a row only the last says
+/// whose it was.
+pub(super) async fn by_rule(deps: &Deps, last: &ChildTurn, next: &TurnAccount) -> bool {
+    is_new_default(last, next)
+        && switched_by_rule(deps)
+            .await
+            .iter()
+            .any(|family| family == next.family())
+}
+
+/// Take the waiting chats along with the person's automatic rule: one that waits with an
+/// account it switched away from goes on with the one its next turn would use now. True
+/// while a chat waits that a later switch could move: without an open client, nobody tells
+/// of one.
 pub(super) async fn follow_rule(deps: &Deps) -> bool {
     if !deps.limit_waits.any() {
         return false;
@@ -158,10 +180,10 @@ pub(super) async fn follow_rule(deps: &Deps) -> bool {
     if waits.is_empty() {
         return false;
     }
-    for switch in switches(deps).await {
-        let from = Some(switch.from.as_str());
-        for wait in waits.iter().filter(|wait| wait.picked.as_deref() == from) {
-            if let Err(error) = go_along(deps, wait, &switch).await {
+    let families = switched_by_rule(deps).await;
+    if !families.is_empty() {
+        for wait in &waits {
+            if let Err(error) = go_along(deps, wait, &families).await {
                 let session_id = &wait.shown.session_id;
                 tracing::warn!(session_id, %error, "could not move a waiting chat to its next account; trying again in a minute");
             }
@@ -171,23 +193,25 @@ pub(super) async fn follow_rule(deps: &Deps) -> bool {
 }
 
 /// A pin, or a sub-agent's parent that has not moved, keeps the chat where it is.
-async fn go_along(deps: &Deps, wait: &Wait, switch: &Switch) -> Result<(), HarnessError> {
+async fn go_along(deps: &Deps, wait: &Wait, families: &[String]) -> Result<(), HarnessError> {
     let session_id = &wait.shown.session_id;
-    let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
+    let last = crate::child_report::read_child(deps, session_id, None).await?;
+    let Some(last) = last.filter(|last| {
+        ran_on_default(last).is_some_and(|ran| families.iter().any(|of| of == ran.family()))
+    }) else {
         return Ok(());
     };
-    let moves = next_account(deps, &last).await?.is_some_and(|next| {
-        next.source == AccountSource::Global
-            && next.family() == switch.family
-            && next.id == switch.to
-    });
-    if moves {
+    let next = next_account(deps, &last).await?;
+    let Some(next) = next.filter(|next| is_new_default(&last, next)) else {
+        return Ok(());
+    };
+    if wait.picked.as_deref() != Some(next.id.as_str()) {
         let now = AgentMessage::now_ms();
         store::update(deps, session_id, |current| {
             Ok(current.cloned().map(|mut current| {
                 // Else a turn or a press came first.
                 if current == *wait {
-                    decide::move_to(&mut current, &switch.to, now);
+                    decide::move_to(&mut current, &next.id, now);
                 }
                 current
             }))
@@ -222,13 +246,15 @@ async fn said_moved(
     let wait = store::get(deps, session_id).await?;
     let (Some(moved), Some(account)) = (
         wait.filter(|wait| wait.shown.trying == Some(Trier::Harness))
-            .and_then(|wait| wait.moved),
+            .and_then(|wait| wait.moved)
+            .filter(|moved| !moved.told),
         account.filter(|account| account.source == AccountSource::Global),
     ) else {
         return Ok(());
     };
-    let from = account_name(deps, account.family(), &moved.from).await;
-    let to = account_name(deps, account.family(), &account.id).await;
+    let names = account_names(deps, account.family()).await;
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let (from, to) = (name(&moved.from), name(&account.id));
     let message = format!("{from} is at its limit. Carried on with {to}.");
     let data = json!({ "reason": "account_switched", "message": message });
     let entry_id = format!("e_{turn_id}_account_switched");
@@ -239,7 +265,10 @@ async fn said_moved(
         .await?;
     store::update(deps, session_id, |wait| {
         Ok(wait.cloned().map(|mut wait| {
-            wait.moved = None;
+            // Kept for a switch that is undone while this try comes to nothing.
+            if let Some(moved) = &mut wait.moved {
+                moved.told = true;
+            }
             wait
         }))
     })
@@ -247,15 +276,26 @@ async fn said_moved(
     Ok(())
 }
 
-/// The name of the family's account `id`, or the id where it can't be read.
-async fn account_name(deps: &Deps, family: &str, id: &str) -> String {
+/// The names of the family's accounts by their ids; none where they can't be read.
+async fn account_names(deps: &Deps, family: &str) -> HashMap<String, String> {
+    use crate::accounts_facade::{ask, owner_family, tmux};
     if family == PROVIDER {
-        return crate::accounts::account_name(deps, id).await;
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let listed = ask(deps, tmux::LIST_ID, json!({}), timeout).await;
+        let listed = listed.unwrap_or_default();
+        let accounts = listed["accounts"].as_array().cloned().unwrap_or_default();
+        let named = accounts.iter().filter_map(|account| {
+            let (id, name) = (account["id"].as_str()?, account["name"].as_str()?);
+            Some((id.to_string(), name.to_string()))
+        });
+        return named.collect();
     }
-    let listed = crate::accounts_facade::owner_family(deps, family).await;
-    let accounts = listed.ok().flatten().map(|family| family.accounts);
-    let named = accounts.into_iter().flatten().find(|account| account.id == id);
-    named.map_or_else(|| id.to_string(), |account| account.name)
+    let listed = owner_family(deps, family).await.ok().flatten();
+    let accounts = listed.map(|listed| listed.accounts).unwrap_or_default();
+    let named = accounts
+        .into_iter()
+        .map(|account| (account.id, account.name));
+    named.collect()
 }
 
 /// A turn is about to go to another harness as the chat's own try. An error when

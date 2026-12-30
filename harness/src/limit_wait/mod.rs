@@ -228,6 +228,9 @@ struct Moved {
     due_at_ms: i64,
     step: Option<u8>,
     refused: u32,
+    /// The chat says that it carried on there.
+    #[serde(default)]
+    told: bool,
 }
 
 /// What a chat waited for before it looked early ([`decide::room_again`]).
