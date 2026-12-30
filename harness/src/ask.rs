@@ -198,10 +198,12 @@ pub struct AskAbout {
     pub why: Option<String>,
 }
 
-/// Whether the ask `args` names the class of its question. One that only has the
-/// default says nothing about what is at stake.
+/// Whether the ask `args`, as the agent wrote them, name a plain class
+/// ([`AskClass::is_plain`]). A missing class says nothing about what is at stake,
+/// and reconciling the arguments may turn an unknown one into a plain one.
 pub(crate) fn names_class(args: &Value) -> bool {
-    args.pointer("/about/class").is_some_and(Value::is_string)
+    args.pointer("/about/class")
+        .is_some_and(|class| AskClass::deserialize(class).is_ok_and(AskClass::is_plain))
 }
 
 impl AskAbout {
