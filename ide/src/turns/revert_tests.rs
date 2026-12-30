@@ -1358,12 +1358,25 @@ async fn an_undo_says_when_the_turn_changed_more_files_than_its_list_holds() {
         .iter()
         .map(|name| (name.as_str(), "created"))
         .collect();
+    let listed = async || {
+        let record = work.log.load("s").await.unwrap();
+        let turn = TurnSummary::from(&record.turns[0]);
+        (turn.file_count, turn.files.len(), turn.unlisted)
+    };
     work.saw(&seen[1..]).await;
+    assert_eq!(
+        listed().await,
+        (MAX_FILES_PER_TURN, MAX_FILES_PER_TURN, None)
+    );
     assert_eq!(work.undo(None).await.unlisted, None);
     // What is on the list already takes no more room.
     work.saw(&seen[1..2]).await;
     assert_eq!(work.undo(None).await.unlisted, None);
     work.saw(&seen[..1]).await;
+    // Said before an undo, and with it.
+    let (count, files, unlisted) = listed().await;
+    assert_eq!((count, files), (MAX_FILES_PER_TURN, MAX_FILES_PER_TURN));
+    assert_eq!(unlisted.as_deref(), Some(LIST_IS_FULL));
     assert_eq!(
         work.undo(None).await.unlisted.as_deref(),
         Some(LIST_IS_FULL)

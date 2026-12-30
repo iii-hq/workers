@@ -37,6 +37,19 @@ export async function revertTurn(
   })
 }
 
+/** What a person should know before a whole turn is undone. No number: the kinds on a
+    turn's list say what was reported of a file, not whether it is new, so nobody knows
+    yet how many go back. */
+export function describeTurnRevert(unlisted?: string | null): string {
+  const parts = [
+    'The files this turn changed go back to how they were before it.',
+    'New files go only if they still hold exactly what a file function wrote; the others stay and are named afterwards.',
+  ]
+  if (unlisted) parts.push(`The turn may have changed more, and that stays as it is now: ${unlisted}.`)
+  parts.push('Later edits to files that go back are lost.')
+  return parts.join(' ')
+}
+
 /** How many files a status note names. */
 const NAMED = 3
 /** How many of the new files that stay, for whoever wants to delete them. */

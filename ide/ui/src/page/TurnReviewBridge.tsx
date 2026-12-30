@@ -34,6 +34,13 @@ export function TurnReviewBridge({
   onSelectFile(path: string): void
 }) {
   const files = useTurnSummary(host, root, turn, turnCache, epoch, written, isProtected)
-  useShellReviewSummaryBridge({ sessionId, sourceId, turnId: turn?.turn_id ?? null, files, onSelectFile })
+  useShellReviewSummaryBridge({
+    sessionId,
+    sourceId,
+    turnId: turn?.turn_id ?? null,
+    files,
+    hasMore: !!turn?.unlisted,
+    onSelectFile,
+  })
   return null
 }

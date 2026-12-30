@@ -2226,6 +2226,30 @@ pub struct TurnSummary {
     pub file_count: usize,
     /// Paths with their change kind, without bodies.
     pub files: Vec<FileHead>,
+    /// Why some of what the turn changed may be missing from `files`: then it changed
+    /// `file_count` files or more. Absent when nothing is known to be missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
+}
+
+impl From<&TurnRecord> for TurnSummary {
+    fn from(turn: &TurnRecord) -> Self {
+        let files = turn.files.iter().map(|f| FileHead {
+            path: f.path.clone(),
+            kind: f.kind.clone(),
+            root: f.root.clone(),
+            agent: f.agent.clone(),
+        });
+        Self {
+            turn_id: turn.turn_id.clone(),
+            started_at: turn.started_at,
+            ended_at: turn.ended_at,
+            title: turn.title.clone(),
+            file_count: turn.files.len(),
+            files: files.collect(),
+            unlisted: turn.unlisted.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -2504,28 +2528,7 @@ pub fn register(
                 let log = log.clone();
                 async move {
                     let record = log.load(&input.session_id).await?;
-                    let turns = record
-                        .turns
-                        .iter()
-                        .rev()
-                        .map(|turn| TurnSummary {
-                            turn_id: turn.turn_id.clone(),
-                            started_at: turn.started_at,
-                            ended_at: turn.ended_at,
-                            title: turn.title.clone(),
-                            file_count: turn.files.len(),
-                            files: turn
-                                .files
-                                .iter()
-                                .map(|f| FileHead {
-                                    path: f.path.clone(),
-                                    kind: f.kind.clone(),
-                                    root: f.root.clone(),
-                                    agent: f.agent.clone(),
-                                })
-                                .collect(),
-                        })
-                        .collect();
+                    let turns = record.turns.iter().rev().map(TurnSummary::from).collect();
                     Ok::<ListOutput, Error>(ListOutput {
                         session_id: record.session_id,
                         turns,
@@ -2535,7 +2538,8 @@ pub fn register(
             .description(
                 "List the turns of a harness session with the files each one changed through \
                  shell or coder functions, newest first. Paths and kinds only; use \
-                 shell::turns::get for the pre-images.",
+                 shell::turns::get for the pre-images. A list holds at most 400 files. \
+                 `unlisted` says why some of what a turn changed may be missing.",
             ),
         );
     }

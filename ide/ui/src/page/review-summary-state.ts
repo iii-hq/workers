@@ -10,6 +10,8 @@ export interface ShellReviewSummary {
   sourceId: string
   turnId: string | null
   files: readonly ShellReviewFileSummary[]
+  /** The turn changed more than `files` holds, or may have. */
+  hasMore: boolean
 }
 
 export interface ShellReviewFileSelection {
@@ -67,6 +69,7 @@ export function publishShellReviewSummary(
   const normalized: ShellReviewSummary = {
     sourceId: summary.sourceId,
     turnId: summary.turnId,
+    hasMore: summary.hasMore,
     // Do not retain ReviewPane's full old/new file bodies when callers pass
     // its structurally compatible summary objects.
     files: summary.files.map(({ path, state, add, del }) => ({

@@ -13,6 +13,7 @@ import { ChangeEntries, treeInset } from './ChangeEntries'
 import { readScmViewMode, relativeDisplayPath, type ScmViewMode, writeScmViewMode } from './scm-view'
 import { FileTypeIcon } from './file-type-icon'
 import { basename, dirname } from './paths'
+import { describeTurnRevert } from './turn-revert'
 import { relativeToRoot, type SessionTurnSummary, turnLabel, turnTitle } from './turns'
 import { ViewHeader } from './ViewHeader'
 
@@ -62,7 +63,7 @@ function kindStatus(kind: string): string {
 const VIEW_STORAGE_KEY = 'iii::ide::timeline-view-mode'
 
 type PendingRevert =
-  | { kind: 'turn'; turnId: string; title: string; count: number }
+  | { kind: 'turn'; turnId: string; title: string; unlisted?: string | null }
   | { kind: 'file'; turnId: string; path: string }
 
 function TimelineTabView({
@@ -178,7 +179,7 @@ function TimelineTabView({
         title={pending?.kind === 'turn' ? `Revert "${pending.title}"?` : `Revert ${pending ? basename(pending.path) : ''}?`}
         description={
           pending?.kind === 'turn'
-            ? `The files this turn changed go back to how they were before it: ${pending.count} ${pending.count === 1 ? 'file' : 'files'}. New files that a command made or changed stay, and are named afterwards. Edits made after the turn to the same files are lost.`
+            ? describeTurnRevert(pending.unlisted)
             : 'The file goes back to how it was before this turn, and later edits to it are lost. A new file that a command made or changed stays.'
         }
         confirmLabel={pending?.kind === 'turn' ? 'Revert turn' : 'Revert file'}
@@ -242,7 +243,7 @@ const TurnSection = memo(function TurnSection({
           className="shui-timeline-turn-main"
           aria-expanded={open}
           onClick={() => onToggle(turn.turn_id)}
-          title={`${title}\n${meta}\n${turn.turn_id}`}
+          title={`${title}\n${meta}${turn.unlisted ? ` (${turn.unlisted})` : ''}\n${turn.turn_id}`}
         >
           {open ? <ChevronDown aria-hidden className="chevron" /> : <ChevronRight aria-hidden className="chevron" />}
           <span className="label">{title}</span>
@@ -253,7 +254,7 @@ const TurnSection = memo(function TurnSection({
           <IconButton
             label="Revert this turn"
             disabled={locked || running || turn.file_count === 0}
-            onClick={() => onRevert({ kind: 'turn', turnId: turn.turn_id, title, count: turn.file_count })}
+            onClick={() => onRevert({ kind: 'turn', turnId: turn.turn_id, title, unlisted: turn.unlisted })}
           >
             <Undo2 aria-hidden />
           </IconButton>

@@ -152,6 +152,16 @@ describe('Timeline file views', () => {
     expect(readScmViewMode()).toBe('tree')
   })
 
+  it('counts with a plus and says why when the list of a turn may lack files', () => {
+    storage('list')
+    const unlisted = 'the turn changed more files than its list holds'
+    const [turn, older] = props.turns
+    const markup = renderToStaticMarkup(<TimelineTab {...props} turns={[{ ...turn, unlisted }, older]} />)
+    expect(markup).toMatch(/3\+ files \(the turn changed more files than its list holds\)/)
+    expect(markup).toMatch(/<span class="meta">[^<]*· 3\+ files<\/span>/)
+    expect(markup).toMatch(/<span class="meta">[^<]*· 1 file<\/span>/)
+  })
+
   it('retains the empty states in tree mode', () => {
     storage('tree')
     expect(renderToStaticMarkup(<TimelineTab {...props} hasSession={false} />)).toContain('beside a chat')

@@ -324,6 +324,9 @@
   Undoing a permission leaves the text alone, so what was written there since stays.
 - **An undo says when a turn changed more than its list names,** as after a `chmod -R` of a large
   folder: `shell::turns::revert` answers with `unlisted`, and the note under the turn says why.
+  `shell::turns::list` has it too: the timeline and the line under the chat then count with a plus,
+  as "400+ files" for a full list, and the timeline's question before undoing the turn says that the
+  rest stays. The question no longer has a number: it counted new files that stay as well.
 - **An undo no longer writes through a link.** What is behind a link that the turn made, led
   elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
   unless the file it leads to is on the list too.
