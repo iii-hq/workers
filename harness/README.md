@@ -3254,6 +3254,12 @@ the observer, job or command, or without `ids` all that is waited for. The answe
 matched, unmatched }`; when nothing matches it is refused as `nothing_waits`, or as `unread` when
 the list could not be read. There is one per conversation, and a new one replaces it.
 
+[`tests/needs_person_prompt/run.sh`](tests/needs_person_prompt/run.sh) checks with a real
+model whether an agent says it from the note alone that Claude Code and ACP agents get: for
+tests that wait for a sleeping Mac it has to, for a build that ends by itself and for a plain
+question it must not. Each case must pass at least 9 of 10 times. It is run by hand, with Cargo,
+Node, the iii CLI and `ANTHROPIC_API_KEY`. Only the recorded answers run in ordinary tests.
+
 It is an `action` in the [Needs-you index](#needs-you-index) and in the list, whose entries it
 hangs on say `needs_person`. It goes when none of them is there any more, though not while a turn
 runs, which can say it again (the same words keep their `since_ms` and ring nobody twice). A
