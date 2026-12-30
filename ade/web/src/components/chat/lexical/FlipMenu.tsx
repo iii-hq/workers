@@ -163,13 +163,11 @@ export function FlipMenu<T extends MenuOption>({
         </div>
       ) : null}
       {header ? (
-        <Eyebrow
-          as="div"
-          size="lg"
-          className="glass shrink-0 bg-paper-2 px-3 py-1"
-        >
-          {header}
-        </Eyebrow>
+        <div className="glass shrink-0 bg-paper-2 px-3 py-1">
+          <Eyebrow as="div" size="lg">
+            {header}
+          </Eyebrow>
+        </div>
       ) : null}
       {/* div+role over ul/li because keyboard navigation is driven by Lexical's
  typeahead controller (arrow keys, enter, escape), not by Tab. The

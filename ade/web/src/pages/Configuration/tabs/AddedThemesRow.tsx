@@ -1,5 +1,6 @@
 import { Download, Pencil, Trash2 } from '@iii-workers/icons'
 import { type ChangeEvent, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Button } from '@/components/shadcn/button'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -275,9 +276,10 @@ export function AddedThemesRow({
               key={draft.theme.id}
               start={draft}
               onClose={(saved) => {
-                onDraft(null)
+                // Drawn at once, so that the button is there to take the focus.
+                flushSync(() => onDraft(null))
+                make.current?.focus()
                 if (saved) say([{ text: `“${saved}” is saved.` }])
-                focusOn()
               }}
             />
           ) : (
