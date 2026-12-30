@@ -276,6 +276,8 @@ rules:
   - '!database::testConnection'
   - '!database::mention::search'
   - '!database::mention::get'
+  # The message of the Chat, for the iii app alone.
+  - '!database::native-ui'
   - '!judge::on-config-change'
   - '!judge-semif::on-config-change'
   - '!judge-semif::on-judge-config-change'
