@@ -76,7 +76,8 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
   const handlers = new Set<(event: unknown) => void>()
   const read = vi.fn(async (_board: string) => board)
   const remote = { server: 'team.example', user: 'Alex', connected: true, admin: false }
-  const config = vi.fn(async () => ({ columns: board.columns, board_file: 'local', remote }))
+  const settings = { columns: board.columns, board_file: 'local', remote }
+  const config = vi.fn(async () => settings)
   const get = vi.fn(async (_id: string) => ticket)
   const write = vi.fn(async (_id: string, _args: Record<string, unknown>) => ({ ticket }))
   const observe = vi.fn((_source: unknown) => {
@@ -109,7 +110,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
   } as unknown as Host
   const panelContext = entry === 'ticket' ? { pageId: 'kanban-ticket', id: 10, context: { id: card.key, board: 'local' } } : undefined
   let contextId = 100
-  const render = async (mode: 'hidden' | 'visible', which?: 'local' | 'team') => {
+  const render = async (mode: 'hidden' | 'visible', which?: 'local' | 'team', readingSettings = false) => {
     const context = which ? { pageId: 'kanban-board', id: ++contextId, context: { board: which } } : panelContext
     await act(async () => root.render(
       <Activity mode={mode}>
@@ -117,10 +118,10 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
       </Activity>,
     ))
     const notices = observe.mock.calls.filter(([source]) => source === 'kanban::on-notice').length
-    expect(observers).toBe((mode === 'visible' ? (entry === 'ticket' ? 1 : 2) : 0) + notices)
+    expect(observers).toBe((mode === 'visible' ? (entry === 'ticket' || readingSettings ? 1 : 2) : 0) + notices)
     expect(handlers.size).toBe(observers)
   }
-  return { host, render, read, config, handlers, observe, get, write }
+  return { host, render, read, config, settings, handlers, observe, get, write }
 }
 
 function type(field: HTMLInputElement | HTMLTextAreaElement, text: string) {
@@ -310,6 +311,24 @@ it('keeps each board’s cards and changes on that board', async () => {
   await render('visible', 'team')
   expect(element.textContent).toContain('Team task')
   expect(element.textContent).toContain('Updating…')
+})
+
+it('checks which team is connected before reading or reusing its board on return', async () => {
+  localStorage.setItem('kanban:which:pane', JSON.stringify('team'))
+  const { render, read, config, settings } = page('board')
+  await render('visible')
+  expect(read).toHaveBeenCalledWith('team')
+  expect(element.textContent).toContain('Paint')
+  await render('hidden')
+  let answer!: (info: typeof settings) => void
+  config.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+  read.mockImplementation(() => new Promise(() => {}))
+  await render('visible', undefined, true)
+  expect(element.textContent).toContain('Reading board settings')
+  expect(read).toHaveBeenCalledTimes(1)
+  await act(async () => answer({ ...settings, remote: { ...settings.remote, server: 'other.example' } }))
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(element.textContent).not.toContain('Paint')
 })
 
 it('keeps one notice watcher while pages hide and return', async () => {

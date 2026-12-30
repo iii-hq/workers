@@ -17,6 +17,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { ChevronsUpDown, Users } from '@iii-workers/icons'
 import {
+  Activity,
   type ComponentType,
   createContext,
   type ReactNode,
@@ -106,6 +107,7 @@ function useTeamBoard(host: Host) {
     let revision = 0
     const read = async () => {
       const request = ++revision
+      setRemote(undefined)
       try {
         const info = await api.config(host.iii)
         if (request !== revision) return
@@ -172,8 +174,10 @@ function OnBoard({
   }
   return (
     <BoardsContext.Provider value={boards}>
-      {children(scoped)}
-      {managing ? <TeamDialog boards={boards} host={host} onOpenChange={setManaging} open /> : null}
+      {/* Keep editors mounted, but do not read this board until its identity is known again. */}
+      {remote === undefined ? <div aria-busy="true">Reading board settings…</div> : null}
+      <Activity mode={remote === undefined ? 'hidden' : 'visible'}>{children(scoped)}</Activity>
+      {managing && remote !== undefined ? <TeamDialog boards={boards} host={host} onOpenChange={setManaging} open /> : null}
       {invite && onInviteDone ? (
         <JoinDialog
           host={host}
@@ -230,7 +234,7 @@ export function withBoards<P extends PageProps>(Page: ComponentType<P>) {
       <OnBoard
         change={setStored}
         host={host}
-        identity={remote === undefined ? undefined : identity}
+        identity={identity}
         invite={invite}
         onInviteDone={() => setInvite(null)}
         remote={remote}
@@ -284,11 +288,13 @@ export function TicketOnItsBoard({
   waiting: ReactNode
   children: (scoped: Host) => ReactNode
 }) {
-  const { remote } = useTeamBoard(host)
+  const { remote, file, team, error, retry } = useTeamBoard(host)
   const which = useBoardOf(host, id, boardIn(context))
-  if (!which) return waiting
+  if (error) return <Notice title="Could not read the board settings" detail={error} actionLabel="Retry" onAction={retry} />
+  if (!which || file === undefined) return waiting
+  const identity = which === 'local' ? file : team
   return (
-    <OnBoard change={onBoardPage} host={host} key={which} remote={remote} which={which}>
+    <OnBoard change={onBoardPage} host={host} key={JSON.stringify([which, identity])} remote={remote} which={which}>
       {(scoped) => <TicketMoves onTicket={onTicket}>{children(scoped)}</TicketMoves>}
     </OnBoard>
   )
