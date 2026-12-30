@@ -413,6 +413,84 @@ it('does not go without its file, whatever ends first', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('does not go alone later when a file added after the Enter is gone', async () => {
+  await render({ initialText: 'look', ...waiting })
+  await click('send message')
+  const arrive = slowly()
+  await add('a.png')
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  await arrive(null)
+  await render(waiting)
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(field().textContent).toContain('look')
+})
+
+it('is off with a Stop, but not one that is sent while it stops', async () => {
+  await render({ initialText: 'look' })
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await render({ stopping: true })
+  await arrive(read)
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(field().textContent).toContain('look')
+
+  await render({ stopping: true, ...waiting })
+  await click('send message')
+  await render()
+  expect(onSubmit).toHaveBeenCalledOnce()
+})
+
+it('is off when another file is taken out meanwhile', async () => {
+  await render({ initialText: 'look' })
+  await add('a.png')
+  const arrive = slowly()
+  await add('b.png')
+  await click('send message')
+  await act(async () => {
+    const { state, view } = editor()
+    state.doc.descendants((node, at) => {
+      if (node.attrs.id !== 'a.png') return
+      view.dispatch(state.tr.delete(at, at + node.nodeSize))
+    })
+  })
+  expect(chips()).toEqual([])
+  await arrive(asRead(picture('b.png')))
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(chips()).toEqual(['b.png'])
+})
+
+it('sends files in the order they stand in, also without words', async () => {
+  await render()
+  await add('a.png')
+  await act(async () => editor().commands.setTextSelection(1))
+  await add('b.png')
+  expect(chips()).toEqual(['b.png', 'a.png'])
+  await click('send message')
+  const [sent] = onSubmit.mock.lastCall!
+  expect(sent.attachments.map(({ name }: Attachment) => name)).toEqual([
+    'b.png',
+    'a.png',
+  ])
+})
+
+it('keeps a text of a page out of a message that is only a file', async () => {
+  await render(waiting)
+  const arrive = slowly()
+  await add('a.png')
+  await click('send message')
+  await act(async () => insertIntoComposer('the answer', { submit: true }))
+  await arrive(read)
+  await render()
+  expect(onSubmit.mock.calls.map(([sent]) => sent.text).sort()).toEqual([
+    '',
+    'the answer',
+  ])
+})
+
 it('is off, and said to be, when its box goes before its file is here', async () => {
   const onHeldDropped = vi.fn()
   await render({ initialText: 'look', onHeldDropped })

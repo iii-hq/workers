@@ -17,6 +17,7 @@ import {
   splitOversized,
 } from '@/lib/attachments/from-files'
 import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder } from '@/lib/attachments/placement'
 import {
   hasPromptOffsets,
   promptClipboardEntries,
@@ -166,9 +167,10 @@ export function useDraftState(
     const text = written.trim()
     const lead = written.length - written.trimStart().length
     const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+    const inOrder = chipsInOrder(filesRef.current, [...places.keys()])
     return {
       text,
-      attachments: filesRef.current.map((file) => {
+      attachments: inOrder.map((file) => {
         const at = places.get(file.id)
         return at === undefined || text === ''
           ? file
@@ -186,6 +188,8 @@ export function useDraftState(
       // First its files, then the chat: with one of them missing it would be
       // another message.
       if (arriving.current > 0 && (canSendRef.current || now.holdSubmit)) {
+        // One wait at a time: an earlier one would outlive a file that is gone.
+        setWaiting(null)
         waitsForFiles.current = textRef.current
         sentInWord.current =
           editorRef.current?.editor()?.view.composing ?? false
@@ -227,10 +231,11 @@ export function useDraftState(
     const id = browsedRef.current
     const edit = read()
     const from = loaded.current
+    const files = filesRef.current
     const changed =
       edit.text !== from?.text.trim() ||
-      edit.attachments.length !== from.attachments.length ||
-      edit.attachments.some((file, i) => file.id !== from.attachments[i].id)
+      files.length !== from.attachments.length ||
+      files.some((file, i) => file.id !== from.attachments[i].id)
     const sends = waiting.current?.own || waitsForFiles.current !== null
     if (id !== null && changed && sends) {
       const empty = edit.text === '' && edit.attachments.length === 0
@@ -264,6 +269,14 @@ export function useDraftState(
     waitsForFiles.current = null
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, canSend, holdSubmit, onHeldDropped, setWaiting])
+  // A Stop is for a send that still waits for its file, too. One that is
+  // pressed after it may wait.
+  const { stopping } = send
+  useEffect(() => {
+    if (!stopping || waitsForFiles.current === null) return
+    waitsForFiles.current = null
+    setNotice(null)
+  }, [stopping])
   // Without a model the person's own goes too: the chat says what is missing,
   // as for any Enter then.
   useEffect(() => {
@@ -306,6 +319,10 @@ export function useDraftState(
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
       const gone = filesRef.current.filter((file) => !present.has(file.id))
+      if (gone.length > 0 && waitsForFiles.current !== null) {
+        waitsForFiles.current = null
+        setNotice(null)
+      }
       for (const file of gone) deleted.current.set(file.id, file)
       if (gone.length > 0) reportFiles(kept, { reason: 'remove' })
       const known = new Set(kept.map((file) => file.id))
@@ -613,7 +630,8 @@ export function useDraftState(
           now.heldSends.current.length > 0 ||
           browsedRef.current !== null ||
           textRef.current.trim() !== '' ||
-          filesRef.current.length > 0
+          filesRef.current.length > 0 ||
+          arriving.current > 0
         ) {
           now.heldSends.current.push(text)
         } else {
@@ -629,14 +647,7 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [
-    attachFiles,
-    composerId,
-    editorRef,
-    externalInput,
-    sessionId,
-    setWaiting,
-  ])
+  }, [attachFiles, composerId, editorRef, externalInput, sessionId, setWaiting])
 
   return {
     files,
