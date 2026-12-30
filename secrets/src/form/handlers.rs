@@ -14,8 +14,8 @@ use super::forms::{Added, Notice};
 use super::readers::ReadersResponse;
 use super::{
     AddRequest, AskRequest, AskResponse, FillRequest, FillResponse, ForgetRequest, ForgetResponse,
-    FormChanged, FormRequest, FormView, HARNESS, ListRequest, ListResponse, RemoveResponse,
-    ScrubRequest, ScrubResponse, form_codes, ids,
+    FormChanged, FormRequest, FormView, HARNESS, ListRequest, ListResponse, NotNowRequest,
+    RemoveResponse, ScrubRequest, ScrubResponse, form_codes, ids,
 };
 use crate::api::{EmptyRequest, ResolveResponse};
 use crate::error::{SecretsError, codes};
@@ -66,10 +66,10 @@ pub fn register(ctx: &Arc<Ctx>) {
         "The person's answer to a private form, on the app's own connection, with the manager token. The values are tried by the form's worker, then sealed; `refused` says why nothing was stored. On a form whose values are stored, replaces them.",
         fill,
     );
-    register_fn::<FormRequest, FormView, _, _>(
+    register_fn::<NotNowRequest, FormView, _, _>(
         ctx,
         ids::NOT_NOW,
-        "The person puts a private form off (with the manager token), or the harness takes it back.",
+        "The person puts a private form off: from an app with the manager token, or through the harness, which may also take it back.",
         not_now,
     );
     register_fn::<FormRequest, RemoveResponse, _, _>(
@@ -210,9 +210,9 @@ async fn fill(ctx: Arc<Ctx>, request: FillRequest) -> Result<FillResponse, Secre
     Ok(response)
 }
 
-async fn not_now(ctx: Arc<Ctx>, request: FormRequest) -> Result<FormView, SecretsError> {
-    let withdrawn = !ctx.manager.proves(request.manager_token.as_ref())?;
-    if withdrawn {
+async fn not_now(ctx: Arc<Ctx>, request: NotNowRequest) -> Result<FormView, SecretsError> {
+    let person = ctx.manager.proves(request.manager_token.as_ref())?;
+    if !person {
         ctx.harness_only(request.caller_worker_id.as_deref(), || {
             SecretsError::new(
                 codes::SECRET_FORBIDDEN,
@@ -221,6 +221,7 @@ async fn not_now(ctx: Arc<Ctx>, request: FormRequest) -> Result<FormView, Secret
         })
         .await?;
     }
+    let withdrawn = request.withdrawn && !person;
     let (form, notices) = ctx.forms.close(&request.form_id, withdrawn).await?;
     ctx.noticed(notices);
     Ok(form)

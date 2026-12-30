@@ -269,9 +269,19 @@ async fn a_refused_key_is_stored_nowhere_and_the_words_do_not_repeat_it() {
     // Left after a refusal is `refused`; left before any try is `not_now`.
     let (left, _) = fx.forms.close(&form.form_id, false).await.unwrap();
     assert_eq!(left.state, FormState::Refused);
+    assert_eq!(
+        left.told.as_deref(),
+        Some(
+            "payments refused what was typed, so nothing was saved, and the person left it there."
+        )
+    );
     let other = fx.ask(json!({ "name": "other" })).await.unwrap();
     let (left, _) = fx.forms.close(&other.form_id, false).await.unwrap();
     assert_eq!(left.state, FormState::NotNow);
+    assert_eq!(
+        left.told.as_deref(),
+        Some("The person put it off, so there is nothing to use yet.")
+    );
     assert_eq!(
         code(fx.fill(&other, json!({ "key": KEY }), None).await),
         form_codes::FORM_CLOSED
@@ -299,6 +309,36 @@ async fn a_long_or_empty_refusal_becomes_one_short_line() {
         assert_eq!(refused.message, shown);
         assert_eq!(refused.field, None);
     }
+}
+
+/// What the agent is told is about the fields' names and their worker.
+#[tokio::test]
+async fn an_agent_is_told_what_is_there_and_nothing_of_what_it_is() {
+    let fx = Fixture::new();
+    let form = fx.ask(json!({})).await.unwrap();
+    assert_eq!(form.told, None, "nothing yet");
+    fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
+    let told = |id: String| {
+        let fx = &fx;
+        async move { fx.forms.get(&id).await.unwrap().unwrap().told.unwrap() }
+    };
+    let label = &form.fields[0].label;
+    assert_eq!(
+        told(form.form_id).await,
+        format!("{label} is there, and payments accepts it.")
+    );
+    let text = |id: &str| json!({ "id": id, "label": id, "kind": "text" });
+    let sample = fx
+        .filled(
+            json!({ "for": "shipping", "name": "sample", "check": null, "keep": "once",
+                "fields": [text("name"), text("street")] }),
+            json!({ "name": "Leo Canary", "street": "Rua do Canary 12" }),
+        )
+        .await;
+    assert_eq!(
+        told(sample.form_id).await,
+        "Both are there, and shipping has not tried them yet. It can read them one time."
+    );
 }
 
 #[tokio::test]

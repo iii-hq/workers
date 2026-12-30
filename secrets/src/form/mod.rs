@@ -185,6 +185,10 @@ pub struct FormView {
     pub gone_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone_by: Option<GoneBy>,
+    /// What the agent is told of it, word for word. Absent while the form
+    /// waits, and for one it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -250,8 +254,22 @@ pub struct AddRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FormRequest {
     pub form_id: String,
-    /// Proves the call acts for the person (`secrets::form::not-now` and
-    /// `remove`).
+    /// Proves the call acts for the person (`secrets::form::remove`).
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NotNowRequest {
+    pub form_id: String,
+    /// The harness's: the conversation takes the form back, so nobody put
+    /// it off. Read only without a manager token.
+    #[serde(default)]
+    pub withdrawn: bool,
+    /// Proves the call acts for the person.
     #[serde(default, skip_serializing)]
     pub manager_token: Option<SecretString>,
     #[serde(rename = "_caller_worker_id", default)]
@@ -352,7 +370,8 @@ pub struct ForgetResponse {
     pub erased: usize,
 }
 
-/// A `secrets::form::on-changed` event.
+/// A `secrets::form::on-changed` event: a reason to read the form again
+/// (`secrets::form::get`). Two changes of one form may arrive in any order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FormChanged {
     pub form_id: String,

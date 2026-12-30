@@ -226,6 +226,37 @@ impl FormRecord {
         self.gone_by = Some(by);
     }
 
+    /// What the agent reads: what is there and whether its worker accepts
+    /// it, never a length, a hint or a part of it.
+    fn told(&self) -> Option<String> {
+        let reader = &self.reader;
+        Some(match self.state {
+            FormState::Waiting | FormState::Withdrawn => return None,
+            FormState::NotNow => "The person put it off, so there is nothing to use yet.".into(),
+            FormState::Refused => format!(
+                "{reader} refused what was typed, so nothing was saved, and the person left it there."
+            ),
+            FormState::Filled => {
+                let (there, it) = match self.fields.as_slice() {
+                    [only] => (format!("{} is there", only.label), "it"),
+                    [_, _] => ("Both are there".to_owned(), "them"),
+                    all => (format!("All {} are there", all.len()), "them"),
+                };
+                let tried = if self.checked {
+                    format!("and {reader} accepts {it}")
+                } else {
+                    format!("and {reader} has not tried {it} yet")
+                };
+                let once = if self.keep == Keep::Once {
+                    format!(" It can read {it} one time.")
+                } else {
+                    String::new()
+                };
+                format!("{there}, {tried}.{once}")
+            }
+        })
+    }
+
     pub fn view(&self) -> FormView {
         FormView {
             form_id: self.form_id.clone(),
@@ -249,6 +280,7 @@ impl FormRecord {
             last_used_at: self.last_used_at.clone(),
             gone_at: self.gone_at.clone(),
             gone_by: self.gone_by,
+            told: self.told(),
         }
     }
 }

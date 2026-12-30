@@ -1,6 +1,6 @@
 //! The private form over a real, isolated engine: who may ask, fill, read,
 //! scrub and forget, and what a watcher gets. The harness here is a
-//! connection with its name; `harness/tests/private_form.rs` runs the real
+//! connection with its name; `harness/tests/integration/tests/private_form_canary.rs` runs the real
 //! one. Run with
 //! `III_ENGINE_BIN=/abs/path/to/iii cargo test --test form_engine -- --ignored`.
 mod support;
@@ -199,6 +199,18 @@ async fn a_form_is_the_harnesss_to_ask_the_persons_to_fill_and_its_workers_to_re
         );
     }
 
+    // The harness closes a form for the person, or takes it back.
+    for (name, close, state) in [
+        ("put-off", json!({}), "not_now"),
+        ("taken-back", json!({ "withdrawn": true }), "withdrawn"),
+    ] {
+        let asked = invoke(&harness, form::ASK, request(name)).await.unwrap();
+        let mut close = close;
+        close["form_id"] = asked["form_id"].clone();
+        let closed = invoke(&harness, form::NOT_NOW, close).await.unwrap();
+        assert_eq!(closed["state"], state, "{closed}");
+    }
+
     let refused = invoke(&app, form::FILL, fill("wrong_canary", Some(TOKEN)))
         .await
         .unwrap();
@@ -285,10 +297,24 @@ async fn a_form_is_the_harnesss_to_ask_the_persons_to_fill_and_its_workers_to_re
     )
     .await;
     assert_eq!(removed.unwrap(), json!({ "removed": true }));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Both changes are said, in whatever order they arrive.
+    let said = |events: &[Value], state: &str, kept: bool| {
+        let of = |event: &&Value| event["form_id"] == id && event["kept"] == kept;
+        events
+            .iter()
+            .filter(of)
+            .any(|event| event["state"] == state)
+    };
+    for _ in 0..100 {
+        if said(&events.lock().unwrap(), "filled", false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let events = events.lock().unwrap().clone();
-    assert_eq!(events[0]["state"], "waiting");
-    assert_eq!(events.last().unwrap()["kept"], false);
+    for (state, kept) in [("waiting", false), ("filled", true), ("filled", false)] {
+        assert!(said(&events, state, kept), "{state} {kept}: {events:?}");
+    }
     assert!(!json!(events).to_string().contains("canary"));
 
     // A connection without a name cannot pass for a worker.
