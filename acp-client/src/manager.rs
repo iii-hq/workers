@@ -16,7 +16,6 @@ use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::before::Before;
-use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::builtin::{
     Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter, shares_name,
 };
