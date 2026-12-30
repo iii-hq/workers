@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadNotice } from '@/components/chat/ConversationLoadNotice'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
+import { requestMentionView } from '@/lib/mentions/views'
 import {
   fetchTranscriptTail,
   getSession,
@@ -422,5 +424,90 @@ describe('transcript subscription recovery', () => {
         expect.objectContaining({ content: 'Current callback' }),
       ]),
     )
+  })
+})
+
+describe('after a break in the connection', () => {
+  const agent = (
+    session_id: string,
+    status: SessionMeta['status'],
+  ): SessionMeta => ({
+    ...meta,
+    session_id,
+    status,
+    metadata: { parent_session_id: 'saved-chat' },
+  })
+
+  it('knows the sub-agents that started or ended meanwhile', async () => {
+    const before = [meta, agent('ends', 'working'), agent('goes', 'working')]
+    const after = [meta, agent('ends', 'done'), agent('starts', 'working')]
+    const answer = (listed: SessionMeta[]) => {
+      vi.mocked(listSessions).mockResolvedValue(listed)
+      vi.mocked(getSession).mockImplementation(
+        async (id) => listed.find((m) => m.session_id === id) ?? null,
+      )
+    }
+    const agents = () =>
+      api.conversations
+        .filter((c) => c.parentId === 'saved-chat')
+        .map((c) => `${c.id} ${c.status}`)
+        .sort()
+    answer(before)
+    await mount()
+    expect(agents()).toEqual(['ends working', 'goes working'])
+
+    await act(async () => connectionChanged('reconnecting'))
+    answer(after)
+    await act(async () => connectionChanged('connected'))
+    await vi.waitFor(() =>
+      expect(agents()).toEqual(['ends done', 'starts working']),
+    )
+  })
+
+  describe('the names of chats', () => {
+    const get = vi.fn(async () => ({ id: 's_9', label: 'A name' }))
+    /** How often the name was read, one reader more included. */
+    const reads = async () => {
+      await requestMentionView('session', 's_9')
+      return get.mock.calls.length
+    }
+
+    beforeEach(async () => {
+      setMentionRuntime({
+        listProviders: async () => [
+          {
+            v: 1,
+            name: 'session',
+            label: 'Sessions',
+            search: 'session::mention::search',
+            getFunctionId: 'session::mention::get',
+          },
+        ],
+        search: async () => [],
+        get,
+      })
+      await requestMentionView('session', 's_9')
+      await mount()
+    })
+    afterEach(() => setMentionRuntime(iiiMentionRuntime))
+
+    it('are read again, and not on the first connection', async () => {
+      expect(await reads()).toBe(1)
+      await act(async () => connectionChanged('reconnecting'))
+      await act(async () => connectionChanged('connected'))
+      expect(await reads()).toBe(2)
+      // Once per break.
+      await act(async () => api.retryConversations())
+      expect(await reads()).toBe(2)
+    })
+
+    it('wait until the chats can be read, also by a retry', async () => {
+      vi.mocked(listSessions).mockRejectedValueOnce(new Error('no answer'))
+      await act(async () => connectionChanged('reconnecting'))
+      await act(async () => connectionChanged('connected'))
+      expect(await reads()).toBe(1)
+      await act(async () => api.retryConversations())
+      expect(await reads()).toBe(2)
+    })
   })
 })
