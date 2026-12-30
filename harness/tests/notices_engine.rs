@@ -147,7 +147,8 @@ impl Bench {
         };
         let functions = harness::discovery::new_cell();
         if catalogue {
-            harness::discovery::seed(&iii, &functions, 5_000).await;
+            let changes = tokio::sync::Notify::new();
+            harness::discovery::seed(&iii, &functions, 5_000, &changes).await;
             harness::discovery::observe_function_changes(&iii, functions.clone(), 5_000);
         }
         let deps = Arc::new(Deps::new(
