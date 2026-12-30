@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::field::ask::{AskKind, Asked};
+use crate::session::Opened;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ActInput {
@@ -106,6 +107,28 @@ pub struct ActOutput {
     /// what was answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked>,
+    /// Windows the page opened meanwhile: each is a tab of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<Opened>,
+}
+
+/// For the end of `detail`: where an agent goes on. `came`: no window is still
+/// on its way.
+pub fn where_to_go(opened: &[Opened], came: bool) -> String {
+    let tabs: Vec<&str> = opened
+        .iter()
+        .filter_map(|w| w.session_id.as_deref())
+        .collect();
+    match tabs.as_slice() {
+        _ if !came => "; the page opened another tab, whose site has not answered yet: look for \
+                       it in browser::sessions::list"
+            .to_string(),
+        [] => String::new(),
+        tabs => format!(
+            "; the page opened another tab, use its session_id to go on there: {}",
+            tabs.join(", ")
+        ),
+    }
 }
 
 /// For the end of `detail`: an agent whose page was told no hears how it says

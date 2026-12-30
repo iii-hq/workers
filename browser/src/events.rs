@@ -120,7 +120,8 @@ impl EventKind {
                  calls it."
             }
             EventKind::SessionStopped => {
-                "A browser tab closed for good (stopped, idle, expired, or crashed). Returns the \
+                "A browser tab closed for good (stopped, idle, expired, crashed, or closed by its \
+                 own page). Returns the \
                  SessionStoppedEvent it is called with. No args; filter on input.session_id. \
                  Private: only the browser worker calls it."
             }
@@ -330,6 +331,13 @@ pub struct SessionStartedEvent {
     /// False when the opener asked for no live preview (`preview: false`
     /// on `sessions::start`); consoles then show no thumbnail for it.
     pub preview: bool,
+    /// Of a window that a site opened: the tab whose page opened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener: Option<String>,
+    /// With `opener`: whose act it was opened for. Who watches that tab goes to
+    /// the new one, unless the page opened it on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<crate::field::By>,
     pub timestamp: i64,
 }
 
@@ -337,7 +345,8 @@ pub struct SessionStartedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionStoppedEvent {
     pub session_id: String,
-    /// One of `stopped`, `idle`, `expired`, `crashed`.
+    /// One of `stopped`, `idle`, `expired`, `crashed`, or `closed` for a window
+    /// of a site's that closed by itself.
     pub reason: String,
     pub timestamp: i64,
 }

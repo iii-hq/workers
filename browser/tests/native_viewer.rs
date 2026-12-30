@@ -27,6 +27,8 @@ mod private_home;
 mod required;
 #[path = "native_viewer/typing.rs"]
 mod typing;
+#[path = "native_viewer/windows.rs"]
+mod windows;
 
 struct Harness {
     iii: Child,

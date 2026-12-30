@@ -1,0 +1,469 @@
+//! Windows that a site opens (`window.open`, `target="_blank"`): each is a tab
+//! of its own beside the one that opened it, which goes on, and none is lost
+//! without a word.
+
+use iii_sdk::{Capture, RegisterFunction, Source};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use super::*;
+
+/// What a person's tap or an agent's click opens, by the id of the button. The
+/// page counts the frames it draws, and keeps what its windows tell it.
+const OPENS: &str = "<!doctype html><title>First</title><meta name=viewport content='width=device-width'>\
+    <style>button,a{display:block;margin:8px;height:32px;width:200px;background:#ccc}</style>\
+    <button id=popup onclick=\"w = window.open('NEXT')\">Popup</button>\
+    <button id=small onclick=\"w = window.open('NEXT', 'x', 'width=300,height=200')\">Small</button>\
+    <a id=link href='NEXT' target=_blank>Link</a>\
+    <form action='NEXT' method=post target=_blank><button id=form>Form</button></form>\
+    <button id=own onclick=\"w = window.open(''); w.document.write('<title>Written</title>hi'); w.document.close()\">Own</button>\
+    <button id=later onclick=\"setTimeout(() => window.open('NEXT'), 1500)\">Later</button>\
+    <button id=many onclick=\"for (let i = 0; i < 50; i++) window.open('NEXT?' + i)\">Many</button>\
+    <a id=file href='NEXTfile' target=_blank>File</a>\
+    <button id=report onclick=\"w = window.open(''); w.location = 'NEXTfile'\">Report</button>\
+    <script>n = 0; (f = () => { n++; requestAnimationFrame(f) })();\
+      told = []; onmessage = ({ data }) => told.push(data)</script>";
+
+const NEXT: &str = "<!doctype html><title>Next</title><meta name=viewport content='width=device-width'>\
+    <link rel=icon href='data:image/png;base64,AAAA'><body style='background:#cfc'>next\
+    <script>n = 0; (f = () => { n++; requestAnimationFrame(f) })();\
+      opener?.postMessage('here', '*'); alone = !opener</script>";
+
+/// `NEXT` everywhere, but for `/file`, which is one, sent after `wait` ms.
+fn serve_next(wait: u64) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut asked = [0u8; 4096];
+                let got = stream.read(&mut asked).unwrap_or_default();
+                let file = asked[..got].starts_with(b"GET /file");
+                let (kind, body) = match file {
+                    true => (
+                        "application/octet-stream\r\nContent-Disposition: attachment; filename=report.bin",
+                        "0123456789",
+                    ),
+                    false => ("text/html", NEXT),
+                };
+                if file {
+                    std::thread::sleep(Duration::from_millis(wait));
+                }
+                let length = body.len();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    format!("http://{addr}/")
+}
+
+struct Opening {
+    client: IIIClient,
+    /// The tab that opens windows.
+    id: String,
+    next: String,
+    started: UnboundedReceiver<Value>,
+    stopped: UnboundedReceiver<Value>,
+}
+
+impl Opening {
+    async fn on(h: &Harness, start: Value, wait: u64) -> Self {
+        let client = connect(h).await;
+        let mut heard = Vec::new();
+        for kind in ["started", "stopped"] {
+            let (tell, events) = tokio::sync::mpsc::unbounded_channel();
+            let hears = format!("iii::browser-test::{kind}");
+            client.register_function(
+                &hears,
+                RegisterFunction::new(move |event: Value| {
+                    let _ = tell.send(event["output"].clone());
+                    Ok::<_, iii_sdk::errors::Error>(json!(null))
+                }),
+            );
+            let source = format!("browser::on-session-{kind}");
+            let source = Source::function(source).capture([Capture::Output]);
+            let observer = client.observe(source, &hears);
+            timeout(Duration::from_secs(30), observer.ready())
+                .await
+                .expect("observer not active in time")
+                .expect("observer refused");
+            std::mem::forget(observer);
+            heard.push(events);
+        }
+        let next = serve_next(wait);
+        let url = serve_html(OPENS.replace("NEXT", &next).leak());
+        let mut start = start;
+        start["url"] = json!(url);
+        let started = call(&client, "browser::sessions::start", start).await;
+        let id = started["session_id"]
+            .as_str()
+            .expect("session_id")
+            .to_string();
+        let size = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true });
+        call(&client, "browser::resize", size).await;
+        let (stopped, started) = (heard.pop().unwrap(), heard.pop().unwrap());
+        let mut on = Self {
+            client,
+            id,
+            next,
+            started,
+            stopped,
+        };
+        assert_eq!(on.starts().await["session_id"], on.id.as_str());
+        on
+    }
+
+    async fn starts(&mut self) -> Value {
+        let event = timeout(Duration::from_secs(10), self.started.recv()).await;
+        event.expect("no tab started").expect("the observer went")
+    }
+
+    async fn stops(&mut self) -> Value {
+        let event = timeout(Duration::from_secs(10), self.stopped.recv()).await;
+        event.expect("no tab stopped").expect("the observer went")
+    }
+
+    /// The middle of a button.
+    async fn at(&self, button: &str) -> Value {
+        let find = format!(
+            "(({{ x, y, width, height }}) => [x + width / 2, y + height / 2])({button}.getBoundingClientRect())"
+        );
+        evaluate(&self.client, &self.id, &find).await
+    }
+
+    async fn tap(&self, button: &str) {
+        let at = self.at(button).await;
+        let tap = json!({ "session_id": self.id, "action": "click", "x": at[0], "y": at[1], "ghost_cursor": false });
+        call(&self.client, "browser::act", tap).await;
+    }
+
+    async fn click(&self, button: &str) -> Value {
+        let at = self.at(button).await;
+        let click = json!({ "session_id": self.id, "action": "click", "x": at[0], "y": at[1] });
+        call(&self.client, "browser::act", click).await
+    }
+
+    async fn list(&self) -> Vec<Value> {
+        let list = call(&self.client, "browser::sessions::list", json!({})).await;
+        list["sessions"].as_array().expect("sessions").clone()
+    }
+
+    /// The name of the `n`th download of the tab, once it is whole and there.
+    async fn file(&self, n: usize) -> String {
+        let start = Instant::now();
+        loop {
+            let list = json!({ "session_id": self.id });
+            let list = call(&self.client, "browser::downloads::list", list).await;
+            let files = list["downloads"].as_array().unwrap();
+            if files.len() == n && files[0]["state"] == "completed" {
+                let get = json!({ "session_id": self.id, "guid": files[0]["guid"] });
+                let file = call(&self.client, "browser::download", get).await;
+                assert_eq!(file["size_bytes"], 10, "{file}");
+                return file["file_name"].as_str().unwrap().to_string();
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "{list}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn stop(&mut self, id: &str) {
+        let stop = json!({ "session_id": id });
+        call(&self.client, "browser::sessions::stop", stop).await;
+        assert_eq!(self.stops().await["session_id"], id);
+    }
+
+    /// Frames that a page draws in half a second.
+    async fn draws(&self, id: &str) -> u64 {
+        let count =
+            "new Promise((done) => { const from = n; setTimeout(() => done(n - from), 500) })";
+        evaluate(&self.client, id, count).await.as_u64().unwrap()
+    }
+}
+
+/// Every way a page has to open one. The new tab is the very page, a phone of
+/// the same size, below the one that opened it, and both are drawn.
+#[tokio::test]
+async fn a_window_is_a_tab_beside_the_one_that_opened_it() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    let last = open(&on.client, &on.next).await;
+    on.starts().await;
+    for (button, title, tells) in [
+        ("popup", "Next", true),
+        ("small", "Next", true),
+        ("link", "Next", false),
+        ("form", "Next", false),
+        ("own", "Written", false),
+    ] {
+        on.tap(button).await;
+        let tab = on.starts().await;
+        assert_eq!(
+            (&tab["opener"], &tab["by"], &tab["preview"]),
+            (&json!(on.id), &json!("person"), &json!(false)),
+            "{button}: {tab}"
+        );
+        let id = tab["session_id"].as_str().unwrap().to_string();
+        // What a page writes itself has its own address.
+        let written = button == "own";
+        assert_eq!(tab["url"] == on.next.as_str(), !written, "{button}: {tab}");
+        let list = on.list().await;
+        let ids: Vec<&str> = list
+            .iter()
+            .map(|tab| tab["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [&on.id, &id, &last], "{button}");
+        assert_eq!(
+            (&list[1]["opener"], &list[1]["title"], &list[1]["active"]),
+            (&json!(on.id), &json!(title), &json!(true)),
+            "{button}: {}",
+            list[1]
+        );
+        if !written {
+            wait_for(&on.client, &id, "document.readyState === 'complete'").await;
+            let phone =
+                "[innerWidth, navigator.maxTouchPoints > 1, /Android/.test(navigator.userAgent)]";
+            let phone = evaluate(&on.client, &id, phone).await;
+            assert_eq!(phone, json!([412, true, true]), "{button}");
+            assert_eq!(evaluate(&on.client, &id, "alone").await, !tells, "{button}");
+            let told = evaluate(&on.client, &on.id, "told.splice(0)").await;
+            assert_eq!(
+                told,
+                if tells { json!(["here"]) } else { json!([]) },
+                "{button}"
+            );
+            let (first, second) = tokio::join!(on.draws(&on.id), on.draws(&id));
+            assert!(first > 5 && second > 5, "{button}: {first} {second}");
+        }
+        on.stop(&id).await;
+    }
+
+    // One that closes itself says so, and one that the page opens on its own,
+    // long after the tap, is nobody's.
+    on.tap("popup").await;
+    let tab = on.starts().await;
+    evaluate(&on.client, &on.id, "w.close()").await;
+    let closed = on.stops().await;
+    assert_eq!(
+        (&closed["session_id"], &closed["reason"]),
+        (&tab["session_id"], &json!("closed"))
+    );
+    on.tap("later").await;
+    let tab = on.starts().await;
+    assert_eq!(tab["by"], "page", "{tab}");
+    // It outlives the tab that opened it.
+    let first = on.id.clone();
+    on.stop(&first).await;
+    let list = on.list().await;
+    assert_eq!(list.len(), 2);
+    assert!(list[0].get("opener").is_none(), "{}", list[0]);
+    let id = list[0]["session_id"].as_str().unwrap().to_string();
+    assert_eq!(evaluate(&on.client, &id, "document.title").await, "Next");
+    on.client.shutdown_async().await;
+}
+
+/// An agent reads in the answer of its act where to go on. What was a file
+/// leaves no tab behind, and is a download of the tab it was asked for in.
+#[tokio::test]
+async fn an_agent_hears_what_its_act_opened() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    for (wait, opens) in [(0, "file"), (0, "report"), (1_200, "file"), (4_000, "file")] {
+        let mut on = Opening::on(&h, json!({}), wait).await;
+        let act = on.click("link").await;
+        let tab = on.starts().await;
+        assert_eq!(
+            (&tab["by"], &tab["preview"]),
+            (&json!("agent"), &json!(true))
+        );
+        let want = json!([{ "session_id": tab["session_id"], "url": on.next }]);
+        assert_eq!(act["opened"], want, "{act}");
+        let detail = act["detail"].as_str().unwrap();
+        let id = tab["session_id"].as_str().unwrap();
+        assert!(detail.contains(id), "{detail}");
+
+        let act = on.click(opens).await;
+        let detail = act["detail"].as_str().unwrap();
+        let slow = detail.contains("has not answered yet");
+        assert_eq!(slow, wait > 3_000, "{detail}");
+        assert_eq!(on.file(1).await, "report.bin", "{opens} {wait}");
+        // Chromium leaves one open that the page opened with nothing in it.
+        let stays = opens == "report";
+        assert_eq!(act.get("opened").is_some(), stays, "{opens}: {act}");
+        let tabs = on.list().await.len();
+        assert_eq!(tabs, 2 + usize::from(stays), "{opens}");
+
+        // A window that closes takes no download from the others.
+        let id = id.to_string();
+        on.stop(&id).await;
+        on.click("file").await;
+        assert_eq!(on.file(2).await, "report.bin");
+        for tab in on.list().await {
+            on.stop(tab["session_id"].as_str().unwrap()).await;
+        }
+        on.client.shutdown_async().await;
+    }
+}
+
+/// A page that opens fifty gets the one it was tapped for and ten of its own.
+/// Those that open windows themselves count with it.
+#[tokio::test]
+async fn a_page_cannot_flood_the_browser_with_tabs() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    let act = on.click("many").await;
+    let opened = act["opened"].as_array().unwrap();
+    assert_eq!(opened.len(), 12, "{act}");
+    let refused = opened.iter().find(|w| w["refused"].is_string()).unwrap();
+    let why = refused["refused"].as_str().unwrap();
+    assert!(why.contains("at most 10 windows"), "{why}");
+    assert_eq!(refused["times"], 39);
+    sleep(Duration::from_millis(1500)).await;
+    let list = on.list().await;
+    assert_eq!(list.len(), 12, "{list:?}");
+    let by = {
+        let mut by = Vec::new();
+        while let Ok(tab) = on.started.try_recv() {
+            by.push(tab["by"].as_str().unwrap().to_string());
+        }
+        by
+    };
+    assert_eq!(by.iter().filter(|by| *by == "agent").count(), 1, "{by:?}");
+    assert_eq!(by.len(), 11, "{by:?}");
+    // Not one page is left that is no tab.
+    let pages = open_pages(&h).await;
+    let theirs = pages
+        .iter()
+        .filter(|page| page["url"].as_str().unwrap().contains(&on.next));
+    let awake = list[1..].iter().filter(|tab| tab["active"] == true).count();
+    assert_eq!(theirs.count(), awake);
+
+    // A window's own windows are counted with the rest.
+    let window = list.iter().rev().find(|tab| tab["active"] == true).unwrap();
+    let from = json!({ "session_id": window["session_id"], "expression": format!("setTimeout(() => window.open('{}'), 1500)", on.next) });
+    call(&on.client, "browser::evaluate", from).await;
+    sleep(Duration::from_millis(2500)).await;
+    assert_eq!(on.list().await.len(), 12);
+    // An act opens one more all the same.
+    let act = on.click("link").await;
+    assert!(
+        act["opened"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["session_id"].is_string()),
+        "{act}"
+    );
+    on.client.shutdown_async().await;
+}
+
+/// The tab that opened a window is there for it, whatever the limit of tabs
+/// and however long nobody looked at it.
+#[tokio::test]
+async fn the_tab_that_opened_a_window_stays_awake_for_it() {
+    let Some(h) = boot("  max_sessions: 1\n  inactive_after_ms: 2500\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    on.tap("popup").await;
+    let tab = on.starts().await;
+    let id = tab["session_id"].as_str().unwrap().to_string();
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "lease_ms": 60_000 });
+    call(&on.client, "browser::screencast::start", viewer).await;
+    sleep(Duration::from_secs(5)).await;
+    let awake: Vec<Value> = on
+        .list()
+        .await
+        .iter()
+        .map(|tab| tab["active"].clone())
+        .collect();
+    assert_eq!(awake, [true, true]);
+    evaluate(&on.client, &id, "opener.postMessage('done', '*'), close()").await;
+    assert_eq!(on.stops().await["reason"], "closed");
+    let told = evaluate(&on.client, &on.id, "told").await;
+    assert_eq!(told, json!(["here", "done"]));
+    // Then it sleeps in its time.
+    let start = Instant::now();
+    while on.list().await[0]["active"] == true {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(200)).await;
+    }
+    on.client.shutdown_async().await;
+}
+
+/// A window of an incognito tab is as private, shares its cookies, and keeps
+/// them when that tab closes first.
+#[tokio::test]
+async fn a_window_of_an_incognito_tab_is_incognito() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let private = json!({ "incognito": true, "ttl_ms": 600_000 });
+    let mut on = Opening::on(&h, private, 0).await;
+    evaluate(&on.client, &on.id, "document.cookie = 'who=ana'").await;
+    on.tap("popup").await;
+    let tab = on.starts().await;
+    let id = tab["session_id"].as_str().unwrap().to_string();
+    let list = on.list().await;
+    assert_eq!(list[1]["incognito"], true);
+    let left = list[1]["ttl_ms"].as_u64().unwrap();
+    assert!((500_000..600_000).contains(&left), "{left}");
+    // The same host, on another port.
+    assert_eq!(
+        evaluate(&on.client, &id, "document.cookie").await,
+        "who=ana"
+    );
+    let first = on.id.clone();
+    on.stop(&first).await;
+    assert_eq!(
+        evaluate(&on.client, &id, "document.cookie").await,
+        "who=ana"
+    );
+    on.stop(&id).await;
+    on.client.shutdown_async().await;
+}
+
+/// The operator's rules hold for windows. The first request of one is out
+/// before the worker has it: its page closes, and the act says why.
+#[tokio::test]
+async fn a_window_of_a_forbidden_site_closes_and_is_told() {
+    let rules = "  origin_policies:\n    localhost:\n      access: deny\n";
+    let Some(h) = boot(rules).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Opening::on(&h, json!({}), 0).await;
+    let far = on.next.replace("127.0.0.1", "localhost");
+    let point = format!("link.href = '{far}'");
+    evaluate(&on.client, &on.id, &point).await;
+    let act = on.click("link").await;
+    let opened = &act["opened"][0];
+    assert_eq!(
+        (&opened["url"], opened.get("session_id")),
+        (&json!(far), None),
+        "{act}"
+    );
+    let why = opened["refused"].as_str().unwrap();
+    assert!(why.contains("is denied by origin_policies"), "{why}");
+    assert_eq!(on.list().await.len(), 1);
+    // One that goes there later is held to them like any tab.
+    let act = on.click("popup").await;
+    let id = act["opened"][0]["session_id"].as_str().unwrap().to_string();
+    on.starts().await;
+    evaluate(&on.client, &on.id, &format!("w.location = '{far}'")).await;
+    sleep(Duration::from_millis(700)).await;
+    assert_ne!(evaluate(&on.client, &id, "document.title").await, "Next");
+    on.client.shutdown_async().await;
+}

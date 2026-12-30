@@ -354,6 +354,8 @@ pub struct Fields {
     next_call: AtomicU64,
     person_at: AtomicI64,
     agent_at: AtomicI64,
+    /// The act that the last window was for.
+    opened_at: AtomicI64,
 }
 
 /// A CDP command by name: what the frames of other sites take is sent by hand,
@@ -406,6 +408,7 @@ impl Fields {
             next_call: AtomicU64::new(1),
             person_at: AtomicI64::new(0),
             agent_at: AtomicI64::new(0),
+            opened_at: AtomicI64::new(0),
         }
     }
 
@@ -433,6 +436,21 @@ impl Fields {
             (true, _) => By::Person,
             (_, true) => By::Agent,
             _ => By::Page,
+        }
+    }
+
+    /// Who a window that opens now is for: an act opens one, as in a browser,
+    /// and more of them are the page's own.
+    pub fn who_opens(&self) -> By {
+        let by = self.who();
+        let at = match by {
+            By::Person => self.person_at.load(Ordering::Relaxed),
+            By::Agent => self.agent_at.load(Ordering::Relaxed),
+            By::Page => return by,
+        };
+        match self.opened_at.swap(at, Ordering::Relaxed) == at {
+            true => By::Page,
+            false => by,
         }
     }
 
