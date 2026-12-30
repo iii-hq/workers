@@ -60,6 +60,12 @@ pub struct StartInput {
     /// the tab already shows it, in every console window. Agents leave it.
     #[serde(default)]
     pub preview: Option<bool>,
+    /// The conversation this tab belongs to: a page passes its own, an agent
+    /// in a shell passes `$III_SESSION_ID`. A call from a harness turn carries
+    /// it by itself, and that wins. It decides where the tab is shown, never
+    /// what may be done with it.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -89,6 +95,11 @@ pub struct ListInput {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionInfo {
     pub session_id: String,
+    /// The chat the tab was opened from, for showing a chat its own tabs.
+    /// Absent when no chat opened it. Not a permission: any caller can use
+    /// any tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -104,6 +115,10 @@ pub struct SessionInfo {
     /// True while the tab has its page open. A sleeping tab (false) is
     /// listed and usable; the next call on it reopens the page at `url`.
     pub active: bool,
+    /// Of a window that a site opened: the tab whose page opened it, while
+    /// that is there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opener: Option<String>,
     /// Lifetime the tab was opened with, when any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,

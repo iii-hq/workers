@@ -1,5 +1,5 @@
 //! `browser::stream::start` / `answer` / `renew` / `stop` — the WebRTC live
-//! view (`live_view: webrtc`). The worker only signals: Chromium captures
+//! view (`live_video`). The worker only signals: Chromium captures
 //! the tab from its compositor and sends it to the viewer peer-to-peer
 //! (see `crate::live`), and the viewer's input comes back on the same
 //! connection's data channels. Console-UI plumbing, not agent surface.

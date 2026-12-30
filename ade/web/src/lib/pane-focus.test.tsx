@@ -181,6 +181,14 @@ describe('pane focus', () => {
     expect(takePaneFocusRequest(['workers'])).toBeNull()
   })
 
+  it('remembers which chat the page was opened for', () => {
+    requestPaneFocus('ext:ide', 'b')
+    expect(takePaneFocusRequest(['ext:ide'])).toEqual({
+      screen: 'ext:ide',
+      forChat: 'b',
+    })
+  })
+
   it('honours a command after the palette restores its workspace tab', () => {
     const opener = document.createElement('div')
     opener.dataset.tabId = 'second'
@@ -194,7 +202,7 @@ describe('pane focus', () => {
     requestPaneFocus('workers')
     dialog.remove()
     opener.focus()
-    expect(takePaneFocusRequest(['workers'])).toBe('workers')
+    expect(takePaneFocusRequest(['workers'])?.screen).toBe('workers')
   })
 
   it('leaves Home and End on the focused workspace tab', async () => {

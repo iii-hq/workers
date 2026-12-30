@@ -9,6 +9,8 @@
 //!
 //! Which chat is calling decides where a page is shown, nothing else.
 
+use std::sync::{Mutex, PoisonError};
+
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -17,16 +19,19 @@ use serde_json::{Value, json};
 
 use super::workspace::{BelongsTo, Direction};
 
-/// The pages that are a chat's own when nothing else is said. The console
-/// reads it from the page (`belongsTo`), which this worker can't see; the same
-/// two are named in `web/src/lib/chat-panels.ts`.
+/// Whose a page is, by screen, as the page itself says (`belongsTo`). This
+/// worker can't see that; a browser that has loaded the page writes it into the
+/// layout document (`web/src/hooks/use-page-owners.ts`).
+const OWNERS_KEY: &str = "pageOwners";
+/// The pages that are a chat's own when the document says nothing; the same two
+/// are named in `web/src/lib/chat-panels.ts`.
 const CHAT_PAGES: [&str; 2] = ["ext:browser", "ext:ide"];
 
 const KEY: &str = "chatPanels";
 /// Half of the tab, what the console gives a page opened beside a chat.
 const DEFAULT_SIZE: f64 = 0.5;
-/// Chats whose panels are remembered, as in the console.
-const MAX_CHATS: usize = 100;
+/// Chats whose panels are remembered, sub-agents counted, as in the console.
+const MAX_CHATS: usize = 300;
 const LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
 /// One panel of the calling chat, as `ade::workspace::list` reports it.
@@ -41,11 +46,19 @@ pub struct ChatPanelSummary {
     pub size: f64,
 }
 
-pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>) -> bool {
+/// Whether `screen` is the calling chat's own: what the caller `asked` for,
+/// else what the page says, else the pages known to be.
+pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>, layout: &Value) -> bool {
+    if !screen.starts_with(super::workspace::EXT_SCREEN_PREFIX) {
+        return false;
+    }
     match asked {
-        Some(BelongsTo::Chat) => screen.starts_with(super::workspace::EXT_SCREEN_PREFIX),
-        Some(BelongsTo::Workspace) => false,
-        None => CHAT_PAGES.contains(&screen),
+        Some(asked) => asked == BelongsTo::Chat,
+        None => match layout[OWNERS_KEY][screen].as_str() {
+            Some("chat") => true,
+            Some("workspace") => false,
+            _ => CHAT_PAGES.contains(&screen),
+        },
     }
 }
 
@@ -238,8 +251,12 @@ pub fn close_everywhere(layout: &mut Value, screen: &str, now: i64) -> bool {
     closed
 }
 
-/// Whether panels belong to chats (`tabs.follow_chat`). On when it can't be
-/// read: that is the default. Asked once, an open doesn't wait for retries.
+/// What `tabs.follow_chat` said when it could be read last.
+static FOLLOWED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether panels belong to chats (`tabs.follow_chat`). While it can't be read
+/// it stays what it was last, and the log says so. Asked once, an open doesn't
+/// wait for retries.
 pub async fn follow_chat(iii: &IIIClient) -> bool {
     let request = CallRequest {
         function_id: "configuration::get".to_string(),
@@ -248,30 +265,26 @@ pub async fn follow_chat(iii: &IIIClient) -> bool {
         timeout_ms: Some(LOOKUP_TIMEOUT_MS),
     };
     let answer: Result<Value, Error> = iii.call(request.namespace("default")).await;
-    answer
-        .ok()
-        .and_then(|answer| {
-            answer
-                .pointer("/value/tabs/follow_chat")
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or(true)
+    let mut last = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+    follows(answer, &mut last)
 }
 
-/// The chat a person sees for the calling session. `None` when that can't be
-/// found out, rather than a panel beside a chat nobody has on screen: the page
-/// is then every chat's, as it always was.
-pub async fn visible_chat(iii: &IIIClient, session_id: &str) -> Option<String> {
-    iii_calling_chat::visible_chat(session_id, |id| async move {
-        let request = CallRequest {
-            function_id: "session::get".to_string(),
-            payload: json!({ "session_id": id }),
-            action: None,
-            timeout_ms: Some(LOOKUP_TIMEOUT_MS),
-        };
-        iii.call(request).await.ok()
-    })
-    .await
+/// The setting in `answer`, on where the entry doesn't name it: that is the
+/// default, and it counts too for a setting nobody could read yet.
+fn follows(answer: Result<Value, Error>, last: &mut Option<bool>) -> bool {
+    match answer {
+        Ok(entry) => *last.insert(
+            entry
+                .pointer("/value/tabs/follow_chat")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        ),
+        Err(error) => {
+            let follow_chat = last.unwrap_or(true);
+            tracing::warn!(%error, follow_chat, "tabs.follow_chat could not be read");
+            follow_chat
+        }
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +302,21 @@ mod tests {
 
     fn opened(layout: &mut Value, chat: &str, screen: &str, id: &impl Fn() -> String) -> bool {
         open(layout, chat, screen, Direction::Right, None, id, 7)
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_read_stays_what_it_was() {
+        let entry = |tabs: Value| Ok(json!({ "value": { "tabs": tabs } }));
+        let lost = || Err(Error::Timeout);
+        let mut last = None;
+        // Never read yet: the default.
+        assert!(follows(lost(), &mut last));
+        assert_eq!(last, None);
+        assert!(!follows(entry(json!({ "follow_chat": false })), &mut last));
+        assert!(!follows(lost(), &mut last));
+        // An entry without the key is the default again.
+        assert!(follows(entry(json!({})), &mut last));
+        assert!(follows(lost(), &mut last));
     }
 
     #[test]
@@ -395,10 +423,35 @@ mod tests {
 
     #[test]
     fn whose_page_it_is() {
-        assert!(is_chat_page("ext:browser", None));
-        assert!(!is_chat_page("ext:kanban", None));
-        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat)));
-        assert!(!is_chat_page("ext:browser", Some(BelongsTo::Workspace)));
-        assert!(!is_chat_page("traces", Some(BelongsTo::Chat)));
+        let nothing = json!({});
+        assert!(is_chat_page("ext:browser", None, &nothing));
+        assert!(!is_chat_page("ext:kanban", None, &nothing));
+        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat), &nothing));
+        assert!(!is_chat_page(
+            "ext:browser",
+            Some(BelongsTo::Workspace),
+            &nothing
+        ));
+        assert!(!is_chat_page("traces", Some(BelongsTo::Chat), &nothing));
+
+        // What the page says counts before the names known here, and what the
+        // caller asked for before both.
+        let said = json!({ "pageOwners": {
+            "ext:notes": "chat", "ext:browser": "workspace", "ext:ide": 7, "traces": "chat"
+        } });
+        assert!(is_chat_page("ext:notes", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            Some(BelongsTo::Workspace),
+            &said
+        ));
+        assert!(!is_chat_page("ext:browser", None, &said));
+        assert!(is_chat_page("ext:ide", None, &said));
+        assert!(!is_chat_page("traces", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            None,
+            &json!({ "pageOwners": [] })
+        ));
     }
 }
