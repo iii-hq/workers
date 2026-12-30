@@ -15,8 +15,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::door;
 use crate::provider::{self, Token, UNAVAILABLE, coded};
-use crate::team::{CODE_PREFIX, INVITE, is_code};
+use crate::team::{INVITE, is_code, is_like_a_code};
 
 /// This machine is not on that team, or not any more.
 pub const NOT_JOINED: &str = "NOT_JOINED";
@@ -101,14 +102,17 @@ pub fn check_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn parse_invite(invite: &str) -> Result<(&str, &str), String> {
+/// The address and the code of an invite, written for a machine (`wss://…#…`) or as a link (`https://…/#…`).
+pub fn parse_invite(invite: &str) -> Result<(String, &str), String> {
     let (url, code) = invite
         .trim()
         .split_once('#')
-        .filter(|(_, code)| code.starts_with(CODE_PREFIX))
-        .ok_or("this is not an invite to a team; paste all of it, from ws to the end")?;
-    let url = url.trim_end_matches('/');
-    check_url(url)?;
+        .filter(|(_, code)| is_like_a_code(code))
+        .ok_or(
+            "this is not an invite to a team; paste all of it, from the first letter to the last",
+        )?;
+    let url = door::address(url.trim_end_matches('/'));
+    check_url(&url)?;
     // The server could only say that it does not know the code, and a door in front of it not even that.
     if !is_code(code) {
         return Err("part of this invite is missing; copy all of it and paste it again".into());
@@ -442,14 +446,18 @@ mod tests {
         let code = format!("idi_{}", "1f".repeat(32));
         assert_eq!(
             parse_invite(&format!(" wss://team.example.com/#{code} \n")),
-            Ok(("wss://team.example.com", code.as_str()))
+            Ok(("wss://team.example.com".into(), code.as_str()))
         );
+        let link = format!("https://team.example.com/x/#idl_{}", &code[4..]);
+        let (url, code_of_link) = parse_invite(&link).unwrap();
+        assert_eq!(url, "wss://team.example.com/x");
+        assert!(code_of_link.starts_with("idl_"));
         for other in [
             String::new(),
             "wss://h".into(),
             code.clone(),
             format!("wss://h#{}", &code[4..]),
-            format!("https://h#{code}"),
+            format!("http://h#{code}"),
         ] {
             assert!(parse_invite(&other).is_err(), "{other:?}");
         }
