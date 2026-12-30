@@ -1256,6 +1256,80 @@ impl MetaIndex {
     }
 }
 
+/// A session file read a line at a time into the state its records leave (see
+/// [`FsStore::replay_file`]).
+struct Replay<'a> {
+    path: &'a Path,
+    session_id: &'a str,
+    reader: std::io::BufReader<std::fs::File>,
+    line: Vec<u8>,
+    number: usize,
+    offset: u64,
+    loaded: LoadedSession,
+}
+
+impl<'a> Replay<'a> {
+    /// `None` when there is no such file.
+    fn of_file(path: &'a Path, session_id: &'a str) -> Result<Option<Self>, StoreError> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
+        };
+        Ok(Some(Self {
+            path,
+            session_id,
+            reader: std::io::BufReader::new(file),
+            line: Vec::new(),
+            number: 0,
+            offset: 0,
+            loaded: LoadedSession::default(),
+        }))
+    }
+
+    /// Read one line; `false` at the end of the file.
+    fn step(&mut self) -> Result<bool, StoreError> {
+        let line = &mut self.line;
+        line.clear();
+        let read = self
+            .reader
+            .read_until(b'\n', line)
+            .map_err(|e| StoreError(format!("read {}: {e}", self.path.display())))?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let loc = Loc {
+            offset: self.offset,
+            len: line.strip_suffix(b"\n").unwrap_or(line).len() as u64,
+        };
+        self.offset += read as u64;
+        self.number += 1;
+        // A torn last line does not count: the next append cuts it.
+        if line.ends_with(b"\n") {
+            self.loaded.next_line = self.offset;
+        }
+        if line.trim_ascii().is_empty() {
+            return Ok(true);
+        }
+        match serde_json::from_slice::<Record>(line) {
+            Ok(record) => self.loaded.apply(record, loc),
+            Err(e) => {
+                // A torn append is no record: it lacks its newline, or
+                // an older version wrote its next line right behind it.
+                self.loaded.unread_lines |= line.ends_with(b"\n")
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_ok();
+                tracing::warn!(
+                    session_id = self.session_id,
+                    line = self.number,
+                    error = %e,
+                    "skipping malformed session record (possibly a truncated tail)"
+                );
+            }
+        }
+        Ok(true)
+    }
+}
+
 pub struct FsStore {
     dir: PathBuf,
     /// Shared with the other stores opened on the folder, and with a running
@@ -1412,57 +1486,11 @@ impl FsStore {
     /// superseded revisions, so this can be a small part of the file (14 MB
     /// of a 3.7 GB one seen live).
     fn replay_file(path: &Path, session_id: &str) -> Result<LoadedSession, StoreError> {
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(LoadedSession::default());
-            }
-            Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
+        let Some(mut replay) = Replay::of_file(path, session_id)? else {
+            return Ok(LoadedSession::default());
         };
-
-        let mut reader = std::io::BufReader::new(file);
-        let mut loaded = LoadedSession::default();
-        let mut line = Vec::new();
-        let mut number = 0usize;
-        let mut offset = 0u64;
-        loop {
-            line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
-            if read == 0 {
-                break;
-            }
-            let loc = Loc {
-                offset,
-                len: line.strip_suffix(b"\n").unwrap_or(&line).len() as u64,
-            };
-            offset += read as u64;
-            number += 1;
-            // A torn last line does not count: the next append cuts it.
-            if line.ends_with(b"\n") {
-                loaded.next_line = offset;
-            }
-            if line.trim_ascii().is_empty() {
-                continue;
-            }
-            match serde_json::from_slice::<Record>(&line) {
-                Ok(record) => loaded.apply(record, loc),
-                Err(e) => {
-                    // A torn append is no record: it lacks its newline, or
-                    // an older version wrote its next line right behind it.
-                    loaded.unread_lines |= line.ends_with(b"\n")
-                        && serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_ok();
-                    tracing::warn!(
-                        session_id,
-                        line = number,
-                        error = %e,
-                        "skipping malformed session record (possibly a truncated tail)"
-                    );
-                }
-            }
-        }
-        Ok(loaded)
+        while replay.step()? {}
+        Ok(replay.loaded)
     }
 
     /// The meta a full replay of the file would end with, read without
