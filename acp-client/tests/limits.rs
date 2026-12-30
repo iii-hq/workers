@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
+use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
 use acp_client::options::SCOPE;
 use acp_client::runtime::RunTimings;
@@ -454,6 +455,59 @@ async fn limits_run_in_a_mode_that_holds_them() {
         );
         let why = "This conversation's limits need that mode.";
         assert!(lab.transcript().contains(why), "{}", lab.transcript());
+    }
+}
+
+// Prevents: a chat on Full, where nothing is asked, that goes past what its
+// client limited.
+#[tokio::test]
+async fn limits_hold_in_a_chat_on_full() {
+    for table in [V1, V2] {
+        let requests = vec![wants("iii call shop::ship id=7"), wants("make")];
+        let lab = lab(table, requests, fast_run()).await;
+        // No `auto_allow`, as a new install has it: the chat's mode counts.
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let full = json!({"settings": {"mode": "full", "always_allow": [], "approved_always": [],
+            "mode_set_at": 1}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", full);
+        lab.says(|command| match command {
+            "make" => Ok(json!({"calls_iii": false})),
+            other => asks(other),
+        });
+        lab.turn("t1", true).await;
+        for n in [1, 2] {
+            lab.card(n).await;
+            lab.pick(n, "Yes, proceed").await;
+            assert_eq!(lab.got(n).await, "allow_once");
+        }
+        assert_eq!(lab.ends("t1").await, "completed");
+        assert_eq!(lab.modes(), ["workspace-write"]);
+    }
+}
+
+// Prevents: a yes that holds for more than one command.
+#[tokio::test]
+async fn access_for_a_whole_turn_is_not_offered() {
+    let access = json!({
+        "toolCall": {"toolCallId": "t1", "title": "Additional sandbox permissions", "kind": "other",
+                     "rawInput": {"permissions": {"network": {"enabled": true}}, "cwd": "/work"}},
+        "options": [
+            {"optionId": "turn", "name": "Yes, grant these permissions for this turn", "kind": "allow_once"},
+            {"optionId": "session", "name": "Yes, grant these permissions for this session", "kind": "allow_always"},
+            {"optionId": "no", "name": "No, continue without permissions", "kind": "reject_once"},
+        ],
+    });
+    for table in [V1, V2] {
+        for (limited, outcome) in [(true, "no"), (false, "turn")] {
+            let lab = lab(table, vec![access.clone()], fast_run()).await;
+            lab.turn("t1", limited).await;
+            assert_eq!(lab.got(1).await, outcome, "{limited}");
+            assert_eq!(lab.ends("t1").await, "completed");
+            assert!(lab.calls("harness::ask::open").is_empty());
+            let told = "Held may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+            assert_eq!(lab.transcript().contains(told), limited);
+        }
     }
 }
 

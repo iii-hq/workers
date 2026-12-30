@@ -161,7 +161,7 @@ pub struct Element {
     pub more_options: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ElementsOutput {
     pub url: String,
     pub title: String,

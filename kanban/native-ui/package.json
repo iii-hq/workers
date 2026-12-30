@@ -2,7 +2,7 @@
   "name": "@iii-workers/kanban-native-ui",
   "private": true,
   "version": "0.0.0",
-  "description": "The kanban worker's native app for the iii app (the board, a ticket and its conversation, filters, releases and projects), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
+  "description": "The kanban worker's native app for the iii app (the pulse of the projects, what waits for you, the board, the list, a ticket and its conversation, filters and releases), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",

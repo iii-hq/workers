@@ -100,7 +100,9 @@ delivers, and so is the state worker's `state::on-changed` for the harness's
 own public `harness_turn` writes (the same records `state::get` reads). A
 provider (`provider::*`), to which the router relays every session's model
 call, is refused as a source; a stored binding on one is retired, with a
-notice to its owner, at boot or on its first delivery. A second harness under
+notice to its owner, at boot or on its first delivery. The same goes for a
+worker's private state (`<worker>::state::get`, `list` and
+`compare-and-set`). A second harness under
 a different worker name is another worker, so its unstamped internal calls
 deliver. Any callee, and any observer that captures `metadata`, sees the
 calling session's id. An observer created before
@@ -344,9 +346,18 @@ boot (`bindings/gc.rs`):
    both connections declare the worker name `harness` in the same namespace.
    When the id is held some other way (`OBSERVER_ID_CONFLICT`), the harness
    disposes that observer through `engine::observers::dispose` and observes
-   again.
+   the stored binding again. It does so under the topology lock and only while
+   the observer it keeps for the id is a refused one: a spawn that runs again
+   may have replaced it.
 4. **Catch up** — a one-shot `state::on-changed` observer that never delivered reads
-   its watched key and delivers the value it missed.
+   its watched key and delivers the value it missed. When a read or the claim
+   fails, or the worker of the harness that runs the session is not there and no
+   turn runs there to queue behind, it tries again, at most a minute apart, until
+   the binding fired, was removed or ran out. These tries send no claim-failure
+   notice. A dispatch that fails after the claim is not tried again, as for a
+   live event. A condition that passes only once, such as `state::barrier`, is
+   used up by a try whose claim then fails, so the next try skips and the value
+   is not delivered.
 
 Within one process the SDK replays observers across reconnects. Every
 `engine::on-workers-changed` call reruns the binding pass: orphan disposal,
