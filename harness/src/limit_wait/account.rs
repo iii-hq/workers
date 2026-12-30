@@ -100,6 +100,7 @@ async fn compare_now(
 ) -> Result<TryAccount, HarnessError> {
     let compared = compare(wait, account);
     if compared == TryAccount::Another
+        && wait.shown.reason.is_limit()
         && let Some(account) = account.filter(|account| account.source == AccountSource::Global)
         && switched_by_rule(deps)
             .await

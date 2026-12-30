@@ -335,6 +335,7 @@ async fn ends_as(
         return Err(HarnessError::Dependency(account::GONE.into()));
     }
     if let Some(next) = &next
+        && wait.shown.reason.is_limit()
         && Some(&next.id) != wait.picked.as_ref()
         && account::by_rule(deps, last, next).await
     {
