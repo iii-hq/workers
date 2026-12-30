@@ -511,16 +511,23 @@ pub fn cft_executable(platform: &str) -> Option<&'static str> {
 /// own (Ubuntu 23.10+ sets `apparmor_restrict_unprivileged_userns`; some
 /// distributions turn the namespaces off outright).
 pub fn userns_sandbox_blocked() -> bool {
+    sysctl_reads(
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "1",
+    ) || userns_denied()
+}
+
+fn sysctl_reads(path: &str, value: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|raw| raw.trim() == value)
+}
+
+/// [`userns_sandbox_blocked`] for every binary, also one that has an AppArmor
+/// profile of its own.
+pub fn userns_denied() -> bool {
     #[cfg(target_os = "linux")]
     {
-        let read = |path: &str| {
-            std::fs::read_to_string(path)
-                .ok()
-                .map(|raw| raw.trim().to_string())
-        };
-        read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1")
-            || read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0")
-            || read("/proc/sys/user/max_user_namespaces").as_deref() == Some("0")
+        sysctl_reads("/proc/sys/kernel/unprivileged_userns_clone", "0")
+            || sysctl_reads("/proc/sys/user/max_user_namespaces", "0")
             || !userns_creatable()
     }
     #[cfg(not(target_os = "linux"))]
@@ -614,10 +621,10 @@ pub fn runs_as_root() -> bool {
 
 /// Whether what a Chromium `said` as it ended is that it has no sandbox to
 /// start in, and then whether that lasts. It lasts only where this machine
-/// blocks user namespaces (`userns_blocked`): Chromium turns to its setuid
+/// denies it user namespaces ([`userns_denied`]): Chromium turns to its setuid
 /// helper, and complains about it, after any failure to make a namespace,
 /// also a moment without a free one.
-pub fn sandbox_failure(said: &str, userns_blocked: bool) -> Option<bool> {
+pub fn sandbox_failure(said: &str, userns_denied: bool) -> Option<bool> {
     const NAMESPACE: &str = "Failed to move to new namespace";
     let mut failures = said
         .lines()
@@ -632,10 +639,17 @@ pub fn sandbox_failure(said: &str, userns_blocked: bool) -> Option<bool> {
             .any(|text| line.contains(text))
         })
         .peekable();
-    failures.peek()?;
+    if failures.peek().is_none() {
+        // The sandbox began and its first process did not get through it, as
+        // where `chroot` is denied. The words differ by version, the file doesn't.
+        return said
+            .lines()
+            .any(|line| line.contains("FATAL") && line.contains("zygote_host_impl_linux.cc"))
+            .then_some(false);
+    }
     let denied =
         failures.all(|line| !line.contains(NAMESPACE) || line.contains("Operation not permitted"));
-    Some(userns_blocked && denied)
+    Some(userns_denied && denied)
 }
 
 /// [`runs_without_sandbox`] for this machine.
@@ -977,7 +991,25 @@ mod tests {
             );
             assert_eq!(sandbox_failure(&said, true), Some(false), "{said}");
         }
-        for said in ["", "Missing X server or $DISPLAY\nOperation not permitted"] {
+        // The sandbox began and could not be finished, as where `chroot` is
+        // denied: nothing here tells whether that lasts.
+        for said in [
+            "zygote_host_impl_linux.cc:221] Check failed: . : No such file or directory (2)",
+            "zygote_host_impl_linux.cc:267] Zygote process exited prematurely with exit code -1 \
+             (namespace sandbox)",
+            "zygote_host_impl_linux.cc:272] Failed to receive hello message from zygote",
+        ] {
+            let said = format!("[7:7:1229/120000.1:FATAL:content/browser/zygote_host/{said}");
+            assert_eq!(sandbox_failure(&said, true), Some(false), "{said}");
+            // It also follows a failure of the helper, which does tell.
+            let said = format!("{denied}\n{said}");
+            assert_eq!(sandbox_failure(&said, true), Some(true), "{said}");
+        }
+        for said in [
+            "",
+            "Missing X server or $DISPLAY\nOperation not permitted",
+            "[7:7:1229/120000.1:WARNING:zygote_host_impl_linux.cc:300] something else",
+        ] {
             assert_eq!(sandbox_failure(said, true), None, "{said}");
         }
     }

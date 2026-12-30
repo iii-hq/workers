@@ -2450,7 +2450,8 @@ pub(crate) fn without_sandbox(config: &WorkerConfig) -> Option<bool> {
 }
 
 /// Starts Chromium in its sandbox, and once more without it when it says that
-/// it has none. No page is open yet, so none can bring that about.
+/// it has none. No page is open in it yet; one in another scraping browser can
+/// bring that about only by using up what this machine gives them all.
 async fn launch(
     resolved: &Resolved,
     options: &RawBrowserOptions,
@@ -2472,7 +2473,8 @@ async fn launch(
         let profile = TempProfile::new()?;
         let mut command = launch_command(path, &profile.path, options, stealth, gate, no_sandbox);
         // shortcut: no size limit while the browser lives (it goes with the
-        // profile), cap it when a page is seen to write much there.
+        // profile). A configured headless shell writes the page's console there
+        // too: keep only the first words, through a pipe, if that fills a disk.
         let log = profile.path.join("stderr.log");
         if !no_sandbox {
             let log = std::fs::File::create(&log);
@@ -2481,7 +2483,8 @@ async fn launch(
         let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
         let started = initialize_root(&client, persistent).await;
         if no_sandbox {
-            return started.map(|()| (profile, client));
+            started?;
+            return Ok((profile, client));
         }
         let Err(mut error) = started else {
             note_sandbox(path, options, None);
@@ -2495,8 +2498,7 @@ async fn launch(
         if !said.trim().is_empty() {
             error = format!("{error}: {}", crate::session::truncate(said.trim(), 2_000));
         }
-        let Some(lasts) = chromium::sandbox_failure(&said, chromium::userns_sandbox_blocked())
-        else {
+        let Some(lasts) = chromium::sandbox_failure(&said, chromium::userns_denied()) else {
             return Err(format!(
                 "{error}. If this is about its sandbox: {SCRAPING_SANDBOX_HOW}"
             ));

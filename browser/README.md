@@ -210,14 +210,15 @@ does; `browser::chromium::status` reports `sandboxed: false` and
 Chrome ships the profile and keeps its sandbox.
 
 The [scraping functions](#fetching-sessions-and-crawl) start Chromium in its
-sandbox too. They go without it in the case above, as root on Linux, and when a
-configured or system Chromium says at its start that it has none: the worker
-then starts it once more with `--no-sandbox`, before any page is open. Each such
+sandbox too. They go without it in the case above, as root on Linux, and when
+Chromium says at its start that it has none. That can be a configured or system
+one, or any in a container whose seccomp profile denies `chroot`; the worker then
+starts it once more with `--no-sandbox`, before any page is open in it. Each such
 start writes a warning to the worker's log, and `browser::doctor` lists an issue
-for scraping, for a configured or system Chromium once a start has failed. Where
-the machine blocks user namespaces, the next starts of that Chromium go without
-the sandbox straight away until the worker restarts; elsewhere each one tries
-the sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
+for scraping, in the last case once a start has failed. Where the machine denies
+user namespaces to every program, the next starts of that Chromium go without the
+sandbox straight away until the worker restarts; elsewhere each one tries the
+sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
 
 When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE

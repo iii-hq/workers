@@ -90,14 +90,14 @@ pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
 }
 
 /// How scraping's Chromium gets its sandbox back, whichever Chromium it is.
-pub const SCRAPING_SANDBOX_HOW: &str = "allow unprivileged user namespaces (in a container, allow \
-     `CLONE_NEWUSER` in its seccomp profile), or use a distribution Chromium whose \
-     `chrome-sandbox` belongs to root with mode 4755, in a worker that runs without \
-     `no_new_privs`";
+pub const SCRAPING_SANDBOX_HOW: &str = "allow unprivileged user namespaces (in a container, its \
+     seccomp profile must allow `CLONE_NEWUSER` and `chroot`, some profiles the latter only with \
+     the capability `SYS_CHROOT`), or use a distribution Chromium whose `chrome-sandbox` belongs \
+     to root with mode 4755, in a worker that runs without `no_new_privs`";
 
 /// Scraping without its sandbox: it may use another Chromium than the tabs,
 /// and goes without one where they don't.
-pub fn scraping_sandbox_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
+pub(crate) fn scraping_sandbox_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
     let lasts = crate::scrapling::raw_browser::without_sandbox(cfg)?;
     Some(unsandboxed_scraping(crate::chromium::runs_as_root(), lasts))
 }
@@ -299,6 +299,7 @@ mod tests {
             let how = issue.enable_how;
             assert!(how.contains(says), "{how}");
             assert_eq!(how.contains("CLONE_NEWUSER"), !as_root, "{how}");
+            assert_eq!(how.contains("SYS_CHROOT"), !as_root, "{how}");
             assert_eq!(how.contains("restart"), lasts && !as_root, "{how}");
             // Scraping may use one the person installed or named.
             assert!(!how.contains("the downloaded Chromium"), "{how}");
