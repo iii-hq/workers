@@ -1974,8 +1974,9 @@ async fn assert_frames_sized(client: &IIIClient, id: &str, what: &str) {
     panic!("{what}: the frames say {sizes}");
 }
 
-/// A picture of that page, `scale` pixels to a CSS pixel, has both frames whole.
-fn assert_frames_whole(picture: &str, scale: f64, what: &str) {
+/// What is wrong with a picture of that page, `scale` pixels to a CSS pixel,
+/// that should have both frames whole.
+fn frames_cut(picture: &str, scale: f64) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(picture)
         .expect("base64 picture");
@@ -1990,9 +1991,11 @@ fn assert_frames_whole(picture: &str, scale: f64, what: &str) {
     ] {
         let at = |css: f64| (css * scale) as u32;
         let shown = picture.get_pixel(at(x), at(y)).0;
-        let off = (0..3).map(|i| shown[i].abs_diff(colour[i])).max();
-        assert!(off <= Some(40), "{what}: {shown:?} at {x},{y}");
+        if (0..3).any(|i| shown[i].abs_diff(colour[i]) > 40) {
+            return Some(format!("{shown:?} at {x},{y}"));
+        }
     }
+    None
 }
 
 /// A frame of another site is as large as the page made it, whatever the
@@ -2009,8 +2012,16 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
         };
         let client = connect(&h).await;
         let id = open(&client, &page_of_three_sites()).await;
-        let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": density });
-        call(&client, "browser::screencast::start", watched).await;
+        // The page repaints so frames keep coming.
+        evaluate(
+            &client,
+            &id,
+            "const dot = document.body.appendChild(document.createElement('i'));\
+             dot.style.cssText = 'position:fixed;left:0;top:0;width:9px;height:9px';\
+             setInterval(() => { dot.style.background =\
+             '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0') }, 50); true",
+        )
+        .await;
         let phone = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true });
         let sharp = json!({ "session_id": id, "width": 412, "height": 760, "mobile": true,
             "device_scale_factor": 2.625, "fit": true });
@@ -2024,6 +2035,8 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
             (Some(pane), 1.0),
         ] {
             let what = format!("density {density}, {resize:?}");
+            let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": density });
+            call(&client, "browser::screencast::start", watched).await;
             let (mut width, mut height) = (1280, 800);
             if let Some(resize) = resize {
                 let out = call(&client, "browser::resize", resize).await;
@@ -2039,26 +2052,17 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
                 "{what}: {ratio}"
             );
 
-            let shot = json!({ "session_id": id, "format": "png" });
-            let shot = call(&client, "browser::screenshot", shot).await;
-            let shot = shot["content"][0]["data"].as_str().expect("png");
-            let side = |css: u32| (f64::from(css) * given).round() as u32;
-            assert_eq!(image_size(shot), (side(width), side(height)), "{what}");
-            assert_frames_whole(shot, given, &format!("the screenshot, {what}"));
             let want = |css: u32| (f64::from(css) * density).ceil() as u32;
-            let live = frame_sized(&client, &id, seq, (want(width), want(height))).await;
-            assert_frames_whole(
-                live["frame"].as_str().expect("jpeg"),
-                density,
-                &format!("the live view, {what}"),
-            );
-            seq = frame_seq(&live);
-
-            let whole = json!({ "session_id": id, "format": "png", "full_page": true });
-            let whole = call(&client, "browser::screenshot", whole).await;
-            let whole = whole["content"][0]["data"].as_str().expect("png");
-            assert_eq!(image_size(whole), (width, 2000), "{what}");
-            assert_frames_whole(whole, 1.0, &format!("the whole page, {what}"));
+            let deadline = Instant::now() + Duration::from_secs(8);
+            seq = loop {
+                let live = frame_sized(&client, &id, seq, (want(width), want(height))).await;
+                // The first one can be from before the frames painted.
+                match frames_cut(live["frame"].as_str().expect("jpeg"), density) {
+                    None => break frame_seq(&live),
+                    Some(cut) => assert!(Instant::now() < deadline, "live, {what}: {cut}"),
+                }
+                sleep(Duration::from_millis(50)).await;
+            };
 
             evaluate(&client, &id, "window.heard = []; true").await;
             let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
@@ -2069,6 +2073,19 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
             assert_eq!(hint["id"], "frame", "{what}: {hint}");
             let bounds = json!({ "x": 30.0, "y": 200.0, "width": 300.0, "height": 300.0 });
             assert_eq!(hint["bounds"], bounds, "{what}");
+
+            let shot = json!({ "session_id": id, "format": "png" });
+            let shot = call(&client, "browser::screenshot", shot).await;
+            let shot = shot["content"][0]["data"].as_str().expect("png");
+            let side = |css: u32| (f64::from(css) * given).round() as u32;
+            assert_eq!(image_size(shot), (side(width), side(height)), "{what}");
+            assert_eq!(frames_cut(shot, given), None, "screenshot, {what}");
+
+            let whole = json!({ "session_id": id, "format": "png", "full_page": true });
+            let whole = call(&client, "browser::screenshot", whole).await;
+            let whole = whole["content"][0]["data"].as_str().expect("png");
+            assert_eq!(image_size(whole), (width, 2000), "{what}");
+            assert_eq!(frames_cut(whole, 1.0), None, "whole page, {what}");
         }
         // The next document is laid out as the last one was.
         let reload = json!({ "session_id": id, "action": "reload" });
@@ -2076,6 +2093,49 @@ async fn frames_of_other_sites_are_whole_at_every_density() {
         assert_frames_sized(&client, &id, &format!("density {density}, loaded again")).await;
         client.shutdown_async().await;
     }
+}
+
+/// Where a screenshot is scaled back from the browser's ratio, so is the page,
+/// for a moment more than the call. A click right after it, on such a frame,
+/// went to the page behind (one in four), and the live view showed the smaller
+/// page, for as long as a still one doesn't repaint.
+#[tokio::test]
+async fn a_scaled_screenshot_leaves_clicks_and_the_live_view_alone() {
+    if page_ratio::page_ratio(1.0, 2.0) == 1.0 {
+        eprintln!("skipping: this Chromium's screenshots are not scaled back");
+        return;
+    }
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &page_of_three_sites()).await;
+    assert_frames_sized(&client, &id, "before any").await;
+    for full_page in [false, true] {
+        let watched = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+        call(&client, "browser::screencast::start", watched).await;
+        frame_sized(&client, &id, 0, (2560, 1600)).await;
+        for turn in 0..25 {
+            let what = format!("turn {turn}, full page: {full_page}");
+            evaluate(&client, &id, "window.heard = []; true").await;
+            let shot = json!({ "session_id": id, "format": "png", "full_page": full_page });
+            call(&client, "browser::screenshot", shot).await;
+            let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+            call(&client, "browser::act", click).await;
+            let clicked = "heard.find((h) => h.includes('click'))";
+            wait_for(&client, &id, &format!("!!{clicked}")).await;
+            let clicked = evaluate(&client, &id, clicked).await;
+            assert_eq!(clicked, "click corner 270 270", "{what}");
+            let shown = call(&client, "browser::frame", json!({ "session_id": id })).await;
+            assert_eq!(
+                (&shown["width"], &shown["height"]),
+                (&json!(1280), &json!(800)),
+                "{what}"
+            );
+        }
+    }
+    client.shutdown_async().await;
 }
 
 /// A tap in a frame of another site, wherever that frame is, is a click the

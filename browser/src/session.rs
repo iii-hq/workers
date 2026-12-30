@@ -1410,6 +1410,20 @@ impl Session {
         self.viewport_height.store(height, Ordering::Relaxed);
     }
 
+    /// After a picture taken at another scale than the page's. Chromium answers
+    /// before the page is back at its own, and until it painted, a click over a
+    /// frame of another site lands in the page behind it, or nowhere. A page
+    /// that is stuck holds this up no longer than a resize.
+    pub async fn painted_again(&self) {
+        let painted = runtime::EvaluateParams::builder()
+            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            .await_promise(true)
+            .build()
+            .expect("an expression is all it needs");
+        let painted = self.page.execute(painted);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
+    }
+
     /// The viewport, after a resize that is on its way (not one that a page
     /// which is stuck holds up).
     async fn settled_viewport(&self) -> (u32, u32) {
@@ -1929,8 +1943,17 @@ impl Session {
             return false;
         };
         let expected = |css: f64| (css * density).ceil();
-        (f64::from(width) - expected(frame.metadata.device_width)).abs() <= 2.0
-            && (f64::from(height) - expected(frame.metadata.device_height)).abs() <= 2.0
+        let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
+        let (css_width, css_height) = (frame.metadata.device_width, frame.metadata.device_height);
+        // While a screenshot is scaled back from the browser's ratio, so is the
+        // page: a frame of then fits itself, and not the tab.
+        let the_tabs = self.one_ratio().is_none() || {
+            let (width, height) = self.viewport();
+            near(css_width, f64::from(width)) && near(css_height, f64::from(height))
+        };
+        the_tabs
+            && near(f64::from(width), expected(css_width))
+            && near(f64::from(height), expected(css_height))
     }
 
     /// The density the running screencast's frames come at: the one it was

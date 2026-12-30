@@ -1193,6 +1193,9 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
+                if session.one_ratio().is_some() {
+                    session.painted_again().await;
+                }
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
