@@ -13,10 +13,17 @@ vi.mock('@iii-dev/console-ui', () => {
   return new Proxy(
     {
       useConfirm: () => ({ dialog: null }),
-      PageHeader: ({ actions, description }: { actions?: ReactNode; description?: ReactNode }) => (
-        <header>{description}{actions}</header>
+      PageHeader: ({ actions, description, menu }: {
+        actions?: ReactNode
+        description?: ReactNode
+        menu?: { id: string; onSelect: () => void }[]
+      }) => (
+        <header>
+          {description}{actions}
+          {menu?.map((item) => item.id === 'team' && <button type="button" key={item.id} onClick={item.onSelect}>Team</button>)}
+        </header>
       ),
-      ShadcnDialog: () => null,
+      ShadcnDialog: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null,
       ShadcnDropdownMenu: () => null,
       Popover: () => null,
       ShadcnButton: 'button',
@@ -77,7 +84,15 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
   const read = vi.fn(async (_board: string) => board)
   const remote = { server: 'team.example', user: 'Alex', connected: true, admin: false }
   const settings = { columns: board.columns, board_file: 'local', remote }
-  const config = vi.fn(async () => settings)
+  const config = vi.fn(async (): Promise<Omit<typeof settings, 'remote'> & { remote: typeof remote | null }> => settings)
+  const delaySettings = () => {
+    let answer!: (info: Awaited<ReturnType<typeof config>>) => void
+    config.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    act(() => {
+      for (const handle of [...handlers]) handle({ event: 'config.updated' })
+    })
+    return answer
+  }
   const get = vi.fn(async (_id: string) => ticket)
   const write = vi.fn(async (_id: string, _args: Record<string, unknown>) => ({ ticket }))
   const observe = vi.fn((_source: unknown) => {
@@ -95,6 +110,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
       call: async (id: string, args: Record<string, unknown>) => {
         if (id === 'kanban::board::get') return read(String(args.board ?? 'local'))
         if (id === 'kanban::config::info') return config()
+        if (id === 'kanban::member::list') return { team: true, admin: true, people: [], invites: [] }
         if (id === 'kanban::inbox::list') return { unread: 0, notices: [] }
         if (id === 'kanban::ticket::get') return get(String(args.id))
         if (id === 'kanban::comment::create' || id.endsWith('::update')) return write(id, args)
@@ -121,7 +137,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
     expect(observers).toBe((mode === 'visible' ? (entry === 'ticket' || readingSettings ? 1 : 2) : 0) + notices)
     expect(handlers.size).toBe(observers)
   }
-  return { host, render, read, config, settings, handlers, observe, get, write }
+  return { host, render, read, config, settings, delaySettings, handlers, observe, get, write }
 }
 
 function type(field: HTMLInputElement | HTMLTextAreaElement, text: string) {
@@ -200,7 +216,8 @@ it('edits one card without a read and leaves counts and ordering to the worker',
   emit(card)
   expect(element.textContent).toContain('Paint blue')
   expect(read).toHaveBeenCalledTimes(1)
-  expect(editCard(board, { ticket: { ...edited, release_id: 'other' } })).toBeUndefined()
+  expect(editCard({ ...board, releases: [] }, { ticket: edited })).toBeUndefined()
+  expect(editCard({ ...board, projects: [] }, { ticket: edited })).toBeUndefined()
   expect(editCard(board, { ticket: { ...edited, order: 2 } })).toBeUndefined()
   expect(editCard(board, { event: 'config.updated' })).toBeUndefined()
 })
@@ -320,7 +337,7 @@ it('checks which team is connected before reading or reusing its board on return
   expect(read).toHaveBeenCalledWith('team')
   expect(element.textContent).toContain('Paint')
   await render('hidden')
-  let answer!: (info: typeof settings) => void
+  let answer!: (info: Awaited<ReturnType<typeof config>>) => void
   config.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
   read.mockImplementation(() => new Promise(() => {}))
   await render('visible', undefined, true)
@@ -329,6 +346,55 @@ it('checks which team is connected before reading or reusing its board on return
   await act(async () => answer({ ...settings, remote: { ...settings.remote, server: 'other.example' } }))
   expect(read).toHaveBeenCalledTimes(2)
   expect(element.textContent).not.toContain('Paint')
+})
+
+it('keeps the ticket reply when reading settings fails and Retry succeeds', async () => {
+  const { render, config } = page('ticket')
+  await render('visible')
+  act(() => reply().click())
+  type(body(), 'Blue')
+  await render('hidden')
+  config.mockRejectedValueOnce(new Error('Settings unavailable'))
+  await render('visible')
+  expect(element.textContent).toContain('Settings unavailable')
+  await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
+  expect(body().value).toBe('Blue')
+  expect(send().textContent).toBe('Reply')
+  expect(send().disabled).toBe(false)
+})
+
+function clickButton(label: string) {
+  const button = Array.from(element.querySelectorAll('button')).find((item) => item.textContent === label)
+  act(() => button!.click())
+}
+
+it('keeps a local ticket draft while the previously selected team is still absent', async () => {
+  localStorage.setItem('kanban:which:pane', JSON.stringify('team'))
+  const { render, config, settings, delaySettings } = page('board')
+  const local = { ...settings, remote: null }
+  config.mockResolvedValue(local)
+  await render('visible')
+  clickButton('New ticket')
+  const title = () => element.querySelector<HTMLInputElement>('input[aria-label="Title"]')!
+  type(title(), 'Paint blue')
+  const answer = delaySettings()
+  await act(async () => answer(local))
+  expect(title().value).toBe('Paint blue')
+})
+
+it('keeps an invite name on reconnect and drops it when the team changes', async () => {
+  const { render, settings, delaySettings } = page('board')
+  await render('visible')
+  await act(async () => clickButton('Team'))
+  clickButton('Invite one person by name')
+  const name = () => element.querySelector<HTMLInputElement>('input[placeholder="bruno"]')
+  type(name()!, 'Sam')
+  const reconnect = delaySettings()
+  await act(async () => reconnect(settings))
+  expect(name()?.value).toBe('Sam')
+  const replace = delaySettings()
+  await act(async () => replace({ ...settings, remote: { ...settings.remote, server: 'other.example' } }))
+  expect(name()).toBeNull()
 })
 
 it('keeps one notice watcher while pages hide and return', async () => {
