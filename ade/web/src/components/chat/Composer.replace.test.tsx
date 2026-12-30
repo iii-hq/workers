@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { type LexicalEditor, UNDO_COMMAND } from 'lexical'
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
@@ -18,7 +18,11 @@ beforeEach(async () => {
   // jsdom has none; undo puts the caret back with it.
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   root = createRoot(document.body.appendChild(document.createElement('div')))
-  await act(async () =>
+  await render()
+})
+
+async function render(queue: Partial<ComponentProps<typeof Composer>> = {}) {
+  await act(async () => {
     root.render(
       <Composer
         model="openai::gpt-6-astra"
@@ -30,10 +34,12 @@ beforeEach(async () => {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         onAttachmentsChange={onAttachmentsChange}
+        {...queue}
       />,
-    ),
-  )
-})
+    )
+    await later()
+  })
+}
 afterEach(async () => {
   await act(async () => root.unmount())
   document.body.innerHTML = ''
@@ -90,4 +96,44 @@ it('goes by the file, not by its name', async () => {
   await add('hand')
   await add('hand again')
   expect(await held()).toEqual(['one', 'two', 'three', 'hand', 'hand again'])
+})
+
+it('keeps what is stored of a queued message, whose older copy undo brings back', async () => {
+  const onEditQueued = vi.fn()
+  const source = 'ide:/one/a/config.json'
+  const file = new File(['old'], 'a/config.json', { type: 'text/plain' })
+  const chip = {
+    id: 'c1',
+    name: file.name,
+    size: file.size,
+    type: file.type,
+    file,
+    source,
+    attachmentId: 'stored',
+  }
+  const queuedForEdit = [{ id: 'q1', text: 'look', attachments: [chip] }]
+  await render({
+    onEditQueued,
+    queuedForEdit,
+    editQueuedRequest: { id: 'q1', nonce: 1 },
+  })
+  await add('new', source)
+  await act(async () => {
+    box()?.__lexicalEditor.dispatchCommand(UNDO_COMMAND, undefined)
+    await later()
+  })
+  await act(async () => {
+    const enter = { key: 'Enter', code: 'Enter', keyCode: 13 }
+    box()?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        ...enter,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  })
+  expect(onEditQueued).toHaveBeenCalledOnce()
+  const [id, edit] = onEditQueued.mock.calls[0]
+  expect(id).toBe('q1')
+  expect(edit.attachments).toMatchObject([{ id: 'c1', attachmentId: 'stored' }])
 })

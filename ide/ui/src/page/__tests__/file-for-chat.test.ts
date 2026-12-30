@@ -36,16 +36,11 @@ describe('fileForChat', () => {
     expect(call.mock.calls).toEqual([['coder::read-file', { paths: [{ path: '/w/a/config.json', stat: true }] }]])
   })
 
-  it('keeps back the text of a file that was protected since, also when it is gone', async () => {
-    const answers: Record<string, unknown> = {
-      'coder::read-file': { results: [{ success: false }] },
-      'coder::info': { base_paths: ['/w'], non_accessible_globs: ['**/*.env'] },
-    }
-    const h = { iii: { call: vi.fn(async (id: string) => answers[id]) } } as unknown as Host
-    const open = (path: string, missing: boolean) => fileForChat(h, { ...at(path), entry: text, draft: 'typed', missing })
-    await expect(open('a.env', false)).rejects.toThrow('not accessible')
-    await expect(open('in/a.env', true)).rejects.toThrow('not accessible')
-    expect(await (await open('in/a.ts', true)).text()).toBe('typed')
+  it('keeps back the text of a file the worker no longer reads: protected since, or gone', async () => {
+    const h = { iii: { call: vi.fn(async () => ({ results: [{ success: false }] })) } } as unknown as Host
+    const open = (missing: boolean) => fileForChat(h, { ...at('a.env'), entry: text, draft: 'typed', missing })
+    await expect(open(false)).rejects.toThrow('not accessible')
+    await expect(open(true)).rejects.toThrow('no longer on the disk')
   })
 
   it.each([
@@ -144,7 +139,12 @@ describe('attachToChat', () => {
   it('goes to the chat of the page, else to the only one that is open', () => {
     const own = chat('composed')
     expect(attachToChat(own.host, file, '/w/a.txt', 's1')).toBe(true)
-    expect(own.compose.mock.calls).toEqual([[{ files: [file], sources: ['/w/a.txt'], sessionId: 's1' }]])
+    const only = { files: [file], sources: ['/w/a.txt'], beside: 'ext:ide', ifUnambiguous: true }
+    expect(own.compose.mock.calls).toEqual([[{ ...only, sessionId: 's1' }]])
+    // One that doesn't know the chat's id: never a guess between several.
+    const several = chat('ambiguous')
+    expect(attachToChat(several.host, file, '/w/a.txt', 's1')).toBe(false)
+    expect(several.compose).toHaveBeenCalledTimes(1)
     // An older console says nothing, and has taken it: never twice.
     const old = chat(undefined)
     expect(attachToChat(old.host, file, '/w/a.txt', 's1')).toBe(true)
