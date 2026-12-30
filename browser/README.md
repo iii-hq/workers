@@ -1672,14 +1672,14 @@ what their own device has for it.
 | Function | Input | Output |
 |---|---|---|
 | `browser::ask::get` | `{ session_id }` | `{ session_id, asks }` |
-| `browser::ask::answer` | `{ session_id, ask_id, answer }` | `{ ok }`: false when nothing waits for it any more |
-| `browser::ask::file` | `{ session_id, ask_id, file }` | `{ ok }` |
+| `browser::ask::answer` | `{ session_id, ask_id, secret_answer }` | `{ ok }`: false when nothing waits for it any more |
+| `browser::ask::file` | `{ session_id, ask_id, secret_file }` | `{ ok }` |
 
 `asks` holds every open question whole, the oldest first, and
 `browser::on-ask-event` says it whenever it changes. Each is `{ id, kind, site,
 secure?, by, rect? }` and, by its `kind`:
 
-| `kind` | Says | `answer` |
+| `kind` | Says | `secret_answer` |
 |---|---|---|
 | `alert` | `message`, `often?` | `{ ok: true }` |
 | `confirm` | `message`, `often?` | `{ ok }` |
@@ -1692,11 +1692,11 @@ secure?, by, rect? }` and, by its `kind`:
 
 `{ ok: false }` closes any of them with nothing chosen.
 
-`answer` and `file` are also taken as `secret_answer` and `secret_file`. The SDK
-keeps what a call is given in the engine's traces, whole files too, except under
-a name with `secret` in it: use these for what a person answers, as the app
-does. None of the three can be observed. A date or a colour that counts as a
-password ([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
+An answer may be a password, and files are the person's own. The SDK keeps what a
+call is given in the engine's traces, except under a name with `secret` in it,
+hence these names. None of the three functions can be observed. A date or a
+colour that counts as a password ([Typing from a phone](#typing-from-a-phone))
+is asked about without its value.
 
 - **Who is asked.** A question waits ten minutes for those who watch: whoever
   observes `browser::on-ask-event` (also for ten seconds after they went, a
@@ -1714,15 +1714,17 @@ password ([Typing from a phone](#typing-from-a-phone)) is asked about without it
   once, with `answered: null` and the `id` of the question. In a browser window
   on somebody's screen, only what an agent brought about is answered.
 - **A page that asks too much.** `often` marks the third window of a page in a
-  minute. `{ ok: false, again: false }` answers this one and the page's next
-  ones, until the tab goes to another page. A page that is left is asked to end
-  what it asks first.
+  minute. `{ ok: false, again: false }` answers this one, and the page's next
+  ones at once, until the tab goes to another page. A page that is left is asked
+  to end what it asks first.
 - **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
   `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
   1 GB a question. A piece can be sent again, and `at: 0` begins its file
   again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
   leaves it is refused. The worker keeps them in a folder of the tab's, which
-  goes with it.
+  goes with it. Whoever chooses files may be away from the page for it: after
+  `{ holding: true }`, and after each piece, the question stays for ten minutes
+  with nobody watching, and the tab does not sleep.
 - A list that the page draws itself (`appearance: base-select`, or a widget of
   its own) is in the picture and is not asked about, nor is one that the page
   opens with `showPicker()`. What a person chose or wrote is not in a log.

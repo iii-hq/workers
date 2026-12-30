@@ -686,7 +686,7 @@ impl Tab {
 
     /// The tab's idle deadline may have moved without it being used (a
     /// viewer left, a setting changed): wake its idle timer to re-read it.
-    fn rearm_idle(&self) {
+    pub(crate) fn rearm_idle(&self) {
         self.activity.notify_one();
     }
 
@@ -4853,8 +4853,8 @@ impl Sessions {
                 sessions.reap_streams().await;
                 let live = sessions.live_sessions();
                 let reaps = live.iter().map(|session| async {
-                    session.reap_fields().await;
                     session.reap_asks(&sessions.emitter).await;
+                    session.reap_fields().await;
                 });
                 futures::future::join_all(reaps).await;
             }

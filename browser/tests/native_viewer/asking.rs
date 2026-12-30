@@ -136,7 +136,7 @@ impl Asking {
     }
 
     async fn try_answer(&self, ask: &Value, answer: Value) -> Result<Value, String> {
-        let answer = json!({ "session_id": self.id, "ask_id": ask["id"], "answer": answer });
+        let answer = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_answer": answer });
         try_call(&self.client, "browser::ask::answer", answer).await
     }
 
@@ -232,7 +232,8 @@ async fn a_question_waits_for_who_watches_and_takes_one_answer() {
     let start = Instant::now();
     assert!(on.answer(&ask, json!({ "ok": true, "again": false })).await);
     wait_for(&on.client, &on.id, "log.length === 2").await;
-    assert!(start.elapsed() < Duration::from_secs(5));
+    // At once: with nobody to ask, each would stand for a second.
+    assert!(start.elapsed() < Duration::from_millis(1500));
     assert_eq!(on.page("log.splice(0)").await, json!([false, null]));
 
     // It is asked whether to leave all the same, and stays when told so.
@@ -749,6 +750,92 @@ async fn a_file_comes_in_pieces_and_goes_with_its_tab() {
     assert_eq!(on.page("log.splice(0)").await, json!(["cancel"]));
     on.done().await;
     assert_eq!(kept(&h), 0);
+}
+
+/// The camera covers the app, which watches nothing meanwhile.
+#[tokio::test]
+async fn files_are_chosen_with_nobody_watching() {
+    const TIME: Duration = Duration::from_secs(16);
+    let time = TIME.as_millis().to_string();
+    let seed = "  inactive_after_ms: 2500\n  max_sessions: 2\n";
+    let Some(h) = boot_with(seed, &[("BROWSER_TEST_ASK_WAITS_MS", &time)]).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html(
+        "<!doctype html><title>Files</title><meta name=viewport content='width=device-width'>\
+         <input id=proof type=file style='width:300px;height:40px'><script>\
+         proof.onchange = async () => document.title = await proof.files[0].text();\
+         proof.oncancel = () => document.title = 'Nothing'</script>",
+    );
+    let mut on = Asking::on(&h, &url).await;
+    on.tap("proof").await;
+    let ask = on.ask("file").await;
+    assert!(on.answer(&ask, json!({ "holding": true })).await);
+    on.leave().await;
+    // Other tabs come, and one has to make room. One that just arrived on its
+    // page counts as watched for a moment.
+    let start = json!({ "url": url });
+    for _ in 0..2 {
+        let since = Instant::now();
+        while let Err(error) = try_call(&on.client, "browser::sessions::start", start.clone()).await
+        {
+            assert!(since.elapsed() < Duration::from_secs(5), "{error}");
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+    // Longer than somebody who went counts as watching.
+    sleep(Duration::from_secs(13)).await;
+    for (at, end) in [(0, 5), (5, 12)] {
+        let piece = piece(0, "proof.txt", b"Ana was here", at, end);
+        let taken = on.piece(&ask, piece).await.unwrap();
+        assert_eq!(taken["ok"], true, "{at}: {taken}");
+    }
+    assert!(on.answer(&ask, json!({ "ok": true })).await);
+    wait_for(&on.client, &on.id, "document.title === 'Ana was here'").await;
+
+    // Nobody comes back, and the page hears of it in the end.
+    on.watch().await;
+    on.tap("proof").await;
+    let ask = on.ask("file").await;
+    assert!(on.answer(&ask, json!({ "holding": true })).await);
+    let start = Instant::now();
+    on.leave().await;
+    wait_for(&on.client, &on.id, "document.title === 'Nothing'").await;
+    assert!(start.elapsed() >= TIME, "after {:?}", start.elapsed());
+    assert!(!on.answer(&ask, json!({ "ok": true })).await);
+    on.done().await;
+}
+
+/// Whoever began to choose files never came back.
+#[tokio::test]
+async fn a_tab_sleeps_once_nobody_chooses_files_any_more() {
+    const TIME: Duration = Duration::from_secs(16);
+    let time = TIME.as_millis().to_string();
+    let seed = "  inactive_after_ms: 2500\n";
+    let Some(h) = boot_with(seed, &[("BROWSER_TEST_ASK_WAITS_MS", &time)]).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html("<!doctype html><input id=proof type=file>");
+    let mut on = Asking::on(&h, &url).await;
+    on.tap("proof").await;
+    let ask = on.ask("file").await;
+    assert!(on.answer(&ask, json!({ "holding": true })).await);
+    let start = Instant::now();
+    on.leave().await;
+    loop {
+        let list = call(&on.client, "browser::sessions::list", json!({})).await;
+        let tabs = list["sessions"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["session_id"] == on.id.as_str());
+        if tab.expect("the tab")["active"] == false {
+            break;
+        }
+        assert!(start.elapsed() < TIME * 2, "it never slept");
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(start.elapsed() >= TIME, "after {:?}", start.elapsed());
+    on.done().await;
 }
 
 /// The page does what it can to hold the tab, and whoever answered goes.

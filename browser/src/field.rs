@@ -568,11 +568,14 @@ impl Fields {
     /// Nobody watches any more: the page runs nothing of ours.
     async fn uninstall(&self) {
         let mut watch = self.watch.lock().await;
+        // Somebody came for the page's questions, which need it.
+        if self.asks.are_on() {
+            return;
+        }
         let Some(script) = watch.script.take() else {
             return;
         };
         self.watching.store(false, Ordering::Relaxed);
-        self.ask_off().await;
         let remove = json!({ "identifier": script });
         let _ = self
             .command(None, "Page.removeScriptToEvaluateOnNewDocument", remove)
@@ -693,6 +696,10 @@ impl Fields {
             true => self.follow(key, element).await.map(Some),
             false => self.look_inside(key, element).await.map(|_| None),
         };
+        if is_frame {
+            // The place of what it asks is known from now on.
+            self.asks.changed.notify_one();
+        }
         if let Err(error) = &found {
             tracing::debug!(%error, is_frame, "a page's field was not found");
         }

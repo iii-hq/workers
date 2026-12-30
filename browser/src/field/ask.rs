@@ -23,8 +23,17 @@ use crate::functions::ask::{Answer, Piece};
 
 const SCRIPT: &str = include_str!("ask.js");
 
-/// How long a question waits for those who watch.
-const WAITS: Duration = Duration::from_secs(600);
+/// How long a question waits for those who watch, and one for files for whoever
+/// is choosing them. The tests have less time.
+fn waits() -> Duration {
+    static WAITS: LazyLock<Duration> = LazyLock::new(|| {
+        let ms = std::env::var("BROWSER_TEST_ASK_WAITS_MS").ok();
+        let ms = ms.filter(|_| cfg!(debug_assertions));
+        let ms = ms.and_then(|ms| ms.parse().ok());
+        Duration::from_millis(ms.unwrap_or(600_000))
+    });
+    *WAITS
+}
 /// And with nobody there.
 const ALONE: Duration = Duration::from_secs(1);
 /// Whoever read the questions counts as watching this long.
@@ -261,11 +270,20 @@ struct Open {
     held: Option<Instant>,
     /// It waits for a person.
     waits: bool,
+    /// The page was told to ask no more: answered at once, and nobody hears of
+    /// it.
+    muted: bool,
     /// Whether to leave the page, asked because `browser::navigate` or
     /// `browser::history` sends the tab elsewhere: whoever called it said so.
     sent: bool,
     /// Somebody's answer is being given to the page.
     answering: bool,
+}
+
+impl Open {
+    fn is_held(&self) -> bool {
+        self.held.is_some_and(|at| at.elapsed() < waits())
+    }
 }
 
 struct Logged {
@@ -334,9 +352,15 @@ impl Asking {
             alone: None,
             held: None,
             waits: false,
+            muted: false,
             sent: false,
             answering: false,
         });
+    }
+
+    /// Somebody is choosing files, perhaps with the app out of sight.
+    fn holds(&self) -> bool {
+        self.open.iter().any(Open::is_held)
     }
 
     fn is_left(&self) -> bool {
@@ -388,7 +412,7 @@ pub struct Asks {
     inner: Mutex<Asking>,
     /// The page's fields are asked about.
     on: AtomicBool,
-    changed: Notify,
+    pub(super) changed: Notify,
     /// Some question waits for a person, or the page stays.
     waiting: Notify,
 }
@@ -403,6 +427,7 @@ impl Asks {
     pub(super) fn page_went(&self) {
         let of_it = |open: &Open| open.of.of_page().is_some_and(|((of, _), _)| of.is_none());
         self.lock().drop_if(of_it);
+        self.changed.notify_one();
     }
 
     /// Whether the page's fields are asked about: the script stays for it.
@@ -412,9 +437,15 @@ impl Asks {
 
     /// Somebody is choosing files, perhaps with the app out of sight.
     pub fn holds(&self) -> bool {
+        self.lock().holds()
+    }
+
+    /// The questions of the page's fields.
+    fn of_fields(&self) -> Vec<String> {
         let inner = self.lock();
-        let held = |open: &Open| open.held.is_some_and(|at| at.elapsed() < WAITS);
-        inner.open.iter().any(held)
+        let open = inner.open.iter();
+        let open = open.filter(|open| open.of.of_page().is_some());
+        open.map(|open| open.ask.id.clone()).collect()
     }
 
     /// Whether the page stands still until a person answers something it asked
@@ -719,12 +750,18 @@ impl Fields {
         Ok(())
     }
 
-    /// The browser opens its own windows again. Called with `watch` held.
-    pub(super) async fn ask_off(&self) {
-        if !self.asks.on.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        let scripts = std::mem::take(&mut self.asks.lock().scripts);
+    /// The browser opens its own windows again, but not while files are being
+    /// chosen for one of its questions. Called with `watch` held.
+    async fn ask_off(&self) {
+        let scripts = {
+            let mut inner = self.asks.lock();
+            if inner.holds() || !self.asks.on.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            inner.drop_if(|open| open.of.of_page().is_some());
+            std::mem::take(&mut inner.scripts)
+        };
+        self.asks.changed.notify_one();
         for (target, script) in scripts {
             let target = target.as_deref();
             let remove = json!({ "identifier": script });
@@ -930,8 +967,7 @@ impl Session {
         let _ = tokio::time::timeout(Duration::from_millis(500), followed).await;
     }
 
-    /// Called now and then, after `reap_fields`, which may have taken these
-    /// from somebody who came meanwhile.
+    /// Called now and then, before `reap_fields`.
     pub async fn reap_asks(self: &Arc<Self>, emitter: &Arc<Emitter>) {
         if !self.has_fields() {
             return;
@@ -940,7 +976,12 @@ impl Session {
             (true, false) => self.asks_observed(emitter).await,
             // Frames in the frames of other sites are not told of.
             (true, true) => self.fields.follow_frames(),
+            (false, true) if self.asks().holds() => {}
             (false, true) => {
+                // The page hears that nothing was chosen.
+                for id in self.asks().of_fields() {
+                    let _ = self.answer_ask(&id, Answer::with(false)).await;
+                }
                 let watch = self.fields.watch.lock().await;
                 self.fields.ask_off().await;
                 drop(watch);
@@ -981,7 +1022,7 @@ impl Session {
         let inner = self.asks().lock();
         let left = inner.is_left();
         let open = inner.open.iter();
-        let asks = open.filter(|open| !left || !matches!(open.of, Of::Dialog));
+        let asks = open.filter(|open| !open.muted && !(left && matches!(open.of, Of::Dialog)));
         let asks = asks.map(|open| {
             let mut ask = open.ask.clone();
             ask.rect = match (open.of.of_page(), ask.rect) {
@@ -1050,6 +1091,10 @@ impl Session {
             capture: None,
         };
         inner.push(ask, Of::Dialog);
+        let muted = inner.muted && kind.can_be_muted();
+        if let Some(open) = inner.open.last_mut() {
+            open.muted = muted;
+        }
         if kind == AskKind::Leave {
             let sent = inner.sent.take();
             let sent = sent.is_some_and(|(of, at)| of == page && at.elapsed() < SENT);
@@ -1099,7 +1144,6 @@ impl Session {
                     .is_some_and(|(doc, _)| !docs.contains(doc))
             };
             inner.drop_if(gone);
-            let muted = inner.muted && inner.page == self.generation();
             let left = inner.is_left();
             for open in &mut inner.open {
                 if left && matches!(open.of, Of::Dialog) {
@@ -1109,17 +1153,17 @@ impl Session {
                     }
                     continue;
                 }
-                let held = open.held.is_some_and(|at| now - at < WAITS);
-                open.waits = held || (watched && !(muted && open.ask.kind.can_be_muted()));
+                let held = open.is_held();
+                open.waits = held || (watched && !open.muted);
                 let over = if open.waits {
                     open.alone = None;
-                    !held && now - open.since >= WAITS
+                    !held && now - open.since >= waits()
                 } else {
                     // In a window on somebody's screen the browser asks them,
                     // and only what an agent brought about is answered here.
                     let theirs = !self.headless && open.ask.by != By::Agent;
                     let alone = now - *open.alone.get_or_insert(now);
-                    open.sent || !theirs && alone >= ALONE
+                    open.sent || open.muted || !theirs && alone >= ALONE
                 };
                 if over && !open.answering {
                     let ok = open.sent || open.ask.kind == AskKind::Alert;
@@ -1133,11 +1177,7 @@ impl Session {
         for (id, ok) in due {
             let session = self.clone();
             tokio::spawn(async move {
-                let answer = Answer {
-                    ok: Some(ok),
-                    ..Answer::default()
-                };
-                if let Err(error) = session.answer_ask(&id, answer).await {
+                if let Err(error) = session.answer_ask(&id, Answer::with(ok)).await {
                     tracing::debug!(session_id = %session.id, %error, "a page's question was not answered");
                 }
             });
@@ -1398,6 +1438,7 @@ pub async fn follow(
     );
     let keep = tokio::spawn(async move {
         let mut said = Vec::new();
+        let mut held = false;
         if let Some(session) = weak.upgrade()
             && emitter.is_observed(EventKind::AskEvent, &session.id)
         {
@@ -1414,6 +1455,12 @@ pub async fn follow(
                 return;
             };
             session.keep_asks(&emitter);
+            // It could not sleep until now.
+            let holds = session.asks().holds();
+            if held && !holds {
+                session.tab.rearm_idle();
+            }
+            held = holds;
             let event = session.ask_event();
             if event.asks != said {
                 emitter.emit(EventKind::AskEvent, &session.id, &event).await;
