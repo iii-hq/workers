@@ -441,6 +441,9 @@ pub struct Capabilities {
     pub model: bool,
     pub effort: bool,
     pub attachments: bool,
+    /// `@attachment(id="…")` in a message's words is read as the file's name
+    /// (`cli/attachments/named.rs`).
+    pub attachment_mentions: bool,
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,

@@ -255,6 +255,8 @@ struct Turn {
     options_before: ChatRecord,
     /// What became of the turn's `model_options`, still to be said.
     option_notices: Vec<String>,
+    /// What stays out of the chat's folder, still to be said.
+    folder_notice: Option<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -332,6 +334,7 @@ pub(crate) async fn run(
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        folder_notice: None,
         failure: None,
         manager,
         entry,
@@ -553,6 +556,17 @@ impl Turn {
         let data = json!({"reason": "model_options", "message": told.join(" "), "tone": "warn"});
         let writes = self.mapper.notice("model_options", data);
         self.writer.apply(writes).await;
+    }
+
+    /// Says what stays out of the chat's folder, once for a folder.
+    async fn write_folder(&mut self) {
+        let Some(message) = self.folder_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "folder_not_trusted", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("folder_not_trusted", data);
+        self.writer.apply(writes).await;
+        self.row.left_out = Some(self.row.cwd.clone());
     }
 
     /// A stale turn writes and saves nothing more.
@@ -925,6 +939,8 @@ impl Turn {
                 }
             })
             .await;
+        let left_out = process.check_folder(values.agent_info.as_ref());
+        let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
             // Never offered to an agent started another way.
@@ -1067,6 +1083,7 @@ impl Turn {
                 self.save().await;
             }
         }
+        self.folder_notice = left_out.filter(|_| self.row.left_out.as_deref() != Some(cwd));
         Ok((id, values, new.is_some()))
     }
 
@@ -2012,6 +2029,7 @@ impl Turn {
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
         self.write_options_notice().await;
+        self.write_folder().await;
         // Paid once the agent has read the message, also when there was nothing.
         let sent_context = earlier.is_some() || nothing;
         if let Some(error) = failed {
@@ -3206,6 +3224,7 @@ impl Turn {
         self.write_no_resume(false).await;
         self.write_fallback().await;
         self.write_options_notice().await;
+        self.write_folder().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;

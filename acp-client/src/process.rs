@@ -19,6 +19,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::builtin::names_package;
+use crate::cache::AgentInfo;
+use crate::codex_folder::Folder;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -264,8 +266,9 @@ fn as_agent(command: &mut CommandWrap) {
     command.wrap(JobObject);
 }
 
-/// The whole environment of the process `spec` starts.
-pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
+/// The whole environment of the process `spec` starts, and what it says there
+/// about its folder.
+pub(crate) fn env_of(spec: &SpawnSpec) -> (Vec<(String, String)>, Folder) {
     let mut env = child_env(
         &parent_env(spec.path),
         spec.env,
@@ -279,7 +282,8 @@ pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
             env.push((name.to_string(), value.to_string()));
         }
     }
-    env
+    let folder = Folder::tell(spec, &mut env);
+    (env, folder)
 }
 
 /// What a known program has to be told in its environment, under the entry's
@@ -338,6 +342,7 @@ pub struct ExitInfo {
 
 pub struct AgentProcess {
     pub rpc: RpcClient,
+    folder: Folder,
     child: ChildGuard,
     stderr: Arc<Mutex<StderrRing>>,
     /// `None` once `wait` has drained it.
@@ -357,7 +362,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = env_of(spec);
+    let (env, folder) = env_of(spec);
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
@@ -399,6 +404,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
     let process = AgentProcess {
         rpc,
+        folder,
         child: ChildGuard {
             child,
             exited: false,
@@ -411,6 +417,11 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
 }
 
 impl AgentProcess {
+    /// [`Folder::check`], before a session opens in the process's folder.
+    pub(crate) fn check_folder(&self, agent: Option<&AgentInfo>) -> Result<Option<String>, String> {
+        self.folder.check(agent)
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -665,7 +676,8 @@ mod tests {
                 path: None,
                 cwd: Path::new("/"),
                 also: &[],
-            });
+            })
+            .0;
             let named = env.into_iter().filter(|(k, _)| k == "KILO_CLIENT");
             named.map(|(_, v)| v).collect::<Vec<_>>()
         };
