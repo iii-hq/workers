@@ -111,9 +111,11 @@ browser::session-fetch  each time
 browser::session-list  each time
 browser::session-open  each time
 browser::sessions::attach  each time
+browser::sessions::give_back  each time
 browser::sessions::list  each time
 browser::sessions::start  each time
 browser::sessions::stop  each time
+browser::sessions::take  each time
 browser::snapshot  each time
 browser::stealthy-fetch  each time
 browser::stream::answer  each time
@@ -394,6 +396,10 @@ harness::on-ask-relay  asks
 harness::on-ask-settled  asks
 harness::on-needs-you  asks
 harness::on-session-tree-deletion  asks
+harness::outside::answer  asks
+harness::outside::asked  asks
+harness::outside::call  asks
+harness::outside::judge  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
