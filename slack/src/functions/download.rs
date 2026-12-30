@@ -180,58 +180,83 @@ pub fn same_origin(url: &Url, allowed: &Url) -> bool {
     url.origin() == allowed.origin()
 }
 
-pub async fn download(deps: &Deps, req: DownloadReq) -> Result<DownloadResponse, Error> {
-    let cfg = deps.cfg().await;
-    let max = req
-        .max_bytes
-        .map_or(cfg.max_download_bytes, |m| m.min(cfg.max_download_bytes));
-    let route = Route {
-        workspace: req.workspace,
-        use_user_token: req.use_user_token,
-    };
-    let creds = slack::credentials(deps, "files.info", &route).await?;
+/// A file as `files.info` describes it, and the token that reads it.
+pub(crate) struct Found {
+    creds: slack::Credentials,
+    pub file: Value,
+}
+
+pub(crate) async fn find(deps: &Deps, file: &str, route: &Route) -> Result<Found, Error> {
+    let creds = slack::credentials(deps, "files.info", route).await?;
     let info = slack::call_with_token(
         deps,
         &creds.api_base,
         "files.info",
-        json!({ "file": req.file }),
+        json!({ "file": file }),
         &creds.token,
         creds.timeout_ms,
     )
     .await?;
     let file = info.get("file").cloned().unwrap_or(Value::Null);
-    let text = |k: &str| file.get(k).and_then(Value::as_str).map(str::to_string);
-    let name = text("name").unwrap_or_else(|| req.file.clone());
-    let mimetype = text("mimetype");
-    let mode = text("mode");
-    let expected = file.get("size").and_then(Value::as_u64);
-    if let Some(size) = expected
-        && size > max
-    {
-        return Err(fail(format!(
-            "file is {size} bytes, above the {max}-byte limit"
-        )));
+    Ok(Found { creds, file })
+}
+
+impl Found {
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.file.get(key).and_then(Value::as_str)
     }
-    let url = text("url_private_download")
-        .ok_or_else(|| fail("the file has no url_private_download (external or deleted file)"))?;
-    let url = Url::parse(&url).map_err(|_| fail("url_private_download is not a URL"))?;
-    let allowed = file_origin(&creds.api_base).map_err(fail)?;
-    let html_file = mimetype
-        .as_deref()
-        .is_some_and(|m| m.starts_with("text/html"));
-    let get = Get {
-        token: &creds.token,
-        timeout_ms: creds.timeout_ms,
-        max,
-        html_file,
+
+    pub fn size(&self) -> Option<u64> {
+        self.file.get("size").and_then(Value::as_u64)
+    }
+
+    /// The file itself.
+    pub async fn original(&self, deps: &Deps, max: u64) -> Result<Vec<u8>, Error> {
+        if let Some(size) = self.size()
+            && size > max
+        {
+            return Err(fail(format!(
+                "file is {size} bytes, above the {max}-byte limit"
+            )));
+        }
+        let bytes = self.get(deps, "url_private_download", max).await?;
+        if size_is_exact(self.text("mode")) {
+            check_size(self.size(), bytes.len() as u64)?;
+        }
+        Ok(bytes)
+    }
+
+    /// What the file's URL under `key` answers: the file, or a preview of it.
+    pub async fn get(&self, deps: &Deps, key: &str, max: u64) -> Result<Vec<u8>, Error> {
+        let url = self
+            .text(key)
+            .ok_or_else(|| fail(format!("the file has no {key} (external or deleted file)")))?;
+        let url = Url::parse(url).map_err(|_| fail(format!("{key} is not a URL")))?;
+        let allowed = file_origin(&self.creds.api_base).map_err(fail)?;
+        let get = Get {
+            token: &self.creds.token,
+            timeout_ms: self.creds.timeout_ms,
+            max,
+            html_file: self
+                .text("mimetype")
+                .is_some_and(|m| m.starts_with("text/html")),
+        };
+        fetch(deps, url, &allowed, &get).await
+    }
+}
+
+pub async fn download(deps: &Deps, req: DownloadReq) -> Result<DownloadResponse, Error> {
+    let limit = deps.cfg().await.max_download_bytes;
+    let max = req.max_bytes.map_or(limit, |m| m.min(limit));
+    let route = Route {
+        workspace: req.workspace,
+        use_user_token: req.use_user_token,
     };
-    let bytes = fetch(deps, url, &allowed, &get).await?;
-    if size_is_exact(mode.as_deref()) {
-        check_size(expected, bytes.len() as u64)?;
-    }
+    let found = find(deps, &req.file, &route).await?;
+    let bytes = found.original(deps, max).await?;
     Ok(DownloadResponse {
-        name,
-        mimetype,
+        name: found.text("name").unwrap_or(&req.file).to_string(),
+        mimetype: found.text("mimetype").map(str::to_string),
         size: bytes.len() as u64,
         content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
     })

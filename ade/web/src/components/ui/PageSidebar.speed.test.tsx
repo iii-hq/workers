@@ -40,6 +40,12 @@ it('slides to the end at the slowest speed a person can choose', () => {
   const slides = () => host.innerHTML.includes('var(--panel-duration)')
   act(() => host.querySelector<HTMLElement>('[aria-expanded]')?.click())
   expect(slides()).toBe(true)
+  // Whatever moves with it is over with it too, so that 0 leaves nothing.
+  const durations = host.innerHTML.match(/\[transition-duration:[^\]]+\]/g)
+  expect(durations).toHaveLength(5)
+  for (const one of durations ?? []) {
+    expect(one).toContain('var(--panel-duration)')
+  }
   act(() => void vi.advanceTimersByTime(MAX_PANEL_MS))
   expect(slides()).toBe(true)
   act(() => void vi.advanceTimersByTime(200))

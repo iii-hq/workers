@@ -5,6 +5,9 @@ import {
   APPEARANCE_KEY,
   applyAppearance,
   DEFAULT_APPEARANCE,
+  FORCED_COLORS_QUERY,
+  LESS_TRANSPARENCY_QUERY,
+  MORE_CONTRAST_QUERY,
   readAppearance,
   startAppearance,
   writeAppearance,
@@ -17,20 +20,27 @@ function stored(raw: string) {
   return readAppearance()
 }
 
-let deviceWantsMore = false
-let deviceChanged: (() => void) | undefined
+/** What the device asks for, and who listens to each wish. */
+const wishes = new Set<string>()
+const listeners = new Map<string, () => void>()
+function deviceAsks(query: string, on = true) {
+  if (on) wishes.add(query)
+  else wishes.delete(query)
+  listeners.get(query)?.()
+}
 
 beforeEach(() => {
-  deviceWantsMore = false
-  vi.stubGlobal('matchMedia', () => ({
+  wishes.clear()
+  listeners.clear()
+  vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return deviceWantsMore
+      return wishes.has(query)
     },
     addEventListener: (_: string, listener: () => void) => {
-      deviceChanged = listener
+      listeners.set(query, listener)
     },
     removeEventListener: () => {
-      deviceChanged = undefined
+      listeners.delete(query)
     },
   }))
 })
@@ -58,6 +68,14 @@ describe('what is stored', () => {
     const speed = (panelMs: number) =>
       stored(JSON.stringify({ panelMs })).panelMs
     expect([speed(-5), speed(0), speed(9999)]).toEqual([0, 0, 400])
+  })
+
+  it('keeps menus between 40 and 100 % solid', () => {
+    const solid = (menuOpacity: unknown) =>
+      stored(JSON.stringify({ menuOpacity })).menuOpacity
+    expect([solid(0), solid(60), solid(101), solid('60')]).toEqual([
+      40, 60, 100, 100,
+    ])
   })
 
   it('keeps a choice until the reload when storage is full', () => {
@@ -93,12 +111,37 @@ describe('what the page draws', () => {
   it('follows the device to more contrast, unless something is chosen', () => {
     const stop = startAppearance()
     expect(root.dataset.contrast).toBeUndefined()
-    deviceWantsMore = true
-    deviceChanged?.()
+    deviceAsks(MORE_CONTRAST_QUERY)
     expect(root.dataset.contrast).toBe('more')
     writeAppearance({ contrast: 'standard' })
     expect(root.dataset.contrast).toBeUndefined()
     stop()
+  })
+
+  it('lets the page shine through menus only where nobody minds', () => {
+    const drawn = () => [
+      root.hasAttribute('data-glass'),
+      root.style.getPropertyValue('--glass-opacity'),
+    ]
+    const stop = startAppearance()
+    expect(drawn()).toEqual([false, ''])
+    writeAppearance({ menuOpacity: 60 })
+    expect(drawn()).toEqual([true, '60%'])
+    writeAppearance({ contrast: 'more' })
+    expect(drawn()).toEqual([false, ''])
+    writeAppearance({ contrast: 'standard' })
+    expect(drawn()).toEqual([true, '60%'])
+    for (const query of [LESS_TRANSPARENCY_QUERY, FORCED_COLORS_QUERY]) {
+      deviceAsks(query)
+      expect(drawn(), query).toEqual([false, ''])
+      deviceAsks(query, false)
+      expect(drawn(), query).toEqual([true, '60%'])
+    }
+    vi.stubGlobal('CSS', { supports: () => false })
+    writeAppearance({ menuOpacity: 50 })
+    expect(drawn(), 'no blur').toEqual([false, ''])
+    stop()
+    expect(listeners.size).toBe(0)
   })
 
   it("follows another tab's change", () => {

@@ -309,21 +309,23 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
-    /// A worker that supplies the Chromium for interactive sessions, as
-    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
-    /// it, the engine lookup included). Each launch of the shared browser asks
-    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
-    /// kept in this worker's cache), switches to add or leave out, and
-    /// environment variables for that launch. Unset, or when the provider
-    /// fails, the browser launches its own Chromium as without it. Applies
-    /// the next time the browser process launches; Scrapling's browser tiers
-    /// never use it.
+    /// A worker that supplies the Chromium for interactive sessions and
+    /// `browser::render-pdf-page`, as `{ worker, timeout_ms }` (a plain
+    /// worker name; `timeout_ms` for asking it, the engine lookup included).
+    /// Each launch of the shared browser asks `<worker>::browser::launch` for
+    /// a build (a download with its SHA-256, kept in this worker's cache),
+    /// switches to add or leave out, and environment variables for that
+    /// launch. Unset, or when the provider fails, the browser launches its own
+    /// Chromium as without it. Applies the next time the browser process
+    /// launches; Scrapling's browser tiers and `browser::render-html` never
+    /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
-    /// tab), `downloads/`, and `tabs.json` (open tabs and their history, so
-    /// they come back after a restart). Incognito tabs never write here.
+    /// tab), `downloads/`, `recordings/`, and `tabs.json` (open tabs and
+    /// their history, so they come back after a restart). Incognito tabs
+    /// never write here, except a recording somebody asked for.
     /// Relative to the compose project; read at startup.
     pub data_dir: String,
     /// Launch sessions headless. Set false to watch a real window locally.
@@ -380,6 +382,14 @@ pub struct WorkerConfig {
     /// 500-100000). The stream adapts below it to what the network carries.
     #[schemars(range(min = 500, max = 100000))]
     pub live_view_max_kbps: u64,
+    /// Days a recording of a tab stays in the worker before it is deleted;
+    /// 0 keeps it until you delete it. Put one in Storage to keep it for
+    /// good. Recordings saved in a folder you chose are never deleted.
+    pub recordings_max_days: u64,
+    /// Megabytes all the recordings in the worker may take together; past
+    /// it the oldest are deleted first, never the newest nor one being
+    /// recorded. 0 is no limit.
+    pub recordings_max_mb: u64,
     /// URL schemes `browser::navigate` accepts.
     ///
     /// `file` ships enabled so a local file can be opened. Note what that
@@ -464,6 +474,8 @@ impl Default for WorkerConfig {
             live_view: LiveView::Screencast,
             live_view_ice_servers: Vec::new(),
             live_view_max_kbps: 25_000,
+            recordings_max_days: 7,
+            recordings_max_mb: 2_048,
             allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
             max_snapshot_nodes: 2_000,
             render_pdf_max_bytes: DEFAULT_RENDER_PDF_MAX_BYTES,
@@ -664,6 +676,8 @@ mod tests {
         assert_eq!(c.screenshot_quality, 60);
         assert_eq!(c.frame_density, 2.0);
         assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
+        assert_eq!(c.recordings_max_days, 7);
+        assert_eq!(c.recordings_max_mb, 2_048);
         assert_eq!(c.max_snapshot_nodes, 2_000);
         assert_eq!(c.render_pdf_max_bytes, 47 * 1024 * 1024);
         assert!(c.default_origin_policy.is_none());

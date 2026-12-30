@@ -35,8 +35,12 @@ listener, while at the boundary it:
   auth function (or `loopback_auth`) granted that name in `worker_names` (one live session at a
   time, never an `rbac-proxy:` name), and an
   `engine::*` call is
-  forwarded only as a direct call (a queued one is refused), so a session
-  never runs anything as a trusted worker or as another prefix's worker, and
+  forwarded only as a direct call (a queued one is refused) whose data is not
+  an array (the engine adds the caller's id to an object only), and
+  `engine::queue::enqueue`, which queues any function, is never forwarded, so a session
+  makes no such call as a trusted worker or as another prefix's worker, and
+- **forwards an answer only to a call the engine routed to that session**, and
+  only the first one (the engine itself takes an answer from any connection),
 - **forwards only the frame types it knows, and only text frames from the
   client**: anything else, a binary frame included, is dropped, so a protocol
   addition stays closed until the proxy learns to gate it.
@@ -152,6 +156,7 @@ rbac:
   on_observer_registration_function_id: my-project::on-observer-reg
   # session_max_age_ms: 3600000  # close / and /otel sessions after an hour
   #                              # (see Ending sessions: session_max_age_ms)
+  # direct_calls_only: true  # refuse queued calls (see below)
   expose_functions:
     - match("api::*")        # wildcard, anchored both ends, * = any run of chars
     - match("*::public")
@@ -186,11 +191,56 @@ purpose would write it back). The startup line `upstream engine from
 config` shows a stored value is in force, and a warning says when it differs
 from the start URL.
 
+A session may queue a call of any function it may call. That call runs later on
+the queue worker's connection, so the function sees the queue worker as its
+caller, not the session. If your functions decide by their caller, set
+`rbac.direct_calls_only: true`: a queued call is then answered `FORBIDDEN`, for
+every function, before any middleware. A call without an action and a `void`
+one still pass. It applies to sessions opened after the change. It covers
+queued calls only: a function an observer runs has no session as its caller
+either. An earlier rbac-proxy refuses a configuration that has this key.
+
 Namespaces work as in the engine's RBAC: a rule answers in the namespace it
 names, `default` when it names none. The auth function may return scoped
 grants (`namespaces: { orders: ["svc::*"] }`); their keys are then the only
 namespaces a connection with no `registration_namespace` may declare, and
-`allowed_functions` applies in `default` only.
+`allowed_functions` applies in `default` only. When `default` is not among the
+keys, the proxy holds what the session registers and observes until the engine
+takes its declaration: the engine files a connection that declares none in
+`default`. With a registration hook it holds them too, so that the hook is told
+the real namespace, but 4 s at most: from then on the connection is in
+`default`. In both cases a first declaration of another namespace more than 4 s
+after the connection opened closes it, and so do more than 64 MiB of held
+frames.
+
+A session may call and observe the functions it registers without a grant. A
+function is the session's own once the engine acknowledged the registration,
+in the namespace the engine names, and until the session unregisters it. The
+engine acknowledges registrations to workers that declare `observe.v1` (the
+SDKs from 0.25 on): an older worker needs a grant for its own functions too. So
+does any worker for an HTTP function (`iii-http-functions`, deprecated), which
+the engine does not acknowledge.
+
+No session may register the ids the proxy itself calls (`middleware_function_id`,
+`auth_function_id` and the two registration hooks), in any namespace, nor
+`engine::queue::enqueue`, which the engine calls with the queued calls of a
+namespace: such a registration is dropped, with a warning in the log. Host
+those functions on workers that connect to the engine directly.
+
+With a `middleware_function_id`, a session may only observe with a target it
+hosts itself: an activation runs the target on its own worker and never passes
+the proxy, so the middleware would not see it. Any other target is answered
+`FORBIDDEN`. Observe with a function of the session's own and call the other one
+from it: that call goes through the middleware.
+
+When a session unregisters a function that its observers run, and may not
+observe with whoever registers the id next, those observers are disposed. A
+worker that reconnects gets back only the observers its new session may create.
+Its SDK then creates its observers again. The ones that run a function of its
+own that no grant covers, and every one with an
+`on_observer_registration_function_id`, start as new observers: their `fires`
+count, and `max_fires` with it, starts from zero, and so does the time of
+`expires_in_ms`.
 
 The auth function may return `registration_namespace: "laptop"`: the one
 namespace the session registers in. The proxy declares it to the engine and
@@ -198,8 +248,7 @@ waits for the engine's answer before it forwards the session's first frame
 (no answer within 10 s, or a refusal, closes the session with 1011), closes a
 session that declares another one
 (`NAMESPACE_FORBIDDEN`, grant keys included), names its workers
-`rbac-proxy:<namespace>::<name>`, and refuses to register the middleware,
-auth and hook ids there. It is never `default`, never the proxy's own
+`rbac-proxy:<namespace>::<name>`. It is never `default`, never the proxy's own
 namespace and never set together with `function_registration_prefix`: such a
 result fails the authentication. A call or an observe that names no namespace
 is in `default` for a pinned session too, never in its pin.
@@ -232,7 +281,8 @@ trusted worker uses, to credentials you trust to be that worker:
 
 ```js
 // my-project::auth-function
-if (headers.authorization === `Bearer ${process.env.MCP_TOKEN}`)
+const token = process.env.MCP_TOKEN
+if (token && headers.authorization === `Bearer ${token}`)
   // allowed_functions matches exact ids; a pattern goes in namespaces.
   return { namespaces: { default: ["*"] }, worker_names: ["mcp-server"] }
 ```
@@ -361,8 +411,8 @@ Hot reload: a `host`/`port` change rebinds the public listener (last-good on
 bind failure — the previous listener *and* config are kept); everything else
 (`engine_url`, `rbac.*`, `middleware_function_id`, `expose_worker_internals`)
 takes effect on the next connection. One exception: a reload that makes the
-proxy call a new middleware, auth or hook id closes the open sessions pinned
-to a namespace (close 1012), which may hold that id there; they reconnect
+proxy call a new middleware, auth or hook id closes the open sessions that may
+register that id (close 1012), since one may hold it already; they reconnect
 under the new ids.
 
 ### Ending sessions: `session_max_age_ms`

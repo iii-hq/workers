@@ -67,6 +67,18 @@ describe('two bundles on one page', () => {
     stop()
   })
 
+  it('follow each other back to what the full storage still has', () => {
+    const [console, ide] = [bundle(), bundle()]
+    const stop = ide.subscribe(() => {})
+    console.write({ wide: false })
+    full = true
+    console.write({ wide: true })
+    expect(ide.read().wide).toBe(true)
+    console.write({ wide: false })
+    expect(ide.read().wide).toBe(false)
+    stop()
+  })
+
   it('know what somebody chose from what is a default', () => {
     const store = bundle()
     store.write({ wide: false })

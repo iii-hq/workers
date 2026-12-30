@@ -45,10 +45,11 @@ import type {
 } from './model/api'
 import { keyOf } from './model/api'
 import { count, dueText, failureText, listed, notRead, opinionText, shortRepo, unread, why } from './model/say'
-import { type Frame, fileOf, framesOf } from './model/text'
+import { type Frame, framesOf } from './model/text'
 import { leave, useQueue } from './pages/next'
 import { nextOut } from './pages/repo'
 import { againState } from './pages/repos'
+import { smaller } from './shots'
 import { artifactSlot, artifactsSlot, itemSlot, overviewSlot, type Reading, reruns, usePending, useSlot } from './store'
 import { Act, nothingWaits, oldness, Who } from './ui'
 
@@ -203,6 +204,7 @@ function StoppedView() {
                   icon="rotate-ccw"
                   width={-1}
                   visible={!!check()?.run}
+                  enabled={!p().kept}
                   onPress={() => {
                     const [c, b] = [broken(), check()]
                     if (c && b?.run) void runAgain(c, b.run, b.name)
@@ -239,6 +241,7 @@ export const next = defineWidget({
 })
 
 const VERB: Record<string, string> = {
+  draft: 'Open',
   ready: 'Merge',
   checks: 'See why',
   conflicts: 'Open',
@@ -374,7 +377,7 @@ function useNewest(pending: Reading<Pending>) {
 
 const Shot = (props: { at: Ref; url: string; name: string; width?: number }) => (
   <Image
-    file={fileOf(props.at.repo, props.at.number, props.url)}
+    file={smaller(props.at, props.url, props.width ? 2 * props.width : 340)}
     a11yLabel={props.name || 'Picture'}
     fit="cover"
     anchor="top"

@@ -4,6 +4,7 @@ import {
   drawnContrast,
   readAppearance,
 } from '@/lib/appearance-prefs'
+import { changeColorsAtOnce } from '@/lib/at-once'
 import { onScreen } from '@/lib/theme/chosen'
 import {
   paintTheme as paintPalette,
@@ -89,20 +90,21 @@ export function applyDocumentTheme(theme: Theme): void {
   const root = document.documentElement
   const paint = whatToPaint()
   painted = JSON.stringify(paint)
-  const palette =
-    shown?.mode === theme
-      ? showPalette(theme, shown.theme, paint.contrast)
-      : paintPalette(theme, paint.choice, paint.contrast)
-  const color = palette?.background ?? THEME_COLORS[theme]
-  // Set even when it stays the same: whoever draws colours of its own (the
-  // code editor, a terminal, a worker's chart) watches this attribute, and
-  // hears about a change from one dark theme to another this way.
-  root.dataset.theme = theme
-  root.style.colorScheme = theme
-  root.style.backgroundColor = color
-  document
-    .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-    ?.setAttribute('content', palette?.sidebar ?? CHROME_COLORS[theme])
+  changeColorsAtOnce(() => {
+    const palette =
+      shown?.mode === theme
+        ? showPalette(theme, shown.theme, paint.contrast)
+        : paintPalette(theme, paint.choice, paint.contrast)
+    // Set even when it stays the same: whoever draws colours of its own (the
+    // code editor, a terminal, a worker's chart) watches this attribute, and
+    // hears about a change from one dark theme to another this way.
+    root.dataset.theme = theme
+    root.style.colorScheme = theme
+    root.style.backgroundColor = palette?.background ?? THEME_COLORS[theme]
+    document
+      .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      ?.setAttribute('content', palette?.sidebar ?? CHROME_COLORS[theme])
+  })
 }
 
 /** Draw the page's theme again if another one was chosen, or its contrast. A
