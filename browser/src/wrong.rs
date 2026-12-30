@@ -152,8 +152,8 @@ pub struct Wrong {
 }
 
 impl Wrong {
-    fn new(kind: Kind) -> Self {
-        let now = now_ms();
+    /// `at` is when it happened (`time_of`).
+    fn new(kind: Kind, at: f64) -> Self {
         Self {
             id: 0,
             kind,
@@ -166,8 +166,8 @@ impl Wrong {
             line: None,
             secret_text: None,
             times: 1,
-            first: now,
-            last: now,
+            first: at as i64,
+            last: at as i64,
             took_ms: None,
         }
     }
@@ -222,6 +222,9 @@ pub struct Detail {
 
 struct Row {
     wrong: Wrong,
+    /// When it happened last, to less than a millisecond: a script that reports
+    /// something and then throws needs no longer.
+    at: f64,
     /// The document it is of, by its loader.
     page: Option<String>,
     /// The request whose answer Chromium may still have.
@@ -233,9 +236,10 @@ struct Row {
 }
 
 impl Row {
-    fn new(wrong: Wrong, page: Option<String>) -> Self {
+    fn new(wrong: Wrong, at: f64, page: Option<String>) -> Self {
         Self {
             wrong,
+            at,
             page,
             request: None,
             url: None,
@@ -251,7 +255,10 @@ struct Asked {
     method: String,
     url: String,
     of: Of,
+    /// By the clock that its end is told by, which only counts on.
     began: f64,
+    /// The same moment by the clock of all else.
+    came: f64,
     status: Option<i64>,
 }
 
@@ -263,7 +270,8 @@ impl Asked {
 
     fn row(self, kind: Kind, error: Option<String>, ended: f64) -> Row {
         let (host, path) = place(&self.url);
-        let took_ms = ((ended - self.began) * 1_000.0).round().max(0.0) as u64;
+        let took = ((ended - self.began) * 1_000.0).max(0.0);
+        let at = self.came + took;
         let wrong = Wrong {
             method: Some(self.method),
             host,
@@ -271,12 +279,12 @@ impl Asked {
             of: Some(self.of),
             status: self.status,
             error,
-            took_ms: Some(took_ms),
-            ..Wrong::new(kind)
+            took_ms: Some(took.round() as u64),
+            ..Wrong::new(kind, at)
         };
         Row {
             url: Some(self.url),
-            ..Row::new(wrong, self.page)
+            ..Row::new(wrong, at, self.page)
         }
     }
 }
@@ -383,6 +391,7 @@ impl Pages {
             url: cut(url, MAX_DETAIL).0,
             of,
             began: *event.timestamp.inner(),
+            came: time_of(at),
             status: None,
         };
         self.asked.insert(id.to_string(), asked);
@@ -557,6 +566,7 @@ impl Pages {
         if !is_news || is_an_extensions {
             return None;
         }
+        let came = time_of(stamp);
         let (host, path) = at.map_or((None, None), |(url, _)| place(url));
         let line = at.map(|(_, line)| line + 1);
         let wrong = Wrong {
@@ -564,15 +574,17 @@ impl Pages {
             host,
             path,
             secret_text: Some(first_line(said)),
-            ..Wrong::new(kind)
+            ..Wrong::new(kind, came)
         };
         let row = Row {
             stack: Some(cut(&with_stack(said, trace), MAX_DETAIL)),
-            ..Row::new(wrong, self.shown.clone())
+            ..Row::new(wrong, came, self.shown.clone())
         };
         Some(self.add(row))
     }
 
+    /// Each kind of event comes by its own way, so one may come after another that
+    /// happened later.
     fn add(&mut self, mut row: Row) -> u64 {
         let again = self
             .rows
@@ -580,11 +592,16 @@ impl Pages {
             .position(|old| old.page == row.page && old.wrong.is_again(&row.wrong));
         if let Some(index) = again {
             let old = &mut self.rows[index];
-            row.wrong.id = old.wrong.id;
-            row.wrong.first = old.wrong.first;
-            row.wrong.times += old.wrong.times;
-            *old = row;
-            return old.wrong.id;
+            let id = old.wrong.id;
+            let first = old.wrong.first.min(row.wrong.first);
+            let times = old.wrong.times + 1;
+            if row.at >= old.at {
+                *old = row;
+            }
+            old.wrong.id = id;
+            old.wrong.first = first;
+            old.wrong.times = times;
+            return id;
         }
         // All are shown until the page is known (`of_the_page`).
         let is_known = self.shown.is_some();
@@ -605,7 +622,7 @@ impl Pages {
         let oldest = self.rows.iter().enumerate();
         let oldest = oldest
             .filter(|(_, row)| may_go(row))
-            .min_by_key(|(_, row)| row.wrong.last);
+            .min_by(|(_, a), (_, b)| a.at.total_cmp(&b.at));
         if let Some((index, _)) = oldest {
             self.rows.remove(index);
         }
@@ -620,9 +637,9 @@ impl Pages {
     }
 
     fn read(&self) -> Vec<Wrong> {
-        let mut rows: Vec<_> = self.of_the_page().map(|row| row.wrong.clone()).collect();
-        rows.sort_by_key(|wrong| std::cmp::Reverse((wrong.last, wrong.id)));
-        rows
+        let mut rows: Vec<_> = self.of_the_page().collect();
+        rows.sort_by(|a, b| (b.at.total_cmp(&a.at)).then(b.wrong.id.cmp(&a.wrong.id)));
+        rows.into_iter().map(|row| row.wrong.clone()).collect()
     }
 
     fn row(&self, id: u64) -> Option<&Row> {
@@ -862,6 +879,16 @@ fn start(text: &str, max: usize) -> &str {
 fn cut(text: &str, max: usize) -> (String, bool) {
     let start = start(text, max);
     (start.to_string(), start.len() < text.len())
+}
+
+/// When something happened: what the browser says, or now when it says nothing
+/// that can be used.
+fn time_of(stamp: f64) -> f64 {
+    if stamp.is_finite() && stamp > 0.0 {
+        stamp
+    } else {
+        now_ms() as f64
+    }
 }
 
 /// Text that grows no longer than is shown of it, and one character that tells
@@ -1116,8 +1143,13 @@ mod tests {
         }
 
         fn calls(&mut self, kind: &str, args: Value) {
+            self.called(kind, args, 9.0);
+        }
+
+        fn called(&mut self, kind: &str, args: Value, at: f64) {
             let called = json!({
-                "type": kind, "args": args, "executionContextId": 1, "timestamp": 1_009_000.0,
+                "type": kind, "args": args, "executionContextId": 1,
+                "timestamp": 1_000_000.0 + at * 1_000.0,
                 "stackTrace": {"callFrames": [{
                     "functionName": "load", "scriptId": "1", "url": "http://a.example/a.js?v=2",
                     "lineNumber": 9, "columnNumber": 1,
@@ -1231,6 +1263,50 @@ mod tests {
         told.answers("3", "Image", 404, 5.0);
         assert_eq!(told.0.read().len(), 2, "another status is another thing");
         assert_eq!(told.0.read()[0].of, Some(Of::Picture), "the latest first");
+    }
+
+    /// All that is there at once is learned kind by kind, what was thrown before
+    /// what was reported.
+    #[test]
+    fn a_thing_has_the_time_at_which_it_happened() {
+        let mut told = Told::default();
+        let times = |wrong: &Wrong| (wrong.times, wrong.first, wrong.last);
+        let kinds = |told: &Told| told.0.read().iter().map(|w| w.kind).collect::<Vec<_>>();
+        let words = json!([{"type": "string", "value": "no total"}]);
+        told.goes("P1", 1.0);
+        told.asks("1", "P1", TAB, "Fetch", "http://a.example/api", 2.0);
+        told.answers("1", "Fetch", 500, 4.5);
+        told.throws(1, "Error: x", "http://a.example/a.js", 1, 4.0004);
+        told.called("error", words.clone(), 4.0001);
+        assert_eq!(kinds(&told), [Kind::Answered, Kind::Threw, Kind::Logged]);
+        let rows = told.0.read();
+        assert_eq!(times(&rows[0]), (1, 1_004_500, 1_004_500));
+        assert_eq!(times(&rows[1]), (1, 1_004_000, 1_004_000));
+        assert_eq!(times(&rows[2]), (1, 1_004_000, 1_004_000));
+
+        // Again, and then an older one that was slower to come.
+        told.asks("2", "P1", TAB, "Fetch", "http://a.example/api?n=2", 5.0);
+        told.asks("3", "P1", TAB, "Fetch", "http://a.example/api?n=3", 3.0);
+        told.answers("2", "Fetch", 500, 6.0);
+        told.answers("3", "Fetch", 500, 3.5);
+        let row = &told.0.read()[0];
+        assert_eq!(times(row), (3, 1_003_500, 1_006_000));
+        assert_eq!(row.took_ms, Some(1_000), "of the last one");
+        let (detail, request) = told.0.detail(row.id).unwrap();
+        assert_eq!(request.unwrap().inner(), "2");
+        assert_eq!(detail.last, Some(1_006_000));
+        told.called("error", words, 7.0);
+        assert_eq!(kinds(&told), [Kind::Logged, Kind::Answered, Kind::Threw]);
+        assert_eq!(times(&told.0.read()[0]), (2, 1_004_000, 1_007_000));
+
+        // A browser that doesn't say when.
+        let before = now_ms();
+        for stamp in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!((before..=now_ms()).contains(&(time_of(stamp) as i64)));
+        }
+        told.asks("4", "P1", TAB, "Fetch", "http://a.example/b", -1_000.0);
+        told.answers("4", "Fetch", 500, -999.0);
+        assert!(told.0.read()[0].last >= before + 1_000);
     }
 
     #[test]
