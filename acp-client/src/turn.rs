@@ -20,6 +20,7 @@ use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
+use crate::left_running::LeftRunning;
 use crate::limits::{self, Said};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
@@ -77,6 +78,18 @@ pub fn iii_cli_system_prompt(turn_idle: Duration, instructions: Option<&str>) ->
 /// turn, which an `iii observe` must stay under.
 pub fn iii_cli_note(turn_idle: Duration, instructions: Option<&str>) -> String {
     note_with_tail(turn_idle, "", instructions, &format!("\n{NOTE_TAIL}"))
+}
+
+const NOT_BROUGHT_BACK: &str =
+    "a command left in the background does not bring you back once you have answered.";
+const BROUGHT_BACK: &str = "When your turn ends while a command of yours still runs in the background, you are brought back once it has ended, with a file that has its output. One that ended before your last words you have to read yourself.";
+
+/// `note` for an agent whose chat goes on after such a command (`left_running.rs`).
+pub fn brings_back(note: &str) -> String {
+    match note.contains(NOT_BROUGHT_BACK) {
+        true => note.replace(NOT_BROUGHT_BACK, BROUGHT_BACK),
+        false => format!("{note}\n{BROUGHT_BACK}"),
+    }
 }
 
 /// [`iii_cli_note`] for a prompt that carries the earlier part of the
@@ -331,6 +344,7 @@ pub(crate) async fn run(
     // Nothing reads them from here: a steer or a card answer is turned down
     // at once, not once the report is out.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let mut outlives_stop = false;
     if let Some(live) = live.as_mut() {
         let end = match &result {
             Ok(StopReason::Aborted) => TurnEnd::Stopped,
@@ -344,6 +358,17 @@ pub(crate) async fn run(
             .await;
         turn.write(writes).await;
         live.subagents.settled();
+        // A stop that ended otherwise is one too.
+        let stopped = turn.cancelling || end == TurnEnd::Stopped;
+        outlives_stop = stopped && live.left_running.running().next().is_some();
+        live.left_running.turn_over(stopped);
+        let cards = turn.mapper.take_calls(live.left_running.running());
+        live.left_running.hold_cards(cards);
+    }
+    // Stop means stop: a command that outlives it would run on unseen. The next
+    // message starts the agent again and goes on with its session.
+    if outlives_stop {
+        Live::stop(&mut live, turn.timings().stop_grace).await;
     }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
@@ -740,6 +765,7 @@ impl Turn {
                 let batch = self.timings().stream_batch;
                 let subagents = Subagents::new(host, session_id, &harness, batch);
                 let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
+                let continues_commands = self.continues_commands(process.rpc.wire());
                 Ok(Some(Live {
                     process,
                     inbound,
@@ -762,6 +788,8 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    continues_commands,
+                    left_running: LeftRunning::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -778,9 +806,20 @@ impl Turn {
         self.manager.iii_url().is_some() && self.iii_on_path(path.as_deref(), cwd)
     }
 
-    async fn system_note(&self) -> Value {
+    fn continues_commands(&self, wire: Wire) -> bool {
+        wire == Wire::V2
+            && crate::builtin::continues_commands(self.manager.options.builtins, &self.entry)
+    }
+
+    async fn system_note(&self, wire: Wire) -> Value {
         let instructions = self.req.instructions.as_deref();
-        iii_cli_system_prompt(self.turn_idle().await, instructions)
+        let mut note = iii_cli_system_prompt(self.turn_idle().await, instructions);
+        if self.continues_commands(wire)
+            && let Some(Value::String(text)) = note.pointer_mut("/content/0/text")
+        {
+            *text = brings_back(text);
+        }
+        note
     }
 
     /// How long a silent agent keeps its turn: read once, so what the agent
@@ -900,7 +939,7 @@ impl Turn {
                 self.allow_uploads(&values, &mut params);
                 note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
                 if note_in_system {
-                    params["systemPrompt"] = self.system_note().await;
+                    params["systemPrompt"] = self.system_note(process.rpc.wire()).await;
                 }
                 let session = self.call(process, "session/new", params).await?;
                 let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
@@ -1005,7 +1044,7 @@ impl Turn {
                 && values.caps.system_prompt
                 && self.manager.iii_url().is_some()
             {
-                params["systemPrompt"] = self.system_note().await;
+                params["systemPrompt"] = self.system_note(process.rpc.wire()).await;
             }
             match self
                 .replay(process, inbound, values, method, &id, params)
@@ -1601,6 +1640,10 @@ impl Turn {
             _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle, said)),
             _ => None,
         };
+        let note = note.map(|note| match live.continues_commands {
+            true => brings_back(&note),
+            false => note,
+        });
         if let Some(note) = note {
             prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
@@ -1675,6 +1718,9 @@ impl Turn {
                             }
                         }
                         Inbound::State { session_id, state } => {
+                            if session_id == live.acp_session_id {
+                                live.left_running.state(&state);
+                            }
                             tracker.state(&session_id, &state).map(|end| v2_end(end, failed.take()))
                         }
                         message => {
@@ -2041,6 +2087,9 @@ impl Turn {
                 .child(session.as_deref(), &update, turn)
                 .await;
             return None;
+        }
+        if live.continues_commands {
+            live.left_running.note(&update, turn);
         }
         let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
         let mut writes = Vec::new();

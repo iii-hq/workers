@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow;
 use crate::config::AutoAllow;
+use crate::config::HARNESS_PREFIX;
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::names;
@@ -26,10 +27,18 @@ use crate::rpc::Inbound;
 use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason};
+use crate::uploads::Folder;
 use crate::writer::TranscriptWriter;
 
 /// How many cancelled permission requests one stretch between turns tells.
 const MAX_DECLINED_NOTICES: u32 = 3;
+const SEND_TIMEOUT_MS: u64 = 30_000;
+/// The harness can be away for a moment, as for an update.
+const SEND_AGAIN: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 
 /// The process with no turn, read by its task, which hands it to the turn
 /// that wakes it and stops it otherwise. It stays in `conv.live` until the
@@ -194,6 +203,11 @@ impl Live {
         if let Some(live) = slot.as_mut() {
             let writes = live.subagents.lose(&mut live.between.mapper).await;
             live.between.writer.apply(writes).await;
+            if let Some(line) = live.left_running.lost() {
+                let data = json!({"reason": "info", "message": line});
+                let writes = live.between.mapper.notice("background_lost", data);
+                live.between.writer.apply(writes).await;
+            }
             live.between.finish().await;
         }
         if let Some(live) = slot.take() {
@@ -237,6 +251,9 @@ pub(crate) async fn park(
         after.mapper.take_compactions(&mut live.between.mapper);
         live.between = after;
     }
+    // Commands that go on keep the cards the turn wrote.
+    let cards = live.left_running.take_cards();
+    live.between.mapper.adopt(cards);
     let run = &manager.options.run;
     let (idle, turn_idle) = manager.settings().await;
     let idle = run.idle.unwrap_or(idle);
@@ -292,10 +309,18 @@ async fn read(
             true => idle.max(turn_idle),
             false => idle,
         };
+        // Stopped for being idle, it would take its commands with it.
+        let stops = (last + wait).max(live.left_running.holds_until().unwrap_or(last));
+        let told = live.left_running.due();
         tokio::select! {
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
                 let Some(message) = message else { break (true, None) };
+                if let Inbound::State { session_id, state } = &message
+                    && *session_id == live.acp_session_id
+                {
+                    live.left_running.state(state);
+                }
                 // What the agent sends between turns is activity; a v2 state
                 // snapshot is not, as an idle agent sends them too.
                 if !matches!(message, Inbound::State { .. }) {
@@ -305,7 +330,8 @@ async fn read(
                 working.store(live.subagents.working(), Ordering::Relaxed);
                 live.tick().await;
             }
-            () = sleep_until(last + wait) => break (true, None),
+            () = sleep_until(stops) => break (true, None),
+            () = sleep_until(told.unwrap_or(last)), if told.is_some() => tell(&manager, &mut live).await,
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
@@ -329,6 +355,41 @@ async fn read(
         let _ = timeout(CLOSE_TIMEOUT, close).await;
     }
     Live::stop(&mut Some(live), timings.stop_grace).await;
+}
+
+/// Goes on with the chat after commands it left running. The harness queues
+/// the turn when another one runs.
+async fn tell(manager: &Manager, live: &mut Live) {
+    let mut folder = Folder::new(manager.options.uploads_cache.clone());
+    let told = live.left_running.take(|name, output| {
+        let saved = folder.text(name, output);
+        if let Err(error) = &saved {
+            tracing::warn!(%error, "the output of a command left running could not be kept");
+        }
+        saved.ok()
+    });
+    let Some(message) = told else { return };
+    let payload = json!({
+        "harness": format!("{HARNESS_PREFIX}{}", live.key),
+        "session_id": live.session_id,
+        // Tried again with it, the harness takes it once.
+        "idempotency_key": format!("acp_background_{}", uuid::Uuid::new_v4()),
+        "message": message,
+        // A chat deleted meanwhile stays deleted.
+        "options": {"require_existing_session": true},
+    });
+    let host = manager.host().clone();
+    // On its own: the turn it starts waits for this task to hand the process over.
+    tokio::spawn(async move {
+        for wait in SEND_AGAIN {
+            sleep(wait).await;
+            let sent = host
+                .call("harness::send", payload.clone(), SEND_TIMEOUT_MS)
+                .await;
+            let Err(error) = sent else { return };
+            tracing::warn!(%error, "the chat could not go on after a command it left running");
+        }
+    });
 }
 
 /// One message from the agent while no turn reads it: the task's, and what
@@ -367,6 +428,9 @@ pub(crate) async fn handle(
             .child(session.as_deref(), &update, None)
             .await;
         return;
+    }
+    if live.continues_commands {
+        live.left_running.note(&update, None);
     }
     let written = live.between.has_call(&update);
     let mut writes = Vec::new();

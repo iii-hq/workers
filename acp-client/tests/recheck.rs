@@ -31,6 +31,7 @@ const TABLE: &[Builtin] = &[Builtin {
     iii_cli_env: &[],
     protocol: 1,
     moves_sessions: false,
+    continues_commands: false,
     account_family: None,
     asks_in: &[],
 }];
@@ -303,6 +304,7 @@ async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
 
 const MOVES: &[Builtin] = &[Builtin {
     moves_sessions: true,
+    continues_commands: false,
     ..TABLE[0]
 }];
 

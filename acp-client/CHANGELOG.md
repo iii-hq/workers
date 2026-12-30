@@ -57,6 +57,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **Codex continues after a command it left running ends.** The built-in Codex
+  keeps its process and command card after the turn. Completion starts a new
+  turn with the command's result and the path of a file containing its output.
+  Commands of one turn that end together make one notice. After Stop the chat
+  does not go on for them, and one that still runs ends. Other agents are as
+  before.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a

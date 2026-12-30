@@ -541,6 +541,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         iii_cli_env: &[],
         protocol: 1,
         moves_sessions: false,
+        continues_commands: false,
         account_family: None,
         asks_in: &[],
     }];
