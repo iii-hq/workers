@@ -200,6 +200,7 @@ import {
   subagentStatusText,
 } from './context-items-rows'
 import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { FolderActions } from './FolderActions'
 import { focusProjectControl } from './folder-request'
 import type { ReadPullRequest } from './LinkItemDialog'
 import {
@@ -1387,6 +1388,7 @@ export function ChatContextPanel({
                 {folder.controls}
               </div>
             ) : null}
+            {folder ? <FolderActions workingDir={workingDir} /> : null}
             {summary && summary.changed > 0 ? (
               <Row
                 icon={<FileDiff aria-hidden />}

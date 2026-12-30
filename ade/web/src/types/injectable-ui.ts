@@ -746,6 +746,15 @@ export interface ComposerControlProps {
    * none, and on consoles that predate it; then read `metadata.agent_profile`.
    */
   agentProfile?: { id: string; name?: string; icon?: string; color?: string }
+  /**
+   * Tells the console whether there is nothing to see here: the chat follows
+   * the default, and nothing is wrong. The console may then list the control in
+   * the composer's menu, under its `label`, instead of showing it. One that
+   * never reports stays in view. Report from an effect, on every change, but
+   * not while the control has something open. Absent where the console always
+   * shows the control, and on consoles that predate it.
+   */
+  reportAtDefault?(atDefault: boolean): void
 }
 
 /**
@@ -775,6 +784,28 @@ export interface ComposerControlRegistration {
    * renders `null`.
    */
   label?: string
+}
+
+/** Props for a worker's row that belongs to the chat's folder. */
+export interface FolderActionProps {
+  /** Absolute path of the folder. */
+  workingDir: string
+  /** The folder can't be changed right now: show the row, but let it do nothing. */
+  disabled?: boolean
+}
+
+/**
+ * A row for something to do with the chat's folder itself, such as making it a
+ * repository: at the foot of the folder's menu, below "Add folder", and in the
+ * Context pane's Project section once the chat has started and keeps its
+ * folder. It can be mounted in both at once. Render `null` for a folder it has
+ * nothing to offer. A dialog opened from it leaves the menu open. Duplicate
+ * `id`: last registration wins.
+ */
+export interface FolderActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  render: React.ComponentType<FolderActionProps>
 }
 
 /**
@@ -1000,6 +1031,7 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    registerFolderAction(action: FolderActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**

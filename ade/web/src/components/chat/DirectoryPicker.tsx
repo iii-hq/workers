@@ -55,6 +55,7 @@ import {
   type WorktreeInfo,
   worktreeIndicators,
 } from '@/lib/worktrees'
+import { FolderActions } from './FolderActions'
 import { basename, FolderBrowser, isAbsPath, parentOf } from './FolderBrowser'
 import { OpenFolderPicker } from './OpenFolderPicker'
 
@@ -1010,6 +1011,7 @@ export function DirectoryPicker({
               <Plus className="size-4 shrink-0 text-ink-faint" aria-hidden />
               Add folder
             </Pressable>
+            <FolderActions workingDir={value} disabled={disabled || locked} />
           </div>
         )}
       </DirectoryPickerSurface>

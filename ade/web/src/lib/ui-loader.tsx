@@ -40,6 +40,7 @@ import {
   registerExtComposerControl,
   registerExtConfigForm,
   registerExtContextSection,
+  registerExtFolderAction,
   registerExtMentionRenderer,
   registerExtMessageBlockRenderer,
   registerExtObserverActivityRenderer,
@@ -62,6 +63,7 @@ import type {
   ConsoleApi,
   ContextSectionProps,
   DecisionChatHandle,
+  FolderActionProps,
   Host,
   MessageBlockProps,
   ProviderConfigFormProps,
@@ -528,6 +530,21 @@ function makeHost(
             scope,
             path,
             render: (props: ComposerActionProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Action {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
+      registerFolderAction(action) {
+        const Action = action.render
+        return track(
+          registerExtFolderAction({
+            ...action,
+            scope,
+            path,
+            render: (props: FolderActionProps) => (
               <ScopedExtension scope={scope} path={path}>
                 <Action {...props} />
               </ScopedExtension>
