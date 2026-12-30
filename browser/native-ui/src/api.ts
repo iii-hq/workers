@@ -167,6 +167,8 @@ export interface SessionInfo {
   created_ms?: number
   last_used_ms?: number
   console_entries?: number
+  /** Of a window that a site opened: the tab whose page opened it. */
+  opener?: string
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
 }
@@ -280,9 +282,18 @@ export interface InstallResult {
   version?: string
 }
 
+export interface SessionStarted {
+  session_id: string
+  url: string
+  /** Of a window that a site opened: the tab whose page opened it. */
+  opener?: string
+  /** Whose act that was for: `person`, `agent`, or the `page` on its own. */
+  by?: string
+}
+
 export interface SessionStopped {
   session_id: string
-  /** `stopped`, `idle`, `expired` or `crashed`. */
+  /** `stopped`, `idle`, `expired`, `crashed`, or `closed` by its own page. */
   reason: string
 }
 
@@ -410,6 +421,7 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.read_only === 'boolean') s.read_only = e.read_only
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
     if (typeof e.active === 'boolean') s.active = e.active
+    if (typeof e.opener === 'string') s.opener = e.opener
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     byId.delete(id)
     byId.set(id, s)

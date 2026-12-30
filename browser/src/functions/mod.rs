@@ -838,6 +838,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             url: url.clone(),
                             headless: session.headless,
                             preview: req.preview.unwrap_or(true),
+                            opener: None,
+                            by: None,
                             timestamp: now_ms(),
                         },
                     )
@@ -910,6 +912,11 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             read_only: tab.read_only,
                             incognito: tab.incognito,
                             active: live.is_some(),
+                            opener: tab
+                                .window
+                                .as_ref()
+                                .map(|window| window.opener.clone())
+                                .filter(|opener| sx.tab(opener).is_some()),
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
@@ -996,6 +1003,8 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             url: url.clone(),
                             headless: session.headless,
                             preview: true,
+                            opener: None,
+                            by: None,
                             timestamp: now_ms(),
                         },
                     )
@@ -1710,6 +1719,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                  waits for the person who watches, or for browser::ask::answer"
                             .to_string(),
                         asked: session.asks().asked(),
+                        opened: Vec::new(),
                     });
                 }
                 let by_agent = req.ghost_cursor != Some(false);
@@ -1725,18 +1735,19 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 };
                 session.touch();
-                let asked = match by_agent {
-                    true => {
-                        session.asks().until_files_are_asked().await;
-                        session.asks().asked()
-                    }
-                    // Those who watch hear it from browser::on-ask-event.
-                    false => Vec::new(),
-                };
+                // Those who watch hear it from browser::on-ask-event, and of
+                // windows from browser::on-session-started.
+                let (mut asked, mut opened, mut came) = (Vec::new(), Vec::new(), true);
+                if by_agent {
+                    came = sx.until_windows_came(&session).await;
+                    session.asks().until_files_are_asked().await;
+                    (asked, opened) = (session.asks().asked(), sx.take_opened(&session));
+                }
                 Ok::<_, Error>(act::ActOutput {
                     ok: true,
-                    detail: detail + &act::how_to_answer(&asked),
+                    detail: detail + &act::how_to_answer(&asked) + &act::where_to_go(&opened, came),
                     asked,
+                    opened,
                 })
             }
         })

@@ -84,6 +84,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Windows of a site.** What a page opens with `window.open` or
+  `target="_blank"` is a tab too, below the one that opened it; see
+  [Windows that a site opens](#windows-that-a-site-opens).
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
@@ -97,8 +100,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
   syntax. Use it to see a site from another network or region, or to keep
   one identity's traffic apart from the rest. The proxy is set on the tab's
-  own browser context, so popups it opens use it too, and it goes away with
-  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  own browser context, so the windows its page opens use it too, and it goes
+  away with the last of them.
+  It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
   UDP, which Chromium sends direct (a page can learn the host's own address
   that way); with `socks4` Chromium also resolves hostnames itself, so use
   `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
@@ -1253,8 +1257,8 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do). One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
@@ -1531,7 +1535,10 @@ their way read as places in it. So its document waits until it is known where
 the frame is and those touches are in the page, some milliseconds; under a tap
 or a pinch, and while the page does not show the frame, until the fingers leave.
 Without a finger on the page none waits. If the host page goes or hangs under a
-finger, the worker opens another, and what waited comes in.
+finger, the worker opens another, and what waited comes in. On a Chromium older
+than 152, a frame that loaded hidden and is shown under a moving finger can
+still make the page jump: until then Chromium itself read the touches as places
+in that frame.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
@@ -1757,6 +1764,56 @@ three functions can be observed. A date or a colour that counts as a password
 - **The log** has a line for each question that somebody answered: the tab, the
   `kind`, yes or no, and how many options or files. What they chose or wrote,
   and the page's own words, are not in it.
+
+## Windows that a site opens
+
+`window.open`, `target="_blank"` and a form that posts to a new window give a
+tab of its own, listed right below the one that opened it. It is the very page
+that the site opened: `window.opener`, `postMessage`, `window.close` and a
+sign-in that reports back work between the two. It has the size, the phone
+emulation, the incognito context and the lifetime of the tab that opened it.
+Both draw on, and neither covers the other.
+
+- **Who watches goes there.** `browser::on-session-started` has `opener` (the
+  tab whose page opened it) and `by`: `person` or `agent` for a window that
+  their act opened, `page` for one that the page opened on its own.
+  `browser::sessions::list` has `opener` while that tab is there. Who watches
+  that tab goes to the new one when an act opened it, theirs or an agent's, and
+  back when it closes; what the page opens on its own is only in the list.
+- **An agent reads it in `browser::act`.** `opened` lists the windows that came
+  since the last act, `{ session_id, url }`, and `detail` names the tab to go on
+  in. When the site of one is slow, the act returns after three seconds and
+  says so; the tab comes when the site answers.
+- **None is lost without a word.** A window that can't be a tab is closed, with
+  the reason in `opened[].refused` and in the log (`times` counts the ones
+  closed for the same reason). That is: the 11th window that a page opens on its
+  own (an act opens one, the rest are the page's), counted with those that its
+  windows open; one that no tab can sleep for, with ten awake above
+  `max_sessions` already; one of a site that the
+  [origin rules](#configuration) forbid; and one that stands still, as below.
+- **A file opens no tab.** A window that turns out to be a download closes, and
+  the file is one of the tab that asked for it. One that is opened empty and
+  then sent to a file stays, on `about:blank`.
+- **Sleep.** The tab that opened a window does not sleep while that is awake: it
+  may have something to say to it.
+
+Limits:
+
+- The first request of a window leaves before the worker reaches it, so a phone
+  gets what the site gives a computer, at the size of a phone. A reload asks
+  again as a phone. With a Chromium of a provider, and on Windows, that request
+  may say `HeadlessChrome`, which some sites refuse. One to a site that the
+  origin rules forbid has left too when the window is closed for it.
+- What a window asks (`alert`, `confirm`, `prompt`) before it is a tab is
+  answered at once, for nobody: an `alert` is accepted, the rest refused.
+  `asked` of the first `browser::act` there says so. A window that asks more
+  than 20 times by then is closed, and so is one that says nothing for ten
+  seconds after its site answered: it stands at a question that came before the
+  worker could hear of it, or is very busy.
+- A window whose site answers nothing for 30 seconds is closed.
+- In a browser with a window (`headless: false`), closing one there takes a
+  second to be noticed.
+- Lightpanda and Obscura have no such windows.
 
 ## Element picking
 

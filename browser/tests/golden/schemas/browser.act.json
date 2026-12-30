@@ -154,6 +154,13 @@
       "ok": {
         "description": "False when nothing was done: the page waits for a person's answer.",
         "type": "boolean"
+      },
+      "opened": {
+        "description": "Windows the page opened meanwhile: each is a tab of its own.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Opened"
+        }
       }
     },
     "definitions": {
@@ -228,6 +235,42 @@
             "$ref": "#/definitions/AskKind"
           },
           "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Opened": {
+        "description": "A window that a page opened, for the agent that acts on it.",
+        "type": "object",
+        "properties": {
+          "refused": {
+            "description": "Why it was closed at once.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The tab it became, for the functions that take a `session_id`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "times": {
+            "description": "How many were closed for this reason, when more than this one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "url": {
+            "description": "Where it was going, once known.",
             "type": [
               "string",
               "null"

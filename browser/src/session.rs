@@ -54,6 +54,11 @@ use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
 
+mod windows;
+
+use windows::{Context, Windows};
+pub use windows::{Opened, Window};
+
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
 const MAX_TEXT_LEN: usize = 2_000;
@@ -591,6 +596,8 @@ pub struct Tab {
     /// The `ttl_ms` timer: sleeps until `created_ms + ttl_ms`, then closes
     /// the tab. Aborted when the tab closes first.
     expiry: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Kept while a site's window is told as a tab: its end is told after.
+    start: tokio::sync::Mutex<()>,
     /// Screencast frame cursor. On the tab, not the page, so a viewer that
     /// ignores frames older than the last one it saw keeps working after
     /// the tab slept and woke into a fresh page.
@@ -634,6 +641,8 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Of a window that a site opened: where it came from.
+    pub window: Option<Window>,
 }
 
 /// How a download ended that this tab has not heard the beginning of.
@@ -674,6 +683,8 @@ struct TabRecord {
     history: Vec<HistoryVisit>,
     #[serde(default)]
     nav: NavStack,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<Window>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -683,6 +694,37 @@ struct TabStore {
 }
 
 impl Tab {
+    fn new(id: &str, request: &OpenRequest, downloads_dir: Option<PathBuf>) -> Self {
+        Self {
+            id: id.to_string(),
+            incognito: request.incognito,
+            read_only: request.read_only,
+            attached: false,
+            created_ms: now_ms(),
+            ttl_ms: request.ttl_ms,
+            last_used_ms: AtomicU64::new(now_ms() as u64),
+            activity: tokio::sync::Notify::new(),
+            expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
+            frame_seq: AtomicU64::new(0),
+            field_rev: AtomicU64::new(0),
+            ref_counter: AtomicU64::new(0),
+            pick_counter: AtomicU64::new(0),
+            next_element_id: AtomicU64::new(1),
+            dom_counter: AtomicU64::new(0),
+            url: Mutex::new("about:blank".to_string()),
+            title: Mutex::new(String::new()),
+            favicon: Mutex::new(String::new()),
+            history: Mutex::new(Vec::new()),
+            nav: Mutex::new(NavStack::default()),
+            downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
+            downloads_dir,
+            proxy: request.proxy.clone(),
+            window: None,
+        }
+    }
+
     pub fn touch(&self) {
         self.last_used_ms.store(now_ms() as u64, Ordering::Relaxed);
         self.activity.notify_one();
@@ -885,8 +927,9 @@ impl Tab {
     }
 
     /// Drop every file this tab downloaded (the dir itself is shared by the
-    /// regular tabs and stays; an incognito tab's private dir goes with it).
-    fn remove_download_files(&self) {
+    /// regular tabs and stays; an incognito tab's private dir goes with the
+    /// `last` tab that has it).
+    fn remove_download_files(&self, last: bool) {
         let guids: Vec<String> = self
             .downloads
             .lock()
@@ -898,6 +941,7 @@ impl Tab {
             self.remove_download_file(&guid);
         }
         if self.incognito
+            && last
             && let Some(dir) = &self.downloads_dir
         {
             let _ = std::fs::remove_dir_all(dir);
@@ -919,6 +963,7 @@ impl Tab {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            window: self.window.clone(),
         }
     }
 }
@@ -1298,7 +1343,7 @@ pub struct Session {
     pub read_only: bool,
     pub incognito: bool,
     /// The throwaway browser context an incognito page runs in.
-    context_id: Option<cdp_browser::BrowserContextId>,
+    context: Option<Arc<Context>>,
     backing: Backing,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
@@ -1435,6 +1480,8 @@ pub struct Session {
     /// their paths, then removed on stop.
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
+    /// The windows its page opened, until an agent hears of them.
+    opened: Mutex<Vec<(tokio::time::Instant, Opened)>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The page went and its tasks with it: one that comes later ends at once.
     ended: AtomicBool,
@@ -2378,8 +2425,8 @@ impl Session {
                 {
                     tracing::debug!(session_id = %self.id, error = %e, "tab close failed");
                 }
-                if let Some(context) = &self.context_id {
-                    let _ = browser.dispose_browser_context(context.clone()).await;
+                if let Some(context) = &self.context {
+                    context.leave(&browser).await;
                 }
             }
             (Backing::Own(browser), SessionKind::Attached { owns_page: true }) => {
@@ -2447,6 +2494,8 @@ pub struct Sessions {
     /// Tabs with a page open, by id.
     live: Mutex<HashMap<String, Arc<Session>>>,
     counter: AtomicU64,
+    /// Windows that sites opened, on their way to be tabs.
+    windows: Windows,
     browser: tokio::sync::Mutex<Option<Arc<SharedBrowser>>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
@@ -2481,6 +2530,7 @@ impl Sessions {
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
+            windows: Windows::default(),
             browser: tokio::sync::Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
@@ -2609,6 +2659,7 @@ impl Sessions {
                 last_used_ms: AtomicU64::new(now_ms() as u64),
                 activity: tokio::sync::Notify::new(),
                 expiry: Mutex::new(None),
+                start: tokio::sync::Mutex::default(),
                 frame_seq: AtomicU64::new(0),
                 field_rev: AtomicU64::new(0),
                 ref_counter: AtomicU64::new(0),
@@ -2626,6 +2677,7 @@ impl Sessions {
                 early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
+                window: record.window,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2729,32 +2781,7 @@ impl Sessions {
             Some(dir) => Some(dir),
             None => create_private_temp_dir("iii-browser-dl", &id, temp_nonce()).ok(),
         };
-        let tab = Arc::new(Tab {
-            id: id.clone(),
-            incognito: request.incognito,
-            read_only: request.read_only,
-            attached: false,
-            created_ms: now_ms(),
-            ttl_ms: request.ttl_ms,
-            last_used_ms: AtomicU64::new(now_ms() as u64),
-            activity: tokio::sync::Notify::new(),
-            expiry: Mutex::new(None),
-            frame_seq: AtomicU64::new(0),
-            field_rev: AtomicU64::new(0),
-            ref_counter: AtomicU64::new(0),
-            pick_counter: AtomicU64::new(0),
-            next_element_id: AtomicU64::new(1),
-            dom_counter: AtomicU64::new(0),
-            url: Mutex::new("about:blank".to_string()),
-            title: Mutex::new(String::new()),
-            favicon: Mutex::new(String::new()),
-            history: Mutex::new(Vec::new()),
-            nav: Mutex::new(NavStack::default()),
-            downloads: Mutex::new(Vec::new()),
-            early_ends: Mutex::new(VecDeque::new()),
-            downloads_dir,
-            proxy: request.proxy,
-        });
+        let tab = Arc::new(Tab::new(&id, &request, downloads_dir));
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2890,12 +2917,9 @@ impl Sessions {
         if tab.proxy.is_some() {
             proxy_engine_check(shared.engine)?;
         }
-        let cfg = self.config.load_full();
-        let origin_gate_enabled = origin_gate_configured(&cfg);
-
         let context_id = if tab.incognito {
             // A proxy is a property of the browser context, so it covers
-            // this tab and the popups it opens, and no other tab.
+            // this tab and the windows it opens, and no other tab.
             let mut params = cdp_target::CreateBrowserContextParams::builder()
                 .dispose_on_detach(true)
                 .build();
@@ -2935,6 +2959,25 @@ impl Sessions {
                 return Err(format!("failed to open page: {e}"));
             }
         };
+        let context = context_id.map(Context::new);
+        let opened = self.make_live(tab, &shared, page, context, restores);
+        let (session, turn) = opened.await?;
+        self.emit_updated(tab, true).await;
+        Ok((session, Some(turn)))
+    }
+
+    /// From now on `page` is the one of `tab`. The caller has the
+    /// `activate_lock`.
+    async fn make_live(
+        self: &Arc<Self>,
+        tab: &Arc<Tab>,
+        shared: &Arc<SharedBrowser>,
+        page: Page,
+        context: Option<Arc<Context>>,
+        restores: bool,
+    ) -> Result<(Arc<Session>, NavigationTurn), String> {
+        let cfg = self.config.load_full();
+        let origin_gate_enabled = origin_gate_configured(&cfg);
 
         let _ = page.set_user_agent(shared.user_agent()).await;
         // Log + Network are not enabled by default; console API events are.
@@ -2943,17 +2986,20 @@ impl Sessions {
         // Downloads land in the tab's download dir, named by guid, with
         // progress events. Best-effort: a browser that refuses leaves
         // downloads disabled, not the tab broken. The behavior is per
-        // browser context, so an incognito tab names its own.
+        // browser context, so an incognito tab names its own. Asked for on the
+        // browser's own connection: Chromium drops it with the page it was
+        // asked for on, whichever other tabs there are, and says nothing there
+        // of a download that a window was opened for.
         if let Some(downloads_dir) = &tab.downloads_dir {
             let mut behavior = cdp_browser::SetDownloadBehaviorParams::builder()
                 .behavior(cdp_browser::SetDownloadBehaviorBehavior::AllowAndName)
                 .download_path(downloads_dir.to_string_lossy().to_string())
                 .events_enabled(true);
-            if let Some(context) = &context_id {
-                behavior = behavior.browser_context_id(context.clone());
+            if let Some(context) = &context {
+                behavior = behavior.browser_context_id(context.id().clone());
             }
             if let Ok(params) = behavior.build() {
-                let _ = page.execute(params).await;
+                let _ = shared.browser.lock().await.execute(params).await;
             }
         }
 
@@ -2964,7 +3010,7 @@ impl Sessions {
             kind: SessionKind::Launched,
             read_only: tab.read_only,
             incognito: tab.incognito,
-            context_id,
+            context,
             backing: Backing::Shared(shared.clone()),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -3012,6 +3058,7 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            opened: Mutex::default(),
             tasks: Mutex::new(Vec::new()),
             ended: AtomicBool::new(false),
         });
@@ -3046,8 +3093,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
-        self.emit_updated(tab, true).await;
-        Ok((session, Some(turn)))
+        Ok((session, turn))
     }
 
     /// Put unwatched tabs to sleep, least recently used first, until a page
@@ -3061,7 +3107,7 @@ impl Sessions {
             }
             let mut candidates: Vec<Arc<Session>> = Vec::new();
             for session in self.live_sessions() {
-                if session.id == for_id || session.watched() {
+                if session.id == for_id || self.is_needed(&session) {
                     continue;
                 }
                 // One that ended by itself only waits for its stop, and
@@ -3231,6 +3277,7 @@ impl Sessions {
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
+        self.follow_windows(&shared).await;
         *slot = Some(shared.clone());
         tracing::info!(
             engine = cfg.engine.as_str(),
@@ -3270,10 +3317,15 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&session.id);
             session.detach().await;
+            // A window on its way to be a tab: nobody knows of it.
+            if self.tab(&session.id).is_none() {
+                continue;
+            }
             if session.tab.persists() {
                 self.emit_updated(&session.tab, false).await;
             } else {
                 self.remove_tab(&session.id);
+                drop(session.tab.start.lock().await);
                 self.emit_stopped(&session.id, "crashed").await;
             }
         }
@@ -3406,7 +3458,7 @@ impl Sessions {
             return;
         };
         // Somebody may have begun to watch it since it was chosen.
-        if reason == "idle" && session.watched() {
+        if reason == "idle" && self.is_needed(&session) {
             return;
         }
         if !session.tab.persists() {
@@ -3418,6 +3470,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         session.shutdown().await;
+        self.window_left(&session.tab);
         self.emit_updated(&session.tab, false).await;
         if close_browser {
             self.shutdown_browser_soon().await;
@@ -3498,6 +3551,7 @@ impl Sessions {
             last_used_ms: AtomicU64::new(now as u64),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
             field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
@@ -3513,6 +3567,7 @@ impl Sessions {
             early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            window: None,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3521,7 +3576,7 @@ impl Sessions {
             kind: SessionKind::Attached { owns_page },
             read_only,
             incognito: false,
-            context_id: None,
+            context: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -3569,6 +3624,7 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            opened: Mutex::default(),
             tasks: Mutex::new(vec![handler_task]),
             ended: AtomicBool::new(false),
         });
@@ -3736,10 +3792,13 @@ impl Sessions {
         let Some(tab) = tab else {
             return false;
         };
-        tab.remove_download_files();
+        let has_it = |other: &Arc<Tab>| other.downloads_dir == tab.downloads_dir;
+        tab.remove_download_files(!self.list_tabs().iter().any(has_it));
         if tab.persists() {
             self.persist();
         }
+        self.window_left(&tab);
+        drop(tab.start.lock().await);
         self.emit_stopped(id, reason).await;
         if close_browser {
             self.shutdown_browser_soon().await;
@@ -5288,6 +5347,17 @@ async fn launch_resolved(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
+    // Pages get theirs from the worker (`SharedBrowser::user_agent`), but a
+    // window that a site opens asks for its first document before that, and
+    // sites that refuse "HeadlessChrome" have sign-ins in one. A provider's
+    // browser says what it wants to, and Windows prints no version.
+    let user_agent = match headless && provided.is_none() && !cfg!(windows) {
+        true => {
+            let version = crate::functions::doctor::version_soon(&resolved.path).await;
+            version.and_then(|version| resize::plain_user_agent(&version))
+        }
+        false => None,
+    };
     let config = |no_sandbox: bool| {
         build_browser_config(
             cfg,
@@ -5297,6 +5367,7 @@ async fn launch_resolved(
             profile,
             live_extension,
             provided,
+            user_agent.as_deref(),
         )
         .map_err(config_failure)
     };
@@ -5530,6 +5601,7 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
+#[allow(clippy::too_many_arguments)]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
@@ -5538,6 +5610,7 @@ fn build_browser_config(
     profile_dir: &std::path::Path,
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
+    user_agent: Option<&str>,
 ) -> Result<BrowserConfig, String> {
     let mut builder = BrowserConfig::builder();
     // A provider that leaves default switches out gets chromiumoxide's
@@ -5600,6 +5673,9 @@ fn build_browser_config(
     };
     if no_sandbox {
         builder = builder.no_sandbox();
+    }
+    if let Some(user_agent) = user_agent {
+        builder = builder.arg(("user-agent", user_agent));
     }
     if let Some(launch) = provided {
         // A switch the browser passes too gets the provider's values after
@@ -5812,7 +5888,7 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
                 let inactive_after_ms = sessions.config.load().inactive_after_ms;
                 // A recording holds a screencast consumer too; a live-view
                 // stream holds the tab like a viewer.
-                if inactive_after_ms == 0 || session.watched() {
+                if inactive_after_ms == 0 || sessions.is_needed(&session) {
                     return None;
                 }
                 let due_ms = session
@@ -5934,8 +6010,9 @@ const TITLE_WATCH_SCRIPT: &str = r#"(() => {
 
 /// Install the title watcher for every document this page loads from now
 /// on: the binding (exposed only to the watcher's isolated world) and the
-/// new-document script. False when the engine refuses either.
-async fn arm_title_watch(page: &Page) -> bool {
+/// new-document script, which runs at once in a page that is `loaded`. False
+/// when the engine refuses either.
+async fn arm_title_watch(page: &Page, loaded: bool) -> bool {
     let Ok(binding) = runtime::AddBindingParams::builder()
         .name(TITLE_BINDING)
         .execution_context_name(TITLE_WORLD)
@@ -5946,6 +6023,7 @@ async fn arm_title_watch(page: &Page) -> bool {
     let Ok(script) = cdp_page::AddScriptToEvaluateOnNewDocumentParams::builder()
         .source(TITLE_WATCH_SCRIPT)
         .world_name(TITLE_WORLD)
+        .run_immediately(loaded)
         .build()
     else {
         return false;
@@ -6074,7 +6152,7 @@ async fn spawn_event_pumps(
     // re-reading the list on a timer. Best-effort: an engine without
     // isolated worlds or bindings keeps the title read at each navigation.
     if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await
-        && arm_title_watch(page).await
+        && arm_title_watch(page, session.tab.is_new_window()).await
     {
         let s = session.clone();
         let sx = sessions.clone();
@@ -6300,6 +6378,7 @@ async fn spawn_event_pumps(
     // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         let s = session.clone();
+        let sx = sessions.clone();
         let noted = noted.clone();
         // One waiting restart is enough, it serves every navigation before it.
         let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
@@ -6314,6 +6393,7 @@ async fn spawn_event_pumps(
                 let url = format!("{}{fragment}", event.frame.url);
                 s.tab.arrive(&url);
                 let _ = recast.try_send(());
+                sx.check_window(&s, &url);
                 let _ = noted.try_send(url);
             }
         }));
@@ -6492,17 +6572,25 @@ async fn spawn_event_pumps(
     // begin/progress events feed the downloads panel. Only armed when the
     // worker owns the download policy. The behavior is per browser context,
     // so every regular tab hears every regular tab's downloads: the begin
-    // event's frame id keeps each tab to its own.
-    if session.tab.downloads_dir.is_some() {
-        if let Ok(mut events) = page
-            .event_listener::<cdp_browser::EventDownloadWillBegin>()
-            .await
-        {
+    // event's frame id keeps each tab to its own, and to those of the windows
+    // that its page opened for them alone.
+    if session.tab.downloads_dir.is_some()
+        && let Backing::Shared(shared) = &session.backing
+    {
+        let (begun, progress) = {
+            let browser = shared.browser.lock().await;
+            tokio::join!(
+                browser.event_listener::<cdp_browser::EventDownloadWillBegin>(),
+                browser.event_listener::<cdp_browser::EventDownloadProgress>(),
+            )
+        };
+        if let Ok(mut events) = begun {
             let s = session.clone();
             let sx = sessions.clone();
             tasks.push(tokio::spawn(async move {
                 while let Some(event) = events.next().await {
-                    if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
+                    let own = main_frame.as_ref() == Some(&event.frame_id);
+                    if !sx.downloads_here(&s, own, &event.frame_id).await {
                         continue;
                     }
                     let refused = !origin_policy_for(&sx.config.load(), &event.url).downloads;
@@ -6518,21 +6606,20 @@ async fn spawn_event_pumps(
                     }
                     // A navigation waiting on this frame ends here: the url
                     // was a file, not a page.
-                    s.download_began.send_replace(Some(BeganDownload {
-                        guid: event.guid.clone(),
-                        file_name: event.suggested_filename.clone(),
-                        refused,
-                    }));
+                    if own {
+                        s.download_began.send_replace(Some(BeganDownload {
+                            guid: event.guid.clone(),
+                            file_name: event.suggested_filename.clone(),
+                            refused,
+                        }));
+                    }
                     if !refused {
                         emit_download_changed(&sx, &s).await;
                     }
                 }
             }));
         }
-        if let Ok(mut events) = page
-            .event_listener::<cdp_browser::EventDownloadProgress>()
-            .await
-        {
+        if let Ok(mut events) = progress {
             let s = session.clone();
             let sx = sessions.clone();
             tasks.push(tokio::spawn(async move {
@@ -7255,6 +7342,7 @@ mod tests {
             last_used_ms: AtomicU64::new(1),
             activity: tokio::sync::Notify::new(),
             expiry: Mutex::new(None),
+            start: tokio::sync::Mutex::default(),
             frame_seq: AtomicU64::new(0),
             field_rev: AtomicU64::new(0),
             ref_counter: AtomicU64::new(0),
@@ -7270,6 +7358,7 @@ mod tests {
             early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
+            window: None,
         }
     }
 
@@ -7394,6 +7483,7 @@ mod tests {
                 index: 0,
                 pending: None,
             },
+            window: None,
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -7469,6 +7559,7 @@ mod provider_launch_tests {
             &profile,
             None,
             provided,
+            None,
         )
         .unwrap();
         let mut child = config.launch().unwrap();
