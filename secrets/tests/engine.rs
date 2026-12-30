@@ -15,6 +15,7 @@ use secrets::access::CallerDirectory;
 use secrets::api::ids;
 use secrets::crypto::MasterKey;
 use secrets::detect::Detector;
+use secrets::form::forms::Forms;
 use secrets::keys::EnvKey;
 use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths};
@@ -74,6 +75,10 @@ async fn console_stores_router_resolves_others_are_refused() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -464,6 +469,10 @@ async fn env_variables_are_shared_written_and_followed() {
     store.open().await.unwrap();
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -697,6 +706,10 @@ async fn status_key_and_the_reason_reach_the_console() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -798,6 +811,10 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -1024,6 +1041,10 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),

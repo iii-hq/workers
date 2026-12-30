@@ -262,7 +262,12 @@ pub struct ListResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ResolveResponse {
     pub name: String,
+    /// For what a person typed in a private form with several fields: the
+    /// only `secret` one, else all of them as JSON text.
     pub value: SecretString,
+    /// What a person typed in a private form, by field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, SecretString>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -491,6 +496,7 @@ mod tests {
         let resolved = ResolveResponse {
             name: "A".into(),
             value: "sk-very-secret-value-1234".into(),
+            fields: None,
         };
         for printed in [format!("{set:?}"), format!("{resolved:#?}")] {
             assert!(!printed.contains("very-secret"), "{printed}");

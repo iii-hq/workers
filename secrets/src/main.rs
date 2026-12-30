@@ -14,6 +14,7 @@ use tracing_subscriber::EnvFilter;
 
 use secrets::access::CallerDirectory;
 use secrets::detect::Detector;
+use secrets::form::forms::Forms;
 use secrets::keys::EnvKey;
 use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths, configuration};
@@ -92,6 +93,10 @@ async fn run(cli: Cli, env_key: EnvKey, env_token: Option<String>) -> anyhow::Re
     }
     let ctx = Arc::new(Ctx {
         iii: iii.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(iii.clone())),
+        ),
         store: store.clone(),
         callers: CallerDirectory::new(iii.clone()),
         manager,
