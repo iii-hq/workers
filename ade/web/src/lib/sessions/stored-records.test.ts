@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   directCallEnvelope,
   functionOfStoredType,
+  heldCall,
   observerFiredOf,
   sourceOfStored,
   takesArgs,
+  wrappedArguments,
 } from './stored-records'
 
 describe('sourceOfStored', () => {
@@ -365,6 +367,189 @@ describe('directCallEnvelope', () => {
       undefined,
     ]) {
       expect(directCallEnvelope(read, args)).toBeNull()
+    }
+  })
+})
+
+describe('wrappedArguments', () => {
+  it('is the payload, or the arguments beside function without one', () => {
+    const envelope = { function: 'a::b', description: 'd', namespace: 'n' }
+    expect(wrappedArguments({ ...envelope, path: 'x', all: true })).toEqual({
+      path: 'x',
+      all: true,
+    })
+    expect(wrappedArguments({ ...envelope, payload: { p: 1 }, q: 2 })).toEqual({
+      p: 1,
+    })
+    expect(wrappedArguments({ ...envelope, payload: '{"p":1}' })).toEqual({
+      p: 1,
+    })
+    expect(wrappedArguments({ ...envelope, payload: null, q: 2 })).toEqual({})
+    expect(wrappedArguments(envelope)).toEqual({})
+  })
+
+  it('keeps a payload text that holds no object as written', () => {
+    expect(wrappedArguments({ function: 'a::b', payload: 'x' })).toBe('x')
+  })
+})
+
+describe('heldCall', () => {
+  const long = 'é'.repeat(300)
+  const cut = `${'é'.repeat(256)}…`
+  const held = (input: unknown) => ({ functionId: 'notes::update', input })
+  const kept = { functionId: 'notes::update', unresolvedTarget: false }
+
+  it('keeps the written request when the gate only cut or masked it', () => {
+    const written = {
+      text: long,
+      env: { TOKEN: 'abc', LANG: 'C' },
+      tags: ['a', long, 1, null, true],
+    }
+    const excerpt = {
+      tags: ['a', cut, 1, null, true],
+      text: cut,
+      env: { LANG: 'C', TOKEN: '<redacted>' },
+    }
+    expect(heldCall(held(excerpt), { input: written })).toEqual({
+      ...kept,
+      input: written,
+    })
+    expect(heldCall(held({}), { input: {} })).toEqual({ ...kept, input: {} })
+  })
+
+  it('adds the folder scope the harness stamps to the written request', () => {
+    const fs_scope = { root: '/w', grants: ['/g'], boundary: 'workspace' }
+    const record = held({ text: cut, fs_scope })
+    const request = { ...kept, input: { text: long, fs_scope } }
+    expect(heldCall(record, { input: { text: long } })).toEqual(request)
+    // The same record can come again.
+    expect(heldCall(record, request)).toEqual(request)
+  })
+
+  it("takes the gate's request when it differs, and keeps the written one", () => {
+    const differ: [excerpt: unknown, written: unknown][] = [
+      [{ path: 'b' }, { path: 'a' }],
+      [{ path: 'a', all: true }, { path: 'a' }],
+      [{ path: 'a' }, { path: 'a', all: true }],
+      [{ paths: 'a' }, { path: 'a' }],
+      [{ n: 1 }, { n: '1' }],
+      [{ paths: ['a'] }, { paths: ['a', 'b'] }],
+      [{ paths: ['a'] }, { paths: { 0: 'a' } }],
+      // Cut, but not from what was written.
+      [{ text: cut }, { text: `x${long}` }],
+      // As long as a cut value, but not cut.
+      [{ text: `${'é'.repeat(255)}…` }, { text: long }],
+      // The model wrote a folder scope; the harness sends its own.
+      [{ fs_scope: { root: '/w' } }, { fs_scope: { root: '/a' } }],
+      // Written in another place: under another name, or in a JSON text.
+      [{ text: cut }, { body: long }],
+      [{ token: '<redacted>' }, { key: 'a' }],
+      [{ note: { text: cut } }, { note: JSON.stringify({ text: long }) }],
+      [{ note: { text: cut } }, { text: long }],
+      // A name every object inherits is not an argument of this one.
+      [{ toString: '<redacted>' }, { path: 'a' }],
+      ['<max-depth>', { path: 'a' }],
+    ]
+    for (const [excerpt, written] of differ) {
+      expect(heldCall(held(excerpt), { input: written })).toEqual({
+        ...kept,
+        input: excerpt,
+        inputExcerpt: true,
+        writtenInput: written,
+      })
+    }
+  })
+
+  it('puts a value the gate cut or masked back from the same place', () => {
+    const merged: [excerpt: unknown, written: unknown, input: unknown][] = [
+      // One value differs, the others are the written ones.
+      [
+        { body: cut, tags: [cut, 'b'], token: '<redacted>', n: 2 },
+        { body: long, tags: [long, 'b'], token: 'abc', n: 1 },
+        { body: long, tags: [long, 'b'], token: 'abc', n: 2 },
+      ],
+      // The folder scope the harness adds stays with the rest it changed.
+      [
+        { body: cut, n: 1, fs_scope: { root: '/w' } },
+        { body: long, n: '1' },
+        { body: long, n: 1, fs_scope: { root: '/w' } },
+      ],
+      // Only what the gate's text starts is put back.
+      [
+        { body: cut, n: [cut, 1] },
+        { body: `x${long}`, n: [long] },
+        { body: cut, n: [long, 1] },
+      ],
+    ]
+    for (const [excerpt, written, input] of merged) {
+      expect(heldCall(held(excerpt), { input: written })).toMatchObject({
+        input,
+        inputExcerpt: true,
+      })
+    }
+  })
+
+  /* The transcript doesn't say which part of such arguments was sent. */
+  it("shows the gate's copy as it is when the arguments read two ways", () => {
+    const excerpt = { text: cut, token: '<redacted>' }
+    const sent = { text: long, token: 'a' }
+    for (const writtenInput of [
+      { n: 1, payload: sent },
+      { payload: sent },
+      { function: 'notes::update', ...sent },
+      { ...sent, payload: { n: 1 } },
+      { ...sent, payload: JSON.stringify(sent) },
+    ]) {
+      for (const input of [writtenInput, sent]) {
+        expect(heldCall(held(excerpt), { input, writtenInput })).toEqual({
+          ...kept,
+          input: excerpt,
+          inputExcerpt: true,
+          writtenInput,
+        })
+      }
+    }
+  })
+
+  it('changes nothing when the same record comes again', () => {
+    const written = { text: long, n: '1' }
+    const excerpt = { text: cut, n: 1 }
+    for (const row of [
+      { input: undefined },
+      { input: written },
+      { input: written, writtenInput: { ...written, payload: {} } },
+      { input: { ...written, _streaming: 'é' } },
+    ]) {
+      const first = { ...row, ...heldCall(held(excerpt), row) }
+      const again = { ...first, ...heldCall(held(excerpt), first) }
+      expect(again).toEqual(first)
+    }
+  })
+
+  it("never calls the gate's own copy the written request", () => {
+    const row = { input: { n: 1 }, inputExcerpt: true }
+    expect(heldCall(held({ n: 2 }), row).writtenInput).toBeUndefined()
+    const known = { ...row, writtenInput: { n: '1' } }
+    expect(heldCall(held({ n: 2 }), known).writtenInput).toEqual({ n: '1' })
+  })
+
+  it("takes the gate's request when the written one is not known", () => {
+    const rows = [
+      undefined,
+      { input: undefined },
+      // Still being written, or with an argument of that name: the text there
+      // can be only a start of the one sent.
+      { input: { path: 'é'.repeat(260), _streaming: 'é' } },
+    ]
+    for (const row of rows) {
+      for (const excerpt of [{}, { path: 'a' }, { path: cut }, '<redacted>']) {
+        expect(heldCall(held(excerpt), row)).toEqual({
+          ...kept,
+          input: excerpt,
+          inputExcerpt: true,
+          writtenInput: row?.input,
+        })
+      }
     }
   })
 })
