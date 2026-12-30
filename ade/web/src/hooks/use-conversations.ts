@@ -356,6 +356,14 @@ export function emptyConversation(
   }
 }
 
+/** Nobody has said anything here yet: notices of the chat's own, like one that
+    a message was not sent, are no message. */
+export function hasOnlyNotices({
+  messages,
+}: Pick<Conversation, 'messages'>): boolean {
+  return messages.every((message) => message.role === 'system')
+}
+
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
     only way back to it. */
@@ -363,8 +371,7 @@ export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
-  const unsent = (c: Conversation) =>
-    c.draft === true && c.messages.length === 0
+  const unsent = (c: Conversation) => c.draft === true && hasOnlyNotices(c)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -1554,7 +1561,7 @@ export function applyCatalogModelFallback(
       draftModel &&
       validModels.has(draftModel) &&
       c.draft &&
-      c.messages.length === 0 &&
+      hasOnlyNotices(c) &&
       !c.agentProfile?.model
     ) {
       if (c.model === draftModel) return c
@@ -1567,7 +1574,7 @@ export function applyCatalogModelFallback(
         interimModel !== fallbackModel &&
         c.draft &&
         c.model === interimModel &&
-        c.messages.length === 0
+        hasOnlyNotices(c)
       ) {
         changed = true
         return { ...c, model: fallbackModel }
