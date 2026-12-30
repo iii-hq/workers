@@ -99,6 +99,9 @@ fs:
   # The exec side can't be fs-jailed (children read the host freely), which
   # is why /etc/shadow ALSO appears in denylist_patterns above; /etc/passwd
   # is world-readable by design and gets no exec tripwire.
+  # The folders where the `secrets` worker keeps its values, their keys and
+  # the manager token are denied too, and are not listed: a list of your own
+  # does not lose them. A `data_dir` or `key_file` you moved goes here.
   denylist_paths:
     - /etc/passwd
     - /etc/shadow

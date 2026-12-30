@@ -163,7 +163,7 @@ pub fn build_runtime(cfg: &ShellConfig, iii: &IIIClient) -> Result<ShellRuntime,
         host_roots: config.fs.roots(),
         max_read_bytes: config.fs.max_read_bytes,
         max_write_bytes: config.fs.max_write_bytes,
-        denylist_paths: config.fs.denylist_paths.clone(),
+        denylist_paths: config.fs.denied_paths(),
         // D4: shell::fs honors the SAME protected globs the code surface uses,
         // so secrets are declared once (under `code.non_accessible_globs`).
         non_accessible_globs: config.code.non_accessible_globs.clone(),

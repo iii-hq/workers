@@ -200,7 +200,7 @@ impl ExecOverrides {
     }
 }
 
-/// Canonicalize every jail root + every `denylist_paths` entry the same way
+/// Canonicalize every jail root + every denied path the same way
 /// `HostFsBackend::try_new` does, so the confinement helpers see the identical
 /// inputs. An unreachable root is an operator config error (surfaced S216); a
 /// non-existent denylist entry can't be escaped through, so it is kept as-is.
@@ -217,8 +217,9 @@ pub(crate) fn jail_inputs(cfg: &ShellConfig) -> Result<(Vec<PathBuf>, Vec<PathBu
             host_roots_canon.push(canon);
         }
     }
-    let mut denylist_canon = Vec::with_capacity(cfg.fs.denylist_paths.len());
-    for deny in &cfg.fs.denylist_paths {
+    let denied = cfg.fs.denied_paths();
+    let mut denylist_canon = Vec::with_capacity(denied.len());
+    for deny in &denied {
         match std::fs::canonicalize(deny) {
             Ok(c) => denylist_canon.push(c),
             Err(_) => denylist_canon.push(deny.clone()),
