@@ -1113,15 +1113,13 @@ export function Composer({
       const kept = held.filter((a) => !newer.has(a.id))
       if (kept.length < held.length) {
         for (const a of held) {
-          if (newer.has(a.id))
-            graveyardRef.current.set(a.id, buried(a))
+          if (newer.has(a.id)) graveyardRef.current.set(a.id, buried(a))
         }
         updateAttachments(kept, { reason: 'remove' })
       }
-      updateAttachments(
-        [...held.map((a) => newer.get(a.id) ?? a), ...added],
-        { reason: 'attach' },
-      )
+      updateAttachments([...held.map((a) => newer.get(a.id) ?? a), ...added], {
+        reason: 'attach',
+      })
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
       lexicalEditorRef.current?.update(() => {
@@ -1205,7 +1203,7 @@ export function Composer({
       },
       { skipInitialization: true },
     )
-  }, [])
+  }, [buried])
 
   // Ids and bytes learned about chips after they were attached (see the
   // prop). Merging by id keeps the composer's list authoritative: a chip the
