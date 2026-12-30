@@ -236,10 +236,15 @@ fn where_it_is(now: &Place, was: Option<&Place>) -> String {
 }
 
 /// What an agent waited for is over. `tab`: the page it waits for, which may be a
-/// window of the one the person had.
-pub fn over(ended: &Ended, tab: &str, now: &Place) -> String {
+/// window of the one the person had. `now`: where it is, if it is still open.
+pub fn over(ended: &Ended, tab: &str, now: Option<&Place>) -> String {
     let time = long(ended.since, ended.until);
     let was = (ended.tab == tab).then_some(&ended.was);
+    let Some(now) = now else {
+        return format!(
+            "The person said that it is done, after {time}, and the tab is closed now."
+        );
+    };
     let place = where_it_is(now, was);
     match ended.how {
         How::GivenBack => format!(
@@ -430,17 +435,23 @@ mod tests {
         };
         let now = place("https://a.test/orders", "Orders");
         assert_eq!(
-            over(&ended(How::GivenBack), "b4", &now),
+            over(&ended(How::GivenBack), "b4", Some(&now)),
             "The page is yours again, after 3 minutes. It is at “Orders” now; it was at “Sign \
              in”. Take a new snapshot before you act."
         );
         // A window that came with the page was elsewhere, if anywhere.
-        assert!(over(&ended(How::Left), "b5", &now).contains("done. It is at “Orders” now. Take"));
+        assert!(
+            over(&ended(How::Left), "b5", Some(&now)).contains("done. It is at “Orders” now. Take")
+        );
         // Without a title it is its address, less what a query has in it.
         let nameless = place("https://a.test/in?token=1", "");
-        let said = over(&ended(How::Confirmed), "b4", &nameless);
+        let said = over(&ended(How::Confirmed), "b4", Some(&nameless));
         assert!(said.contains("at https://a.test/in now") && !said.contains("token"));
-        assert!(over(&ended(How::InPage), "b4", &was).contains("It is still at “Sign in”."));
+        assert!(over(&ended(How::InPage), "b4", Some(&was)).contains("It is still at “Sign in”."));
+        assert_eq!(
+            over(&ended(How::Confirmed), "b4", None),
+            "The person said that it is done, after 3 minutes, and the tab is closed now."
+        );
         for (went, says) in [
             (Went::Answered, "The person answered what the page asked"),
             (

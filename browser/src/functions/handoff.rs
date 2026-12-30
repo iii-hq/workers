@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use super::{get_session, get_tab, in_page_confirm, no_tab};
 use crate::caller::Caller;
 use crate::field::ask::Went;
-use crate::holder::{Ended, Held, How, Place, words};
+use crate::holder::{Ended, How, Place, words};
 use crate::session::{Session, Sessions, now_ms};
 
 /// The page-global function (`Runtime.addBinding`) the continue control
@@ -186,7 +186,7 @@ pub fn remove_script(handoff_id: &str) -> String {
 enum Over {
     /// A request, or a person's time with the page.
     Ended(Ended),
-    /// The tab closed under it, and the person is in a window that it opened.
+    /// The tab closed under it. The person may be in a window that it opened.
     Closed,
     /// What the page asked them is no longer theirs to answer, after so many ms.
     Asked(Went, i64),
@@ -196,7 +196,7 @@ enum Over {
 }
 
 /// Wait until no person has the tab, or is asked something by its page. `first`:
-/// what it waits for, for a call that gives up.
+/// what it waits for, which it tells of: its own request, or what comes first.
 async fn until_it_is_free(sessions: &Sessions, tab: &str, first: &mut Option<String>) -> Over {
     let mut asked_them = None;
     loop {
@@ -314,7 +314,8 @@ pub(super) async fn wait_for_person(
     if sessions.tab(&req.session_id).is_none()
         && let Some(ended) = handoff_id.as_ref().and_then(ended_with_tab)
     {
-        return Ok(told(sessions, &req.session_id, None, Some(Over::Ended(ended))).await);
+        let over = Some(Over::Ended(ended));
+        return Ok(told(sessions, &req.session_id, handoff_id, over).await);
     }
     let tab = get_tab(sessions, &req.session_id)?;
     let who = sessions.agent_of(&Caller::of_call(false, None), &tab.id);
@@ -340,6 +341,7 @@ pub(super) async fn wait_for_person(
     } else if waits_for.is_none() && handoff_id.is_some() {
         return Ok(told(sessions, &tab.id, handoff_id, Some(Over::Unknown)).await);
     }
+    let is_for_page = waits_for.is_none();
     // What it asked for itself comes first.
     let mut id =
         waits_for.or_else(|| sessions.read_holds(|holds| holds.own_request(&tab.id, &who)));
@@ -347,7 +349,7 @@ pub(super) async fn wait_for_person(
     let waits = id.as_deref().map(|id| sessions.waits_for(id));
     let over = {
         let ends = async {
-            match id.clone() {
+            match id.clone().filter(|_| !is_for_page) {
                 Some(id) => {
                     let over = until_it_ends(sessions, &id).await;
                     until_nobody_is_asked(sessions, &tab.id, &over).await;
@@ -386,15 +388,21 @@ async fn told(
     handoff_id: Option<String>,
     over: Option<Over>,
 ) -> HandoffOutput {
-    let place = place_of(sessions, tab).await.unwrap_or_default();
+    let place = place_of(sessions, tab).await;
+    // What the person said that they did is done, with the tab or without.
+    let is_done = |ended: &Ended| matches!(ended.how, How::Confirmed | How::InPage);
+    let over = match over {
+        Some(Over::Ended(ended)) if is_done(&ended) => Some(Over::Ended(ended)),
+        _ if place.is_none() => Some(Over::Closed),
+        over => over,
+    };
     let held = sessions.held(tab);
-    let is_request = |held: &Held| held.asked.is_some();
     let (confirmed, via, was, mut detail) = match &over {
         Some(Over::Ended(ended)) => {
             let via = resolved_via(ended.how);
             let is_done = !matches!(ended.how, How::Expired | How::Replaced | How::Closed);
             let was = (is_done && ended.tab == tab).then(|| ended.was.clone());
-            (is_done, via, was, words::over(ended, tab, &place))
+            (is_done, via, was, words::over(ended, tab, place.as_ref()))
         }
         Some(Over::Asked(went, time)) => {
             let is_answered = *went == Went::Answered;
@@ -407,7 +415,7 @@ async fn told(
                 is_answered,
                 via,
                 None,
-                words::asked_them(*went, *time, &place),
+                words::asked_them(*went, *time, &place.clone().unwrap_or_default()),
             )
         }
         Some(Over::Closed) => (
@@ -427,8 +435,9 @@ async fn told(
             (false, "timeout", None, detail)
         }
     };
-    // An agent said that it is done, and the person is still there.
-    if let Some(held) = held.filter(|held| confirmed && !is_request(held)) {
+    // An agent said that it is done, and the person is still there, or has
+    // something else to do that another agent asked for.
+    if let Some(held) = held.filter(|_| confirmed) {
         detail = format!("{detail} {}", words::meanwhile(tab, &held, now_ms()));
     }
     // It gave up on that alone.
@@ -441,6 +450,7 @@ async fn told(
         Some(Over::Ended(ended)) => Some(ended.id),
         _ => None,
     };
+    let place = place.unwrap_or_default();
     HandoffOutput {
         confirmed,
         handoff_id: ended.or(handoff_id),

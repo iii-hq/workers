@@ -331,9 +331,10 @@ struct Asking {
     looked: Option<Instant>,
     seen: Option<Instant>,
     /// When a person's screen called it, and the last questions that a person
-    /// answered.
+    /// answered, with whether the page has the answer: until then it may yet
+    /// refuse it.
     person: Option<Instant>,
-    answered: VecDeque<String>,
+    answered: VecDeque<(String, bool)>,
     /// The page (by the tab's generation) that asked lately, when, and whether
     /// it was told to stop.
     page: u64,
@@ -547,12 +548,20 @@ impl Asks {
                     // Whether that goes through is not known yet.
                     (None, Some(open)) if open.answering => {}
                     (None, Some(_)) => return Went::Alone,
-                    (None, None) if inner.answered.contains(&last) => return Went::Answered,
-                    (None, None) => return Went::Gone,
+                    (None, None) => match inner.answered.iter().find(|(id, _)| *id == last) {
+                        Some((_, true)) => return Went::Answered,
+                        Some((_, false)) => {}
+                        None => return Went::Gone,
+                    },
                 }
             }
             tokio::time::sleep(TICK).await;
         }
+    }
+
+    /// The page is gone, and what it asked with it.
+    pub fn end(&self) {
+        self.lock().open.clear();
     }
 
     /// The questions that wait for a person.
@@ -1546,7 +1555,7 @@ impl Session {
             };
             // Before the page has it: the question may be gone the moment after.
             if by == By::Person {
-                inner.answered.push_back(id.to_string());
+                inner.answered.push_back((id.to_string(), false));
                 if inner.answered.len() > MAX_ANSWERED {
                     inner.answered.pop_front();
                 }
@@ -1589,8 +1598,14 @@ impl Session {
             }
         };
         let mut inner = self.asks().lock();
-        if done != Ok(true) {
-            inner.answered.retain(|answered| answered != id);
+        match done {
+            Ok(true) => {
+                let mut answered = inner.answered.iter_mut();
+                if let Some((_, has_it)) = answered.find(|(answered, _)| answered == id) {
+                    *has_it = true;
+                }
+            }
+            _ => inner.answered.retain(|(answered, _)| answered != id),
         }
         let closed = match &done {
             // Asked on.
@@ -1840,7 +1855,7 @@ mod tests {
         let ways: [(Goes, Went); 5] = [
             (
                 |inner| {
-                    inner.answered.push_back("a1".to_string());
+                    inner.answered.push_back(("a1".to_string(), true));
                     inner.close("a1", true);
                 },
                 Went::Answered,
@@ -1848,7 +1863,8 @@ mod tests {
             // And the next question of the page before anybody looked.
             (
                 |inner| {
-                    inner.answered.extend(["a1", "a2"].map(str::to_string));
+                    let both = ["a1", "a2"].map(|id| (id.to_string(), true));
+                    inner.answered.extend(both);
                     inner.close("a1", true);
                 },
                 Went::Answered,
@@ -1871,12 +1887,39 @@ mod tests {
                 let mut inner = asks.lock();
                 inner.person = Some(Instant::now());
                 // Of another question, earlier.
-                inner.answered.push_back("a0".to_string());
+                inner.answered.push_back(("a0".to_string(), true));
             }
             let (how, ()) = tokio::join!(asks.until_answered(), async {
                 tokio::time::sleep(TICK / 2).await;
                 goes(&mut asks.lock());
             });
+            assert_eq!(how, went);
+        }
+    }
+
+    // Prevents: a person who answers as the page goes counts as having answered,
+    // though the page never had it.
+    #[tokio::test]
+    async fn an_answer_counts_once_the_page_has_it() {
+        for has_it in [true, false] {
+            let asks = Asks::default();
+            asked(&asks, "a1", "confirm");
+            asks.lock().person = Some(Instant::now());
+            let (how, ()) = tokio::join!(asks.until_answered(), async {
+                tokio::time::sleep(TICK / 2).await;
+                {
+                    let mut inner = asks.lock();
+                    inner.answered.push_back(("a1".to_string(), false));
+                    inner.close("a1", false);
+                }
+                tokio::time::sleep(TICK * 3).await;
+                let mut inner = asks.lock();
+                match has_it {
+                    true => inner.answered[0].1 = true,
+                    false => inner.answered.clear(),
+                }
+            });
+            let went = if has_it { Went::Answered } else { Went::Gone };
             assert_eq!(how, went);
         }
     }

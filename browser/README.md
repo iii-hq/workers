@@ -1858,8 +1858,10 @@ in `browser::on-session-updated`, says who has a page now:
   its next step, with `status: "held"`.
 - **What is.** An agent can look all the time: snapshots, screenshots, the
   console, the network and the lists. `detail` says that a person has the page.
-- **To wait for it**, an agent calls `browser::handoff` without `instructions`.
-  It returns `via: "given_back"`, where the page is now and where it `was`.
+- **To wait for it**, an agent calls `browser::handoff` without `instructions`
+  or `handoff_id`. It returns once no person has the page and nobody asks them
+  for anything there, with `via: "given_back"` (or how its own request went),
+  where the page is now and where it `was`.
 - **It always comes back**, and with the tab when that closes. A worker that
   starts again keeps a page a person's (in `tabs.json`, but for an incognito
   tab, which is gone then) and counts its times anew.

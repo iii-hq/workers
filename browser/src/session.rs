@@ -2410,6 +2410,7 @@ impl Session {
             self.ended.store(true, Ordering::Relaxed);
             tasks.drain(..).for_each(|task| task.abort());
         }
+        self.asks().end();
         for dir in self
             .upload_dirs
             .lock()
