@@ -643,14 +643,16 @@ impl Sessions {
         Ok(())
     }
 
-    /// Close the page of a window that is no tab, unless that is done.
-    async fn forget(&self, session: &Session) {
+    /// Close the page of a window that is no tab, unless that is done. It may
+    /// be the browser's last one, if its opener was closed meanwhile.
+    async fn forget(self: &Arc<Self>, session: &Session) {
         let was_live = {
             let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
             live.remove(&session.id).is_some()
         };
         if was_live {
             session.shutdown().await;
+            self.shutdown_browser_soon().await;
         }
     }
 
