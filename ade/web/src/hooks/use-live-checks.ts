@@ -115,14 +115,19 @@ export function useLiveChecks({
 
     const look = async (
       due: readonly PullRequestRow[],
-      { slow = false, fresh = false } = {},
+      { slow = false } = {},
     ) => {
       const { read } = latest.current
       if (!read || due.length === 0) return
-      for (const row of due) told.delete(pullRequestKey(row))
+      // Also when a round comes first: the event is answered by this read.
+      const fresh = new Set(
+        due.filter((row) => told.delete(pullRequestKey(row))),
+      )
       reading.current = true
       const answers = await Promise.all(
-        due.map((row) => read(row, { fresh }).catch(() => null)),
+        due.map((row) =>
+          read(row, { fresh: fresh.has(row) }).catch(() => null),
+        ),
       )
       reading.current = false
       if (!alive) return
@@ -160,11 +165,12 @@ export function useLiveChecks({
       const due = latest.current.open.filter((row) =>
         told.has(pullRequestKey(row)),
       )
-      told.clear()
       // Observed again when back in sight, and read then.
-      if (!inSight()) return follow()
-      if (over) latest.current.onSettled()
-      else void look(due, { fresh: true })
+      const seen = inSight()
+      if (seen && !over) void look(due)
+      else if (seen) latest.current.onSettled()
+      told.clear()
+      if (!seen) return follow()
       over = false
     }
     const tell = (key: string) => {

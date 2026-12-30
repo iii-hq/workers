@@ -155,6 +155,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   tab.remove()
+  resetKnownChecksForTests()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -385,7 +386,22 @@ describe('useLiveChecks with an event', () => {
     await pass(AFTER_EVENTS_MS)
     expect(gh).toHaveBeenCalledTimes(2)
     expect(shown[0].counts).toEqual(counts(1))
-    resetKnownChecksForTests()
+  })
+
+  it('nor does a slow round that comes before the event is read', async () => {
+    const gh = vi.fn(async () => answer(4))
+    await settle()
+    await rounds(SLOW_ROUND - 4)
+    await pass(LIVE_CHECKS_MS - 1_000)
+    read.mockImplementation((row, options) =>
+      readSharedChecks(row, gh, options),
+    )
+    await readSharedChecks(pr(), gh)
+    gh.mockResolvedValue(answer(1))
+    event()
+    await pass(1_000)
+    expect(read).toHaveBeenCalled()
+    expect(shown[0].counts).toEqual(counts(1))
   })
 
   it('answers the event at once, not after the read', async () => {
