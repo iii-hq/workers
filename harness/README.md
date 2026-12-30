@@ -2964,12 +2964,12 @@ gets no arguments and only the text the chat shows (`changed_by_hook`, under
 `reason` says why there is no picture: `needs_internet` (the app loads from
 addresses outside; `left_out` names them), `unread` (the server or the page
 couldn't be read), `no_browser` (no browser worker, or one that draws no apps),
-`no_answer` (whether there is one couldn't be asked), `no_chromium`,
-`no_sandbox`, `too_big`, `too_slow`, `too_many` (this session tried 20 within the
-last hour), `left_its_page`, `empty`, `withheld` (the app shows nothing from what
-is left of a changed call), `server_changed` (below) and `failed`. All but
-`no_answer`, `too_many` and `server_changed` are kept with the session, as a
-picture is.
+`no_answer` (whether there is one, or whether the call brought an app, couldn't
+be asked), `no_chromium`, `no_sandbox`, `too_big`, `too_slow`, `too_many` (this
+session tried 20 within the last hour), `left_its_page`, `empty`, `withheld`
+(the app shows nothing from what is left of a changed call), `server_changed`
+(below) and `failed`. All but `no_answer`, `too_many` and `server_changed` are
+kept with the session, as a picture is.
 
 Whose apps show is the person's choice, for one server or for all that have none
 of their own. The choice belongs to the server and not to its name: the harness

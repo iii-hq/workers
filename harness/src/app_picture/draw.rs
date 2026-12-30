@@ -89,7 +89,8 @@ pub enum NoPicture {
     Unread,
     /// No browser worker, or none that draws apps.
     NoBrowser,
-    /// Whether there is one couldn't be asked. Not kept.
+    /// Whether there is one, or whether the call brought an app, couldn't be
+    /// asked. Not kept.
     NoAnswer,
     /// No Chromium to draw with.
     NoChromium,
@@ -190,6 +191,12 @@ fn app_of(function_id: &str, registered: &Value) -> Option<App> {
     )
 }
 
+/// The server in the name of a tool, `mcp::<server>::<tool>`.
+fn server_in(function_id: &str) -> Option<&str> {
+    let (server, _) = function_id.strip_prefix("mcp::")?.split_once("::")?;
+    (!server.is_empty()).then_some(server)
+}
+
 fn read_id(server: &str) -> String {
     format!("mcp::{server}::ui::read")
 }
@@ -252,10 +259,15 @@ fn reason(error: &str) -> NoPicture {
 /// What it means that the registry didn't describe `render-html`: only its own
 /// word for that says that there is none.
 fn no_browser(error: &str) -> NoPicture {
-    match error.to_ascii_lowercase().contains("not_found") {
+    match is_not_found(error) {
         true => NoPicture::NoBrowser,
         false => NoPicture::NoAnswer,
     }
+}
+
+/// The registry's own word for a function that isn't registered.
+fn is_not_found(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("not_found")
 }
 
 /// Whether the browser worker's `render-html` knows `app` and `sandboxed`. One
@@ -409,9 +421,33 @@ pub async fn picture(
         json!({ "function_id": call_of.function_id, "namespace": call_of.namespace }),
         READ_MS,
     )
-    .await
-    // The server is gone: whether the call brought an app can't be told.
-    .unwrap_or_default();
+    .await;
+    let registered = match registered {
+        Ok(registered) => registered,
+        // The server is gone, and with it whether the call brought an app.
+        Err(error) if is_not_found(&error) => return Ok(None),
+        Err(error) => {
+            tracing::warn!(function_id = %call_of.function_id, %error, "whether a call brought an app was not answered");
+            let Some(server) = server_in(&call_of.function_id) else {
+                return Ok(None);
+            };
+            if servers::known(deps, ms)
+                .await?
+                .hides(&call_of.namespace, server)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(AppPicture {
+                server: server.to_string(),
+                namespace: call_of.namespace,
+                picture: None,
+                changed: None,
+                reason: Some(NoPicture::NoAnswer),
+                left_out: Vec::new(),
+                at: AgentMessage::now_ms(),
+            }));
+        }
+    };
     let Some(app) = app_of(&call_of.function_id, &registered) else {
         return Ok(None);
     };
@@ -722,6 +758,53 @@ mod tests {
             "",
         ] {
             assert_eq!(no_browser(silent), NoPicture::NoAnswer, "{silent}");
+        }
+    }
+
+    // Prevents: a registry that gives no answer reads as a call without an app.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_nobody_could_look_up_says_so_and_is_asked_again() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let tool = "mcp::garden::beds";
+        let fake = Fake::with_conversation().await;
+        let result = json!({ "entry_id": "e_r1", "message": { "role": "function_result",
+            "function_call_id": "c", "function_id": tool, "is_error": false, "timestamp": 2,
+            "content": [{ "type": "text", "text": "Three beds" }], "details": {} } });
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.entries.get_mut(MAIN).unwrap().push(result);
+            data.functions = [(tool.to_string(), Value::Null)].into();
+        }
+        let ask = || {
+            let request = json!({ "session_id": MAIN, "entry_id": "e_r1" });
+            picture(&fake.deps, serde_json::from_value(request).unwrap())
+        };
+        let silent = ask().await.unwrap().expect("a line that says why");
+        assert_eq!(silent.reason, Some(NoPicture::NoAnswer));
+        assert_eq!(silent.server, "garden");
+        let kept = (SCOPE.to_string(), MAIN.to_string());
+        assert!(!fake.data.lock().unwrap().state.contains_key(&kept));
+
+        // Registered without an app: nothing to say.
+        let plain = [(tool.to_string(), json!({}))].into();
+        fake.data.lock().unwrap().functions = plain;
+        assert!(ask().await.unwrap().is_none());
+
+        // And of a server whose apps the person doesn't want there is no line.
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.functions = [(tool.to_string(), Value::Null)].into();
+            let row = (servers::SCOPE.to_string(), "all".to_string());
+            data.state.insert(row, json!({ "none_shows": true }));
+        }
+        assert!(ask().await.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_tools_name_says_its_server() {
+        assert_eq!(server_in("mcp::garden::beds"), Some("garden"));
+        for odd in ["mcp::garden", "mcp::::beds", "shell::exec"] {
+            assert_eq!(server_in(odd), None, "{odd}");
         }
     }
 
