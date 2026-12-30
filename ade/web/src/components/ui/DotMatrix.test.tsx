@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { RowActivity } from '@/lib/chat-row-activity'
 import { DotMatrix, HARNESS_SHAPES, PATTERNS } from './DotMatrix'
 import { dotFrames } from './dot-frames'
@@ -54,6 +58,23 @@ describe('a chat’s dots', () => {
     expect([...frame('finished', last).keys()].sort((a, b) => a - b)).toEqual(
       [...(PATTERNS.finished.lit ?? [])].sort((a, b) => a - b),
     )
+  })
+
+  it('draws the check mark from its first frame when a chat has finished', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const strip = () => host.querySelector('.dot-matrix__strip')
+    act(() => root.render(<DotMatrix activity="thinking" />))
+    const working = strip()
+    act(() => root.render(<DotMatrix activity="thinking" />))
+    expect(strip()).toBe(working)
+    // An animation that goes on in the same element would be over already.
+    act(() => root.render(<DotMatrix activity="finished" />))
+    expect(strip()).not.toBe(working)
+    expect(strip()?.hasAttribute('data-once')).toBe(true)
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
   })
 
   it('has a frame to stand still on', () => {

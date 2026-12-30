@@ -292,6 +292,8 @@ export function DotMatrix({
       {strip ? (
         <span className="dot-matrix__window">
           <span
+            // A new state starts at its first frame.
+            key={activity}
             className="dot-matrix__strip"
             data-once={once || undefined}
             style={
