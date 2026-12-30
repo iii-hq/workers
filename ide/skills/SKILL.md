@@ -63,6 +63,12 @@ agents, pair with the `skills` worker.
   `shell::fs::*` and an exec `cwd` refuse paths outside that root and the
   session's grants (`C220`/`S220`, `C215`/`S215`); under `configured_roots`
   the root is only the default directory for relative paths.
+- Under both, iii's own files in the folder it runs in are the person's to
+  change, in the console: the permission and Chat settings in `config/`
+  (`approval-gate`, `harness`, `harness-chat`), and in `data/` the chat
+  projects, the stored chats and `state/`. A write there is refused with
+  `C220`/`S220`, and no approval or folder grant changes that: tell the person
+  what to change. Other settings files in `config/` are yours to edit.
 - A host `shell::exec` running `git worktree add` that creates a worktree and
   names its directory on the command line moves the session there, for the
   rest of the turn and later turns. Run it as the only call of its step; use
@@ -113,6 +119,10 @@ agents, pair with the `skills` worker.
   Same optional host-only `stdin` as `shell::exec`. Host commands run without a
   terminal: one that needs it (a password or host-key prompt) fails, and a job
   that stays stopped for 30 seconds is killed with the reason in its stderr.
+  Say what the job is in `description` ("Dev server"): the person sees the
+  job in the Chat, and can stop it. Then `shell::status` and the completion
+  event say so (`stopped_by: "user"`, `note`): do not start it again unless
+  they ask.
 - `shell::status`: fetch one job's full record: state, exit code, and captured
   stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged
   truncated when there is more, and the kept output once it ends. A missing id
@@ -158,7 +168,7 @@ them. An agent observes through `harness::observe`
 
 - `shell::on-job-finished`, args `{ job_id? }`: called once when a
   background job finishes, is killed, or fails, with
-  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }`.
+  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by?, note? }`.
   Pass your own `job_id` to `shell::exec_bg` and observe it before starting
   the job, or observe the returned one: an observer added after its job
   finished receives the event while the job is retained. Read the output

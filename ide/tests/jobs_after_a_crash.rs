@@ -135,8 +135,13 @@ impl Worker {
 
     /// Starts `script` as a background job, with the worker's folder as `$1`.
     async fn job(&self, script: &str) -> String {
+        self.job_of(None, script).await
+    }
+
+    /// [`Self::job`], owned by a harness session.
+    async fn job_of(&self, session: Option<&str>, script: &str) -> String {
         let args = json!(["-c", script, "sh", self.dir.path()]);
-        let job = json!({ "command": "sh", "args": args });
+        let job = json!({ "command": "sh", "args": args, "session_id": session });
         let started = self.call("shell::exec_bg", job).await;
         started["job_id"].as_str().unwrap().to_string()
     }
@@ -244,29 +249,37 @@ async fn engine(
 const RUNNING: &str = r#"sleep 300 & echo $! >"$1/member"; echo $$ >"$1/leader"; wait"#;
 /// The command ends, and leaves a server behind.
 const LEFT: &str = r#"sleep 300 >/dev/null 2>&1 & echo $! >"$1/left""#;
+/// The same for an agent, whose job's command the worker then keeps un-reaped.
+const LEFT_BY_AN_AGENT: &str = r#"sleep 300 >/dev/null 2>&1 & echo $! >"$1/agents""#;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_workers_jobs_end_and_nothing_else_does() {
     let (mut killed, other) = tokio::join!(Worker::start(), Worker::start());
     killed.job(RUNNING).await;
     other.job(RUNNING).await;
-    let over = killed.job(LEFT).await;
+    let over = [
+        killed.job(LEFT).await,
+        killed.job_of(Some("a"), LEFT_BY_AN_AGENT).await,
+    ];
     let leader = Seen::in_file(&killed.file("leader")).await;
     let member = Seen::in_file(&killed.file("member")).await;
     let left = Seen::in_file(&killed.file("left")).await;
+    let agents = Seen::in_file(&killed.file("agents")).await;
     let others = Seen::in_file(&other.file("leader")).await;
     let others_member = Seen::in_file(&other.file("member")).await;
     tokio::time::timeout(WITHIN, async {
-        while killed
-            .call("shell::status", json!({ "job_id": over }))
-            .await["job"]["status"]
-            != "finished"
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        for over in over {
+            while killed
+                .call("shell::status", json!({ "job_id": over }))
+                .await["job"]["status"]
+                != "finished"
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     })
     .await
-    .expect("the job that left a server is over");
+    .expect("the jobs that left a server are over");
     assert!(leader.runs() && member.runs());
 
     killed.kill();
@@ -279,7 +292,7 @@ async fn a_killed_workers_jobs_end_and_nothing_else_does() {
     // Whoever ended the job had its time.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
-        left.runs(),
+        left.runs() && agents.runs(),
         "a server whose job was over is nobody's to end"
     );
     assert!(

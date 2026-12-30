@@ -20,4 +20,6 @@ rules:
   - '!shell::ui-state::*'
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
+  - '!shell::background::*'
+  - '!harness::background::*'
   - '!shell::on-config-change'

@@ -14,10 +14,11 @@
 //! does that replaces itself. But only as long as it is still that group: the
 //! system may give the number to somebody else once it is empty ([`Group`]).
 //!
-//! A background job of this worker is ended by its own task as long as its
-//! command runs: the task holds the process and knows that its number is still
-//! the job's. What the command left behind is signalled here. Either way the
-//! job's record says what happened, and who asked.
+//! What an agent's background job runs, or left running, is ended as by the Chat's
+//! Stop ([`crate::background`]): by the job's own task, which holds the process and
+//! knows that its number is still the job's. A job that a page started has nobody
+//! who listens for a stop, so its group is signalled here. Either way the job's
+//! record says who asked.
 
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ use super::rows::Strangers;
 use super::{Found, Server, Servers, StopOwnRequest, StopRequest, StopResponse, StopState};
 use crate::calling;
 use crate::exec::error::ExecError;
-use crate::jobs;
+use crate::jobs::{self, JobHandle, StoppedBy};
 
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// How long it has to end by itself: 3 seconds.
@@ -157,7 +158,11 @@ impl Servers {
                  asked: true",
             ));
         }
-        let ended = end(found, matches!(by, By::Person { .. })).await;
+        let by = match by {
+            By::Person { .. } => StoppedBy::User,
+            By::Chat(_) => StoppedBy::Agent,
+        };
+        let ended = end(found, by).await;
         // That reading still has it.
         self.0.reader.lock().await.last = None;
         let state = ended?;
@@ -256,7 +261,7 @@ impl Group {
     }
 }
 
-async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
+async fn end(found: &Found, by: StoppedBy) -> Result<StopState, ExecError> {
     let number = found
         .group
         .ok_or_else(|| ExecError::new("S216", "its process group can't be read"))?;
@@ -267,27 +272,23 @@ async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
     if !group.last.members.contains(&(found.pid, found.start)) {
         return Ok(StopState::Gone);
     }
-    let job_id = found.server.job_id.as_deref();
-    let by_its_job = match job_id {
-        Some(job_id) => jobs::request_end(job_id, number, by_person).await,
-        None => false,
+    // Held until it was asked to end, so that its record can say who did that.
+    let mut job = match found.server.job_id.as_deref() {
+        Some(id) => jobs::running_in_group(id, number).await,
+        None => None,
     };
-    if !by_its_job {
-        // Held until the signal is sent, so that the record can say who asked.
-        let job = match job_id {
-            Some(job_id) => jobs::unfinished(job_id, number).await,
-            None => None,
-        };
-        // Asking its job took a moment.
+    if !job.as_deref_mut().is_some_and(|job| ask_its_task(job, by)) {
+        // Finding its job took a moment.
         if !group.still_runs().await {
             return Ok(StopState::Stopped);
         }
         if signal(number, Signal::End)?
-            && let Some(job) = &job
+            && let Some(job) = &mut job
         {
-            job.signals.was_asked_to_end(by_person);
+            job.killed(Some(by));
         }
     }
+    drop(job);
     if group.has_ended(LOOKS).await {
         return Ok(StopState::Stopped);
     }
@@ -297,6 +298,18 @@ async fn end(found: &Found, by_person: bool) -> Result<StopState, ExecError> {
         return Ok(StopState::Stopped);
     }
     Err(ExecError::new("S216", "it was ended, but still runs"))
+}
+
+/// Has the task of `job` end its group. `false`: the job has none that listens.
+fn ask_its_task(job: &mut JobHandle, by: StoppedBy) -> bool {
+    let Some(background) = &job.background else {
+        return false;
+    };
+    // Somebody was first: a stop is on its way.
+    if job.record.stopped_by.is_none() {
+        background.ask_to_stop(&mut job.record, by);
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
