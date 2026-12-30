@@ -300,7 +300,11 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSubmitPayload,
+  HeldDropReason,
+} from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
