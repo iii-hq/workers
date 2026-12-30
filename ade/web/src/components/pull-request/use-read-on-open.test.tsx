@@ -2,7 +2,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import type { GhRunner, PullRequestRow } from '@/lib/chat-aside'
+import {
+  type GhRunner,
+  keptRow,
+  type PullRequestRow,
+  withCounts,
+} from '@/lib/chat-aside'
+import { pullRequestButton } from '@/lib/pull-request-button'
 import { useReadOnOpen } from './use-read-on-open'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,7 +27,7 @@ const row: PullRequestRow = {
   title: 'Branch PR',
   state: 'open',
   checks: 'pending',
-  failing: 0,
+  counts: { total: 1, passed: 0, failed: 0, running: 1 },
   additions: null,
   deletions: null,
   autoMerge: false,
@@ -95,6 +101,20 @@ it('is old while a newer read runs, and when it got no answer', async () => {
   })
 })
 
+it('is as old as before when only its checks were read again', () => {
+  const readAt = hook.begin()
+  const failedAt = hook.begin()
+  const [live] = withCounts([keptRow({ ...row, readAt }, failedAt)], {
+    'o/r#9': { total: 1, passed: 1, failed: 0, running: 0 },
+  })
+  const shown = hook.withRead(live)
+  expect(shown).toMatchObject({ checks: 'pass', isOld: true })
+  expect(pullRequestButton(shown, { autoFix: false })).toEqual({
+    kind: 'merge',
+    blocked: 'GitHub gave no answer.',
+  })
+})
+
 it('is not being read when GitHub left out how it stands', async () => {
   const shown = () =>
     hook.withRead({ ...row, merge: undefined, readAt: hook.begin() })
@@ -127,7 +147,12 @@ it('leaves nothing of the checks on one that is over', async () => {
   await answer(0, github('MERGED', 'aaaaaaa1'))
   expect(
     hook.withRead({ ...row, readAt, failedAt, checksRead: false }),
-  ).toMatchObject({ state: 'merged', checks: null, checksRead: undefined })
+  ).toMatchObject({
+    state: 'merged',
+    checks: null,
+    counts: null,
+    checksRead: undefined,
+  })
 })
 
 it('opens one again that was closed, if a later read says so', async () => {

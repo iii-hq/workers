@@ -42,6 +42,8 @@ import {
   splitQuotedMessage,
   summarizeChecks,
   ticketRows,
+  withCounts,
+  withEngineChecks,
   withSideChatQuote,
 } from './chat-aside'
 
@@ -401,13 +403,35 @@ describe('pull requests', () => {
       [4, null],
     ])
     down = ['checks']
-    expect((await read(first))[0].checks).toBe('pending')
+    expect((await read(first))[0].counts?.running).toBe(1)
     down = ['list', 'view', 'checks']
     // Nobody knows how the open one stands now; the merged one stays merged.
-    expect(await read(first)).toEqual([
+    const kept = await read(first)
+    expect(kept).toEqual([
       { ...first[0], checksRead: false, readAt: 1, failedAt: 3 },
       first[1],
     ])
+    // Its checks alone say nothing about a merge: that is as old as before.
+    const passed = { total: 1, passed: 1, failed: 0, running: 0 }
+    expect(withCounts(kept, { 'o/r#9': passed, 'o/r#4': passed })).toEqual([
+      { ...first[0], checks: 'pass', counts: passed, readAt: 1, failedAt: 3 },
+      first[1],
+    ])
+    // Only the branch's list is down: its open one still comes first.
+    down = ['list']
+    expect((await read(first)).map((row) => row.number)).toEqual([9, 4])
+    // The checks were never read here: the engine's stand in, until they are.
+    down = ['checks']
+    const [unread] = await read([])
+    const known = { ...first[0], title: 'engine' }
+    expect(withEngineChecks([unread], [known])[0]).toMatchObject({
+      title: unread.title,
+      checks: 'pending',
+      counts: first[0].counts,
+    })
+    const none = withCounts([unread], { 'o/r#9': null })
+    expect(withEngineChecks(none, [known])[0].checks).toBeNull()
+    down = ['list', 'view', 'checks']
     // Another branch: its own pull request goes, a mentioned one stays.
     expect((await read(first, false)).map((row) => row.number)).toEqual([4])
     // One no longer asked for goes, although another could not be read.
@@ -415,6 +439,22 @@ describe('pull requests', () => {
     expect((await read([...first, older])).map((row) => row.number)).toEqual([
       9, 4,
     ])
+    // The count shown stays, not the one of the last full read.
+    const later = withCounts(first, {
+      'o/r#9': { total: 1, passed: 1, failed: 0, running: 0 },
+    })
+    expect((await read(later))[0]).toMatchObject({
+      checks: 'pass',
+      counts: { running: 0 },
+    })
+    expect(withCounts(later, { 'o/r#9': null })[0].checks).toBeNull()
+    // Old stays old through a full read without an answer, and only then.
+    const old = withCounts(first, { 'o/r#9': 'old' })
+    expect(old[0]).toEqual({ ...first[0], checksOld: true })
+    down = ['checks']
+    expect((await read(old))[0].checksOld).toBe(true)
+    down = []
+    expect((await read(old))[0].checksOld).toBeUndefined()
     // Answered, and gone: it goes.
     down = []
     const gone = { ...first[0], number: 7 }
@@ -431,7 +471,7 @@ describe('pull requests', () => {
       title: 'Ours',
       state: 'open',
       checks: 'pending',
-      failing: 0,
+      counts: { total: 1, passed: 0, failed: 0, running: 1 },
       additions: 1,
       deletions: 2,
       autoMerge: true,
@@ -442,14 +482,21 @@ describe('pull requests', () => {
     const engine = (state: PullRequestRow['state']) => [
       { ...open, title: 'Theirs', state },
     ]
-    const old = { ...open, checksRead: false as const, failedAt: 2 }
+    const old: PullRequestRow = {
+      ...open,
+      checksRead: false,
+      checksOld: true,
+      failedAt: 2,
+    }
     const merged = overByNow([old], engine('merged'), 3)
     expect(merged[0]).toMatchObject({
       title: 'Ours',
       state: 'merged',
       autoMerge: false,
       checks: null,
+      counts: null,
       checksRead: undefined,
+      checksOld: undefined,
     })
     // The engine can no longer say.
     expect(overByNow(merged, engine('open'), 4)).toBe(merged)
@@ -467,6 +514,15 @@ describe('pull requests', () => {
       state: 'merged',
       failedAt: 8,
     })
+  })
+
+  it('tells no checks from no answer', async () => {
+    const source = (stderr: string) =>
+      ghSource(async () => ({ exitCode: 1, stdout: '', stderr }))
+    expect(
+      await source("no checks reported on the 'x' branch").checks('o/r', 1),
+    ).toEqual([])
+    expect(await source('HTTP 403: rate limit').checks('o/r', 1)).toBeNull()
   })
 
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
@@ -505,14 +561,14 @@ describe('pull requests', () => {
         r.number,
         r.state,
         r.checks,
-        r.failing,
+        r.counts?.failed,
         r.additions,
         r.autoMerge,
         r.mentioned,
       ]),
     ).toEqual([
       [9, 'open', 'fail', 2, 447, true, false],
-      [4, 'merged', null, 0, null, false, true],
+      [4, 'merged', null, undefined, null, false, true],
     ])
     expect(rows.map((r) => r.merge)).toEqual([
       {

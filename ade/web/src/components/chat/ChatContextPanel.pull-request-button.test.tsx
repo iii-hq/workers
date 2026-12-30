@@ -202,7 +202,9 @@ const reread = async () => {
 }
 
 const section = () =>
-  view.querySelector<HTMLElement>('section[aria-label="Pull requests"]')
+  view.querySelector<HTMLElement>(
+    'section[aria-label="Pull requests and issues"]',
+  )
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find(
     (el) => (el.getAttribute('aria-label') ?? el.textContent)?.trim() === name,
@@ -315,16 +317,19 @@ describe("the button on a pull request's row", () => {
   })
 
   it('says that the checks are unavailable, and offers nothing', async () => {
-    await render()
     github.checks = null
-    await reread()
+    await render()
     expect(section()?.textContent).toContain('Checks unavailable')
-    expect(section()?.textContent).not.toContain('checks passed')
     expect(next()).toEqual([])
     github.checks = PASSED
     await reread()
-    expect(section()?.textContent).toContain('checks passed')
+    expect(section()?.textContent).toContain('1 passed')
     expect(next()).toEqual(['Merge #9'])
+    // What was known stays in the line, but nothing is merged by it.
+    github.checks = null
+    await reread()
+    expect(section()?.textContent).toContain('1 passed')
+    expect(next()).toEqual([])
   })
 
   it('is grey with its reason when something is in the way', async () => {
@@ -690,7 +695,7 @@ describe('"Merge when ready" beside the button', () => {
     // Its place in the text: the line is cut at its end in a narrow panel.
     const line = () => row()?.textContent?.replace('#9Fix the till', '')
     const states: [checks: Record<string, unknown>[], line: string][] = [
-      [[{ bucket: 'pending' }], 'checks running· merge when ready#9 · open'],
+      [[{ bucket: 'pending' }], '1 of 1 running· merge when ready#9 · open'],
       [FAILED, '1 failing· merge when ready#9 · open'],
       [[], 'merge when ready#9 · open'],
     ]
@@ -706,7 +711,7 @@ describe('"Merge when ready" beside the button', () => {
     Object.assign(github.pr, { autoMergeRequest: null })
     github.checks = [{ bucket: 'pending' }]
     await reread()
-    expect(line()).toBe('checks running#9 · open')
+    expect(line()).toBe('1 of 1 running#9 · open')
     expect(row()?.getAttribute('aria-label')).not.toContain('merge when ready')
     expect(section()?.querySelector('[data-pr-state]')).not.toBeNull()
   })
@@ -990,6 +995,29 @@ describe('dismissed pull requests', () => {
     ).toHaveLength(1)
     await press('Show o/other#3 again')
     expect(restore).toHaveBeenCalledExactlyOnceWith('o/other#3')
+  })
+
+  it('have a row while they are linked, and no way back beside it', async () => {
+    await render({
+      metadata: {
+        context_dismissed_prs: ['o/r#9', 'o/other#3'],
+        linked_items: [
+          {
+            id: 'pull_request:github.com/o/r#9',
+            kind: 'pull_request',
+            provider: 'github',
+            key: '9',
+            url: 'https://github.com/o/r/pull/9',
+          },
+        ],
+      },
+    })
+    expect(section()?.textContent).toContain('Fix the till')
+    expect(section()?.textContent).toContain('#9 · open · linked')
+    expect(next()).toEqual(['Merge #9'])
+    await press('Show dismissed · 1')
+    expect(button('Show o/other#3 again')).toBeDefined()
+    expect(button('Show o/r#9 again')).toBeUndefined()
   })
 
   it('are not mentioned while there are none', async () => {

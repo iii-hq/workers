@@ -23,7 +23,7 @@ const row = (over: Partial<PullRequestRow> = {}): PullRequestRow => ({
   title: 'Till',
   state: 'open',
   checks: 'pass',
-  failing: 0,
+  counts: null,
   additions: null,
   deletions: null,
   autoMerge: false,
@@ -62,6 +62,7 @@ describe('the one button', () => {
   it('is not there when the last read failed', () => {
     for (const over of [{}, { checks: 'fail' }, { merge: conflict }] as const) {
       expect(button({ ...over, checksRead: false })).toBeNull()
+      expect(button({ ...over, checksOld: true })).toBeNull()
       expect(button({ ...over, merge: undefined })).toBeNull()
     }
   })
@@ -143,6 +144,7 @@ describe('a question about a merge, by the row as it is since', () => {
   it('can not be answered on an old row, or once it is over', () => {
     const old = { readAt: 4, isOld: true } as const
     expect(why({ ...old, problem: 'x' })).toContain("doesn't answer now")
+    expect(why({ readAt: 6, checksOld: true })).toContain("doesn't answer now")
     expect(why(old)).toBe('It is being read again.')
     expect(why({ readAt: 6, state: 'merged', merge: undefined })).toBe(
       'It is merged now.',

@@ -4,6 +4,13 @@ import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import type { MergeFacts } from '@/lib/pull-request-button'
+import {
+  type CheckBucket,
+  type CheckCounts,
+  type ChecksState,
+  checksState,
+  countChecks,
+} from '@/lib/pull-request-checks'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type {
   Attachment,
@@ -1058,16 +1065,18 @@ export async function readGitSummary(
 }
 
 export type PullRequestState = 'open' | 'draft' | 'merged' | 'closed'
-export type ChecksState = 'pass' | 'fail' | 'pending'
 
 export interface PullRequestRow extends PullRequestRef {
   title: string
   state: PullRequestState
   checks: ChecksState | null
-  /** How many checks fail; 0 when they were not read. */
-  failing: number
-  /** False when the last read got no answer: what is shown may be old. */
+  /** How many checks run, passed and failed; null when they were not read. */
+  counts: CheckCounts | null
+  /** False when the last read asked for the checks and got no answer: what is
+   * shown may be old. */
   checksRead?: false
+  /** Nobody answers for the checks any more: these are the last known. */
+  checksOld?: true
   /** Which read of the list this is from, and a later one without an answer
    * (`use-read-on-open` counts them). */
   readAt?: number
@@ -1117,24 +1126,18 @@ export function isDefaultBranch(branch: string): boolean {
   return DEFAULT_BRANCHES.has(branch)
 }
 
-function prState(pr: GhPullRequest): PullRequestState {
+export function prState(pr: GhPullRequest): PullRequestState {
   const state = pr.state.toUpperCase()
   if (state === 'MERGED') return 'merged'
   if (state === 'CLOSED') return 'closed'
   return pr.isDraft ? 'draft' : 'open'
 }
 
-const failed = (check: { bucket?: string }) =>
-  check.bucket === 'fail' || check.bucket === 'cancel'
-
 /** One word for a PR's checks, from `gh pr checks`' buckets. */
 export function summarizeChecks(
-  checks: readonly { bucket?: string }[],
+  checks: readonly CheckBucket[],
 ): ChecksState | null {
-  if (checks.length === 0) return null
-  if (checks.some(failed)) return 'fail'
-  if (checks.some((c) => c.bucket === 'pending')) return 'pending'
-  return 'pass'
+  return checks.length === 0 ? null : checksState(countChecks(checks))
 }
 
 const MENTIONED_PR_LIMIT = 3
@@ -1208,7 +1211,7 @@ export function folderGh(call: Call, cwd: string): GhRunner {
 export interface PullRequestSource {
   list(repo: string, branch: string): Promise<GhPullRequest[] | null>
   view(repo: string, number: number): Promise<GhPullRequest | null>
-  checks(repo: string, number: number): Promise<{ bucket?: string }[] | null>
+  checks(repo: string, number: number): Promise<CheckBucket[] | null>
 }
 
 const PR_FIELDS =
@@ -1268,7 +1271,7 @@ export function ghSource(gh: GhRunner): PullRequestSource {
       ])
       // Without any check `gh` fails and says so: that is an answer.
       if (/no checks reported/i.test(out?.stderr ?? '')) return []
-      return parsed<{ bucket?: string }[]>(out)
+      return parsed<CheckBucket[]>(out)
     },
   }
 }
@@ -1401,8 +1404,9 @@ export const isOver = ({ state }: Pick<PullRequestRow, 'state'>) =>
 export const OVER = {
   autoMerge: false,
   checks: null,
-  failing: 0,
+  counts: null,
   checksRead: undefined,
+  checksOld: undefined,
 } as const
 
 /** A row whose read got no answer. One that is over stays over. */
@@ -1432,6 +1436,12 @@ export function overByNow(
   return next.some((row, index) => row !== rows[index]) ? next : rows
 }
 
+function openFirst(rows: readonly PullRequestRow[]): PullRequestRow[] {
+  const rank = ({ state }: PullRequestRow) =>
+    state === 'open' || state === 'draft' ? 0 : 1
+  return [...rows].sort((a, b) => rank(a) - rank(b))
+}
+
 /**
  * A new read of the pull requests over the rows shown: one that was asked for
  * and not answered (no network, GitHub's limit) stays as it was, and so do
@@ -1449,7 +1459,13 @@ export function keepUnread(
     const old = before.get(pullRequestKey(row))
     before.delete(pullRequestKey(row))
     return row.checksRead === false && old
-      ? { ...row, readAt: at, checks: old.checks, failing: old.failing }
+      ? {
+          ...row,
+          readAt: at,
+          checks: old.checks,
+          counts: old.counts,
+          checksOld: old.checksOld,
+        }
       : { ...row, readAt: at }
   })
   const kept = [...before].filter(
@@ -1457,7 +1473,43 @@ export function keepUnread(
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [...rows, ...kept.map(([, row]) => keptRow(row, at))]
+  return openFirst([...rows, ...kept.map(([, row]) => keptRow(row, at))])
+}
+
+/** Without an answer for a row's checks here, those the engine read count. */
+export function withEngineChecks(
+  rows: readonly PullRequestRow[],
+  engineRows: readonly PullRequestRow[],
+): PullRequestRow[] {
+  const engine = new Map(engineRows.map((row) => [pullRequestKey(row), row]))
+  return rows.map((row) => {
+    const known = engine.get(pullRequestKey(row))
+    return row.checksRead === false && !row.checks && known
+      ? { ...row, checks: known.checks, counts: known.counts }
+      : row
+  })
+}
+
+/**
+ * The rows with the counts a later read of their checks brought. That says
+ * nothing about a merge: `readAt` and `failedAt` stay as they are.
+ */
+export function withCounts(
+  rows: PullRequestRow[],
+  counts: Readonly<Record<string, CheckCounts | null | 'old'>>,
+): PullRequestRow[] {
+  return rows.map((row) => {
+    const fresh = counts[pullRequestKey(row)]
+    if (fresh === undefined || isOver(row)) return row
+    if (fresh === 'old') return { ...row, checksOld: true }
+    return {
+      ...row,
+      counts: fresh,
+      checks: fresh && checksState(fresh),
+      checksRead: undefined,
+      checksOld: undefined,
+    }
+  })
 }
 
 /**
@@ -1470,6 +1522,8 @@ export async function readPullRequests(
     repo: string | null
     branch: string | null
     mentioned: readonly PullRequestRef[]
+    /** How many of `mentioned` are linked: they come first and are all read. */
+    linked?: number
   },
 ): Promise<{
   rows: PullRequestRow[]
@@ -1494,7 +1548,7 @@ export async function readPullRequests(
       title: pr.title,
       ...standing(pr),
       checks: null,
-      failing: 0,
+      counts: null,
       additions: typeof pr.additions === 'number' ? pr.additions : null,
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
       mentioned,
@@ -1517,7 +1571,7 @@ export async function readPullRequests(
       (ref) =>
         !rows.some((row) => row.repo === ref.repo && row.number === ref.number),
     )
-    .slice(0, MENTIONED_PR_LIMIT)
+    .slice(0, Math.max(MENTIONED_PR_LIMIT, opts.linked ?? 0))
   const viewed = await Promise.all(
     mentioned.map((ref) => source.view(ref.repo, ref.number)),
   )
@@ -1531,14 +1585,13 @@ export async function readPullRequests(
       .map(async (row) => {
         const checks = await source.checks(row.repo, row.number)
         if (!Array.isArray(checks)) row.checksRead = false
-        row.checks = Array.isArray(checks) ? summarizeChecks(checks) : null
-        row.failing = Array.isArray(checks) ? checks.filter(failed).length : 0
+        if (!Array.isArray(checks) || checks.length === 0) return
+        row.checks = summarizeChecks(checks)
+        row.counts = countChecks(checks)
       }),
   )
-  const rank = (row: PullRequestRow) =>
-    row.state === 'open' || row.state === 'draft' ? 0 : 1
   return {
-    rows: rows.sort((a, b) => rank(a) - rank(b)),
+    rows: openFirst(rows),
     branchListed,
     branchUnread,
     unread,

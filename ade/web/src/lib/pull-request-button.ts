@@ -3,7 +3,8 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 
 /** Which one button a pull request's row has: the thing to do next. */
-import { type ChecksState, isOver, type PullRequestRow } from '@/lib/chat-aside'
+import { isOver, type PullRequestRow } from '@/lib/chat-aside'
+import type { ChecksState } from '@/lib/pull-request-checks'
 
 /** How it stands for a merge, as GitHub said with the row's own read. */
 export interface MergeFacts {
@@ -38,6 +39,11 @@ export const whyOld = (
   pr: Pick<PullRequestRow, 'isOld' | 'problem'>,
 ): string | null => (pr.isOld ? (pr.problem ?? 'reading…') : null)
 
+/** Nobody says how its checks stand now: what is shown was the case before. */
+export const checksUnread = (
+  pr: Pick<PullRequestRow, 'checksRead' | 'checksOld'>,
+): boolean => pr.checksRead === false || pr.checksOld === true
+
 /** The next thing to do; grey, with the reason, on a row that is old. */
 export function pullRequestButton(
   pr: PullRequestRow,
@@ -62,7 +68,7 @@ function nextThing(
   const { merge } = pr
   if (pr.state !== 'open' && pr.state !== 'draft') return null
   // Nobody knows how it stands: no button that says otherwise.
-  if (!merge || (pr.checksRead === false && !pr.isOld)) return null
+  if (!merge || (checksUnread(pr) && !pr.isOld)) return null
   if (isConflicting(merge)) return { kind: autoFix ? 'auto-fix' : 'resolve' }
   if (pr.state === 'draft') return { kind: 'ready' }
   if (pr.checks === 'fail') return { kind: autoFix ? 'auto-fix' : 'fix' }
@@ -144,7 +150,7 @@ export function whyNoLonger(
   if (!pr) return null
   if (isOver(pr)) return `It is ${pr.state} now.`
   if (pr.isOld && !pr.problem) return 'It is being read again.'
-  if (pr.isOld || pr.checksRead === false)
+  if (pr.isOld || checksUnread(pr))
     return "GitHub doesn't answer now, so nobody knows how it stands."
   const isNewer = (pr.readAt ?? 0) > asked.at
   if (!pr.merge) {

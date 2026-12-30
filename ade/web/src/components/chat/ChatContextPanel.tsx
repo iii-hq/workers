@@ -41,6 +41,7 @@ import {
   Fragment,
   forwardRef,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -88,6 +89,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { useLiveChecks } from '@/hooks/use-live-checks'
 import {
   type ChatWatch,
   useWatches,
@@ -143,6 +145,8 @@ import {
   sideChatRowMeta,
   type TicketRow,
   ticketRows,
+  withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -157,14 +161,28 @@ import {
 import { errText } from '@/lib/errors'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import {
+  githubPullRequest,
+  githubPullRequestId,
+  isPageOf,
+  LINKED_PR_LIMIT,
+  linkErrorText,
+  linkedItems,
+  linkedPullRequests,
+  linkHolder,
+  newestOpenFirst,
+  unlinkItem,
+} from '@/lib/linked-items'
 import { mergeWhenReady } from '@/lib/merge-when-ready'
 import { requestPanelOpen } from '@/lib/panel-context'
 import {
   builtOn,
+  checksUnread,
   pullRequestButton,
   whyNoLonger,
   whyOld,
 } from '@/lib/pull-request-button'
+import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -207,6 +225,12 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import type { ReadPullRequest } from './LinkItemDialog'
+import {
+  LinkedItemMenu,
+  LinkItemButton,
+  linkedItemRow,
+} from './linked-item-rows'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -555,7 +579,15 @@ export function ChatContextPanel({
           },
     [fromEngine, conversation.messages],
   )
-  const links = useMemo<LinkRow[]>(
+  const { sessionMetadata: linkMetadata } = linkHolder(
+    conversation,
+    conversations,
+  )
+  const linked = useMemo(
+    () => linkedItems({ sessionMetadata: linkMetadata }),
+    [linkMetadata],
+  )
+  const namedLinks = useMemo<LinkRow[]>(
     () =>
       items
         ? items.links.map((link) => ({
@@ -572,17 +604,27 @@ export function ChatContextPanel({
           })),
     [items, parsed],
   )
-  const mentioned = useMemo<PullRequestRef[]>(
-    () =>
-      items
-        ? items.pull_requests.map(({ repo, number, url }) => ({
-            repo,
-            number,
-            url,
-          }))
-        : (parsed?.pullRequests ?? []),
-    [items, parsed],
+  // What is linked has a row of its own.
+  const links = namedLinks.filter(
+    ({ url }) => !linked.some((item) => isPageOf(item, url)),
   )
+  // Linked first, all of them up to a limit: the others only fill up the usual few.
+  const linkedPrs = useMemo(
+    () => linkedPullRequests(linked).slice(0, LINKED_PR_LIMIT),
+    [linked],
+  )
+  const mentioned = useMemo<PullRequestRef[]>(() => {
+    const refs = new Map<string, PullRequestRef>()
+    for (const pr of [
+      ...linkedPrs,
+      ...(items?.pull_requests ?? parsed?.pullRequests ?? []),
+    ]) {
+      const { repo, number, url } = pr
+      const key = pullRequestKey(pr)
+      if (!refs.has(key)) refs.set(key, { repo, number, url })
+    }
+    return [...refs.values()]
+  }, [items, parsed, linkedPrs])
   /** Where each pull request was named, for "Show in conversation". */
   const prOrigin = (
     pr: PullRequestRef,
@@ -641,14 +683,21 @@ export function ChatContextPanel({
     : shellAvailable && workingDir
       ? 'folder'
       : null
-  const withGh = async (): Promise<GhRunner | null> => {
+  const withGh = useCallback(async (): Promise<GhRunner | null> => {
     if (!ghVia) return null
     const client = await getIiiClient()
     const call = client.call.bind(client)
     return ghVia === 'worker' || !workingDir
       ? githubWorkerGh(call)
       : folderGh(call, workingDir)
-  }
+  }, [ghVia, workingDir])
+  const readPullRequest = useCallback<ReadPullRequest>(
+    async ({ repo, number }) => {
+      const gh = await withGh()
+      return gh && ghSource(gh).view(repo, number)
+    },
+    [withGh],
+  )
   const [pullRequests, setPullRequests] = useState<PullRequestRow[]>([])
   const {
     begin: beginRead,
@@ -677,6 +726,7 @@ export function ChatContextPanel({
             repo,
             branch,
             mentioned,
+            linked: linkedPrs.length,
           }).catch(() => null)
         : null
       if (!alive) return
@@ -701,6 +751,7 @@ export function ChatContextPanel({
     repo,
     branch,
     mentionedKey,
+    linkedPrs.length,
     conversation.status,
     prTick,
     focusTick,
@@ -712,7 +763,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -732,7 +784,7 @@ export function ChatContextPanel({
                   : pr.checks === 'pending'
                     ? 'pending'
                     : null,
-            failing: pr.checks === 'failing' ? 1 : 0,
+            counts: null,
             additions: null,
             deletions: null,
             autoMerge: false,
@@ -747,6 +799,29 @@ export function ChatContextPanel({
     setPullRequests((shown) => overByNow(shown, engineRows, at))
   }, [engineRows, pullRequests])
   const numberedRows = useEngineRows(engineRows, beginRead)
+  const linkedPrIds = new Set(linked.map((item) => item.id))
+  /** Linking a pull request brings back one that was dismissed before. */
+  const shown = (pr: PullRequestRef) =>
+    linkedPrIds.has(githubPullRequestId(pr)) ||
+    !dismissed.has(pullRequestKey(pr))
+  const panelRef = useRef<HTMLDivElement>(null)
+  useLiveChecks({
+    rows: pullRequests.filter(shown),
+    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
+    read:
+      active && ghVia
+        ? async (pr) => {
+            const gh = await withGh()
+            return gh && ghSource(gh).checks(pr.repo, pr.number)
+          }
+        : null,
+    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
+    onSettled: () => setPrTick((tick) => tick + 1),
+    shown: () =>
+      panelRef.current?.querySelector<HTMLElement>(
+        '[data-reorder-item="prs"]',
+      ) ?? null,
+  })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   /** The list's last read says how these stand for a merge. */
   const freshKeys = new Set(
@@ -754,20 +829,9 @@ export function ChatContextPanel({
   )
   /** Also what was dismissed: that is out of the list, not out of the way. */
   const allPrs = [
-    ...pullRequests.map(withRead),
-    ...numberedRows
-      .filter((pr) => !readKeys.has(pullRequestKey(pr)))
-      .map(withRead),
-  ]
-  const listedPrs = allPrs.filter((pr) => !dismissed.has(pullRequestKey(pr)))
-  const dismissedPrs = (onRestorePullRequest ? [...dismissed] : []).map(
-    (key) => ({
-      key,
-      title: [...pullRequests, ...engineRows].find(
-        (pr) => pullRequestKey(pr) === key,
-      )?.title,
-    }),
-  )
+    ...withEngineChecks(pullRequests, engineRows),
+    ...numberedRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
+  ].map(withRead)
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -776,6 +840,35 @@ export function ChatContextPanel({
           !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`) && !isRead(pr),
       )
       .map((pr) => `${pr.repo}#${pr.number}`),
+  )
+  // One that is linked has the state it was last read with: nobody else having
+  // read it now is no reason to show less.
+  const stateLinked = new Set(
+    linked.filter((item) => item.state).map((item) => item.id),
+  )
+  const listedPrs = allPrs.filter(
+    (pr) =>
+      shown(pr) &&
+      !(
+        unknownState.has(pullRequestKey(pr)) &&
+        stateLinked.has(githubPullRequestId(pr))
+      ),
+  )
+  // One that is linked has its row, dismissed or not.
+  const linkedPrKeys = new Set(linkedPullRequests(linked).map(pullRequestKey))
+  const dismissedPrs = (onRestorePullRequest ? [...dismissed] : [])
+    .filter((key) => !linkedPrKeys.has(key))
+    .map((key) => ({
+      key,
+      title: [...pullRequests, ...engineRows].find(
+        (pr) => pullRequestKey(pr) === key,
+      )?.title,
+    }))
+  // Issues, tickets, and the pull requests nobody read above.
+  const listedPrIds = new Set(listedPrs.map(githubPullRequestId))
+  // In the order of the read ones, so that no row jumps once it is read.
+  const otherLinked = newestOpenFirst(linked).filter(
+    (item) => !listedPrIds.has(item.id),
   )
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
@@ -1135,6 +1228,28 @@ export function ChatContextPanel({
     !!expanded.checklists,
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
+  const linkedRows = capRows(otherLinked, SECTION_CAP, !!expanded.linked)
+  // Links can be written once the chat is on the server.
+  const canLink = useKnownChatCapabilities().links && !conversation.draft
+  // The newest one: it adds to what was dismissed when it is called.
+  const dismiss = useRef(onDismissPullRequest)
+  useEffect(() => {
+    dismiss.current = onDismissPullRequest
+  }, [onDismissPullRequest])
+  /** Take an item off; a pull request also where the conversation names it. */
+  const unlink = async (id: string, pr: PullRequestRef | null) => {
+    setPrNotice(null)
+    try {
+      await unlinkItem(conversation.id, id)
+      if (pr) dismiss.current?.(pullRequestKey(pr))
+    } catch (error) {
+      setPrNotice({
+        key: id,
+        text: linkErrorText(error),
+        headline: 'Not changed',
+      })
+    }
+  }
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
   const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
@@ -1146,9 +1261,10 @@ export function ChatContextPanel({
     !!expanded.files,
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
-  const failingPrs = listedPrs.filter(
-    (pr) => pr.failing > 0 && pr.checksRead !== false,
-  ).length
+  const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -1522,16 +1638,35 @@ export function ChatContextPanel({
       </Section>
     ) : null,
     prs:
-      listedPrs.length + dismissedPrs.length > 0 ? (
+      listedPrs.length + otherLinked.length + dismissedPrs.length > 0 ||
+      canLink ? (
         <Section
           id="prs"
-          label="Pull requests"
-          count={listedPrs.length}
+          label="Pull requests and issues"
+          count={listedPrs.length + otherLinked.length || undefined}
+          action={
+            canLink ? (
+              <LinkItemButton
+                sessionId={conversation.id}
+                repo={repo}
+                readPullRequest={ghVia ? readPullRequest : undefined}
+              />
+            ) : undefined
+          }
           brief={
             failingPrs > 0 ? (
               <>
                 <StatusDot tone="alert" />
                 <span className="text-ink">{failingPrs} failing</span>
+              </>
+            ) : runningPrs.length > 0 ? (
+              <>
+                <StatusDot tone="accent" pulse />
+                <span className="text-ink">
+                  {runningPrs.length === 1
+                    ? checksText(runningPrs[0])
+                    : `${runningPrs.length} pull requests running`}
+                </span>
               </>
             ) : null
           }
@@ -1570,14 +1705,19 @@ export function ChatContextPanel({
                 onActivate={() => openExternal(pr.url)}
                 description={
                   stateRead ? (
-                    <PullRequestFacts pr={pr} />
+                    <PullRequestFacts
+                      pr={pr}
+                      linked={linkedPrIds.has(githubPullRequestId(pr))}
+                    />
                   ) : (
                     // Without the github worker the engine reads no state
                     // or title (spec §1.2.4): where the PR came from.
                     <span className="truncate">
-                      {pr.mentioned
-                        ? 'Mentioned in the conversation'
-                        : 'Created here'}
+                      {linkedPrIds.has(githubPullRequestId(pr))
+                        ? 'Linked to this chat'
+                        : pr.mentioned
+                          ? 'Mentioned in the conversation'
+                          : 'Created here'}
                     </span>
                   )
                 }
@@ -1654,10 +1794,15 @@ export function ChatContextPanel({
                     }
                     onAction={(action) => void actOnPr(pr, action)}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
+                    linked={linkedPrIds.has(githubPullRequestId(pr))}
                     onDismiss={
-                      onDismissPullRequest
-                        ? () => onDismissPullRequest(pullRequestKey(pr))
-                        : undefined
+                      linkedPrIds.has(githubPullRequestId(pr))
+                        ? canLink
+                          ? () => void unlink(githubPullRequestId(pr), pr)
+                          : undefined
+                        : onDismissPullRequest
+                          ? () => onDismissPullRequest(pullRequestKey(pr))
+                          : undefined
                     }
                   />
                 }
@@ -1671,6 +1816,46 @@ export function ChatContextPanel({
             cap={SECTION_CAP}
             onToggle={() => toggle('prs')}
           />
+          {linkedRows.shown.map((item) => {
+            const { url } = item
+            const open = url ? () => openExternal(url) : undefined
+            const pr = githubPullRequest(item)
+            const named = namedLinks.filter((link) => isPageOf(item, link.url))
+            // A link to one of its comments has a text about the comment.
+            const own = named.find(
+              (link) =>
+                link.title && link.url.toLowerCase() === url?.toLowerCase(),
+            )
+            return (
+              <Row
+                key={item.id}
+                {...linkedItemRow(item, own?.title)}
+                onActivate={open}
+                actions={
+                  <LinkedItemMenu
+                    item={item}
+                    entries={showEntry(named[0] ?? (pr && prOrigin(pr)))}
+                    onOpen={open}
+                    onUnlink={
+                      canLink ? () => void unlink(item.id, pr) : undefined
+                    }
+                  />
+                }
+              />
+            )
+          })}
+          <ShowMore
+            hidden={linkedRows.hidden}
+            expanded={!!expanded.linked}
+            total={otherLinked.length}
+            cap={SECTION_CAP}
+            onToggle={() => toggle('linked')}
+          />
+          {canLink && listedPrs.length + otherLinked.length === 0 ? (
+            <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
+              Nothing linked yet.
+            </p>
+          ) : null}
           <DismissedPullRequests
             dismissed={dismissedPrs}
             onRestore={onRestorePullRequest}
@@ -2169,7 +2354,7 @@ export function ChatContextPanel({
     checklists: finishedChecklists.length,
     sidechats: sideChats?.rows.length ?? 0,
     subagents: subagentTotal,
-    prs: listedPrs.length,
+    prs: listedPrs.length + otherLinked.length,
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
@@ -2178,6 +2363,7 @@ export function ChatContextPanel({
       (sideChats?.rows.length ?? 0) +
       subagentTotal +
       listedPrs.length +
+      otherLinked.length +
       links.length +
       attachmentCount +
       images.length,
@@ -2204,6 +2390,7 @@ export function ChatContextPanel({
   return (
     <SectionMover.Provider value={onMove}>
       <div
+        ref={panelRef}
         data-reorder-list=""
         className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
       >
@@ -2447,22 +2634,28 @@ function ticketTouchText(row: TicketRow): string {
 /** What a row says once GitHub merges it by itself. */
 const ARMED = 'merge when ready'
 
-function checksText({
-  checks,
-  failing,
-  checksRead,
-}: PullRequestRow): string | null {
-  // Neither "none" nor what they were: nobody knows.
-  if (checksRead === false) return 'Checks unavailable'
-  if (!checks) return null
-  return checks === 'fail'
-    ? `${failing || 1} failing`
-    : checks === 'pending'
-      ? 'checks running'
-      : 'checks passed'
+/** The counts, or one word where only the state is known. */
+function checksText(pr: PullRequestRow): string | null {
+  const { counts, checks, checksOld } = pr
+  // Not "none": nobody knows.
+  if (!checks) return checksUnread(pr) ? 'Checks unavailable' : null
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
 }
 
-function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
+function PullRequestFacts({
+  pr,
+  linked,
+}: {
+  pr: PullRequestRow
+  linked: boolean
+}) {
   const checks = checksText(pr)
   return (
     <>
@@ -2470,20 +2663,27 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
           the checks give way for the words of a click that was a decision. */}
       {checks || pr.autoMerge ? (
         <span className="flex max-w-full shrink-0 items-center gap-1.5">
-          {checks && pr.checksRead !== false ? (
+          {pr.checks ? (
             <StatusDot
               tone={
-                pr.checks === 'fail'
-                  ? 'alert'
-                  : pr.checks === 'pending'
-                    ? 'accent'
-                    : 'ok'
+                pr.checksOld
+                  ? 'ghost'
+                  : pr.checks === 'fail'
+                    ? 'alert'
+                    : pr.checks === 'pending'
+                      ? 'accent'
+                      : 'ok'
               }
-              pulse={pr.checks === 'pending'}
+              pulse={
+                !pr.checksOld &&
+                (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+              }
             />
           ) : null}
           {checks ? (
-            <span className="min-w-0 truncate text-ink">{checks}</span>
+            <span className="min-w-0 truncate text-ink tabular-nums">
+              {checks}
+            </span>
           ) : null}
           {pr.autoMerge ? (
             <span className="shrink-0 text-ink">
@@ -2498,7 +2698,7 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
       <span className="flex max-h-[1lh] min-w-0 flex-wrap items-center gap-x-1.5 overflow-hidden">
         <span className="min-w-0 truncate font-mono">
           #{pr.number} · {pr.state}
-          {pr.mentioned ? ' · mentioned' : ''}
+          {linked ? ' · linked' : pr.mentioned ? ' · mentioned' : ''}
         </span>
         {pr.additions !== null && pr.deletions !== null ? (
           <span className="flex shrink-0 items-center gap-1.5">
@@ -2575,10 +2775,13 @@ function PullRequestMenu({
   onViewChanges,
   onAction,
   onAutoFix,
+  linked,
   onDismiss,
   onShow,
   onWatch,
 }: {
+  /** Linked to the chat, rather than found by its branch or a mention. */
+  linked: boolean
   /** Absent while it is watched, or where nobody can. */
   onWatch?: () => void
   /** "Show in conversation", when the PR was named in a loaded row or entry. */
@@ -2709,7 +2912,7 @@ function PullRequestMenu({
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={onDismiss}>
               <EyeOff aria-hidden className="size-4 text-ink-faint" />
-              Dismiss
+              {linked ? 'Unlink' : 'Dismiss'}
             </DropdownMenuItem>
           </>
         ) : null}
@@ -2789,7 +2992,7 @@ function Section({
             !open && 'py-2.5!',
           )}
         >
-          <span className="shrink-0">{label}</span>
+          <span className="min-w-0 truncate">{label}</span>
           {source ? (
             <span className="shrink-0 font-mono text-meta font-normal text-ink-ghost">
               {source}
