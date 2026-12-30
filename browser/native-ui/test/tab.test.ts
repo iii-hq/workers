@@ -51,6 +51,30 @@ const WIRE = {
     debounceMs: 180,
     minChangeDp: 4,
   },
+  field: {
+    events: { fn: 'browser::on-field-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
+    edit: {
+      fn: 'browser::field::edit',
+      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+    },
+    step: {
+      fn: 'browser::field::step',
+      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {
@@ -71,8 +95,8 @@ const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', key: '$key' },
+    type: { session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 }
 
