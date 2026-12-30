@@ -123,9 +123,20 @@ describe('prompt clipboard', () => {
     expect(pasted.attachmentId).toBeUndefined()
   })
 
+  it('pastes two files of one name under the names their chips had', async () => {
+    const file = new File(['x'], 'image.png', { type: 'image/png' })
+    const payload = promptClipboardPayload([
+      chip({ name: 'image-2.png', type: 'image/png', file }),
+      chip({ id: 'chip-2', name: 'image.png', type: 'image/png', file }),
+    ])
+    if (!payload) throw new Error('expected a payload')
+    const pasted = await attachmentsFromPromptClipboard(payload, vi.fn())
+    expect(pasted.map((a) => a.name)).toEqual(['image-2.png', 'image.png'])
+  })
+
   it('fetches stored bytes for a copy made elsewhere', async () => {
     const fetchStored = vi.fn().mockResolvedValue({
-      attachment: { mime: 'text/plain' },
+      attachment: { name: 'notes.txt', mime: 'text/plain' },
       data: btoa('hello'),
     })
     const [pasted] = await attachmentsFromPromptClipboard(
@@ -134,7 +145,7 @@ describe('prompt clipboard', () => {
         token: 'another-tab',
         attachments: [
           {
-            name: 'notes.txt',
+            name: 'notes.txt · 5 b',
             type: 'text/plain',
             size: 5,
             sessionId: 'console-a',
