@@ -35,6 +35,9 @@ pub use protocol::{
 use session::{SessionControl, SessionStatus};
 
 const MAX_SESSIONS: usize = 16;
+#[cfg(unix)]
+const NO_SHELL: &str =
+    "The ide worker runs on a machine with no shell. Install bash or sh there, then try again.";
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const OUTPUT_FUNCTION_INFIX: &str = "::pty-output::console-";
 #[cfg(test)]
@@ -164,7 +167,6 @@ impl PtyManager {
             ));
         }
 
-        let spawn_cwd = cwd.clone();
         let cols = req.cols;
         let rows = req.rows;
         // The configured program (tests, and any future policy) wins over the
@@ -176,20 +178,15 @@ impl PtyManager {
         let args = req.args.clone().unwrap_or_default();
         let env = req.env.clone().unwrap_or_default();
         reject_dangerous_env(&env)?;
-        let spawn_program = program.clone();
-        let spawned = tokio::task::spawn_blocking(move || {
-            spawn_process(
-                &spawn_cwd,
-                cols,
-                rows,
-                spawn_program.as_deref(),
-                &args,
-                &env,
-            )
-        })
-        .await
-        .map_err(|error| format!("terminal spawn task failed: {error}"))?
-        .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        let command = session_command(&cwd, program.as_deref(), &args, &env);
+        #[cfg(unix)]
+        if program.is_none() {
+            require_shell(Path::new(&command.get_shell()))?;
+        }
+        let spawned = tokio::task::spawn_blocking(move || spawn_process(command, cols, rows))
+            .await
+            .map_err(|error| format!("terminal spawn task failed: {error}"))?
+            .map_err(|error| format!("terminal spawn failed: {error}"))?;
 
         let session_id = Uuid::new_v4().to_string();
         let control = SessionControl::new(&caller_worker_id, &req.output_function_id);
@@ -819,20 +816,12 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
     );
 }
 
-fn spawn_process(
+fn session_command(
     cwd: &Path,
-    cols: u16,
-    rows: u16,
     program: Option<&str>,
     args: &[String],
     env: &BTreeMap<String, String>,
-) -> anyhow::Result<SpawnedPty> {
-    let pair = native_pty_system().openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
+) -> CommandBuilder {
     let mut command = match program {
         Some(program) => {
             let mut command = CommandBuilder::new(program);
@@ -855,7 +844,16 @@ fn spawn_process(
     for (key, value) in env {
         command.env(key, value);
     }
+    command
+}
 
+fn spawn_process(command: CommandBuilder, cols: u16, rows: u16) -> anyhow::Result<SpawnedPty> {
+    let pair = native_pty_system().openpty(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
     let child = pair.slave.spawn_command(command)?;
     let reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
@@ -867,6 +865,23 @@ fn spawn_process(
         writer,
         child,
     })
+}
+
+/// Refuses a login shell that is not there to run. `portable_pty` checks
+/// `$SHELL` and the account's shell, then falls back to `/bin/sh` unchecked,
+/// and a container image may have none. It also closes the pipe a failed `exec`
+/// reports through, so the spawn looks fine and the child aborts with a Rust
+/// runtime error in the person's terminal.
+#[cfg(unix)]
+fn require_shell(shell: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runs = std::fs::metadata(shell)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+    if !runs {
+        return Err(NO_SHELL.to_string());
+    }
+    Ok(())
 }
 
 fn validate_size(cols: u16, rows: u16) -> Result<(), String> {
@@ -1555,6 +1570,24 @@ mod tests {
 
     fn decode_frame(frame: &OutputFrame) -> String {
         String::from_utf8_lossy(&BASE64_STANDARD.decode(&frame.data).unwrap()).into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_login_shell_that_cannot_run_is_refused_before_the_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("sh");
+        let refused = |path: &Path| assert_eq!(require_shell(path).unwrap_err(), NO_SHELL);
+
+        refused(&shell);
+        refused(dir.path());
+        std::fs::write(&shell, "").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o644)).unwrap();
+        refused(&shell);
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        require_shell(&shell).unwrap();
     }
 
     #[tokio::test]
@@ -2366,8 +2399,12 @@ mod tests {
     fn interactive_shell_preserves_cwd_and_round_trips_input() {
         let tmp = tempfile::tempdir().unwrap();
         let expected = tmp.path().canonicalize().unwrap();
-        let mut pty =
-            spawn_process(&expected, 80, 24, Some("/bin/sh"), &[], &BTreeMap::new()).unwrap();
+        let mut pty = spawn_process(
+            session_command(&expected, Some("/bin/sh"), &[], &BTreeMap::new()),
+            80,
+            24,
+        )
+        .unwrap();
         pty.master
             .resize(PtySize {
                 rows: 40,

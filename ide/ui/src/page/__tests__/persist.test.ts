@@ -65,7 +65,7 @@ describe('loadTabUiState', () => {
         tabs: [
           {
             id: 'tab-1',
-            title: 'zsh 1',
+            title: 'Terminal 1',
             layout: { type: 'pane', paneId: 'pane-1' },
           },
         ],

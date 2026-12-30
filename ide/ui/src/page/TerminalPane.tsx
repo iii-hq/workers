@@ -1,6 +1,6 @@
 import { readFontSize, stepFontSize, writeFontSize } from '@iii-workers/terminal-font'
-import { StatusBar, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
-import { ArrowDown, RefreshCw } from '@iii-workers/icons'
+import { EmptyState, StatusBar, Tooltip, TooltipContent, TooltipTrigger } from '@iii-dev/console-ui'
+import { ArrowDown, RefreshCw, SquareTerminal } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { TerminalSession } from './terminal-session'
 
@@ -28,12 +28,16 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
     cwd,
     error,
     jumpToLatest,
+    opened,
     restart,
     setContainer,
     startFresh,
     status,
   } = session
   const settled = status === 'ready'
+  // Nothing ever ran here, so there is no output to keep: the reason and the
+  // way on take the pane instead of a strip over an empty screen.
+  const refused = status === 'error' && !opened
   const recoverable =
     status === 'disconnected' || status === 'exited' || status === 'error'
   // The xterm host element, kept here as well so the wheel gesture can bind to
@@ -77,7 +81,7 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
           </span>
         </StatusBar>
       ) : null}
-      {!settled ? (
+      {!settled && !refused ? (
         <div className={`shui-terminal-status ${status}`} role="status">
           <span>{STATUS_LABEL[status] ?? status}</span>
           {recoverable ? (
@@ -92,12 +96,23 @@ export function TerminalPane({ session, actions, docked }: TerminalPaneProps) {
           ) : null}
         </div>
       ) : null}
-      {error ? <div className="shui-terminal-error">{error}</div> : null}
+      {error && !refused ? <div className="shui-terminal-error">{error}</div> : null}
+      {refused ? (
+        <div className="shui-terminal-refused" role="alert">
+          <EmptyState
+            icon={SquareTerminal}
+            title="Unable to open a terminal"
+            description={error ?? 'The ide worker did not say why.'}
+            action={{ label: 'Try again', onClick: restart }}
+          />
+        </div>
+      ) : null}
       <div
         ref={attach}
         className="shui-xterm"
         role="application"
-        aria-label="Interactive zsh terminal"
+        aria-label="Interactive terminal"
+        hidden={refused}
       />
       {docked ? null : (
         <div className="shui-terminal-hud">{actions}</div>

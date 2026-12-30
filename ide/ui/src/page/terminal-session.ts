@@ -110,6 +110,8 @@ export type UnmountTerminalSession = Omit<
 
 export interface TerminalSession {
   atBottom: boolean
+  /** A shell answered: what the pane shows is its output, even once it failed. */
+  opened: boolean
   cwd: string
   error: string | null
   focus: () => void
@@ -1127,6 +1129,7 @@ export function useTerminalSession(
   return useMemo(
     () => ({
       atBottom,
+      opened: state.sessionId !== null,
       cwd: state.cwd,
       error: loadError ?? state.error,
       focus,
@@ -1149,6 +1152,7 @@ export function useTerminalSession(
       startFresh,
       state.cwd,
       state.error,
+      state.sessionId,
       state.status,
     ],
   )

@@ -302,6 +302,13 @@
 
 ### Fixed
 
+- **A terminal with no shell to run says so.** Where the machine or container
+  of the worker has none, as registry workers had on iii cloud, the terminal
+  showed `fatal runtime error: assertion failed: output.write(&bytes).is_ok(),
+  aborting`. `shell::pty::open` now refuses, and the pane says why a terminal
+  did not open, with "Try again". New tabs are named "Terminal 1", not "zsh
+  1": the shell is the account's, bash on most Linux machines.
+
 - **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
   The job stayed `running` for up to 10 s after its command ended, while the kill
   answered `killed: true` and signalled nothing. The process group is signalled

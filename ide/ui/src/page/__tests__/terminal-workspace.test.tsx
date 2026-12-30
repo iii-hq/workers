@@ -52,12 +52,12 @@ function twoTabWorkspace(): TerminalWorkspaceState {
     tabs: [
       {
         id: 'tab-1',
-        title: 'zsh 1',
+        title: 'Terminal 1',
         layout: { type: 'pane', paneId: 'pane-1' },
       },
       {
         id: 'tab-2',
-        title: 'zsh 2',
+        title: 'Terminal 2',
         layout: { type: 'pane', paneId: 'pane-2' },
       },
     ],
@@ -75,7 +75,7 @@ function threePaneWorkspace(): TerminalWorkspaceState {
     tabs: [
       {
         id: 'tab-1',
-        title: 'zsh 1',
+        title: 'Terminal 1',
         layout: {
           type: 'split',
           id: 'split-horizontal',
@@ -120,9 +120,9 @@ describe('TerminalWorkspace', () => {
 
     // The strip shows every terminal as a tab, the one in front selected;
     // the menu lists the same set with the one in front chosen.
-    expect(html).toMatch(/class="shui-terminal-tab"[^>]*>.*aria-selected="false"[^>]*>.*zsh 1/)
-    expect(html).toMatch(/class="shui-terminal-tab" data-active=""[^>]*>.*aria-selected="true"[^>]*>.*zsh 2/)
-    expect(html).toContain('aria-label="Close zsh 1"')
+    expect(html).toMatch(/class="shui-terminal-tab"[^>]*>.*aria-selected="false"[^>]*>.*Terminal 1/)
+    expect(html).toMatch(/class="shui-terminal-tab" data-active=""[^>]*>.*aria-selected="true"[^>]*>.*Terminal 2/)
+    expect(html).toContain('aria-label="Close Terminal 1"')
     expect(html).toContain('role="group" data-value="tab-2"')
   })
 

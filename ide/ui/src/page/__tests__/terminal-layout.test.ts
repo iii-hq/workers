@@ -102,12 +102,12 @@ describe('terminal workspace layout', () => {
         tabs: [
           {
             id: 'tab-1',
-            title: 'zsh 1',
+            title: 'Terminal 1',
             layout: { type: 'pane', paneId: 'pane-1' },
           },
           {
             id: 'tab-2',
-            title: 'zsh 2',
+            title: 'Terminal 2',
             layout: { type: 'pane', paneId: 'pane-1' },
           },
         ],

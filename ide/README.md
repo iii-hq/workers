@@ -289,7 +289,8 @@ so their spans stay out of the default trace view; one span per keystroke
 buries the work worth reading.
 
 A session runs the user's login shell by default, or the program a caller
-names:
+names. The worker brings no shell of its own: in a container image without one
+(distroless images have none) `open` is refused and the terminal says so.
 
 | Field on `open` | Meaning |
 |---|---|
