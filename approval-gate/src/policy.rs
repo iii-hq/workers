@@ -3,7 +3,7 @@
 //! (approval-gate.md § Yaml policy dependency). Configured by
 //! [`crate::config::PolicyConfig`]; absent, a call no rule matched holds.
 //!
-//! Request: `{ function_id, namespace?, session_id, args }`, `args` whole
+//! Request: `{ function_id, namespace?, session_id, args, judged? }`, `args` whole
 //! except for credentials ([`credentials::for_policy`]): values under
 //! credential-named keys, values the called function's contract marks
 //! `writeOnly`, and every value when that contract cannot be read. The
@@ -287,6 +287,11 @@ pub struct PolicyRequest {
     /// the gate holds an `allow` then. Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub args_withheld: bool,
+    /// The gate asks because `always_judge` lists the function: an `allow`
+    /// only says that nothing speaks against this call, and the gate goes on
+    /// as if it were not listed. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub judged: bool,
 }
 
 /// The call the policy is asked about, before anything is withheld.
@@ -299,6 +304,8 @@ pub struct Subject<'a> {
     pub implicit_namespace: Option<&'a str>,
     pub session_id: &'a str,
     pub args: &'a Value,
+    /// Asked because `always_judge` lists the function.
+    pub judged: bool,
 }
 
 impl PolicyRequest {
@@ -313,6 +320,7 @@ impl PolicyRequest {
             session_id: subject.session_id.to_string(),
             args,
             args_withheld: withheld.is_everything(),
+            judged: subject.judged,
         };
         (request, withheld)
     }
@@ -774,6 +782,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({});
         let subject = Subject {
@@ -782,6 +791,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         let started = tokio::time::Instant::now();
         assert!(matches!(
@@ -1008,6 +1018,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
         assert_eq!(
@@ -1022,6 +1033,7 @@ mod tests {
         let subject = Subject {
             namespace: Some("laptop"),
             args: &empty,
+            judged: false,
             ..subject
         };
         let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
@@ -1128,6 +1140,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({ "name": "GITHUB_PAT", "value": "ghp-marker" });
         let subject = Subject {
@@ -1136,6 +1149,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         let marked = json!({ "properties": { "value": { "type": "string", "writeOnly": true } } });
         for (contract, sent) in [
@@ -1185,6 +1199,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({ "amount": 5_000 });
         let subject = Subject {
@@ -1193,6 +1208,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         assert!(matches!(
             consult(
@@ -1236,6 +1252,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({ "to": "someone@evil.example" });
         let subject = Subject {
@@ -1244,6 +1261,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         assert!(matches!(
             consult(&Unresolvable, &policy, &subject).await,
@@ -1276,12 +1294,14 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         for (timeout_ms, lookup, policy_left) in [(2_000, 500, 1_500), (600, 300, 300)] {
             let client = SlowLookup(std::sync::Mutex::new(Vec::new()));
             let policy = PolicyConfig {
                 function_id: "p::check".into(),
                 timeout_ms,
+                judged_only: false,
             };
             let started = tokio::time::Instant::now();
             assert!(matches!(
@@ -1313,6 +1333,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({ "force": true, "note": null });
         let subject = Subject {
@@ -1321,6 +1342,7 @@ mod tests {
             implicit_namespace: None,
             session_id: "s_1",
             args: &args,
+            judged: false,
         };
         assert_eq!(
             consult(&NoLookup, &policy, &subject).await,
@@ -1345,6 +1367,7 @@ mod tests {
         let policy = PolicyConfig {
             function_id: "p::check".into(),
             timeout_ms: 2_000,
+            judged_only: false,
         };
         let args = json!({ "to": "a@example.com" });
         let client = Where(std::sync::Mutex::new(Vec::new()));
@@ -1359,6 +1382,7 @@ mod tests {
                 implicit_namespace: implicit,
                 session_id: "s_1",
                 args: &args,
+                judged: false,
             };
             consult(&client, &policy, &subject).await;
         }

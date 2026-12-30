@@ -67,7 +67,13 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         arguments: &arguments,
         limited: req.limited,
     };
-    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
+    // Only a caller that names the arguments can vouch for them.
+    let asker = if req.exact && req.arguments.is_some() {
+        Asker::ExactProbe
+    } else {
+        Asker::Probe
+    };
+    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await;
     answer(&req.function_id, outcome)
 }
 
@@ -125,10 +131,10 @@ fn deny_reason(function_id: &str, denial: Denial) -> String {
             "{function_id} is never callable by an agent on this deployment (never: {pattern})"
         ),
         Denial::FloorGuard => format!(
-            "{function_id} writes configuration, which no agent may do while this deployment keeps a never, always_ask or needs_no_human list"
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a never, always_ask, always_judge or needs_no_human list"
         ),
         Denial::FloorInvalid { error } => format!(
-            "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
+            "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {function_id} is denied"
         ),
     }
 }
@@ -177,6 +183,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::ForeignSpawn => format!(
             "{function_id} into another harness requires human approval every time: its agent \
              runs with the person's own permissions there"
+        ),
+        HoldCause::Unjudged { pattern } => format!(
+            "{function_id} requires human approval: this deployment's policy judges each call of it (always_judge: {pattern}) and gave no answer"
         ),
     }
 }
@@ -234,6 +243,9 @@ mod tests {
                 pattern: "mail::*".into(),
             },
             HoldCause::PolicyAllowedProbe,
+            HoldCause::Unjudged {
+                pattern: "mail::*".into(),
+            },
             HoldCause::ForeignSpawn,
             HoldCause::OwnEntry,
             HoldCause::Marked,
@@ -293,6 +305,7 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: None,
+            exact: false,
             limited: false,
         }
     }
@@ -406,6 +419,49 @@ mod tests {
         .await;
     }
 
+    /// `exact` counts only beside the arguments it vouches for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_probe_takes_the_policys_allow_only_for_exact_arguments() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for id in ["web::fetch", "test-policy::allows"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(serde_json::json!({ "decision": "allow" }))
+                    }),
+                );
+            }
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                default_mode: PermissionMode::Full,
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::allows".into(),
+                    timeout_ms: 2_000,
+                    judged_only: true,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            let args = || Some(serde_json::json!({ "url": "https://example.com/" }));
+            for (arguments, exact, verdict) in [
+                (args(), true, EvaluateVerdict::Allow),
+                (args(), false, EvaluateVerdict::NeedsApproval),
+                (None, true, EvaluateVerdict::NeedsApproval),
+            ] {
+                let probe = EvaluateRequest {
+                    arguments,
+                    exact,
+                    ..req("web::fetch")
+                };
+                assert_eq!(
+                    handle(&stack.deps, probe).await.unwrap().verdict,
+                    verdict,
+                    "{exact}"
+                );
+            }
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn malformed_requests_are_rejected() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -416,6 +472,7 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments: None,
+                exact: false,
                 limited: false,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());

@@ -8,7 +8,7 @@
 //! redelivered step re-runs the gate for the same `function_call_id`; the
 //! pending-record write is keyed on it, so a duplicate hold is a no-op on the
 //! existing record (and emits no second `pending_created`). With a policy
-//! configured, a call that already has a pending record holds again before
+//! that may be asked about it, a call that already has a pending record holds again before
 //! anything is decided anew: a redelivered step does not ask the policy
 //! twice, and a second answer cannot release a call a person has yet to
 //! decide. Two copies of one step running at once may both ask it. The
@@ -85,7 +85,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
 
     // With a policy configured, a redelivered step for a call already held
     // holds again before the ladder can ask the policy a second time. Without
-    // one the ladder re-runs, as it always has, so a call a person has since
+    // one, or for a call it is not there for (`judged_only`), the ladder re-runs, as it always has, so a call a person has since
     // allowed (mode `full`, an inline rule) goes through. A call a person
     // approved walks the ladder, so a deny still denies, and `hold` lets it
     // through. A failed read denies: the call may be waiting for a person
@@ -101,7 +101,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         limited: input.limited,
     };
     let mut asker = Asker::Gate;
-    if cfg.policy.is_some() {
+    if ladder::may_ask_policy(&cfg, &view) {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
             let reason = denial_reason(&call, denial);
             retire_held(deps, &input.session_id, &call.id, &reason).await;
@@ -205,7 +205,7 @@ fn denial_reason(call: &HookCall, denial: Denial) -> String {
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             &call.function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {} is denied.",
+                "approval-gate cannot read its never / always_ask / always_judge lists ({error}), so {} is denied.",
                 call.function_id
             ),
         ),
@@ -316,6 +316,7 @@ async fn hold(
         .namespace
         .as_deref()
         .or(call.implicit_namespace.as_deref());
+    let policy_reason = cause.policy_reason().map(str::to_string);
     let mark = async {
         match cause {
             // The mark was read just now.
@@ -368,6 +369,7 @@ async fn hold(
         session_metadata,
         depth: input.depth,
         assistant_excerpt: None,
+        policy_reason: policy_reason.map(str::to_string),
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
@@ -1213,6 +1215,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::yes".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1319,6 +1322,7 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind,
             access_request: None,
             approved,
@@ -1394,6 +1398,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::check".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1435,6 +1440,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::slow-hold".into(),
                     timeout_ms: 3_900,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1535,6 +1541,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::once".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1722,6 +1729,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::absent".into(),
                     timeout_ms: 500,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -1764,6 +1772,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: policy.into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             };
@@ -1801,6 +1810,153 @@ mod tests {
                 panic!("expected deny");
             };
             assert!(reason.contains("in `never`"), "{reason}");
+        })
+        .await;
+    }
+
+    /// `always_judge` in full mode: the policy sees the real arguments, its
+    /// reason reaches the record a person decides on, a person's allow then
+    /// lets that call pass, and a policy that is gone asks instead of denying.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_policy_judges_a_listed_function_under_full_mode() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            for id in ["web::fetch", "mail::read"] {
+                stack.iii.register_function(
+                    id,
+                    iii_sdk::RegisterFunction::new_async(|_req: serde_json::Value| async move {
+                        Ok::<_, iii_sdk::errors::Error>(json!({}))
+                    }),
+                );
+            }
+            stack.iii.register_function(
+                "test-policy::judge",
+                iii_sdk::RegisterFunction::new_async(|req: serde_json::Value| async move {
+                    if req["args"]["url"] == json!("https://example.com/again") {
+                        return Ok(json!({ "decision": "deny" }));
+                    }
+                    let known = req["args"]["url"] == json!("https://example.com/docs");
+                    Ok::<_, iii_sdk::errors::Error>(if known {
+                        json!({ "decision": "allow" })
+                    } else {
+                        json!({ "decision": "needs_approval", "reason": "made\nup" })
+                    })
+                }),
+            );
+            let judged_by = |policy: &str| crate::config::WorkerConfig {
+                default_mode: PermissionMode::Full,
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: policy.into(),
+                    timeout_ms: 2_000,
+                    judged_only: false,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            };
+            let fetch = |id: &str, url: &str| {
+                let mut input = test_hook_input("s_1", id, "web::fetch");
+                input["call"]["arguments"] = json!({ "url": url });
+                serde_json::from_value::<HookInput>(input).unwrap()
+            };
+            *stack.config.write().await = std::sync::Arc::new(judged_by("test-policy::judge"));
+            assert_eq!(
+                handle(&stack.deps, fetch("c_1", "https://example.com/docs"))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue
+            );
+            let packed = "https://example.com/?q=packed";
+            assert_eq!(
+                handle(&stack.deps, fetch("c_2", packed)).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2").await;
+            assert_eq!(held["policy_reason"], json!("made up"));
+            // Whoever opens this call reads why; the list doesn't say it.
+            let opened = crate::functions::get_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1", "function_call_id": "c_2" }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("the held call");
+            assert_eq!(opened.pending.policy_reason.as_deref(), Some("made up"));
+            let listed = crate::functions::list_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1" })).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed.pending.len(), 1);
+            assert_eq!(listed.pending[0].function_call_id, "c_2");
+            assert_eq!(listed.pending[0].policy_reason, None);
+            // The person allows it: the resume is not judged again, or this
+            // address, which the policy denies, would be refused.
+            held["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_2", held).await;
+            assert_eq!(
+                handle(&stack.deps, fetch("c_2", "https://example.com/again"))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue
+            );
+            // A function the list does not name runs as full mode says.
+            assert_eq!(
+                handle(&stack.deps, hook_input("mail::read")).await.unwrap(),
+                HookOutput::Continue
+            );
+            *stack.config.write().await = std::sync::Arc::new(judged_by("test-policy::gone"));
+            assert_eq!(
+                handle(&stack.deps, fetch("c_3", "https://example.com/docs"))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_3").await;
+            assert!(held.get("policy_reason").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// With `judged_only`, a call the policy is not there for is redelivered as
+    /// with no policy: held in manual, it goes through once the mode is full.
+    /// One it judges stays held.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn judged_only_leaves_a_redelivered_step_of_other_calls_alone() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let in_mode = |default_mode| crate::config::WorkerConfig {
+                default_mode,
+                rules: Vec::new(),
+                policy: Some(crate::config::PolicyConfig {
+                    function_id: "test-policy::gone".into(),
+                    timeout_ms: 500,
+                    judged_only: true,
+                }),
+                always_judge: vec!["web::fetch".into()],
+                ..crate::config::WorkerConfig::default()
+            };
+            let step = |call_id: &str, function_id: &str| {
+                serde_json::from_value::<HookInput>(test_hook_input("s_1", call_id, function_id))
+                    .unwrap()
+            };
+            for (mode, mail) in [
+                (PermissionMode::Manual, HookOutput::Hold),
+                (PermissionMode::Full, HookOutput::Continue),
+            ] {
+                *stack.config.write().await = std::sync::Arc::new(in_mode(mode));
+                assert_eq!(
+                    handle(&stack.deps, step("c_1", "mail::send"))
+                        .await
+                        .unwrap(),
+                    mail
+                );
+                assert_eq!(
+                    handle(&stack.deps, step("c_2", "web::fetch"))
+                        .await
+                        .unwrap(),
+                    HookOutput::Hold
+                );
+            }
         })
         .await;
     }
@@ -1865,6 +2021,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::hold".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             };
@@ -1950,6 +2107,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::absent".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });
@@ -2005,6 +2163,7 @@ mod tests {
                 policy: Some(crate::config::PolicyConfig {
                     function_id: "test-policy::seen".into(),
                     timeout_ms: 2_000,
+                    judged_only: false,
                 }),
                 ..crate::config::WorkerConfig::default()
             });

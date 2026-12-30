@@ -225,6 +225,14 @@ pub struct PendingApprovalRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_excerpt: Option<String>,
 
+    /// Why the deployment's `policy` wants a person for this call: the reason
+    /// it gave, on one line and clipped, or the gate's own when the policy
+    /// could not see the arguments. The policy's own text, not redacted, so
+    /// only `approval::get-pending` returns it, not the event or the list.
+    /// Absent when something else held the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_reason: Option<String>,
+
     /// `"function"` or `"filesystem_access"`.
     pub kind: PendingKind,
     /// Present only when `kind == "filesystem_access"`.
@@ -247,10 +255,21 @@ pub struct PendingCreatedEvent {
     pub status: PendingStatus,
 }
 
+impl PendingApprovalRecord {
+    /// The record for whoever watches many calls: without the policy's own
+    /// text, which only a read of this one call returns.
+    pub fn without_policy_reason(self) -> Self {
+        Self {
+            policy_reason: None,
+            ..self
+        }
+    }
+}
+
 impl PendingCreatedEvent {
     pub fn pending(record: PendingApprovalRecord) -> Self {
         Self {
-            record,
+            record: record.without_policy_reason(),
             status: PendingStatus::Pending,
         }
     }
@@ -549,6 +568,12 @@ pub struct EvaluateRequest {
     /// constraints. Defaults to `{}`.
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
+    /// The caller vouches that it will run the call with exactly these
+    /// `arguments`, `namespace` and `implicit_namespace`. Only then does the
+    /// policy's `allow` answer `allow`; for any other probe it answers
+    /// `needs_approval`. Without `arguments` it counts for nothing.
+    #[serde(default)]
+    pub exact: bool,
     /// The session has limits of its own, by which the harness judges the
     /// call too.
     #[serde(default)]
@@ -719,6 +744,7 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -760,6 +786,7 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),
@@ -773,6 +800,27 @@ mod tests {
         assert_eq!(v["access_request"]["requested_root"], json!("/a/b"));
         let back: PendingApprovalRecord = serde_json::from_value(v).unwrap();
         assert_eq!(back, record);
+    }
+
+    #[test]
+    fn the_created_event_leaves_the_policys_reason_out() {
+        let record: PendingApprovalRecord = serde_json::from_value(json!({
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "function_call_id": "c_1",
+            "function_id": "web::fetch",
+            "arguments_excerpt": { "url": "https://example.com" },
+            "pending_at": 100,
+            "kind": "function",
+            "policy_reason": "made up",
+        }))
+        .unwrap();
+        let event = serde_json::to_value(PendingCreatedEvent::pending(record.clone())).unwrap();
+        assert!(event.get("policy_reason").is_none(), "{event}");
+        let mut rest = serde_json::to_value(record).unwrap();
+        rest.as_object_mut().unwrap().remove("policy_reason");
+        rest["status"] = json!("pending");
+        assert_eq!(event, rest, "nothing else is missing");
     }
 
     /// `access_duration` on a request that targets a plain `function` record is
