@@ -295,7 +295,8 @@ pub const SCREENCAST_START_ID: &str = "browser::screencast::start";
 pub const SCREENCAST_START_DESC: &str = "Internal: start the live viewport feed — frames arrive as calls of \
      browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the \
      newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it \
-     lapses. Console-UI plumbing; agents use browser::screenshot. Not an agent function.";
+     lapses. With preview, max_width and every_ms it asks for small pictures of a tab that may \
+     sleep meanwhile. Console-UI plumbing; agents use browser::screenshot. Not an agent function.";
 pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
@@ -4233,6 +4234,23 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
+                if let Some(wish) = req.thumbnail().map_err(handler_err)?
+                    && let Some(lease) = &lease
+                {
+                    let tab = get_tab(&sx, &req.session_id)?;
+                    let live = sx.get(&tab.id);
+                    if live
+                        .as_ref()
+                        .is_some_and(|s| s.engine() == crate::config::BrowserEngine::Lightpanda)
+                    {
+                        return Err(handler_err(
+                            "lightpanda draws no pages: a tab of it has no thumbnail",
+                        ));
+                    }
+                    sx.previews
+                        .join(&sx.config.load(), &tab, live.is_some(), lease, wish);
+                    return Ok::<_, Error>(pick::AckOutput { ok: true });
+                }
                 let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
@@ -4271,10 +4289,14 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sx = sx.clone();
             async move {
+                let viewer_id = req.viewer_id.as_deref().map(str::trim);
+                if let Some(viewer_id) = viewer_id {
+                    sx.previews.leave(&req.session_id, viewer_id);
+                }
                 if let Some(session) = sx.get(&req.session_id) {
                     // Release this viewer; the CDP screencast stops only if
                     // no other consumer (e.g. a recording) remains.
-                    let released = match req.viewer_id.as_deref().map(str::trim) {
+                    let released = match viewer_id {
                         Some(viewer_id) => sx.leave_viewer(&session, viewer_id).await,
                         None => {
                             sx.leave_anonymous_viewer(&session, req.preview.unwrap_or(false))
@@ -4542,7 +4564,7 @@ fn viewer_name(raw: Option<&str>) -> Result<Option<String>, Error> {
 /// What a viewer's call for a picture answers. Without one, `frame_seq` stays
 /// the viewer's own: it must not take a picture it was not given for seen.
 fn pulled_output(
-    session: &Session,
+    (width, height): (u32, u32),
     answer: crate::pull::Answer,
     since: Option<u64>,
 ) -> frame::FrameOutput {
@@ -4557,20 +4579,41 @@ fn pulled_output(
                 frame_seq: picture.seq,
                 timestamp: picture.timestamp,
                 active: true,
+                asleep: false,
             }
         }
-        Answer::Nothing | Answer::Gone => {
-            let (width, height) = session.viewport();
-            frame::FrameOutput {
-                frame: None,
-                width,
-                height,
-                frame_seq: since.unwrap_or(0),
-                timestamp: crate::session::now_ms(),
-                active: matches!(answer, Answer::Nothing),
-            }
-        }
+        Answer::Nothing | Answer::Gone => frame::FrameOutput {
+            frame: None,
+            width,
+            height,
+            frame_seq: since.unwrap_or(0),
+            timestamp: crate::session::now_ms(),
+            active: matches!(answer, Answer::Nothing),
+            asleep: false,
+        },
     }
+}
+
+/// `browser::frame` for one that looks at the tab's thumbnail.
+async fn thumbnail(
+    sessions: &Sessions,
+    req: &frame::FrameInput,
+    pull: &frame::PullRequest,
+) -> Result<frame::FrameOutput, Error> {
+    let tab = get_tab(sessions, &req.session_id)?;
+    let answer = sessions
+        .previews
+        .pull(&tab, &pull.viewer_id, req.since_frame, pull.wait)
+        .await;
+    let size = match sessions.get(&tab.id) {
+        Some(session) => Some(session.viewport()),
+        None => sessions.previews.size(&tab.id),
+    };
+    Ok(frame::FrameOutput {
+        // Not one that closed meanwhile.
+        asleep: sessions.get(&tab.id).is_none() && sessions.tab(&tab.id).is_some(),
+        ..pulled_output(size.unwrap_or_default(), answer, req.since_frame)
+    })
 }
 
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
@@ -4581,6 +4624,13 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let pull = req.pull().map_err(handler_err)?;
+                if let Some(pull) = &pull
+                    && req
+                        .preview
+                        .unwrap_or_else(|| sx.previews.looks(&req.session_id, &pull.viewer_id))
+                {
+                    return thumbnail(&sx, &req, pull).await;
+                }
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
@@ -4589,6 +4639,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         frame_seq: 0,
                         timestamp: 0,
                         active: false,
+                        asleep: false,
                     });
                 };
                 if let Some(pull) = pull {
@@ -4597,7 +4648,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .pulls
                         .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
                         .await;
-                    return Ok(pulled_output(&session, answer, req.since_frame));
+                    return Ok(pulled_output(session.viewport(), answer, req.since_frame));
                 }
                 let active = session.screencast_on();
                 let output = match sx.picture(&session).await {
@@ -4615,6 +4666,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             frame_seq: latest.seq,
                             timestamp: latest.timestamp,
                             active,
+                            asleep: false,
                         }
                     }
                     None => frame::FrameOutput {
@@ -4624,6 +4676,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         frame_seq: 0,
                         timestamp: 0,
                         active,
+                        asleep: false,
                     },
                 };
                 Ok::<_, Error>(output)

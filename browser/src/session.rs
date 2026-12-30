@@ -49,6 +49,7 @@ use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
+use crate::preview::Previews;
 use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
@@ -730,6 +731,14 @@ impl Tab {
         self.activity.notify_one();
     }
 
+    pub(crate) fn next_frame_seq(&self) -> u64 {
+        self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn latest_frame_seq(&self) -> u64 {
+        self.frame_seq.load(Ordering::Relaxed)
+    }
+
     /// The tab's idle deadline may have moved without it being used (a
     /// viewer left, a setting changed): wake its idle timer to re-read it.
     pub(crate) fn rearm_idle(&self) {
@@ -1354,7 +1363,7 @@ pub struct Session {
     pub latest_frame: Mutex<Option<LatestFrame>>,
     /// The newest frame for the `browser::on-frame-event` pusher (latest
     /// wins). Fed only by `Session::publish_frame`, with the slot above.
-    frames: tokio::sync::watch::Sender<Option<LatestFrame>>,
+    pub(crate) frames: tokio::sync::watch::Sender<Option<LatestFrame>>,
     /// The viewers that ask for each picture (`browser::frame` with a
     /// `viewer_id`), fed with the slot above.
     pub pulls: Pulls,
@@ -1418,7 +1427,7 @@ pub struct Session {
     /// Held across every `Page.startScreencast` / `Page.stopScreencast` and
     /// the consumer count it follows, so Chromium's cast always ends up as
     /// the last transition left it: on while anyone holds it.
-    cast: tokio::sync::Mutex<()>,
+    pub(crate) cast: tokio::sync::Mutex<()>,
     /// Frames Chromium sent (published or dropped): how the worker tells a
     /// live cast from one Chromium has gone silent on.
     cast_frames: AtomicU64,
@@ -1472,7 +1481,7 @@ pub struct Session {
     download_began: tokio::sync::watch::Sender<Option<BeganDownload>>,
     /// The page of a tab that slept is loading again: who acts on it waits,
     /// whoever woke the tab (`Sessions::activate`).
-    restoring: AtomicBool,
+    pub(crate) restoring: AtomicBool,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -1980,7 +1989,7 @@ impl Session {
     fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
         LatestFrame {
             frame,
-            seq: self.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1,
+            seq: self.tab.next_frame_seq(),
             timestamp: now_ms(),
             density,
         }
@@ -1994,7 +2003,13 @@ impl Session {
 
     /// The newest `frame_seq` this tab gave a frame.
     pub fn latest_seq(&self) -> u64 {
-        self.tab.frame_seq.load(Ordering::Relaxed)
+        self.tab.latest_frame_seq()
+    }
+
+    /// The newest picture of the screencast.
+    pub(crate) fn newest_frame(&self) -> Option<LatestFrame> {
+        let slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
+        slot.clone()
     }
 
     /// Whether a frame of the current viewport has gone out, newer than
@@ -2015,7 +2030,7 @@ impl Session {
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
     /// as a frame of the new one.
-    async fn capture_frame(
+    pub(crate) async fn capture_frame(
         &self,
         quality: i64,
         density: f64,
@@ -2512,6 +2527,8 @@ pub struct Sessions {
     pub data_dir: PathBuf,
     /// The recordings kept under `data_dir`.
     pub recordings: Arc<Library>,
+    /// The thumbnails of the tabs, and what is kept of them under `data_dir`.
+    pub previews: Previews,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2537,12 +2554,16 @@ impl Sessions {
             pending_handoffs: Mutex::new(HashMap::new()),
             handoff_counter: AtomicU64::new(0),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
+            previews: Previews::new(&data_dir),
             data_dir,
             config,
             emitter,
             iii,
         });
         sessions.restore();
+        sessions
+            .previews
+            .sweep(&sessions.config.load(), &sessions.list_tabs());
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
         }
@@ -2594,6 +2615,7 @@ impl Sessions {
         self.render_slots
             .resize(self.config.load().render_pdf_max_concurrent);
         self.recordings.config_changed();
+        self.previews.sweep(&self.config.load(), &self.list_tabs());
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -3322,6 +3344,7 @@ impl Sessions {
                 continue;
             }
             if session.tab.persists() {
+                self.previews.keep_last(self, &session.tab);
                 self.emit_updated(&session.tab, false).await;
             } else {
                 self.remove_tab(&session.id);
@@ -3444,6 +3467,7 @@ impl Sessions {
         if let Some(expiry) = tab.expiry.lock().unwrap_or_else(|p| p.into_inner()).take() {
             expiry.abort();
         }
+        self.previews.forget(id);
         Some(tab)
     }
 
@@ -3469,6 +3493,9 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
+        if reason == "idle" {
+            self.previews.keep(self, &session).await;
+        }
         session.shutdown().await;
         self.window_left(&session.tab);
         self.emit_updated(&session.tab, false).await;
@@ -3963,6 +3990,7 @@ impl Sessions {
         if prev > 0 {
             return Ok(false);
         }
+        self.previews.give_way(session).await;
         if let Err(e) = session.start_cast(self.cast_quality()).await {
             session
                 .screencast_consumers
@@ -5012,6 +5040,7 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
+                sessions.previews.reap();
                 let live = sessions.live_sessions();
                 let reaps = live.iter().map(|session| async {
                     session.reap_asks(&sessions.emitter).await;
@@ -5160,6 +5189,7 @@ impl Sessions {
                 .page
                 .execute(cdp_page::StopScreencastParams::default())
                 .await;
+            self.previews.cast_changed(&session.id);
         }
     }
 
@@ -5190,6 +5220,9 @@ impl Sessions {
                 Err(e) => return Err(format!("removing {} failed: {e}", dir.display())),
             }
         }
+        self.previews
+            .clear()
+            .map_err(|e| format!("removing the tabs' pictures failed: {e}"))?;
         for tab in self.list_tabs() {
             tab.downloads
                 .lock()
@@ -5203,7 +5236,10 @@ impl Sessions {
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
         self.html_renderer.close().await;
-        for session in self.live_sessions() {
+        let live = self.live_sessions();
+        let kept = live.iter().map(|session| self.previews.keep(self, session));
+        futures::future::join_all(kept).await;
+        for session in live {
             self.sleep_inner(&session.id, "stopped", false).await;
         }
         let taken = self.browser.lock().await.take();
@@ -6464,6 +6500,9 @@ async fn spawn_event_pumps(
         .await
     {
         tasks.push(tokio::spawn(sessions.clone().keep_sharp(session.clone())));
+        tasks.push(tokio::spawn(
+            sessions.clone().draw_previews(session.clone()),
+        ));
         let mut frame_rx = session.frames.subscribe();
         {
             let s = session.clone();
@@ -6496,6 +6535,7 @@ async fn spawn_event_pumps(
             }));
         }
         let s = session.clone();
+        let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             let mut last_push_ms = 0i64;
             // Trailing-edge throttle: a frame that arrives inside the
@@ -6518,6 +6558,9 @@ async fn spawn_event_pumps(
                     _ = tokio::time::sleep(wait), if held.is_some() => None,
                 };
                 if let Some(event) = next {
+                    if sx.previews.casting(&s.id) {
+                        continue; // for the thumbnails (`crate::preview`)
+                    }
                     s.cast_frames.fetch_add(1, Ordering::Relaxed);
                     let ack = cdp_page::ScreencastFrameAckParams::new(event.session_id);
                     if let Err(e) = s.page.execute(ack).await {
@@ -6699,7 +6742,7 @@ async fn revive_silent_cast(session: &Arc<Session>, quality: i64, epoch: Option<
 
 /// Whether the JPEG's pixel aspect matches the viewport its metadata claims
 /// (the frame is always CSS-pixel sized, whatever the device scale factor).
-fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
+pub(crate) fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
     let Some((width, height)) = jpeg_size(jpeg) else {
         return true;
     };
