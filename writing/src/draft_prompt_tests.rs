@@ -52,7 +52,7 @@ fn the_material_is_cut_at_the_limit_of_its_kind() {
     assert!(message.contains("[Content truncated]"));
     assert!(message.chars().count() < 1_050);
     // Shorter than the mark of the cut: still the text, not the mark alone.
-    assert!(draft_message("Call the dentist", None, 8).contains("<<<\nCall the\n>>>"));
+    assert!(draft_message("Call the dentist", None, None, 8).contains("<<<\nCall the\n>>>"));
 }
 
 #[test]
