@@ -581,16 +581,6 @@
       "count": 3
     }
   },
-  "src/pages/Workers/components/WorkerSidebar.tsx": {
-    "shadcn/no-restyle": {
-      "count": 10
-    }
-  },
-  "src/pages/Workers/components/WorkerSurface.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "src/pages/Workers/components/kit.tsx": {
     "shadcn/no-restyle": {
       "count": 6

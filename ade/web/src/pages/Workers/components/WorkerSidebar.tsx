@@ -1,4 +1,4 @@
-import { Boxes, Layers, Search, X } from '@iii-workers/icons'
+import { Boxes, Layers } from '@iii-workers/icons'
 import * as React from 'react'
 import {
   type ReactNode,
@@ -10,8 +10,6 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Input } from '@/components/shadcn/input'
-import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -23,6 +21,7 @@ import {
 } from '../lib/search-workers'
 import type { ListGroup, ListItem } from '../model'
 import { toneFor } from '../model'
+import { SearchBox } from './kit'
 
 const SKELETON_ROWS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
 
@@ -128,72 +127,49 @@ export function WorkerSidebar({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative shrink-0 px-3 pt-1 pb-2">
-        <Search
-          className="pointer-events-none absolute left-[22px] top-1/2 size-4 shrink-0 -translate-y-1/2 text-ink-ghost"
-          aria-hidden
-        />
-        <Input
-          ref={filterRef}
-          type="search"
-          name="workers-search"
-          aria-label="Filter workers"
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={
-            searching && activeHit
-              ? optionId(hits.indexOf(activeHit))
-              : undefined
-          }
-          aria-keyshortcuts="/"
-          placeholder="Search workers"
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={(event) => onQueryChange(event.currentTarget.value)}
-          className="wk-search h-8 rounded-md border-border bg-card pl-8 pr-8 text-body shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && query) {
-              event.preventDefault()
-              event.stopPropagation()
-              onQueryChange('')
-              return
+      <div className="shrink-0 px-3 pt-1 pb-2">
+        <div className="relative">
+          <SearchBox
+            ref={filterRef}
+            className="wk-search"
+            name="workers-search"
+            aria-label="Filter workers"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              searching && activeHit
+                ? optionId(hits.indexOf(activeHit))
+                : undefined
             }
-            if (!searching || hits.length === 0) return
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-              event.preventDefault()
-              const step = event.key === 'ArrowDown' ? 1 : -1
-              setActive(
-                (current) => (current + step + hits.length) % hits.length,
-              )
-            } else if (event.key === 'Enter' && activeHit) {
-              event.preventDefault()
-              onSelect(activeHit.item.name)
-            }
-          }}
-        />
-        {query ? (
-          <IconButton
-            label="Clear"
-            tooltip={false}
-            size="xs"
-            onClick={clear}
-            className="absolute right-4 top-1/2 -translate-y-1/2"
-          >
-            <span
-              className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            <X className="size-4" aria-hidden />
-          </IconButton>
-        ) : (
-          <kbd
-            className="pointer-events-none absolute right-5 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
-            aria-hidden
-          >
-            /
-          </kbd>
-        )}
+            aria-keyshortcuts="/"
+            placeholder="Search workers"
+            autoComplete="off"
+            spellCheck={false}
+            value={query}
+            onChange={onQueryChange}
+            onKeyDown={(event) => {
+              if (!searching || hits.length === 0) return
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                const step = event.key === 'ArrowDown' ? 1 : -1
+                setActive(
+                  (current) => (current + step + hits.length) % hits.length,
+                )
+              } else if (event.key === 'Enter' && activeHit) {
+                event.preventDefault()
+                onSelect(activeHit.item.name)
+              }
+            }}
+          />
+          {query ? null : (
+            <kbd
+              className="pointer-events-none absolute right-2 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
+              aria-hidden
+            >
+              /
+            </kbd>
+          )}
+        </div>
       </div>
 
       {!loaded ? (
@@ -204,7 +180,7 @@ export function WorkerSidebar({
           aria-label="Loading workers"
         >
           {SKELETON_ROWS.map((id) => (
-            <Skeleton key={id} className="h-10 rounded-lg" />
+            <Skeleton key={id} className="h-10" />
           ))}
         </div>
       ) : (
