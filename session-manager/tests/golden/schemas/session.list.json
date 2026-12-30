@@ -151,6 +151,13 @@
         ],
         "description": "Sort order. Default `updated_desc`."
       },
+      "pinned": {
+        "description": "When true, only pinned sessions (`metadata.pinned`), archived ones among them unless `archived` leaves them out. The order is theirs to read: `position`, the lowest on top.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "roots": {
         "description": "When true, only sessions without a `spawned_by` key in metadata. Omit or set false for every session, including sub-agents.",
         "type": [

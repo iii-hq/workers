@@ -227,6 +227,9 @@ rules:
   # What the person has read is theirs to say.
   - '!session::mark-read'
   - '!session::mark-unread'
+  # So is what they keep at the top of their list.
+  - '!session::pin'
+  - '!session::unpin'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'

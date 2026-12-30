@@ -528,6 +528,27 @@ fn session_set_harness_is_denied() {
     ));
 }
 
+/// A pin is the person's: no mode lets an agent set one or take it off.
+#[test]
+fn pinning_a_chat_is_denied_in_every_mode() {
+    let permissions = repository_permissions();
+    for id in ["session::pin", "session::unpin"] {
+        for mode in [
+            PermissionMode::Manual,
+            PermissionMode::Auto,
+            PermissionMode::Full,
+        ] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), mode),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied in {mode:?}"
+            );
+        }
+    }
+}
+
 /// Moving a chat to another harness, its hand-off text, the old agent's
 /// release or its adoption of a session are the person's, never an agent's.
 #[test]

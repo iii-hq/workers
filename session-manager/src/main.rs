@@ -15,7 +15,7 @@
 //!   5. Build the storage + event runtime from the `adapter` config
 //!      (`build_runtime`) and wrap it in the shared, hot-swappable `AppState`.
 //!   6. Register the `session::store::*` raw protocol (mode-gated: served only
-//!      while in fs mode), the 47 `session::*` functions (which read the live
+//!      while in fs mode), the 49 `session::*` functions (which read the live
 //!      runtime per call), the `session::on-config-change` handler with its
 //!      observer of `configuration::on-updated` (which rebuilds and swaps the
 //!      runtime on an adapter change), and `session::config-status`.
@@ -169,7 +169,7 @@ async fn main() -> Result<()> {
     tokio::spawn(wakes::run(state.clone()));
 
     tracing::info!(
-        "session-manager ready: 47 session::* functions + 7 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 49 session::* functions + 7 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;

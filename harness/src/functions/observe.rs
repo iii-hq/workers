@@ -646,6 +646,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // What the person keeps at the top of their list is theirs too.
+        || function_id == crate::clients::session::PIN_FN
+        || function_id == crate::clients::session::UNPIN_FN
         || [
             "harness::state::",
             // What a conversation asks the person about, and what the person
@@ -3615,6 +3618,8 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "session::pin",
+            "session::unpin",
             "voice::talk::options",
             "voice::talk::start",
             "voice::talk::push",

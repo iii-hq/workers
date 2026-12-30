@@ -733,6 +733,7 @@ session::on-meta-updated  asks
 session::on-settled-changed  asks
 session::on-status-changed  asks
 session::patch-meta  never
+session::pin  asks
 session::put-attachment  asks
 session::read-attachment  asks
 session::reopen  asks
@@ -776,6 +777,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
+session::unpin  asks
 session::unsnooze  asks
 session::update-message  never
 session::upload-abort  asks

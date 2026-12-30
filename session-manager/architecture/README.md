@@ -47,7 +47,7 @@ flowchart LR
     subs[observers]
   end
   subgraph worker [session-manager]
-    fns["47 session::* functions"]
+    fns["49 session::* functions"]
     svc["SessionService (domain logic, per-session locks)"]
     emit["Emitter (calls the 6 session::on-* functions while observed)"]
     storeTrait[SessionStore trait]

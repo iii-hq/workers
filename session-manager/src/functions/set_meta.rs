@@ -15,7 +15,7 @@ pub struct SetMetaRequest {
     /// New description (omit to keep the current one).
     pub description: Option<String>,
     /// New metadata object — **replaces** the stored one wholesale, except
-    /// `archived_at`, `settled`, `snoozed`, `chat_group` and `read_at`: only their
+    /// `archived_at`, `settled`, `snoozed`, `chat_group`, `read_at` and `pinned`: only their
     /// own functions change those, so the stored values (or their absence) are
     /// kept whatever this map holds.
     pub metadata: Option<JsonMap>,

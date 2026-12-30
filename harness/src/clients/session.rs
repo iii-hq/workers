@@ -182,6 +182,10 @@ pub const ROOT_PAGE: u64 = 500;
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
+/// Keeping a conversation at the top of the lists, and letting it go: the
+/// person's, never an agent's.
+pub(crate) const PIN_FN: &str = "session::pin";
+pub(crate) const UNPIN_FN: &str = "session::unpin";
 pub(crate) const UNSNOOZE: &str = "session::unsnooze";
 
 impl SessionSummary {

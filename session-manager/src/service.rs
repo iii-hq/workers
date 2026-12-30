@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+mod pins;
 mod placement;
 mod read_marks;
 mod settling;
@@ -69,6 +70,7 @@ use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageRespon
 use crate::groups::{self, GROUP_KEY};
 use crate::names;
 use crate::pagination::{self, BlockKind};
+use crate::pins::{PINNED_KEY, pin_of};
 use crate::read_marks::{READ_AT_KEY, mark_first_result};
 use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
@@ -295,6 +297,9 @@ pub struct SessionService {
     /// write them, and by a fork while it joins its source's group. Taken
     /// before a session's lock, never while holding one.
     groups_lock: tokio::sync::Mutex<()>,
+    /// Held by `pin`, which reads every pin to find a place among them.
+    /// Taken before a session's lock, never while holding one.
+    pins_lock: tokio::sync::Mutex<()>,
     /// Per-session mutation locks. Entries are kept for the worker
     /// lifetime (tens of bytes per touched session) — never removed, so
     /// two waiters can never end up serialized on different locks.
@@ -345,6 +350,7 @@ impl SessionService {
             config,
             locks: Mutex::new(HashMap::new()),
             groups_lock: tokio::sync::Mutex::new(()),
+            pins_lock: tokio::sync::Mutex::new(()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
@@ -783,6 +789,9 @@ impl SessionService {
         retain_settled(&mut metas, &forest, req.settled.unwrap_or_default());
         if req.grouped == Some(true) {
             metas.retain(|m| groups::group_of(m).is_some());
+        }
+        if req.pinned == Some(true) {
+            metas.retain(|m| pin_of(m).is_some());
         }
 
         // Sizes only when something reads them, one stat per tree member:
@@ -2533,14 +2542,15 @@ impl SessionService {
             harness: source.harness.clone(),
             earlier_harnesses: source.earlier_harnesses_for_fork(message_count),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived, settled or
-            // asleep, and nobody has read it.
+            // is a new conversation, so it never starts archived, settled,
+            // asleep or pinned, and nobody has read it.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
                 metadata.remove(SETTLED_KEY);
                 metadata.remove(SNOOZED_KEY);
                 metadata.remove(GROUP_KEY);
                 metadata.remove(READ_AT_KEY);
+                metadata.remove(PINNED_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),

@@ -151,7 +151,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, settled?, snoozed?, grouped?, include_size?, include_totals? }
+  archived?, settled?, snoozed?, grouped?, pinned?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
@@ -172,6 +172,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   settled: "exclude" | "only" | "any" (default); a session is settled when it or an ancestor has
 //            metadata.settled and nothing in that conversation has the status "working"
 //   grouped: true keeps sessions with metadata.chat_group
+//   pinned: true keeps sessions with metadata.pinned (order them by its position)
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
 //                 include_totals needs every tree
@@ -182,8 +183,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, .settled, .snoozed, .chat_group and .read_at, which keep their stored values (only
-// their own functions write them; create, ensure, patch-meta and set-harness refuse them).
+// metadata.archived_at, .settled, .snoozed, .chat_group, .read_at and .pinned, which keep their stored
+// values (only their own functions write them; create, ensure, patch-meta and set-harness refuse them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -242,6 +243,12 @@ session::groups::save   { group_id?, name, icon?, color?, position?, revision?, 
                           -> { group: ChatGroup, missing: string[] }
 session::groups::assign { session_ids, group_id? } -> { moved: string[], missing: string[] }
 session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[] }
+
+// session::pin / session::unpin — set or remove a ROOT conversation's metadata.pinned
+// { at (epoch ms), position (number, the lowest on top) }, as archive does. The only writers
+// of pinned; every other writer refuses it or keeps the stored value. Without a neighbour a
+// new pin goes on top and a pinned one stays; one that is not pinned any more is ignored.
+{ session_id, above?, below? } -> { meta, changed: boolean }     // unpin: { session_id }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as

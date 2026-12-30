@@ -28,10 +28,10 @@ use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
     fork, get, get_attachment, get_message, groups_assign, groups_delete, groups_list, groups_save,
     list, list_attachments, mark_read, mark_unread, mention, messages, messages_range,
-    messages_tail, patch_meta, put_attachment, read_attachment, reopen, search, set_active_leaf,
-    set_draft, set_harness, set_meta, set_status, settle, sizes, snooze, store_protocol, unarchive,
-    unsnooze, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
-    upload_status,
+    messages_tail, patch_meta, pin, put_attachment, read_attachment, reopen, search,
+    set_active_leaf, set_draft, set_harness, set_meta, set_status, settle, sizes, snooze,
+    store_protocol, unarchive, unpin, unsnooze, update_message, upload_abort, upload_chunk,
+    upload_finish, upload_start, upload_status,
 };
 use crate::store::{AppendedUpload, FinishedUpload, StartedUpload};
 use crate::types::{SessionEntry, SessionMeta};
@@ -144,6 +144,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<mark_unread::MarkUnreadRequest, mark_unread::MarkUnreadResponse>(
             mark_unread::FUNCTION_ID,
         ),
+        spec::<pin::PinRequest, pin::PinResponse>(pin::FUNCTION_ID),
+        spec::<unpin::UnpinRequest, unpin::UnpinResponse>(unpin::FUNCTION_ID),
         spec::<set_harness::SetHarnessRequest, set_harness::SetHarnessResponse>(
             "session::set-harness",
         ),

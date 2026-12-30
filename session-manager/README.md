@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (47 `session::*` functions: lifecycle,
+The full function surface (49 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -147,6 +147,19 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
+
+A conversation is pinned while its root session has `metadata.pinned: { at,
+position }`; the lowest `position` is on top, so every client shows the pins in
+the same order. `session::pin { session_id, above?, below? }` sets it and
+`session::unpin { session_id }` removes it, both as the archive does: under the
+session's write lock, without bumping `updated_at`, and with
+`session::on-meta-updated` only when something changed. A new pin goes on top;
+`above` or `below` puts it right beside another pinned conversation, also one
+that is pinned already. When the one named is not pinned any more, it is as if
+it had not been named. Only a root can be pinned, archiving leaves the pin, and
+`session::fork` drops it. The two functions are the only writers of the key, as
+with `archived_at`. `session::list { pinned: true }` keeps only pinned
+sessions, however old they are.
 
 A conversation is settled while its root session has `metadata.settled: { at,
 by? }` (`at` in epoch ms): it is done, and still there. `session::settle {

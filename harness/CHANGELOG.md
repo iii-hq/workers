@@ -88,6 +88,8 @@
   with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
   for an agent whose own deadline ran out; an earlier harness keeps it as
   `other`.
+- **A pin is the person's.** An agent's call to `session::pin` or
+  `session::unpin` is refused.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional
