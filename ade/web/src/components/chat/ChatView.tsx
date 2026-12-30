@@ -615,6 +615,7 @@ export function ChatView({
   const stepRef = useRef<StepToMessage>(null)
   const turnStepRef = useRef<StepToTurn>(null)
   const followEndRef = useRef<() => void>(null)
+  const jumpToEndRef = useRef<() => void>(null)
   // What the person sends here is where they want to be from then on.
   const [sentHere, setSentHere] = useState(0)
   const [isStreaming, setIsStreaming] = useState(false)
@@ -4587,12 +4588,7 @@ export function ChatView({
         detail: 'Jump to the latest message of the conversation',
         keywords: ['bottom', 'latest', 'scroll', 'tail'],
         shortcut: 'End',
-        run: () => {
-          const list = viewRef.current?.querySelector<HTMLElement>(
-            '[data-message-list]',
-          )
-          list?.scrollTo({ top: list.scrollHeight })
-        },
+        run: () => jumpToEndRef.current?.(),
       },
       {
         id: 'approve',
@@ -5215,6 +5211,7 @@ export function ChatView({
                           stepRef={stepRef}
                           turnStepRef={turnStepRef}
                           followEndRef={followEndRef}
+                          jumpToEndRef={jumpToEndRef}
                           messages={shownMessages}
                           header={
                             side && shownMessages.length === 0

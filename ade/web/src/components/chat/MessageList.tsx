@@ -281,6 +281,8 @@ interface MessageListProps {
   /** To the end, and follow it: what a person sends has to be seen. Called
    *  right before the message is added, which then lands as in any chat. */
   followEndRef?: Ref<() => void>
+  /** What "Scroll to end" does, for the chat's command of that name. */
+  jumpToEndRef?: Ref<() => void>
 }
 
 const ACTIVITY_RESULT_DWELL_MS = 250
@@ -628,6 +630,7 @@ export function MessageList({
   onShowObservers,
   stepRef,
   followEndRef,
+  jumpToEndRef,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -1713,7 +1716,7 @@ export function MessageList({
       containerRef.current?.focus({ preventScroll: true })
     }
     didInitialScrollRef.current = true
-    leavePlace()
+    giveUpPlace()
     cancelTailAnimation()
     transitionTailState('following')
     const container = containerRef.current
@@ -1726,11 +1729,15 @@ export function MessageList({
       if (tailStateRef.current !== 'following') return
       writeScrollTop(container, tailScrollTarget(container))
     })
-  }, [cancelTailAnimation, leavePlace, transitionTailState, writeScrollTop])
+  }, [cancelTailAnimation, giveUpPlace, transitionTailState, writeScrollTop])
+  useImperativeHandle(jumpToEndRef, () => handleJumpToLatest, [
+    handleJumpToLatest,
+  ])
 
   // Without the focus: the person goes on typing.
   useImperativeHandle(
     followEndRef,
+  jumpToEndRef,
     () => () => {
       giveUpPlace()
       const container = containerRef.current

@@ -266,6 +266,39 @@ test.describe('the reading place', () => {
     expect(back.tail).toBe('following')
   })
 
+  test('"Scroll to end" pressed while it still opens goes to the end', async ({
+    page,
+  }) => {
+    await open(page, 'turns=60')
+    await scrollTo(page, 0.4)
+    await drive(page, 't.show(null)')
+    await expect(page.locator('[data-message-list]')).toHaveCount(0)
+    // Pressed the moment it is there, which is before the chat shows.
+    await page.evaluate(() => {
+      const watcher = new MutationObserver(() => {
+        const button = [...document.querySelectorAll('button')].find(
+          (each) => each.textContent === 'Scroll to end',
+        )
+        if (!button) return
+        watcher.disconnect()
+        document.body.dataset.pressedWhileOpening = String(
+          document.querySelector('[data-transcript-opening]') !== null,
+        )
+        button.click()
+      })
+      watcher.observe(document.body, { childList: true, subtree: true })
+    })
+    await drive(page, "t.show('stress-session')")
+    await shown(page)
+    await expect(page.locator('body')).toHaveAttribute(
+      'data-pressed-while-opening',
+      'true',
+    )
+    const { end, tail } = await place(page)
+    expect(tail).toBe('following')
+    expect(end).toBeLessThan(2)
+  })
+
   test('a row that is gone gives way to the next one', async ({ page }) => {
     await open(page, 'turns=100&mixed=1')
     await scrollTo(page, 0.4)
