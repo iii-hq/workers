@@ -1034,6 +1034,7 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
  * the tab holds as well stays down. Resolves once the page has it; undefined
  * when it held nothing. */
 function letGo(stream) {
+  stream.forget?.()
   const debuggee = debuggees.get(stream.tabId)
   if (debuggee?.fling?.stream === stream) debuggee.fling.stop()
   const { buttons, keys, at } = stream.held
@@ -1063,6 +1064,10 @@ function letGo(stream) {
   const all = sent.filter(Boolean)
   return all.length ? Promise.all(all) : undefined
 }
+
+/** What a person wrote is in the page within this long after what was before
+ * it, or what comes next no longer waits. */
+const WRITTEN_MS = 1000
 
 /**
  * The input pump of one stream. Ordered events (buttons, keys, text) are
@@ -1276,6 +1281,11 @@ function inputPump(stream) {
         }
         last = { x, y }
       },
+      /** One of the fingers left: another that lands elsewhere is as far from
+       * where it was, which nobody scrolled. */
+      fewer() {
+        count = 0
+      },
       /** The last finger left (`off`: the gesture is off). */
       leave(off, timestamp) {
         clearTimeout(rest)
@@ -1401,6 +1411,8 @@ function inputPump(stream) {
     if (hand.mouse) {
       if (!points.length || kind === 'c') {
         dropHand(stream, kind === 'e' ? 'touchEnd' : 'touchCancel', timestamp)
+      } else if (kind === 'e') {
+        hand.mouse.fewer()
       }
       return
     }
@@ -1433,13 +1445,56 @@ function inputPump(stream) {
     }
   }
 
-  return (message) => {
+  /** What a person writes in a field goes to the worker, which puts it in the
+   * page (`field.rs`). What comes after it waits until it is there, or it
+   * would be before: Enter would send a form without its last letters. */
+  let batches = 0
+  /** The newest batch, until it is there: those before it are, too. */
+  let writing = 0
+  let patience = 0
+  let after = []
+  const written = () => {
+    clearTimeout(patience)
+    writing = 0
+    while (after.length && !writing) take(after.shift())
+  }
+  const wait = () => {
+    clearTimeout(patience)
+    patience = setTimeout(written, WRITTEN_MS)
+  }
+  stream.applied = (batch) => {
+    if (!writing) return
+    if (batch === writing) written()
+    else wait()
+  }
+  /** The viewer is gone: what still waited would hold a key for good. */
+  stream.forget = () => {
+    after = []
+  }
+  const write = ({ f: field, e: edits }) => {
+    if (typeof field !== 'string' || !Array.isArray(edits)) return
+    writing = ++batches
+    wait()
+    emit({ event: 'edit', stream_id: stream.id, batch: writing, field, edits })
+  }
+  const pressed = () => emit({ event: 'pressed', stream_id: stream.id })
+
+  const take = (message) => {
     if (!stream.inputAllowed) return
+    if (writing && (message.t !== 'e' || after.length)) {
+      after.push(message)
+      return
+    }
     const modifiers = message.m | 0
     const { held } = stream
     if (Number.isFinite(message.x)) held.at = onPage(message)
     switch (message.t) {
+      case 'e':
+        write(message)
+        kick()
+        return
       case 't':
+        if (message.k !== 'm') pressed()
         touch(message)
         return
       case 'm':
@@ -1458,6 +1513,7 @@ function inputPump(stream) {
         debuggees.get(stream.tabId)?.fling?.stop()
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
+        pressed()
         if (message.t === 'd') held.buttons.add(message.button | 0)
         else held.buttons.delete(message.button | 0)
         send('Input.dispatchMouseEvent', {
@@ -1492,6 +1548,7 @@ function inputPump(stream) {
           isKeypad: message.loc === 3,
         }
         const name = message.code || message.key
+        if (down) pressed()
         if (!down) held.keys.delete(name)
         else if (!held.keys.has(name)) held.keys.set(name, key)
         send('Input.dispatchKeyEvent', {
@@ -1515,6 +1572,7 @@ function inputPump(stream) {
       default:
     }
   }
+  return take
 }
 
 // ---------------------------------------------------------------------------
@@ -1731,7 +1789,11 @@ async function openStream(options) {
     stream.control.onmessage = onMessage
     stream.hover.onmessage = onMessage
     stream.control.onopen = () => sendSize(stream)
-    stream.control.onclose = () => letGo(stream)
+    // `hover` may be open yet, and what it holds back would be held for good.
+    stream.control.onclose = () => {
+      stream.inputAllowed = false
+      letGo(stream)
+    }
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState
       emit({ event: 'state', stream_id: id, state })
@@ -2078,6 +2140,7 @@ globalThis.iiiLive = {
   answer: answerStream,
   resize: resizeTab,
   close: ({ stream_id: id, reason }) => closeStream(id, reason ?? 'stopped'),
+  applied: ({ stream_id: id, batch }) => streams.get(id)?.applied?.(batch),
   stats: streamStats,
   list: () => [...streams.values()].map((s) => ({ stream_id: s.id, target_id: s.targetId })),
 }

@@ -66,6 +66,9 @@ browser::evaluate  each time
 browser::execute  each time
 browser::extract  each time
 browser::fetch  each time
+browser::field::edit  each time
+browser::field::get  each time
+browser::field::step  each time
 browser::find  each time
 browser::find-by-regex  each time
 browser::find-by-text  each time

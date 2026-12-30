@@ -1281,6 +1281,7 @@ with `iii.observe`:
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
 | `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)) | `{ session_id, rev, field, ack, refused? }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1630,6 +1631,59 @@ keep the video path close to a local window:
 No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.
+
+## Typing from a phone
+
+A picture of a page opens no keyboard. So while somebody watches a tab, the
+worker says which field of the page has the focus, and takes what is written
+in it. This is plumbing for the live view: an agent fills a form with
+`browser::act`.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::field::get` | `{ session_id, viewer_id? }` | the state |
+| `browser::field::edit` | `{ session_id, viewer_id, field, secret_edits }` | the state after them |
+| `browser::field::step` | `{ session_id, viewer_id?, field?, step }` (`1` next, `-1` previous, `0` leaves the field) | the state after it |
+
+The state is `{ session_id, rev, field, ack, refused? }`, and
+`browser::on-field-event` says it whole whenever it changes, at most once in
+50 ms. `field` is null, or `{ id, kind, mode, action, autofill, label,
+placeholder, index, count, secret_value, selection, length, secret, multiline,
+max, correct, capitalize, rect, site, by }`: what a phone needs to open the right
+keyboard, with the text and the caret. `by` says whether a `person` who
+watches, an `agent` or the `page` gave it the focus.
+
+- **Edits** are `{ n, rev, from, to, text }` (a stretch replaced, in UTF-16
+  units), `{ n, rev, select: [from, to] }`, `{ n, key }` (`Enter`, `Tab`,
+  `Escape`) or `{ n, step }` (`1` or `-1`, once the edits before it are done:
+  a keyboard's Next needs no round trip). `rev` is the state the viewer's text began from. Edits in a row
+  carry the same one, and each counts in what those before it made of that
+  text, so letters typed faster than the network land in order, also while the
+  page puts spaces in a card number.
+- **Once, and nowhere else.** `n` counts for each viewer, over the video too
+  (`{ t: 'e', f: field, e: edits }`): one not above the last taken is ignored,
+  so an edit can be sent again. `ack` names the last taken of each viewer that
+  is there, and `refused` those that came for a field that had lost the focus:
+  they land in no other. A viewer that starts again with the same `viewer_id`
+  goes on from its `ack`.
+- **The page has the last word.** The text is written as a keyboard writes it,
+  so the page hears `beforeinput`, `input` and `change`, and a limit, a mask or
+  a script of its own answers. A `number` keeps the text as it was written
+  (`12.`, `1.0`) while the browser makes of it what it had, and takes a comma
+  for its point.
+- **A password's value never leaves its page**, only its length (`secret`),
+  also once the site shows it. Nothing written is in a log or in an error. One
+  the site had shown before anybody watched is known by its `autocomplete`
+  (`current-password`, `new-password`) alone.
+- **Traces.** With tracing on, the SDK keeps what functions take and answer,
+  but no value whose name has `secret` in it: hence `secret_edits` and
+  `secret_value`, whatever the field, as a person writes messages, codes and
+  the numbers of cards too. What goes over the video is in no trace.
+- **Frames and shadow roots** count, those of other sites too (payment forms).
+  A closed shadow root is known once it had the focus.
+- The script behind it runs in a world the page cannot see, and only while
+  somebody watches (or asked in the last minute). A read-only tab says no
+  field, and so do the engines other than Chromium.
 
 ## Element picking
 
