@@ -106,8 +106,8 @@ pub struct Status {
     pub repository_id: String,
     /// How long that capture took, in milliseconds.
     pub checkpoint_ms: u64,
-    /// Browser profiles that were locked during the last backup, relative to
-    /// `data`. The snapshot does not have them.
+    /// What the last backup left out of `data`: browser profiles that were
+    /// locked, and `storage` if the host omits it and its folder is there.
     pub left_out: Vec<String>,
     /// The last attempt checked an existing snapshot and took no backup.
     pub rehearsal: bool,

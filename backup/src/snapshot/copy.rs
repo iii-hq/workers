@@ -108,9 +108,6 @@ fn skip(relative: &Path, live: Option<&Host>) -> bool {
         if relative.starts_with("queue") || relative.starts_with("state") {
             return true;
         }
-        if relative.starts_with("storage") && host.omits("storage") {
-            return true;
-        }
         if is_in(relative, &MADE_AGAIN) {
             return true;
         }
@@ -219,7 +216,8 @@ pub(super) struct Source<'a> {
     pub(super) moving: bool,
 }
 
-/// Returns the browser profiles left out because they were locked.
+/// Returns what was left out and may be missed: locked browser profiles, and
+/// the folder of `storage` if the host omits it.
 pub(super) fn copy_tree(from: &Path, to: &Path, source: Source) -> Result<Vec<String>> {
     let mut left_out = Vec::new();
     // A link without a target is not an absent source: it fails below.
@@ -253,14 +251,15 @@ pub(super) fn copy_tree(from: &Path, to: &Path, source: Source) -> Result<Vec<St
             if skip(relative, source.live) {
                 return false;
             }
-            let locked = source.live.is_some()
-                && !opaque(relative)
-                && e.file_type().is_dir()
-                && profile_locked(e.path());
-            if locked {
+            let omitted = source.live.is_some_and(|host| {
+                // It may be a link to another disk.
+                relative == Path::new("storage") && host.omits("storage")
+                    || !opaque(relative) && e.file_type().is_dir() && profile_locked(e.path())
+            });
+            if omitted {
                 left_out.push(relative.to_string_lossy().into_owned());
             }
-            !locked
+            !omitted
         })
     {
         ensure_running()?;

@@ -633,6 +633,8 @@ async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
         .join(done["snapshot"].as_str().unwrap())
         .join("project/data");
     assert!(copy.join("secrets").is_dir() && !copy.join("storage").exists());
+    // It may have been added since, so the status says what is missing.
+    assert_eq!(done["left_out"], json!(["storage"]));
 }
 
 #[tokio::test]

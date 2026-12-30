@@ -16,6 +16,8 @@ If the project does not use the `storage` worker, say so at its entry in `worker
       BACKUP_OMIT_STORES: '["storage"]'
 ```
 
+Then restart the project with `iii call compose::restart`. Take it out again when you add `storage`, or its objects are not backed up.
+
 The worker needs a Unix host with restic 0.18.1 or newer on `PATH`, or its path in `BACKUP_RESTIC`. It also needs the `secrets` worker set to keep new secrets in [another worker's store](https://github.com/iii-hq/workers/blob/main/secrets/README.md#worker-backends), so that the repository password survives the loss of this machine. That worker serves `<worker>::secrets::put`, `get` and `delete` for your password manager or cloud secret store; this repository does not include one. Without it, backups fail before anything is written to the repository. A secret stays in the store it was created in, so after such a failure delete `BACKUP_REPOSITORY_PASSWORD` once the store is set up, then try again. Keep the default vault and key file paths, or every backup fails. A vault whose key comes from `III_SECRETS_KEY` is not supported: there is no key file to keep a copy of, and every backup fails. Add `.backup/` to `.gitignore`: during a run, and between `backup::prepare` and `backup::finish`, it holds a copy of the project that is not encrypted.
 
 ## Quickstart
@@ -70,7 +72,7 @@ keep_days: 14        # days to keep a snapshot of; the last three of each kind a
 
 A `local` copy shares the disk with the project and is lost with it. Any other destination must be listed exactly in the `BACKUP_DESTINATIONS` JSON array in the worker's environment. Use `sftp:user@host:/path` with noninteractive SSH and a known host key, or `s3:https://host/bucket/prefix` with the secrets `BACKUP_ACCESS_KEY_ID` and `BACKUP_SECRET_ACCESS_KEY`. Create both after the store is set up, with `backup` as their only consumer. Use single-line keys of up to 200 letters, digits or characters from `+/=._-`. Never put credentials in an address.
 
-The host sets the rest in the worker's environment. No setting or function can change it:
+The host sets the rest in the worker's environment. No setting or function can change it. Compose reads a changed `worker-compose.yaml` only when the whole project restarts (`compose::restart` without a `container`):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -79,7 +81,7 @@ The host sets the rest in the worker's environment. No setting or function can c
 | `BACKUP_DESTINATIONS` | `[]` | JSON array of approved repository addresses. Use one repository per project. |
 | `BACKUP_EXTRA` | `{}` | JSON map of a label to an absolute path to back up as well. Each must hold at least one file, be outside `BACKUP_HOME` and not be a link itself. |
 | `BACKUP_OMIT_BUCKETS` | `[]` | JSON array of local storage buckets to leave out, by their directory names in `data/storage/buckets`. |
-| `BACKUP_OMIT_STORES` | `[]` | JSON array of `state`, `queue` and `storage`: those that this project does not use or that keep their data elsewhere. `storage` leaves out all of `data/storage`. For the other two see [Include state and queue](#include-state-and-queue). |
+| `BACKUP_OMIT_STORES` | `[]` | JSON array of `state`, `queue` and `storage`: those that this project does not use or that keep their data elsewhere. `storage` leaves out all of `data/storage`, and `left_out` in the status then names it if that folder exists. For the other two see [Include state and queue](#include-state-and-queue). |
 | `BACKUP_PREPARE` | none | Absolute path of an executable to run before each online copy. |
 
 Each restic command, and the `BACKUP_PREPARE` executable, may take up to 12 hours. A first upload that needs longer fails. Stopping the worker during a backup ends both and removes the copies made so far. If that takes longer than five seconds, or after a crash, the next start removes them. The creation of a new repository is not interrupted. A copy prepared for a coordinated snapshot stays, so that `backup::finish` can be tried again. If the machine fails while restic creates the repository, every backup fails from then on: delete the unfinished repository, which holds no snapshot yet.
@@ -88,7 +90,7 @@ Each restic command, and the `BACKUP_PREPARE` executable, may take up to 12 hour
 
 The worker stages `worker-compose.yaml`, the optional lockfile, `config`, `skills`, `agents` and `data`. Keep credentials outside these directories. Back up environment settings separately. The worker skips names ending in `.key`, `.tmp` and `-token`, except among the files that people gave to a worker (see below). A file or stored object that is created, moved or deleted during the copy may be missing. A stored object that is replaced is kept, in its old or its new version. One whose data file is lost fails the run. Relative links to something else in the snapshot are kept as links. Any other link fails the run, because a restore would lack what it points to, except the ones a browser left in its profile. Sockets and pipes are left out. Objects are read from `data/storage`. The thumbnails in `data/storage/thumbnails` are left out: `storage` makes them again, and they would show pictures of omitted buckets. The worker asks `storage` for its folder before each copy and refuses if that is another one, unless `BACKUP_OMIT_BUCKETS` names all its local buckets. If `storage` does not run, every backup is refused with `STORAGE_NOT_RUNNING`, unless `BACKUP_OMIT_STORES` names it: a `storage` that is down cannot be told from one that the project never had. A file named `.db`, `.sqlite` or `.sqlite3` that is not an SQLite database fails the run. A database not in WAL mode whose program was killed in the middle of a write can fail the run too, until that program opens it again. So does one with an index on a collation that its program defines, because the restore check cannot read that index.
 
-The profile of a running browser, such as `data/browser/profile` of the `browser` worker, is left out too, because Chromium locks its databases. `left_out` in the status lists such profiles. To back up its logins, close the browser first. One that crashed leaves its lock behind, so start it and close it again.
+The profile of a running browser, such as `data/browser/profile` of the `browser` worker, is left out too, because Chromium locks its databases. `left_out` in the status lists such profiles, by their path in `data`. To back up its logins, close the browser first. One that crashed leaves its lock behind, so start it and close it again.
 
 Each SQLite database is copied as it is at one moment. One that is not in WAL mode accepts no writes until its copy is done. The temporary checkouts of `stories` are left out.
 

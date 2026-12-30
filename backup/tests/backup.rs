@@ -361,6 +361,21 @@ fn online_copy_skips_live_state_and_queue_and_keeps_opaque_objects() {
 }
 
 #[test]
+fn an_omitted_storage_is_reported_if_it_is_there() {
+    let (dir, mut host) = fixture();
+    host.omit_stores = vec!["storage".into()];
+    assert!(snapshot::stage(&host).unwrap().is_empty());
+    // A link to another disk would fail the run if it were copied.
+    let storage = host.project.join("data/storage");
+    std::os::unix::fs::symlink(dir.path(), &storage).unwrap();
+    assert_eq!(snapshot::stage(&host).unwrap(), ["storage"]);
+    fs::remove_file(&storage).unwrap();
+    fs::create_dir_all(storage.join("buckets/files")).unwrap();
+    assert_eq!(snapshot::stage(&host).unwrap(), ["storage"]);
+    assert!(!host.home.join("staged/project/data/storage").exists());
+}
+
+#[test]
 fn the_lock_ends_with_its_guard_while_another_program_starts() {
     let (_dir, host) = fixture();
     let lock = host.lock().unwrap();
