@@ -1876,6 +1876,7 @@ mod tests {
             !listed.contains(VALUE) && !listed.contains("abcdefghijklmnop"),
             "{listed}"
         );
+        assert!(!listed.contains("fingerprint"), "{listed}");
         let on_disk = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
         assert!(!on_disk.contains("abcdefghijklmnop"), "{on_disk}");
 
