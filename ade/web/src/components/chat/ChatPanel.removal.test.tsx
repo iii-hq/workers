@@ -295,35 +295,46 @@ describe('servers a chat leaves behind', () => {
     expect(kept()).toBe(false)
   })
 
-  it("says that a harness's own commands end, whatever is chosen", async () => {
-    const claude = {
-      ...BUILT_IN_HARNESS,
-      id: 'claude-code',
-      name: 'Claude Code',
-      capabilities: { ...ALL_HARNESS_CAPABILITIES, background: true },
-    }
+  const ownEnd = 'What Claude Code itself still runs will end too.'
+  it.each([
+    ['of a chat that goes too', ['grandchild1'], true],
+    ['of none, where all run on iii', [], false],
+    // Its view alone goes: the session is the parent chat's.
+    ['of none, below a chat of that harness', ['parent', 'child2'], false],
+  ])("says that a harness's own commands end: %s", async (_, on, says) => {
+    const capabilities = { ...ALL_HARNESS_CAPABILITIES, background: true }
+    const iii = { ...BUILT_IN_HARNESS, capabilities }
+    const claude = { ...iii, id: 'claude-code', name: 'Claude Code' }
     const { conversations, ...rest } = mocks.useConversationsCtx()
     mocks.useConversationsCtx.mockReturnValue({
       ...rest,
       conversations: conversations.map((chat: Conversation) =>
-        chat.id === 'grandchild1' ? { ...chat, harness: 'claude-code' } : chat,
+        on.includes(chat.id) ? { ...chat, harness: 'claude-code' } : chat,
       ),
     })
+    // The question stands before the list has answered.
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
     await act(async () => {
-      setHarnessCatalogForTests({
-        default: 'iii',
-        harnesses: [BUILT_IN_HARNESS, claude],
-      })
+      setHarnessCatalogForTests({ default: 'iii', harnesses: [iii, claude] })
       setChatCapabilitiesForTests({ servers: true, harnesses: true })
     })
     try {
-      const own = 'What Claude Code itself still runs will end too.'
+      const ends = () => dialog()?.textContent?.includes('itself still runs')
       await click('Request removal')
+      expect(ends()).toBe(says)
+      await act(async () => answer())
+      // The one sentence for all commands says it now.
       expect(saysTheyEnd()).toBe(true)
-      expect(dialog()?.textContent).not.toContain(own)
+      expect(ends()).toBe(false)
       await act(async () => dialog()?.querySelector('input')?.click())
       expect(saysTheyEnd()).toBe(false)
-      expect(dialog()?.textContent).toContain(own)
+      expect(dialog()?.textContent?.includes(ownEnd)).toBe(says)
     } finally {
       setHarnessCatalogForTests(null)
     }

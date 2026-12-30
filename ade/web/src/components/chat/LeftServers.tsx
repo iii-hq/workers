@@ -15,6 +15,9 @@ import {
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   conversationHarnessId,
+  DEFAULT_HARNESS_ID,
+  type HarnessCatalog,
+  type HarnessEntry,
   harnessEntry,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -60,6 +63,32 @@ function familyOf(
     }
   }
   return family
+}
+
+/**
+ * The harness besides iii that ends commands of its own with these chats. One
+ * under a chat of the same harness is only its view: that ends nothing.
+ */
+function ownHarnessOf(
+  chatId: string,
+  conversations: readonly Conversation[],
+  catalog: HarnessCatalog,
+): HarnessEntry | undefined {
+  const family = familyOf(chatId, conversations)
+  const harnesses = new Map(
+    conversations.map((chat) => [chat.id, conversationHarnessId(chat)]),
+  )
+  return conversations
+    .filter(({ id, parentId = '' }) => {
+      const own = harnesses.get(id)
+      return (
+        family.has(id) &&
+        own !== DEFAULT_HARNESS_ID &&
+        own !== harnesses.get(parentId)
+      )
+    })
+    .map((chat) => harnessEntry(catalog, conversationHarnessId(chat)))
+    .find(({ capabilities }) => capabilities.background)
 }
 
 /**
@@ -179,6 +208,8 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   notice: ReactNode
 } {
   const [left, setLeft] = useState<readonly Left[]>([])
+  /** The chat the question is about. */
+  const [chatId, setChatId] = useState<string>()
   /** What the question says; nothing until it was looked. */
   const [asked, setAsked] = useState<Look | null>(null)
   const [stopToo, setStopToo] = useState(true)
@@ -221,6 +252,7 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   )
 
   const lookBeforeDelete = useCallback((chatId: string | undefined) => {
+    setChatId(chatId)
     if (chatId === undefined) {
       looking.current.chat = undefined
       return
@@ -276,17 +308,12 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     [say],
   )
 
-  const chatId = looking.current.chat
   const endingCommands = (): string | null => {
     if (chatId === undefined) return null
     if (!(underWay.get(chatId) ?? keepsJobs(asked, stopToo)))
       return 'Any commands still running in the background will end too.'
     // These end with the harness's own session, whatever is chosen here.
-    const family = familyOf(chatId, conversations)
-    const own = conversations
-      .filter(({ id }) => family.has(id))
-      .map((chat) => harnessEntry(catalog, conversationHarnessId(chat)))
-      .find(({ capabilities }) => capabilities.background)
+    const own = ownHarnessOf(chatId, conversations, catalog)
     return own ? `What ${own.name} itself still runs will end too.` : null
   }
 
@@ -330,7 +357,7 @@ function OfDeleted({
   if (unknown)
     return (
       <p className="text-sm">
-        {NOT_CHECKED}: {unknown}. Any that run go on.
+        {NOT_CHECKED}: {unknown}. Some may go on.
       </p>
     )
   if (servers.length === 0) return null
@@ -377,7 +404,7 @@ function LeftNotice({
       }
       detail={
         unknown
-          ? `Any that “${chat}” started go on after it was ${gone}: ${unknown}.`
+          ? `Some that “${chat}” started may go on after it was ${gone}: ${unknown}.`
           : [`${names(servers)}, from “${chat}”, which was ${gone}.`, error]
               .filter(Boolean)
               .join(' ')
