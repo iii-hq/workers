@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State, told_as};
+use super::phone::Line;
+use super::route::REACTION_MS;
 use super::{Asks, Kind, Notice};
 use crate::needs_you::ItemKind;
 
@@ -34,6 +36,16 @@ pub(super) struct Open {
     pub shown: BTreeMap<String, i64>,
     /// One of those was used after that: the person knows.
     pub noticed: bool,
+    /// The phone was asked for this revision.
+    #[serde(default)]
+    pub phoned: bool,
+    /// When this could first be told: from then on what is done is worth
+    /// sending there for a while, however long it was held before.
+    #[serde(default)]
+    pub told_at: i64,
+    /// When the phone gets it too, if nobody reacts.
+    #[serde(default)]
+    pub phone_at: Option<i64>,
     /// It is on screen: when to look whether anybody was there.
     pub look_at: Option<i64>,
     /// When each conversation's turn ended, of those that are done.
@@ -55,6 +67,9 @@ impl Open {
             asks: BTreeMap::new(),
             shown: BTreeMap::new(),
             noticed: false,
+            phoned: false,
+            told_at: 0,
+            phone_at: None,
             look_at: None,
         }
     }
@@ -62,8 +77,9 @@ impl Open {
     /// The clock was set back by `by`.
     pub(super) fn set_back(&mut self, by: i64) {
         let asked = self.asked.as_mut().map(|asked| &mut asked.until);
-        let waits = [asked, self.look_at.as_mut()];
+        let waits = [asked, self.phone_at.as_mut(), self.look_at.as_mut()];
         self.notice.at_ms -= by;
+        self.told_at -= by;
         let waits = waits.into_iter().flatten();
         let seen = self.shown.values_mut().chain(self.ends.values_mut());
         for at in waits.chain(seen) {
@@ -106,6 +122,7 @@ impl State {
         self.tell_ended(now, actions);
         self.tell_done(now, actions);
         self.go_on(now, actions);
+        self.call_phone(now, actions);
     }
 
     fn tell_items(&mut self, chat: &str, now: i64) {
@@ -245,7 +262,9 @@ impl State {
     fn renew(&mut self, open: usize, kind: Kind, at: i64, now: i64) {
         let revision = self.bump(now);
         let asks = self.asks(&self.open[open].notice.session_id, kind);
-        let is_told = !self.nobody_heard(open) && self.open[open].asked.is_none();
+        let line = self.phone.get(&self.open[open].notice.id);
+        let is_asked = self.open[open].asked.is_some() || line.is_some_and(Line::is_sending);
+        let is_told = !self.nobody_heard(open) && !is_asked;
         let open = &mut self.open[open];
         let (mut notice, out) = (open.notice.clone(), open.out);
         let ends = std::mem::take(&mut open.ends);
@@ -263,6 +282,9 @@ impl State {
         if kind == Kind::Done {
             open.ends = ends;
             open.heard = heard;
+        }
+        if let Some(line) = self.phone.get_mut(&open.notice.id) {
+            line.not_needed();
         }
     }
 
@@ -309,12 +331,14 @@ impl State {
     }
 
     /// What waited, was told and seemed settled is back: a gate that went away
-    /// for a moment, say. It shows again, silently.
+    /// for a moment, say. It shows again, silently, and the phone gets it if
+    /// nobody reacts.
     pub(super) fn come_back(&mut self, chat: String, now: i64, actions: &mut Vec<Action>) {
         let open = self.open_for(&chat, Kind::NeedsYou, now, now, actions);
         let open = &mut self.open[open];
         open.out = true;
         open.rang = true;
+        open.phone_at = Some(now + REACTION_MS);
         actions.push(Action::Show {
             notice: open.notice.clone(),
             ring: None,
@@ -404,6 +428,9 @@ impl State {
         if members.all(|chat| open.heard.contains(chat)) {
             open.rang = true;
             open.asked = None;
+            if let Some(line) = self.phone.get_mut(&open.notice.id) {
+                line.not_needed();
+            }
         }
     }
 
@@ -414,6 +441,9 @@ impl State {
             mut notice, out, ..
         } = self.open.remove(open);
         notice.revision = revision;
+        if let Some(line) = self.phone.get_mut(&notice.id) {
+            line.take_back(revision, now);
+        }
         if out {
             actions.push(Action::TakeBack { notice });
         }

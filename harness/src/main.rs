@@ -205,7 +205,8 @@ async fn main() -> Result<()> {
     ));
 
     // LAST: observe configuration changes.
-    let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
+    let _config_observer =
+        configuration::observe_config_changes(&iii, cell, handles, functions_cell);
 
     harness::functions::delete_session_tree::recover(&deps)
         .await

@@ -4,6 +4,7 @@
 //! - [`decide`](mod@decide), [`open`] and [`route`] decide: what is worth a
 //!   notice, and who gets it. No clock, no engine.
 //! - [`hears`] is what the harness, `cron` and the consoles tell them.
+//! - [`phone`] is the way to a phone, a function somebody else offers.
 //! - Here is what stands around it: the functions, the timer, and the state on
 //!   disk ([`SCOPE`]), which is written before anything it says is done. So a
 //!   restart neither rings again nor forgets.
@@ -16,7 +17,9 @@ mod decide;
 mod hears;
 mod limit;
 mod open;
+mod phone;
 mod route;
+mod settings;
 mod wire;
 
 use std::collections::BTreeSet;
@@ -27,6 +30,7 @@ use serde_json::Value;
 
 use self::decide::{Action, Event, Items, Presence, State, Waiting, decide};
 use self::hears::Heard;
+use self::phone::PhoneRules;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -35,6 +39,8 @@ pub use hears::ON_RUN_ID;
 pub(crate) use hears::{
     chat_deleted, foreign_turn_ended, person_wrote, turn_ended, turn_started, waits_changed,
 };
+pub use settings::{NoticesConfig, NoticesSettings, PhoneChoice, QuietHours};
+pub(crate) use settings::{merge, phone_available};
 pub use wire::*;
 
 /// The state scope of the open notices and of what was shown where.
@@ -202,15 +208,22 @@ fn events(deps: &Deps, state: &State, heard: Heard, now: i64) -> Vec<Event> {
 /// One step: decide, write it down, and only then do it. What is open after
 /// it, and the revision; `None` before the state was read.
 async fn step(deps: &Deps, heard: Heard) -> Option<(Vec<Notice>, u64)> {
+    let rules = phone_rules(deps).await;
     let mut inner = deps.notices.inner.lock().await;
-    step_locked(deps, &mut inner, heard).await
+    step_locked(deps, &mut inner, rules, heard).await
 }
 
-async fn step_locked(deps: &Deps, inner: &mut Inner, heard: Heard) -> Option<(Vec<Notice>, u64)> {
+async fn step_locked(
+    deps: &Deps,
+    inner: &mut Inner,
+    rules: PhoneRules,
+    heard: Heard,
+) -> Option<(Vec<Notice>, u64)> {
     let before = inner.state.clone()?;
     let now = AgentMessage::now_ms();
     let mut was = kept(&before);
     let mut state = before;
+    state.rules = rules;
     let mut actions = Vec::new();
     for event in events(deps, &state, heard, now) {
         let (next, more) = decide(state, event, now);
@@ -237,6 +250,20 @@ async fn step_locked(deps: &Deps, inner: &mut Inner, heard: Heard) -> Option<(Ve
         act(deps, action).await;
     }
     Some(answer)
+}
+
+async fn phone_rules(deps: &Deps) -> PhoneRules {
+    let config = deps.cfg().await;
+    let notices = &config.notices;
+    if notices.phone_function.is_none() {
+        return PhoneRules::default();
+    }
+    let hours = notices.quiet_hours.as_ref();
+    PhoneRules {
+        wants: notices.phone,
+        there: phone_available(&config, &*deps.functions().await),
+        quiet: hours.is_some_and(|hours| hours.hold(AgentMessage::now_ms())),
+    }
 }
 
 /// What of the state is on disk.
@@ -266,6 +293,7 @@ async fn act(deps: &Deps, action: Action) {
     let (op, notice, ring, all) = match action {
         Action::Show { notice, ring, all } => (ChangeOp::Show, notice, ring, all),
         Action::TakeBack { notice } => (ChangeOp::TakeBack, notice, None, false),
+        Action::Phone(call) => return call_phone(deps, call),
     };
     tracing::debug!(id = %notice.id, revision = notice.revision, kind = ?notice.kind, ?op, ?ring, all, "notice");
     let event = ChangedEvent {
@@ -276,6 +304,20 @@ async fn act(deps: &Deps, action: Action) {
     };
     let payload = serde_json::to_value(event).unwrap_or(Value::Null);
     crate::events::emit_void(&deps.iii, ON_CHANGED_FN, payload).await;
+}
+
+/// The call is in the state as on its way by now.
+fn call_phone(deps: &Deps, call: phone::Call) {
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        let answer = phone::call(&deps, &call).await;
+        let answered = Event::Phone {
+            id: call.id,
+            call: (call.op, call.revision),
+            answer,
+        };
+        step(&deps, Heard::Event(answered)).await;
+    });
 }
 
 /// Read what was told, compare it with what waits now, and begin. Until the
@@ -294,6 +336,7 @@ pub async fn start(deps: Deps) {
         }
     };
     let read = (!stored.is_null()).then(|| serde_json::from_value::<State>(stored));
+    let rules = phone_rules(&deps).await;
     let early = {
         let mut inner = deps.notices.inner.lock().await;
         let state = match read {
@@ -307,7 +350,7 @@ pub async fn start(deps: Deps) {
         };
         inner.state = Some(state);
         // Under the same lock: whoever waits for it finds the comparison made.
-        step_locked(&deps, &mut inner, Heard::Restarted).await;
+        step_locked(&deps, &mut inner, rules, Heard::Restarted).await;
         std::mem::take(&mut inner.early)
     };
     for heard in early {
