@@ -250,7 +250,7 @@ does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and
 `iii-cloud::handoff::{reach,bind,stop}`,
-`iii-cloud::agent::{feed,send,answer}`,
+`iii-cloud::agent::{feed,send,answer}`, `iii-cloud::agents::allow`,
 `iii-cloud::secret::{provide,generate}`, `iii-cloud::values::{save,skip}`,
 `iii-cloud::project::{create,create_environment,forget}`,
 `iii-cloud::{problem::skip,config::import,override::choose,check::cancel}`,

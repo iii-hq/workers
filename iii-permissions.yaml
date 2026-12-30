@@ -1163,6 +1163,8 @@ rules:
   - '!iii-cloud::handoff::bind'
   # How far an agent may go in an environment: the person's word, never an agent's.
   - '!iii-cloud::handoff::reach'
+  # Lets any agent deploy to an environment: the person's word, on the page.
+  - '!iii-cloud::agents::allow'
   # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
   - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'

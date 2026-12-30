@@ -49,6 +49,7 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
+    "iii-cloud::agents::allow",
     "iii-cloud::deploy",
     "iii-cloud::promote",
     "iii-cloud::api::write",

@@ -321,6 +321,7 @@ const EACH_TIME: &[&str] = &[
     "voice::models::download",
     "voice::call::*",
     "iii-cloud::agent::*",
+    "iii-cloud::agents::allow",
     "iii-cloud::api::write",
     "iii-cloud::auto::*",
     "iii-cloud::config::import",
