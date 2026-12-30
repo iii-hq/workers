@@ -6,7 +6,7 @@ import {
   MetaRow,
   StatusPill,
 } from '@/components/chat/sandbox/shared'
-import { Eyebrow } from '@/components/ui/Eyebrow'
+import { eyebrowClassName } from '@/components/ui/Eyebrow'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   Table,
@@ -114,7 +114,9 @@ export function FetchPreview({ input }: { input: unknown }) {
         ) : null}
         {req.follow_redirects === false ? (
           <Chip>
-            <Eyebrow className="text-warn">no-redirect</Eyebrow>
+            <span className={cn(eyebrowClassName, 'text-warn')}>
+              no-redirect
+            </span>
           </Chip>
         ) : null}
       </div>
@@ -218,30 +220,38 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
         </span>
       </Pressable>
       {open ? (
-        <TableViewport className="border-t border-border">
-          <TableFrame className="px-3">
-            <Table density="compact" aria-label="Response headers">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[30%]">Header</TableHead>
-                  <TableHead>Value</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {entries.map(([key, value]) => (
-                  <TableRow key={key}>
-                    <TableCell className="font-code text-ink-faint">
-                      {key}
-                    </TableCell>
-                    <TableCell className="break-all font-code text-ink">
-                      {value}
-                    </TableCell>
+        <div className="border-t border-border">
+          <TableViewport>
+            <TableFrame>
+              <Table density="compact" aria-label="Response headers">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-[30%]">Header</TableHead>
+                    <TableHead>Value</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableFrame>
-        </TableViewport>
+                </TableHeader>
+                <TableBody>
+                  {entries.map(([key, value]) => (
+                    <TableRow key={key}>
+                      <TableCell>
+                        <span className="font-code wrap-anywhere whitespace-normal text-ink-faint">
+                          {key}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {/* A cell keeps to one line, and the frame cuts what
+                            is longer: a long value has to break. */}
+                        <span className="font-code break-all whitespace-normal text-ink">
+                          {value}
+                        </span>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableFrame>
+          </TableViewport>
+        </div>
       ) : null}
     </div>
   )

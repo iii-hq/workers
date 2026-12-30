@@ -68,7 +68,7 @@ export function ErrorCard({
       role="alert"
       aria-labelledby={titleId}
     >
-      <CardHeader className="items-start border-b border-edge p-4 sm:p-3">
+      <CardHeader divided>
         <CircleAlert
           aria-hidden
           className="size-5 shrink-0 text-warn sm:size-4"
@@ -81,11 +81,7 @@ export function ErrorCard({
             >
               {title}
             </div>
-            {category ? (
-              <Eyebrow as="div" className="text-ink-faint">
-                {category}
-              </Eyebrow>
-            ) : null}
+            {category ? <Eyebrow as="div">{category}</Eyebrow> : null}
             <div className="flex-1" />
             {/* "Error" beside "Call failed" said it twice; a badge stays
                 only when it adds a fact (Timeout, Denied…). */}
@@ -97,7 +93,7 @@ export function ErrorCard({
         </div>
       </CardHeader>
 
-      <CardBody className="p-0">
+      <CardBody>
         <div className="flex min-w-0 flex-col gap-4">
           <p className="whitespace-pre-wrap break-words text-pretty font-sans text-base text-ink sm:text-sm">
             {message}
@@ -129,17 +125,19 @@ export function ErrorCard({
 
         {guidance ? (
           <div className="border-t border-edge p-4 sm:p-3">
-            <CardHighlight className="flex items-start gap-3 p-3">
-              <Wrench
-                aria-hidden
-                className="size-5 shrink-0 text-warn sm:size-4"
-              />
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <div className="font-sans text-base font-semibold text-ink sm:text-sm">
-                  {guidanceTitle}
-                </div>
-                <div className="text-pretty font-sans text-base text-ink-faint sm:text-sm">
-                  {guidance}
+            <CardHighlight padded>
+              <div className="flex items-start gap-3">
+                <Wrench
+                  aria-hidden
+                  className="size-5 shrink-0 text-warn sm:size-4"
+                />
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <div className="font-sans text-base font-semibold text-ink sm:text-sm">
+                    {guidanceTitle}
+                  </div>
+                  <div className="text-pretty font-sans text-base text-ink-faint sm:text-sm">
+                    {guidance}
+                  </div>
                 </div>
               </div>
             </CardHighlight>

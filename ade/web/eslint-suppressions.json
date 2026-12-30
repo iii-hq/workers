@@ -328,9 +328,6 @@
   "src/components/chat/sandbox/ErrorCard.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 8
     }
   },
   "src/components/chat/sandbox/shared.tsx": {
@@ -354,9 +351,6 @@
   "src/components/chat/web/FetchView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 3
-    },
-    "shadcn/no-restyle": {
-      "count": 8
     }
   },
   "src/components/function-call/FunctionCallCard.tsx": {

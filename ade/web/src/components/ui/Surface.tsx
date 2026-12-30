@@ -32,12 +32,19 @@ Card.displayName = 'Card'
 
 export const CardHeader = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & {
+    /** A line under it, where the body has parts of its own. */
+    divided?: boolean
+  }
+>(({ className, divided, ...props }, ref) => (
   <div
     ref={ref}
     data-slot="card-header"
-    className={cn(uiClasses.cardHeader, className)}
+    className={cn(
+      uiClasses.cardHeader,
+      divided && 'border-b border-edge',
+      className,
+    )}
     {...props}
   />
 ))
@@ -56,14 +63,17 @@ export const CardBody = React.forwardRef<
 ))
 CardBody.displayName = 'CardBody'
 
-/** Borderless neutral inset for related content that needs emphasis inside a card. */
+/**
+ * Borderless neutral inset for related content that needs emphasis inside a
+ * card. `padded`: what is in it brings no padding of its own.
+ */
 export const CardHighlight = React.forwardRef<
   HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
+  React.HTMLAttributes<HTMLDivElement> & { padded?: boolean }
+>(({ className, padded, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn(uiClasses.cardHighlight, className)}
+    className={cn(uiClasses.cardHighlight, padded && 'p-3', className)}
     {...props}
   />
 ))
