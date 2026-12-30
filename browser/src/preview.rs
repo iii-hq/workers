@@ -236,7 +236,29 @@ impl Thumb {
 
     /// The page as it is now. False when that is what the last picture shows.
     fn give(&self, tab: &Tab, taken: Taken) -> bool {
+        self.put(self.lock(), tab, taken)
+    }
+
+    /// The same from the painter, which may have held the picture for a while.
+    /// Whoever clears or sweeps has the lock before this, and what they left is
+    /// looked at here, or after it, and drops the picture.
+    fn paint(&self, config: &SharedConfig, tab: &Tab, taken: Taken) -> bool {
         let mut inner = self.lock();
+        // The last picture of a page is not its painter's to change.
+        if inner.leaves {
+            return false;
+        }
+        // One of a site that the tab left, and a rule denies by now. The page of
+        // now is drawn anew.
+        if taken.url != tab.url() && !may_keep(&config.load(), &taken.url) {
+            inner.shown = false;
+            return false;
+        }
+        self.put(inner, tab, taken)
+    }
+
+    /// Kept and handed over under one lock, so that no clearing comes between.
+    fn put(&self, mut inner: MutexGuard<'_, Inner>, tab: &Tab, taken: Taken) -> bool {
         let shown = std::mem::replace(&mut inner.shown, true);
         let size = |picture: &Picture| {
             let page = &picture.metadata;
@@ -252,9 +274,8 @@ impl Thumb {
             return false;
         }
         let picture = number(tab, taken, now_ms());
-        inner.last = Some(picture.clone());
-        drop(inner);
         self.pulls.offer(&picture);
+        inner.last = Some(picture);
         news
     }
 }
@@ -466,6 +487,15 @@ impl Previews {
         thumb.changed.notify_one();
     }
 
+    /// The tab's page is about to go: its painter changes nothing from here on.
+    /// Told while the page is still live: a clearing puts the live ones to sleep,
+    /// and waits for no other.
+    pub fn page_goes(&self, id: &str) {
+        if let Some(thumb) = self.known(id) {
+            thumb.lock().leaves = true;
+        }
+    }
+
     /// The tab goes to sleep: take its last picture while there is a page,
     /// show it, and keep it. `cleared` is from before its page was looked up.
     pub async fn keep(&self, sessions: &Sessions, session: &Session, cleared: u64) {
@@ -655,9 +685,8 @@ impl Previews {
             }
         };
         inner.shown = true;
-        inner.last = Some(picture.clone());
-        drop(inner);
         thumb.pulls.offer(&picture);
+        inner.last = Some(picture);
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -782,6 +811,7 @@ impl Sessions {
             inner.shown = false;
         }
         let painter = Painter {
+            config: self.config.clone(),
             big: session.frames.subscribe(),
             session,
             thumb,
@@ -806,6 +836,7 @@ impl Sessions {
 }
 
 struct Painter {
+    config: SharedConfig,
     session: Arc<Session>,
     thumb: Arc<Thumb>,
     /// The small screencast's pictures. Heard only while it runs: they wait
@@ -879,9 +910,8 @@ impl Painter {
             Some(_) => 0,
             None => self.failures + 1,
         };
-        // Its last picture is not this one's to change.
-        let taken = taken.filter(|_| !self.thumb.lock().leaves);
-        taken.is_some_and(|taken| self.thumb.give(&self.session.tab, taken))
+        let tab = &self.session.tab;
+        taken.is_some_and(|taken| self.thumb.paint(&self.config, tab, taken))
     }
 
     /// Somebody began to look, and has no picture: on a page that stands still
@@ -1277,13 +1307,30 @@ mod tests {
             self.1.set_location(url, None);
         }
 
-        /// The tab's painter has a picture of the page as it is.
-        fn paints(&self, height: u32) -> bool {
-            let taken = Taken {
+        /// A picture of the page as it is.
+        fn takes(&self, height: u32) -> Taken {
+            Taken {
                 picture: picture_of(jpeg(340, height), 412.0, 760.0),
                 url: self.1.url(),
-            };
-            self.0.thumb("b1").give(&self.1, taken)
+            }
+        }
+
+        /// The turn of a picture that the tab's painter has.
+        fn shows(&self, taken: Taken) -> bool {
+            self.0.thumb("b1").paint(&self.2, &self.1, taken)
+        }
+
+        fn paints(&self, height: u32) -> bool {
+            self.shows(self.takes(height))
+        }
+
+        /// Whether somebody who asks now is given a picture.
+        async fn has_one_to_give(&self) -> bool {
+            let pulls = &self.0.thumb("b1").pulls;
+            pulls.join("asks");
+            let answer = pulls.pull("asks", None, 0, Duration::ZERO).await;
+            pulls.leave("asks");
+            matches!(answer, Answer::Picture(_))
         }
 
         fn in_memory(&self) -> bool {
@@ -1355,6 +1402,60 @@ mod tests {
         kept.goes("https://other.example/");
         kept.denies("https://shop.example");
         assert!(!kept.in_memory());
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_waited_is_not_shown_when_a_rule_came_for_its_page() {
+        let kept = Kept::new();
+        kept.goes("https://look.example/a");
+        let (first, second) = (kept.takes(100), kept.takes(200));
+        kept.goes("https://shop.example/");
+        assert!(kept.shows(first), "late, and nobody minds");
+        kept.denies("https://look.example");
+        assert!(!kept.in_memory());
+        assert!(!kept.shows(second));
+        assert!(!kept.in_memory() && !kept.has_one_to_give().await);
+        let owes = !kept.0.thumb("b1").lock().shown;
+        assert!(owes, "the page of now is drawn anew");
+        assert!(kept.paints(300));
+        // To look at it while it is open is allowed there too.
+        kept.goes("https://look.example/a");
+        assert!(kept.paints(400) && kept.has_one_to_give().await);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_goes_is_painted_no_more_whoever_cleared_meanwhile() {
+        let kept = Kept::new();
+        let late = kept.takes(100);
+        assert!(kept.paints(200) && kept.has_one_to_give().await);
+        kept.0.page_goes("b1");
+        kept.0.clear().unwrap();
+        assert!(!kept.shows(late));
+        assert!(!kept.in_memory() && !kept.has_one_to_give().await);
+    }
+
+    /// Whoever clears finds a picture in both places, or in none.
+    #[tokio::test]
+    async fn a_picture_is_handed_over_before_the_thumbnail_is_let_go() {
+        struct Asks(Arc<Thumb>, AtomicBool);
+        impl std::task::Wake for Asks {
+            fn wake(self: Arc<Self>) {
+                let is_held = self.0.inner.try_lock().is_err();
+                self.1.store(is_held, Ordering::Relaxed);
+            }
+        }
+        let kept = Kept::new();
+        let thumb = kept.0.thumb("b1");
+        thumb.pulls.join("asks");
+        let asks = Arc::new(Asks(thumb.clone(), AtomicBool::new(false)));
+        let waker = asks.clone().into();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let pull = thumb.pulls.pull("asks", None, 0, Duration::from_secs(9));
+        let mut pull = std::pin::pin!(pull);
+        assert!(pull.as_mut().poll(&mut cx).is_pending());
+        assert!(kept.paints(100));
+        assert!(asks.1.load(Ordering::Relaxed));
+        assert!(pull.as_mut().poll(&mut cx).is_ready());
     }
 
     #[test]
