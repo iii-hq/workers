@@ -1210,9 +1210,12 @@ function letGo(stream) {
   return all.length ? Promise.all(all) : undefined
 }
 
-/** The picture the worker takes of a tab, by tab: { picture, ended, end }. */
+/** The pictures the worker takes, by id, from when it asks until they are over;
+ * and the one of each tab that a press there waits for. */
+const pictures = new Map()
 const posing = new Map()
-/** The longest that a press and a picture wait for each other. */
+/** The longest that a press and a picture wait for each other, both from when
+ * the picture is asked for. */
 const POSE_MS = 500
 
 /**
@@ -1225,17 +1228,25 @@ const POSE_MS = 500
 async function pose({ target_id: targetId, picture }) {
   const tabId = [...streams.values()].find((stream) => stream.targetId === targetId)?.tabId
   if (tabId == null) return
-  // What waited for the one before goes first.
-  while (posing.has(tabId)) await posing.get(tabId).ended
-  const one = { picture }
+  const one = { tabId, over: false }
   one.ended = new Promise((resolve) => {
     one.end = () => {
-      if (posing.get(tabId) !== one) return
-      posing.delete(tabId)
-      for (const stream of streams.values()) if (stream.tabId === tabId) stream.goOn?.()
+      one.over = true
+      pictures.delete(picture)
+      if (posing.get(tabId) === one) {
+        posing.delete(tabId)
+        for (const stream of streams.values()) if (stream.tabId === tabId) stream.goOn?.()
+      }
       resolve()
     }
   })
+  pictures.set(picture, one)
+  // Of a page that is stuck, or a worker that is gone, nobody hears the end.
+  setTimeout(one.end, POSE_MS)
+  // What waited for the one before goes first. This one may be over by then:
+  // the worker takes it without an answer, too.
+  while (!one.over && posing.has(tabId)) await posing.get(tabId).ended
+  if (one.over) return
   posing.set(tabId, one)
   const pressed = () => {
     const { hand, touches } = debuggees.get(tabId) ?? {}
@@ -1243,27 +1254,28 @@ async function pose({ target_id: targetId, picture }) {
     if (hand || touches?.size) return true
     return [...streams.values()].some((one) => one.tabId === tabId && one.held.buttons.size)
   }
-  const until = performance.now() + POSE_MS
-  while (pressed() && performance.now() < until) {
-    await new Promise((resolve) => setTimeout(resolve, 8))
-  }
-  setTimeout(one.end, POSE_MS)
+  while (!one.over && pressed()) await new Promise((resolve) => setTimeout(resolve, 8))
 }
 
 /** The picture is taken. Over frames of other sites it still counts until the
  * page has painted again. */
 async function posed({ picture }) {
-  const [tabId, one] = [...posing].find(([, one]) => one.picture === picture) ?? []
+  const one = pictures.get(picture)
   if (!one) return
-  const { frames, target } = debuggees.get(tabId) ?? {}
+  const { frames, target } = debuggees.get(one.tabId) ?? {}
   if (frames?.size) {
-    // Two are not always enough for the browser to have the first of them.
-    const expression = `new Promise((painted) => {
+    // Two are not always enough for the browser to have the first of them. A
+    // page that nobody sees paints none.
+    const expression = `document.hidden || new Promise((painted) => {
       const next = (left) => requestAnimationFrame(() => (left ? next(left - 1) : painted()))
       next(2)
     })`
-    const params = { expression, awaitPromise: true }
-    await chrome.debugger.sendCommand(target, 'Runtime.evaluate', params).catch(() => {})
+    try {
+      const params = { expression, awaitPromise: true }
+      await chrome.debugger.sendCommand(target, 'Runtime.evaluate', params)
+    } catch {
+      // The page is gone, and nobody presses there.
+    }
   }
   one.end()
 }
@@ -1678,7 +1690,7 @@ function inputPump(stream) {
     return t === 'd' && !stream.held.buttons.size
   }
   stream.goOn = () => {
-    while (after.length && !waits(after[0])) give(after.shift())
+    while (stream.inputAllowed && after.length && !waits(after[0])) give(after.shift())
   }
   const written = () => {
     clearTimeout(patience)

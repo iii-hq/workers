@@ -2297,6 +2297,23 @@ async fn a_picture_leaves_clicks_and_the_live_view_alone() {
             }
         }
     }
+    // Shown at twice its size, the page is painted so already, and a picture
+    // at a density of 1 changes that all the same.
+    let zoom = "document.querySelector('meta').content = 'width=device-width,minimum-scale=2'";
+    evaluate(&client, &id, zoom).await;
+    let size = json!({ "session_id": id, "width": 1280, "height": 1000, "mobile": true });
+    call(&client, "browser::resize", size).await;
+    wait_for(&client, &id, "visualViewport.scale === 2").await;
+    let viewer = json!({ "session_id": id, "viewer_id": "phone" });
+    call(&client, "browser::screencast::stop", viewer).await;
+    for turn in 0..24 {
+        sleep(Duration::from_millis(1_050)).await;
+        evaluate(&client, &id, "window.heard = []; true").await;
+        call(&client, "browser::frame", session.clone()).await;
+        let click = json!({ "session_id": id, "action": "click", "x": 300, "y": 470 });
+        call(&client, "browser::act", click).await;
+        assert_clicked(&client, &id, &format!("turn {turn}, zoomed")).await;
+    }
     client.shutdown_async().await;
 }
 
@@ -2340,6 +2357,76 @@ async fn a_picture_leaves_a_press_over_the_video_alone() {
             assert_clicked(&client, &id, &what).await;
         }
     }
+    client.shutdown_async().await;
+}
+
+/// What waits for a picture over the video goes on when that is over, also when
+/// the worker says so late, early or never, and not for who may no longer press.
+#[tokio::test]
+async fn a_picture_over_the_video_holds_nothing_up_once_it_is_over() {
+    let Some(h) = boot("  frame_density: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &page_of_three_sites()).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "desk", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    assert_frames_sized(&client, &id, "before any").await;
+    let host = async |script: &str| {
+        let script = format!(
+            "(async () => {{
+                const [stream] = streams.values()
+                const pose = (picture) => iiiLive.pose({{ target_id: stream.targetId, picture }})
+                const posed = (picture) => iiiLive.posed({{ picture }})
+                const be = (fact, what) => {{ if (!fact) throw new Error(what) }}
+                {script}
+            }})()"
+        );
+        in_host(&h, &script).await;
+    };
+    // The worker no longer waited for an answer, and took the second one while
+    // the first still counted.
+    host(
+        "await pose('first')
+        const second = pose('second')
+        await posed('second')
+        await posed('first')
+        await second
+        be(!posing.size, 'a picture that is over is waited for')",
+    )
+    .await;
+    // Somebody presses for longer than it waits.
+    host(
+        "stream.held.buttons.add(0)
+        await pose('held')
+        stream.held.buttons.delete(0)
+        be(!posing.size, 'the next press waits as long again')",
+    )
+    .await;
+    // Who may press when the picture begins, and no longer when it is over.
+    host(
+        "await pose('taken')
+        const down = { t: 'd', x: 300, y: 470, b: 1, button: 0, c: 1 }
+        stream.control.onmessage({ data: JSON.stringify(down) })
+        stream.inputAllowed = false
+        await posed('taken')
+        be(!stream.held.buttons.size, 'the press went to the page')
+        stream.forget()
+        stream.inputAllowed = true",
+    )
+    .await;
+    // A page that nobody sees paints nothing.
+    let hidden = "Object.defineProperty(document, 'hidden', { value: true });\
+        window.requestAnimationFrame = () => 0";
+    evaluate(&client, &id, hidden).await;
+    host(
+        "await pose('hidden')
+        const late = new Promise((resolve) => setTimeout(resolve, 5000, 'late'))
+        be((await Promise.race([posed('hidden'), late])) !== 'late', 'it waits for a paint')",
+    )
+    .await;
     client.shutdown_async().await;
 }
 

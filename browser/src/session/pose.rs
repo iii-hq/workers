@@ -32,7 +32,7 @@ enum Picture {
     /// None, and the page stands at its own scale.
     #[default]
     None,
-    /// Being taken since then.
+    /// Being taken since then, or about to be, then at the latest.
     Begun(Instant),
     /// Taken then, and the page is not known to have painted since.
     Taken(Instant),
@@ -94,30 +94,36 @@ impl Pose {
     }
 
     /// One picture at a time. It waits for what is being done, `by` then at
-    /// the latest.
-    async fn begin(&self, by: Instant) -> Posing<'_> {
-        let mut done = self.0.subscribe();
-        loop {
-            let begun = Instant::now();
-            let waited = |since: Instant| begun >= by.min(since + LIMIT);
-            if self.change(|now| {
-                let free = now.acts_since.is_none_or(waited);
-                if free {
-                    now.picture = Picture::Begun(begun);
+    /// the latest, and for `also` in the same time: a finger that stays on the
+    /// video must not leave a click without its turn.
+    async fn begin<T>(&self, by: Instant, also: impl Future<Output = T>) -> (Posing<'_>, T) {
+        let free = async {
+            let mut done = self.0.subscribe();
+            loop {
+                let waited = |since: Instant| Instant::now() >= by.min(since + LIMIT);
+                if self.change(|now| {
+                    let free = now.acts_since.is_none_or(waited);
+                    if free {
+                        now.picture = Picture::Begun(by);
+                    }
+                    free
+                }) {
+                    return Posing {
+                        pose: self,
+                        video: None,
+                    };
                 }
-                free
-            }) {
-                return Posing {
-                    pose: self,
-                    video: None,
-                };
+                let since = done.borrow_and_update().acts_since;
+                if let Some(since) = since {
+                    let done = done.wait_for(|now| now.acts == 0);
+                    let _ = timeout_at(by.min(since + LIMIT), done).await;
+                }
             }
-            let since = done.borrow_and_update().acts_since;
-            if let Some(since) = since {
-                let done = done.wait_for(|now| now.acts == 0);
-                let _ = timeout_at(by.min(since + LIMIT), done).await;
-            }
-        }
+        };
+        let (posing, also) = tokio::join!(free, also);
+        let begun = Picture::Begun(Instant::now());
+        self.0.send_modify(|now| now.picture = begun);
+        (posing, also)
     }
 
     /// At once, but while a picture is taken and right after one. `painted` is
@@ -164,11 +170,12 @@ impl Pose {
 }
 
 impl Session {
-    /// A picture is about to be taken, at `density` pixels to a CSS pixel, or
-    /// (None) at another size than the page's; it is over when what this gives
-    /// is dropped. With `emulation` held: one at a time. None where the page
-    /// stays as it is: in a browser that paints at that density anyway, and in
-    /// one that is no Chromium.
+    /// A picture is about to be taken, at `density` (to which a page that is
+    /// zoomed in adds nothing: it is painted so already), or (None) at another
+    /// size than the page's; it is over when what this gives is dropped. With
+    /// `emulation` held: one at a time. None where the page stays as it is: in
+    /// a browser that paints at that density anyway, and in one that is no
+    /// Chromium.
     pub(crate) async fn pose(&self, density: Option<f64>) -> Option<Posing<'_>> {
         let paints_at = match &self.backing {
             Backing::Shared(shared) if shared.engine.is_spawned_server() => return None,
@@ -181,8 +188,7 @@ impl Session {
             return None;
         }
         let by = Instant::now() + LIMIT;
-        let video = self.pose_by_video(by).await;
-        let mut posing = self.pose.begin(by).await;
+        let (mut posing, video) = self.pose.begin(by, self.pose_by_video(by)).await;
         posing.video = video;
         Some(posing)
     }
@@ -192,11 +198,12 @@ impl Session {
         if !self.streamed() {
             return None;
         }
-        let host = {
+        let host = async {
             let streams = self.streams.lock().await;
             let mut hosts = streams.open.values().map(|stream| &stream.host);
-            hosts.find(|host| !host.closed())?.clone()
+            hosts.find(|host| !host.closed()).cloned()
         };
+        let host = timeout_at(by, host).await.ok()??;
         let picture = uuid::Uuid::new_v4().to_string();
         let args = serde_json::json!({ "target_id": self.target_id(), "picture": picture });
         let _ = timeout_at(by, host.call("pose", args)).await;
@@ -221,7 +228,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::future::pending;
+    use std::future::{pending, ready};
 
     use super::*;
 
@@ -245,7 +252,7 @@ mod tests {
 
     /// A picture that takes `long`.
     async fn picture(pose: &Pose, long: Duration) {
-        let _posing = pose.begin(Instant::now() + LIMIT).await;
+        let _posing = pose.begin(Instant::now() + LIMIT, ready(())).await;
         tokio::time::sleep(long).await;
     }
 
@@ -292,6 +299,23 @@ mod tests {
         assert_eq!(clicked, (PAINT / 2 + PAINT * 2, true));
     }
 
+    /// A finger stays on the video for as long as the picture waits for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_click_while_the_picture_waits_for_a_finger_comes_after_both() {
+        let pose = Pose::default();
+        let picture = async {
+            let finger = tokio::time::sleep(LIMIT);
+            let _posing = pose.begin(Instant::now() + LIMIT, finger).await;
+            tokio::time::sleep(PAINT).await;
+        };
+        let late = async {
+            tokio::time::sleep(LIMIT - PAINT).await;
+            click(&pose, Some(PAINT)).await
+        };
+        let ((), clicked) = tokio::join!(picture, late);
+        assert_eq!(clicked, (PAINT * 3, true));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_page_that_is_stuck_is_waited_for_once() {
         let pose = Pose::default();
@@ -300,7 +324,7 @@ mod tests {
         assert_eq!(click(&pose, None).await, (NO_TIME, false));
 
         // A picture that never comes, and then one that comes late.
-        let posing = pose.begin(Instant::now() + LIMIT).await;
+        let posing = pose.begin(Instant::now() + LIMIT, ready(())).await;
         assert_eq!(click(&pose, None).await, (LIMIT, false));
         assert_eq!(click(&pose, None).await, (NO_TIME, false));
         drop(posing);
@@ -313,7 +337,7 @@ mod tests {
         let _acting = pose.act(async || ()).await;
         for wait in [LIMIT, NO_TIME] {
             let from = Instant::now();
-            drop(pose.begin(Instant::now() + LIMIT).await);
+            drop(pose.begin(Instant::now() + LIMIT, ready(())).await);
             assert_eq!(from.elapsed(), wait);
         }
     }

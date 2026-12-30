@@ -2088,7 +2088,7 @@ impl Session {
         };
         let limit =
             capture_timeout(visual.client_width * out_scale * visual.client_height * out_scale);
-        let posing = self.pose(Some(out_scale)).await;
+        let posing = self.pose(Some(density)).await;
         let shot = tokio::time::timeout(limit, self.page.execute(params))
             .await
             .map_err(|_| format!("capture timed out after {limit:?}"))?
