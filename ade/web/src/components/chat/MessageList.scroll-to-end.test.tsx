@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -20,6 +20,7 @@ const messages: Message[] = [
   },
 ]
 
+const jumpToEnd = createRef<() => void>()
 let root: Root
 let list: HTMLElement
 const pill = () =>
@@ -35,7 +36,7 @@ beforeEach(() => {
   act(() =>
     root.render(
       <TooltipProvider>
-        <MessageList messages={messages} />
+        <MessageList messages={messages} jumpToEndRef={jumpToEnd} />
       </TooltipProvider>,
     ),
   )
@@ -80,4 +81,11 @@ it('hands the focus to the transcript when the key press was on it', () => {
   pill()?.focus()
   act(() => pill()?.click())
   expect(document.activeElement).toBe(list)
+})
+
+it("does the same for the chat's command", () => {
+  scrollUp()
+  act(() => jumpToEnd.current?.())
+  expect(pill()).toBeUndefined()
+  expect(list.scrollTop).toBe(700)
 })
