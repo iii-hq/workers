@@ -5123,6 +5123,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "ext_turn_full_tests.rs"]
+mod full_window;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]

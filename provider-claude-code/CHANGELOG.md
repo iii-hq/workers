@@ -31,6 +31,15 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **A failed turn says which kind of API error it met.** The turn's failure code is
+  `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
+  `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
+  Anything else stays `llm.generation_failed`, as all of them were.
+- **A full conversation says so.** "Prompt is too long" fails the turn with
+  `llm.context_overflow`, and the harness sends `/compact` before the next message.
+  When Claude Code had tried to compact by itself and met a limit or a provider that is
+  down, the turn fails with that (`llm.rate_limited`, `llm.transient`), since a later
+  message compacts then.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -615,7 +624,7 @@
   it never got), and the turn ends once. The Chat shows one notice ("The Claude
   Code account Work's sign-in is in another folder now: Claude Code restarts
   there, and the turn goes on."), and an agent's sub-agent gets the same. Once per turn: a second sign-in error, or an account
-  with no sign-in, fails the turn (`llm.generation_failed`, retryable) with
+  with no sign-in, fails the turn (`llm.auth_expired`, retryable) with
   words that say where to sign it in ("The Claude Code account Work is
   signed out. Sign it in from Claude Code accounts in the iii app or the
   ADE, then retry this conversation.", the global account's own words, or,
