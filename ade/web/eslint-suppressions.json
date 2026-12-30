@@ -23,6 +23,11 @@
       "count": 28
     }
   },
+  "src/components/PaletteHost.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    }
+  },
   "src/components/ShortcutsDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 32
@@ -68,6 +73,9 @@
     }
   },
   "src/components/chat/ChatView.tsx": {
+    "ade/no-hidden-read": {
+      "count": 3
+    },
     "shadcn/no-restyle": {
       "count": 8
     }
@@ -133,6 +141,9 @@
     }
   },
   "src/components/chat/ImportConversationsDialog.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    },
     "shadcn/no-arbitrary-values": {
       "count": 4
     },
@@ -166,6 +177,9 @@
     }
   },
   "src/components/chat/MessageList.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    },
     "shadcn/no-arbitrary-values": {
       "count": 1
     },
@@ -185,6 +199,11 @@
     },
     "shadcn/no-restyle": {
       "count": 7
+    }
+  },
+  "src/components/chat/ModelLibraryHost.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
     }
   },
   "src/components/chat/ModelNoteMarker.tsx": {
@@ -251,6 +270,11 @@
   },
   "src/components/chat/TimelineActivityTrail.tsx": {
     "shadcn/no-restyle": {
+      "count": 1
+    }
+  },
+  "src/components/chat/background/ConversationBackground.tsx": {
+    "ade/no-hidden-read": {
       "count": 1
     }
   },
@@ -336,6 +360,9 @@
     }
   },
   "src/components/chat/harness/SpawnView.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    },
     "shadcn/no-arbitrary-values": {
       "count": 2
     },
@@ -351,6 +378,11 @@
   "src/components/chat/lexical/FlipMenu.tsx": {
     "shadcn/no-restyle": {
       "count": 3
+    }
+  },
+  "src/components/chat/lexical/SlashCommandsPlugin.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
     }
   },
   "src/components/chat/mentions/MentionPreviewCard.tsx": {
@@ -395,6 +427,16 @@
     },
     "shadcn/no-restyle": {
       "count": 8
+    }
+  },
+  "src/components/engine/EngineHost.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    }
+  },
+  "src/components/engine/EngineList.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
     }
   },
   "src/components/function-call/FunctionCallCard.tsx": {
@@ -482,6 +524,11 @@
       "count": 1
     }
   },
+  "src/components/secrets/SecretKeyField.tsx": {
+    "ade/no-hidden-read": {
+      "count": 1
+    }
+  },
   "src/components/sidebar/ConversationFilterMenu.tsx": {
     "shadcn/no-restyle": {
       "count": 11
@@ -492,6 +539,11 @@
       "count": 3
     },
     "shadcn/no-inline-styles": {
+      "count": 1
+    }
+  },
+  "src/components/ui/ActivityMetadata.tsx": {
+    "ade/no-hidden-read": {
       "count": 1
     }
   },
@@ -535,6 +587,11 @@
   },
   "src/components/workspace/EmptyPane.tsx": {
     "shadcn/no-arbitrary-values": {
+      "count": 1
+    }
+  },
+  "src/components/workspace/EngineIndicator.tsx": {
+    "ade/no-hidden-read": {
       "count": 1
     }
   },

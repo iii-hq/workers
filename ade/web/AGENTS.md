@@ -57,6 +57,12 @@ component being told, so text read from them while drawing stands still:
   `useStableCallback` for one that reads what changes. Never call that one
   while drawing: it still answers for the draw before.
 
+`pnpm lint:design` checks this for `src/` (`ade/no-hidden-read`), through the
+helpers a component calls too. It is a net with holes: it doesn't see a mutated
+`Map` or ref, a function kept in an object, a variable another module exports, or
+a `now` that is handed on empty, and it doesn't look at `packages/traces-ui`. What was there before is counted in
+`eslint-suppressions.json` and may only shrink.
+
 It leaves out a component it cannot prove safe, without a word from the build.
 The usual reasons are a ref read or written while drawing, `try` with `finally`,
 `throw` inside `try`, and a dependency list that is not exact.
