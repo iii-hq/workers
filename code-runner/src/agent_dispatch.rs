@@ -353,8 +353,11 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // Calls made for a conversation outside its turns, and the
             // person's yes to them.
             "harness::outside::",
-            // What the widgets that agents write reach, by their own name.
+            // What the widgets that agents write reach, by their own name, and
+            // the widgets themselves: a guest's call doesn't say whose it is,
+            // so another conversation's would be open to it.
             "widget::",
+            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
