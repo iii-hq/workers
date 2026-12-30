@@ -2779,7 +2779,8 @@ export function useConversations(
         ),
       }
       const there: DraftContent = {
-        text: meta.draft ?? '',
+        // As it is read here, without the marks where its files stand.
+        text: draftFromMeta(meta).draftText ?? '',
         files: (meta.draft_attachments ?? []).map((a) => a.attachment_id),
       }
       if (!isDraftIn(here, there)) {

@@ -10,13 +10,29 @@ export interface DraftContent {
 const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
+/**
+ * Where `words` end in a `text` that begins with them, else -1. Spaces don't
+ * count: a send can put one between a word and a file's chip (`writeMarks`).
+ */
+function endOf(words: string, text: string): number {
+  let at = 0
+  for (const char of words.replace(/\s/g, '')) {
+    while (/\s/.test(text[at] ?? '')) at += 1
+    if (!text.startsWith(char, at)) return -1
+    at += char.length
+  }
+  return at
+}
+
+const backwards = (text: string) => [...text].reverse().join('')
+
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
 function hasWords(text: string, words: string): boolean {
-  if (text === words) return true
-  return (
-    (text.startsWith(words) && !isLetter(text[words.length])) ||
-    (text.endsWith(words) && !isLetter(text.at(-words.length - 1)))
-  )
+  const begins = (all: string, part: string) => {
+    const end = endOf(part, all)
+    return end !== -1 && !isLetter(all[end])
+  }
+  return begins(text, words) || begins(backwards(text), backwards(words))
 }
 
 /** Nothing of `draft` is lost without it: each part is in one of `others`. */

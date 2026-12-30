@@ -683,6 +683,20 @@ describe('unsent text in a started chat', () => {
   })
   const fileIds = () => api.getDraftAttachments('s_1')?.map((a) => a.id)
 
+  it('is taken over as it was written on elsewhere, with a file in its words', async () => {
+    const written = (draft: string) => ({
+      ...session(draft),
+      draft_attachments: [parked('a_1')],
+    })
+    const draft = 'make @attachment(id="a_1") red'
+    vi.mocked(listSessions).mockResolvedValue([written(draft)])
+    await boot()
+    expect(api.getDraftText('s_1')).toBe('make  red')
+    await sentElsewhere('plums', written(`${draft}, please`))
+    expect(api.getDraftText('s_1')).toBe('make  red, please')
+    expect(fileIds()).toEqual(['a_1'])
+  })
+
   it.each([
     ['words and a file', 'my draft'],
     ['a lone file', ''],
