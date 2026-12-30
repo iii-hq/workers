@@ -54,6 +54,9 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **⌘K finds settings.** Type "theme", "clock" or "shared folders" and the row of Settings › General
+  is among the results; Enter opens Settings at that row. Only rows this engine shows are listed.
+  The filter "Settings" shows them alone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
