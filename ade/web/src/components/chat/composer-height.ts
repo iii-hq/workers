@@ -111,6 +111,14 @@ export function animateComposerHeight(
     childList: true,
     subtree: true,
   })
+  // A suggestion takes its room and gives it back without a change of the text.
+  const card = editor.closest('.composer-card')
+  if (card) {
+    mutationObserver.observe(card, {
+      attributes: true,
+      attributeFilter: ['data-suggestion-room'],
+    })
+  }
 
   const frameObserver = new ResizeObserver(() => {
     const rect = frame.getBoundingClientRect()
