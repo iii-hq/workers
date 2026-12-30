@@ -14,6 +14,7 @@ import {
 import { type CSSProperties, type DragEvent, memo, type ReactNode, useLayoutEffect, useRef } from 'react'
 import { DropSlot } from './board/board-column'
 import { cellWindow, type Swimlane, shortDay } from './board-state'
+import { useBoardFresh } from './live-board'
 import { type BoardColumn, StatusGlyph, type TicketSummary } from './shared'
 import { IconAction } from './ui/icon-action'
 
@@ -227,6 +228,7 @@ const Cell = memo(function Cell({
   /** Where the card in the air would land, when it is over this cell. */
   dropTarget: DropTarget | null
 }) {
+  const fresh = useBoardFresh()
   const tickets = lane.cells.get(column.id) ?? []
   const key = cellKey(lane.id, column.id)
   const view = cellWindow(tickets.length, open)
@@ -261,6 +263,7 @@ const Cell = memo(function Cell({
         <ShadcnButton
           aria-label={`Add to ${lane.short} · ${column.label}`}
           className="kb-swim__add"
+          disabled={!fresh}
           onClick={() => onAdd(lane, column)}
           size="sm"
           type="button"
@@ -364,6 +367,7 @@ const LaneRows = memo(function LaneRows({
 })
 
 export function SwimlaneGrid({ lanes, columnCount, onAddInColumn, doneStatus, canceledStatus, ...p }: GridProps) {
+  const fresh = useBoardFresh()
   return (
     <div className="kb-swimlanes" style={{ '--kb-cols': p.columns.length } as CSSProperties}>
       <div className="kb-swim kb-swim__cols">
@@ -378,7 +382,7 @@ export function SwimlaneGrid({ lanes, columnCount, onAddInColumn, doneStatus, ca
             <span className="kb-column__title">{column.label}</span>
             <span className="kb-column__count">{columnCount(column)}</span>
             <span className="kb-column__spacer" />
-            <IconAction label={`New ticket in ${column.label}`} onClick={() => onAddInColumn(column)} size="icon-xs">
+            <IconAction disabled={!fresh} label={`New ticket in ${column.label}`} onClick={() => onAddInColumn(column)} size="icon-xs">
               <Plus size={16} />
             </IconAction>
           </div>

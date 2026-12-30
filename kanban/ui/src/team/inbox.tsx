@@ -21,7 +21,7 @@ import {
   TICKET_PAGE_ID,
 } from '../shared'
 import { signedName } from '../ui/avatar'
-import { useBoards } from './boards'
+import type { Boards } from './boards'
 
 const DID: Record<NoticeKind, string> = {
   assigned: 'assigned this to you',
@@ -98,16 +98,17 @@ async function markRead(iii: ExtensionIii, payload: { ids: string[] } | { up_to:
 
 /** What waits for you on both boards. A notice opens its ticket, and is read then. */
 export function InboxBell({
+  boards,
   host,
   agents,
   onOpen,
 }: {
+  boards: Boards | null
   host: Host
   agents: readonly AgentProfile[]
   /** A ticket of the board on screen. */
   onOpen: (key: string) => void
 }) {
-  const boards = useBoards()
   const [open, setOpen] = useState(false)
   const [inbox, setInbox] = useState<Inbox | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -121,6 +122,7 @@ export function InboxBell({
     }
   }, [host])
   useEffect(() => {
+    setInbox(null)
     void read()
     const onVisible = () => {
       if (document.visibilityState === 'visible') void read()

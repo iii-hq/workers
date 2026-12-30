@@ -22,17 +22,17 @@ import {
   ShadcnTextarea,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { ChevronRight, Plus, Trash2 } from '@iii-workers/icons'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   type AgentProfile,
   api,
   CONFIG_EVENT,
   type Column,
-  type ConfigInfo,
+  CHANGE_FN,
   PLAN_CHANGED_EVENT,
   statusLabel,
-  subscribeChanges,
   type Ticket,
 } from './shared'
 import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, resolveDefaults } from './subtask-rules'
@@ -40,6 +40,7 @@ import { BackupsSection } from './team/backups'
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
+  fresh: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   host: Host
@@ -57,6 +58,7 @@ type CreateTicketDialogProps = {
 }
 
 export function CreateTicketDialog({
+  fresh,
   host,
   open,
   onOpenChange,
@@ -158,7 +160,7 @@ export function CreateTicketDialog({
 
   const submit = async () => {
     const trimmed = title.trim()
-    if (!trimmed || busy) return
+    if (!fresh || !trimmed || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -297,7 +299,7 @@ export function CreateTicketDialog({
             Cancel
           </ShadcnButton>
           <ShadcnButton
-            disabled={busy || title.trim().length === 0}
+            disabled={!fresh || busy || title.trim().length === 0}
             onClick={() => void submit()}
             size="sm"
             type="button"
@@ -364,29 +366,15 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
     requestedCanceled !== doneStatus && columns.some((column) => column.id === requestedCanceled)
       ? requestedCanceled
       : ''
-  const [info, setInfo] = useState<ConfigInfo | null>(null)
+  const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const { data: info } = useWorkerLive({
+    iii,
+    handlerId: `iii::kanban-ui::config-${instance}`,
+    sources: [{ function_id: CHANGE_FN, args: { events: [CONFIG_EVENT] }, capture: [] }],
+    fetch: () => api.config(iii),
+  })
   const [activeColumn, setActiveColumn] = useState<number | null>(null)
   const consumed = useRef<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    const read = () =>
-      void api
-        .config(iii)
-        .then((result) => {
-          if (!cancelled) setInfo(result)
-        })
-        .catch(() => undefined)
-    read()
-    // A save, and the team board coming or going, change what is shown under the form.
-    const off = subscribeChanges(iii, (event) => {
-      if (event?.event === CONFIG_EVENT) read()
-    })
-    return () => {
-      cancelled = true
-      off()
-    }
-  }, [])
 
   const focusKey = focusField && focusField.length > 0 ? focusField.map(String).join('.') : ''
   useEffect(() => {

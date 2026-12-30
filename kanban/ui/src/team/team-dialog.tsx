@@ -15,20 +15,19 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, Copy, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
+import { onBoard, subscribeChanges } from '../page-state'
 import {
   announcePlanChange,
   api,
   CONFIG_EVENT,
   hasCode,
   type MadeInvite,
-  onBoard,
   type People,
   type Person,
   personName,
   plainError,
   type RemoteInfo,
   sentence,
-  subscribeChanges,
 } from '../shared'
 import { Field, Notice } from '../ui/feedback'
 import { IconAction } from '../ui/icon-action'

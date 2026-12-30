@@ -46,7 +46,7 @@ import {
   UserRound,
   X,
 } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactElement, type ReactNode, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactElement, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { coerceGroup, GROUPS, type GroupBy } from './board-state'
 import {
   ALL_VIEW,
@@ -435,6 +435,8 @@ function FilterMenu({ facets, active }: { facets: Facet[]; active: number }) {
   const [facetId, setFacetId] = useState<FacetId | null>(null)
   const [query, setQuery] = useState('')
   const search = useRef<HTMLInputElement>(null)
+  const focusFrame = useRef(0)
+  useEffect(() => () => cancelAnimationFrame(focusFrame.current), [])
   const list = useRef<HTMLDivElement>(null)
   const facet = facets.find((candidate) => candidate.id === facetId) ?? null
   const q = query.trim().toLowerCase()
@@ -448,7 +450,8 @@ function FilterMenu({ facets, active }: { facets: Facet[]; active: number }) {
   const enter = (id: FacetId | null) => {
     setFacetId(id)
     setQuery('')
-    requestAnimationFrame(() => search.current?.focus())
+    cancelAnimationFrame(focusFrame.current)
+    focusFrame.current = requestAnimationFrame(() => search.current?.focus())
   }
   const onKey = (event: KeyboardEvent<HTMLElement>) => {
     event.stopPropagation()
