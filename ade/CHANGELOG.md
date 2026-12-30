@@ -38,6 +38,8 @@
   open, its copy came up in the place of the one you closed; and closing a sub-agent's page beside
   the chat took it from the sub-agent. Now it keeps the page, and a line above the message box says
   so ("Researcher has IDE open"): one click brings it back beside the chat.
+- **Whose panel is it?** With two chats side by side, a panel that belongs to one of them has that
+  chat's name above it. A sub-agent's shown beside its chat has both: its chat's and its own.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -34,6 +34,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import { PaneOwner } from '@/components/workspace/PaneOwner'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
@@ -1926,7 +1927,8 @@ export function WorkspacePanes({
                   A top border of the pane's own would run under that tab as
                   a second line, so the surface draws its sides and foot.
                   A phone draws none: the pane fills the screen and its own
-                  header's hairline is the only line under the app bar. */}
+                  header's hairline is the only line under the app bar, but
+                  for the row that says whose panel it is. */}
               <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
@@ -1972,6 +1974,7 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
+                    <PaneOwner tab={activeTab} paneId={paneId} />
                     <ClosedPagesContext.Provider value={closedPages}>
                       <PaneScreens
                         tab={activeTab}
