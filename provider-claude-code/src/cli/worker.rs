@@ -805,6 +805,10 @@ impl Worker {
                     config.engine_url.as_deref(),
                 );
                 let _ = self.settings.set(settings.clone());
+                // A session on this file is of no conversation it could name
+                // either, whatever its daemon's environment says.
+                let own = crate::cli::settings::own_defaults(&config, None);
+                settings["env"][iii_caller_session::ENV] = json!(own.unwrap_or_default());
                 hooks::write_settings(&config.settings_file(), &settings)?;
                 // An agent's sub-agents never skip permission questions
                 // (`delegated.rs`).
