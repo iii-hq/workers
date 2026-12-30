@@ -3355,6 +3355,8 @@ mod tests {
                 parent_id: None,
                 entry_id: None,
                 origin: None,
+                sender: None,
+                from: None,
             };
             service.append(request, false).await.expect("append");
         }

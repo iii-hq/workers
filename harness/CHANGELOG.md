@@ -83,6 +83,8 @@
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.
+- **What another chat sent is not listed as yours.** Pictures and files of a
+  message with a `sender` are `received` in `harness::context-items`, not `sent`.
 - **A run remembers which chat stopped it.** `stopped_by`, the same shape and
   known in the same way, on `harness::status`, on
   `harness::on-turn-completed` and on every turn of the tree that was stopped
