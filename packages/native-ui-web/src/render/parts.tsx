@@ -589,13 +589,14 @@ export function placeWords(
 
 /** The host's clock, at each minute: null while nothing follows it. */
 export function useClock(on: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
+  const host = useHost()
+  const [now, setNow] = useState(() => host.clock())
   // biome-ignore lint/correctness/useExhaustiveDependencies: each minute sets the next one's timer
   useEffect(() => {
     if (!on) return
-    const timer = setTimeout(() => setNow(Date.now()), 60_050 - (Date.now() % 60_000))
+    const timer = setTimeout(() => setNow(host.clock()), 60_050 - (host.clock() % 60_000))
     return () => clearTimeout(timer)
-  }, [on, now])
+  }, [on, now, host])
   return now
 }
 

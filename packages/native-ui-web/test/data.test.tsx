@@ -106,6 +106,51 @@ describe('Chart', () => {
     expect(all(area, 'linearGradient').length).toBe(1)
   })
 
+  it('draws opposed bars up and down from a line at zero, each from where the one before ended', async () => {
+    const r = await app(
+      ['Chart'],
+      `defineApp({ catalog: 5, pages: { root: () => (
+        <Chart testTag="c" kind="bar" stack="opposed" series={[[8, 4], [2, 0], [-2, 4]]} />
+      ) } })`,
+    )
+    const c = r.byTag('c')
+    const zero = Number(c.querySelector('.nui-chart-zero')?.getAttribute('y1'))
+    /** A bar's top and bottom. */
+    const span = (series: number, index: number) => {
+      const d = c.querySelector(`g[data-series="${series}"] .nui-chart-bar[data-index="${index}"]`)?.getAttribute('d')
+      const ys = [...(d ?? '').matchAll(/[MLQ ](-?[\d.]+) (-?[\d.]+)/g)].map((m) => Number(m[2]))
+      return [Math.min(...ys), Math.max(...ys)]
+    }
+    // 8 up and 4 down share the height two to one, 2 px clear of the line.
+    expect(span(0, 0)[0]).toBeCloseTo(4, 0)
+    expect(span(0, 0)[1]).toBeCloseTo(zero - 2, 1)
+    expect(span(1, 0)[0]).toBeCloseTo(zero + 2, 1)
+    // A negative value counts as its size, and starts where the second series ended.
+    expect(span(2, 0)[0]).toBeCloseTo(span(1, 0)[1], 1)
+    expect(span(2, 0)[1]).toBeCloseTo(zero + (zero - 4) / 2, 0)
+    // Nothing of the second series at the second point: the third starts at the line.
+    expect(c.querySelector('g[data-series="1"] .nui-chart-bar[data-index="1"]')).toBeNull()
+    expect(span(2, 1)[0]).toBeCloseTo(zero + 2, 1)
+  })
+
+  it('draws the bars still to come hollow, after a line at now', async () => {
+    const r = await app(
+      ['Chart'],
+      `defineApp({ catalog: 6, pages: { root: () => (
+        <Chart testTag="c" kind="bar" series={[3, 5]} ahead={[4, 2]} tones={['danger', 'success']} />
+      ) } })`,
+    )
+    const c = r.byTag('c')
+    const bars = all(c, '.nui-chart-bar') as SVGElement[]
+    expect(bars.map((b) => b.classList.contains('nui-chart-bar-ahead'))).toEqual([false, false, true, true])
+    // Tones don't reach them.
+    expect(bars.slice(2).map((b) => b.style.fill)).toEqual(['', ''])
+    expect(bars[2].style.stroke).toBe('var(--nui-hue-blue)')
+    const now = c.querySelector('.nui-chart-now') as SVGElement
+    const width = Number(c.querySelector('svg')?.getAttribute('width'))
+    expect(Number(now.getAttribute('x1'))).toBeCloseTo(width / 2, 1)
+  })
+
   it('shows the readout under a press and sends select [index] on release', async () => {
     const r = await app(
       ['Chart', 'createSignal'],
