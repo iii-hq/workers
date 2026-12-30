@@ -504,11 +504,11 @@ export function usePicker(
       isLoading:
         tab !== FAVORITES_TAB && props.loadingInstanceIds?.has(tab) === true,
     },
-    /** Why nothing can be changed, what a pick would do: in every look. */
     /** What to know before a message goes to those whose rows are in sight. */
     harnessNotices: {
       harnesses: shownHarnesses.map((entry) => entry.harness),
     },
+    /** Why nothing can be changed, what a pick would do: in every look. */
     foot: props.listFooter,
   }
 }

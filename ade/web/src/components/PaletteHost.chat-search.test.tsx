@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { pendingShownChat } from '@/lib/chat-pane-selection'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import type { Conversation } from '@/types/chat'
@@ -95,6 +96,8 @@ beforeEach(() => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
+  // The palette asks once what the harness can: no call of the search's.
+  setChatCapabilitiesForTests({})
   root = createRoot(document.createElement('div'))
   mocks.call.mockImplementation(async (id: string) =>
     id === 'session::search'
@@ -115,6 +118,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  setChatCapabilitiesForTests(null)
   vi.clearAllMocks()
 })
 
