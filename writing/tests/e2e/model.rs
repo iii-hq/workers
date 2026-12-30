@@ -2,6 +2,7 @@
 //! what a real model won't.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -19,11 +20,15 @@ pub const FIRST_AT_ITS_LIMIT: &str = "the first model is at its limit";
 pub const ALL_AT_THEIR_LIMIT: &str = "every model is at its limit";
 pub const FIRST_CUT_OFF: &str = "the first model is cut off";
 pub const REFUSED: &str = "no model wants this";
+/// The first model gets this text and never answers.
+pub const FIRST_STALLS: &str = "the first model stalls";
 
 pub struct Model {
     /// The provider's `api_url`.
     pub url: String,
     asked: Arc<Mutex<Vec<Value>>>,
+    /// How many completions were hung up on before they had an answer.
+    hung_up: Arc<AtomicUsize>,
 }
 
 impl Model {
@@ -32,15 +37,18 @@ impl Model {
         let address = listener.local_addr().expect("its address");
         let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
         let seen = asked.clone();
+        let hung_up: Arc<AtomicUsize> = Arc::default();
+        let gone = hung_up.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let seen = seen.clone();
-                std::thread::spawn(move || serve(stream, &seen));
+                let (seen, gone) = (seen.clone(), gone.clone());
+                std::thread::spawn(move || serve(stream, &seen, &gone));
             }
         });
         Self {
             url: format!("http://{address}/v1/chat/completions"),
             asked,
+            hung_up,
         }
     }
 
@@ -48,9 +56,17 @@ impl Model {
     pub fn asked(&self) -> Vec<Value> {
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
+
+    pub fn hung_up(&self) -> usize {
+        self.hung_up.load(Ordering::SeqCst)
+    }
 }
 
-fn serve(mut stream: TcpStream, asked: &Mutex<Vec<Value>>) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    asked: &Mutex<Vec<Value>>,
+    hung_up: &AtomicUsize,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut first_line = String::new();
     reader.read_line(&mut first_line)?;
@@ -74,7 +90,14 @@ fn serve(mut stream: TcpStream, asked: &Mutex<Vec<Value>>) -> std::io::Result<()
     } else {
         let request: Value = serde_json::from_slice(&body).unwrap_or_default();
         let answer = complete(&request);
+        let stalls = request["model"] == FIRST && request.to_string().contains(FIRST_STALLS);
         asked.lock().unwrap().push(request);
+        if stalls {
+            // Nothing more comes on this connection but its end.
+            while matches!(reader.read(&mut [0]), Ok(1..)) {}
+            hung_up.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
         answer
     };
     write!(

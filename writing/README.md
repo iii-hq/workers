@@ -33,9 +33,11 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 | Function | Input | What it does |
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
-| `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], refused: [{ id, function, worker, problem }], complete }` |
+| `writing::draft` | `{ kind, text, answering?, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
+| `writing::kinds` | `{ scope? }` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults, asks }], refused: [{ id, function, worker, problem }], automatic_model, chosen_model, model_chosen, complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
+| `writing::configuration-id` | `{}` | Internal: the id of the settings entry, `{ id }` |
+| `writing::ui-content` | `{ path }` | Internal: the files of the settings page |
 
 `scope` says where a text belongs, as a list from general to specific, such as `["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See [Configuration](#configuration) for what it changes.
 
@@ -53,7 +55,21 @@ With `previous_title`, the title a conversation has now, `text` is that conversa
 
 `kind` says what to write, as the id of a kind. A kind that no running worker brings is refused with `writing/unknown_kind`, unless the call has `instructions` that say what to write. When its `writing_kind` is invalid, it is refused even then. `text` is the material, such as a diff, notes or a conversation; over the limit of the kind, 60,000 characters when it names none, it keeps its start and its end. `instructions` are extra rules for this one call.
 
+`answering` is a text by somebody else that this one answers, for a kind of any worker. The model gets it apart from `text` and is told that only `text` is the person speaking; over 20,000 characters it keeps its start and its end.
+
 `previous` is a draft to change. `change` says how: `shorter`, or `again` for another version. Without `change`, the draft is changed to follow `instructions`.
+
+### Everyday kinds
+
+Five kinds belong to no single worker, so this one brings them: `email`, `message` (one for a chat such as Slack), `invitation` (for a calendar), `ticket` and `release-notes`.
+
+```bash
+iii call writing::draft kind=message text="tell the team the release waits until Thursday, one test is still red"
+```
+
+`text` is the person's note of what to say. An `email` starts with its subject and an `invitation` or `ticket` with its title, alone in the first line and with a blank line after it; an `email` that answers one has no subject. This worker sends nothing: the text goes back to whoever asked.
+
+A worker that knows better, such as one for a single mail service, brings a kind with the same id, and that one counts while it runs.
 
 ### Add a kind of text
 
@@ -72,9 +88,11 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 
 `id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut. A field that doesn't exist is refused, so that a misspelled limit isn't missing without a word: `writing::kinds` names such a declaration under `refused` with what is wrong. Unless another function brings the kind, a draft of it fails with `writing/unknown_kind` and the same reason, also with `instructions`.
 
-This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced. A declaration that loses is under `refused` too, with what holds its id.
+For a draft, this worker lists the functions at most every 15 seconds, and sooner when it needs a kind it doesn't know yet. `writing::kinds` lists them on every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced; the [everyday kinds](#everyday-kinds) can. A declaration that loses is under `refused` too, with what holds its id.
 
-While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
+In `writing::kinds`, `defaults` is what the worker says about its kind: `instructions`, `template` and `max_chars`. `settings` is what the person saved for it. `asks` names every model that may get a text of this kind, as `provider::model` and in the order they are asked: the settings of the kind and of `scope` count, and the next model gets the text only when the one before can't write. It is empty when nothing can write now, and `null` when the router doesn't say. A page that tells a person where their text goes names all of them. `automatic_model` is the model that writes now while none is chosen, or `null`. `chosen_model` is the one chosen for all texts, always as `provider::model`, also when a shorter name such as `gpt-6-luna` was saved: then the first provider that has it and can write now, the one this worker asks first too. It is `null` when none is chosen, and when a shorter name can't be told now because no such provider can write or the router doesn't answer. `model_chosen` keeps the two apart: `true` whenever a model is saved for all texts. A worker that sends texts to the chosen model sends them to nobody while `model_chosen` is `true` and `chosen_model` is `null`, or when `model_chosen` is missing (an older `writing`).
+
+While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` and `defaults: null` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
 
 ### Errors
 
@@ -88,6 +106,10 @@ The error's `code` says what to do:
 | `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
+
+## Write a text yourself
+
+In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write` and choose **Write a text**, or one of the everyday kinds such as **Write: Email**. Type what you want to say, and what it answers if it does. **Generate** writes it; **Shorter** and **Try again** write another version, and **Undo** and **Redo** step through all of them. After you change the note, the kind or whose settings count, **Generate** starts a new text. **Into the chat** puts it into the message box of the open chat without sending it, and **Copy** on the clipboard.
 
 ## Which model writes
 
@@ -104,7 +126,9 @@ The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Ant
 
 ## Configuration
 
-The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
+Open **Settings › Writing** in the ADE. From top to bottom: the model and your style for all texts, each kind of text, what is different in one of your chat projects, what is different in a repository, a channel or an account, and the order models are tried in. An empty field shows what is used instead, and saves nothing. The part on projects needs `harness`. The page saves a repository as `repo:owner/name`, a channel as `channel:<name>` and an account as `account:<name>`; a caller that sends the same name in `scope` gets its settings.
+
+The settings are the worker's entry in the `configuration` worker, so `configuration::set` and the entry's YAML file under `./config` work too. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -116,7 +140,7 @@ The settings are the worker's entry in the `configuration` worker. The ADE has n
 | `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, `max_chars` |
 | `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
 
-Every field can be left out. What counts is decided field by field: the kind's setting before the general one, and a scope's before both. Of several scopes in a call, the last one that has a setting wins; within a scope, the setting of the kind does. What no setting says comes from the worker that brings the kind.
+Every field can be left out. As in every entry of the `configuration` worker, `${NAME}` and `${NAME:default}` stand for an environment variable, in instructions and templates too. While one without a default isn't set, all texts count as they are written. What counts is decided field by field: the kind's setting before the general one, and a scope's before both. Of several scopes in a call, the last one that has a setting wins; within a scope, the setting of the kind does. What no setting says comes from the worker that brings the kind.
 
 ```yaml
 style: Plain words, no exclamation marks
@@ -140,13 +164,13 @@ The text goes to the provider of each model that is asked, through `llm-router`,
 
 `tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
 
-`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template, the everyday kinds and more. Run them before and after a change to a prompt. `run.sh` starts an engine of its own with the released `llm-router` and `provider-anthropic`, and makes about 120 short calls:
 
 ```bash
-III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
+ANTHROPIC_API_KEY=… tests/prompts/run.sh
 ```
 
-Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. The script runs them a second time without the editorial rules, and that has to fail: if it passes, the cases don't notice the rules. CI does this every Monday with a fixed model (`writing-prompts.yml`), and the result is in the run's summary. For another provider, run the test itself on an engine that has it: `III_URL`, `III_NAMESPACE` and `WRITING_MODEL=<provider::model>`, then `cargo test --test prompts -- --ignored --nocapture`.
 
 ## License
 

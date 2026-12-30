@@ -9,6 +9,7 @@
 //! `WRITING_WITHOUT_RULES=1` leaves the editorial rules out of the prompts.
 //! That run has to fail: if it passes, the cases don't notice the rules.
 mod cases;
+mod everyday;
 
 use cases::{Case, Write};
 use iii_sdk::errors::Error;
@@ -20,7 +21,7 @@ use writing::draft::{self, Change};
 use writing::draft_prompt::DraftPrompt;
 use writing::error::WritingError;
 use writing::kinds::{CHAT, Registry};
-use writing::router::{COMPLETE_ID, FUNCTIONS_ID, Router};
+use writing::router::{ABORT_ID, COMPLETE_ID, FUNCTIONS_ID, Router};
 use writing::title;
 use writing::title_prompt::{MAX_TITLE_CHARS, title_prompt};
 
@@ -49,6 +50,8 @@ impl Router for Live {
                 }
                 Router::call(&self.iii, id, payload, timeout_ms).await
             }
+            // Or a completion that took too long goes on, and is paid for.
+            ABORT_ID => Router::call(&self.iii, id, payload, timeout_ms).await,
             FUNCTIONS_ID => Ok(json!({ "functions": [cases::commit_kind()] })),
             _ => Ok(json!({ "providers": [], "models": [] })),
         }
@@ -96,7 +99,7 @@ async fn real_models_pass_the_cases() {
         without_rules: std::env::var("WRITING_WITHOUT_RULES").is_ok_and(|v| v == "1"),
     };
     let cases = cases::all();
-    let mut passed = 0;
+    let (mut passed, mut not_written) = (0, 0);
     for case in &cases {
         for _ in 0..RUNS {
             // Only what failed, never the text: it can be long.
@@ -105,7 +108,14 @@ async fn real_models_pass_the_cases() {
                     None => passed += 1,
                     Some(check) => println!("FAILED {}: {check:?}", case.id),
                 },
-                Err(error) => println!("FAILED {}: {error:?}", case.id),
+                Err(error @ WritingError::BadAnswer(_)) => {
+                    println!("FAILED {}: {error:?}", case.id);
+                }
+                // The model never answered, which says nothing about a prompt.
+                Err(error) => {
+                    not_written += 1;
+                    println!("NOT WRITTEN {}: {error:?}", case.id);
+                }
             }
         }
     }
@@ -117,6 +127,10 @@ async fn real_models_pass_the_cases() {
     } else {
         "with"
     };
+    assert_eq!(
+        not_written, 0,
+        "{rules} the rules, {not_written} of {total} texts were not written"
+    );
     println!("{model}, {rules} the rules: {passed} of {total} texts passed");
     assert!(
         passed * 100 >= total * PASS_PERCENT,
@@ -148,6 +162,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
         kind_template: None,
         rules: &rules,
         once: None,
+        is_answer: true,
         has_previous: true,
         change: Some(Change::Shorter),
     };

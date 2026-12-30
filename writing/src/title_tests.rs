@@ -54,6 +54,16 @@ async fn a_model_that_cannot_be_ended_is_the_last_one_asked() {
     assert_eq!(router.asked(), ["codex/gpt-6-luna"]);
 }
 
+// Prevents: two models paid for one title, because the router had not begun the first.
+#[tokio::test]
+async fn a_model_the_router_does_not_know_yet_is_the_last_one_asked() {
+    let mut router = Fake::new([Err(Error::Timeout)]);
+    router.ends = false;
+    let error = title(&router, &WritingConfig::default()).await.unwrap_err();
+    assert!(format!("{error:?}").contains("couldn't be ended"));
+    assert_eq!(router.asked(), ["codex/gpt-6-luna"]);
+}
+
 #[tokio::test]
 async fn an_answer_cut_off_by_its_length_moves_on_too() {
     let cut = Ok(json!({ "message": { "stop_reason": "length", "content": [] } }));

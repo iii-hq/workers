@@ -6,7 +6,7 @@ use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use tracing::Level;
 use tracing_subscriber::filter::{EnvFilter, filter_fn};
 use tracing_subscriber::prelude::*;
-use writing::{configuration, register};
+use writing::{configuration, register, ui};
 
 #[derive(Parser)]
 #[command(name = "writing", about = "Short texts written by one small model.")]
@@ -66,6 +66,7 @@ async fn run() -> Result<()> {
         .map_err(anyhow::Error::msg)?;
     let config = configuration::new_cell(stored);
     register(&iii, config.clone());
+    ui::register(&iii);
     configuration::observe_config_changes(&iii, config)
         .run()
         .await;

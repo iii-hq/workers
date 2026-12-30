@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-config-client = { path = "../crates/config-client" }
+iii-console-ui = { path = "../crates/console-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "0.8"

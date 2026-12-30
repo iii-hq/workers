@@ -807,6 +807,7 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Asks a model through the router, which a step can't do either.
                 | "writing::draft"
+                | "writing::title"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
                 // What the person picked leads the next palette they open.
@@ -2220,6 +2221,7 @@ mod tests {
             ("ios-simulator::tenants::list", "policy denies"),
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
+            ("writing::title", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
             ("computer::resize", "policy denies"),
