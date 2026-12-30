@@ -561,11 +561,15 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
         }),
         seen: talk.seen,
         locked: core.store.locked(&c.id)?,
-        // Before the server was heard who is on the team is not known, and what is written waits.
-        blocked: (c.kind.sealed() && member && core.version.is_some())
-            .then(|| core.readers(c).err())
-            .flatten()
-            .map(|error| error.message),
+        blocked: if core.locked.is_some() {
+            Some("Let this machine in to write here.".into())
+        } else {
+            // Before the server was heard who is on the team is not known, and what is written waits.
+            (c.kind.sealed() && member && core.version.is_some())
+                .then(|| core.readers(c).err())
+                .flatten()
+                .map(|error| error.message)
+        },
     }))
 }
 
