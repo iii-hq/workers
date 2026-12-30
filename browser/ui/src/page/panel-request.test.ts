@@ -52,7 +52,10 @@ describe('what a caller asks of the page', () => {
 
 describe('a request for a tab', () => {
   beforeEach(() => resetOpenings())
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 
   const PEARS = { incognito: false, url: 'https://pears.example/' }
   const engine = () => {
@@ -104,8 +107,17 @@ describe('a request for a tab', () => {
   it('is not taken from the address again by a reload', () => {
     vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' }] as never)
     const { iii, call } = engine()
+    vi.stubGlobal('location', { hash: '#/worker/browser/browser?context=%7B%7D' })
     expect(openRequested(iii, { id: 1 }, PEARS, null, true)).toBeNull()
     expect(call).not.toHaveBeenCalled()
     expect(openRequested(iii, { id: 2 }, PEARS, null, true)).not.toBeNull()
+  })
+
+  it('is new after a reload whose address asks for nothing', () => {
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' }] as never)
+    vi.stubGlobal('location', { hash: '#/worker/browser/browser' })
+    const { iii, call } = engine()
+    expect(openRequested(iii, { id: 1 }, PEARS, null, true)).not.toBeNull()
+    expect(call).toHaveBeenCalledOnce()
   })
 })

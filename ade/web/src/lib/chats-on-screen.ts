@@ -18,7 +18,8 @@ import {
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
 
-const chatByPane = new Map<string, string>()
+/** `null`: the column said that it shows no chat any more. */
+const chatByPane = new Map<string, string | null>()
 const listeners = new Set<() => void>()
 let version = 0
 let lastUsed: { tabId: string; paneId: string } | null = null
@@ -36,7 +37,10 @@ function changed(): void {
 }
 
 /** Say which chat the column `paneKey` shows. */
-export function setPaneChatShown(paneKey: string, chatId: string): void {
+export function setPaneChatShown(
+  paneKey: string,
+  chatId: string | null,
+): void {
   if (chatByPane.get(paneKey) === chatId) return
   chatByPane.set(paneKey, chatId)
   changed()
@@ -49,7 +53,9 @@ export function useReportPaneChat(
   chatId: string | null | undefined,
 ): void {
   useLayoutEffect(() => {
-    if (paneKey && chatId) setPaneChatShown(paneKey, chatId)
+    // Before its first chat there is none because it is still loading.
+    if (paneKey && (chatId || chatByPane.has(paneKey)))
+      setPaneChatShown(paneKey, chatId || null)
   }, [paneKey, chatId])
 }
 
@@ -68,8 +74,10 @@ export function chatsShownIn(tab: WorkspaceTab): ShownChat[] {
     const screen = tab.screens[index] ?? null
     if (screen === null || !isChatScreen(screen)) return []
     const key = chatPaneKey(tab.id, paneId)
+    const said = chatByPane.get(key)
     const chatId =
-      sessionIdForChatScreen(screen) ?? chatByPane.get(key) ?? loadPaneChat(key)
+      sessionIdForChatScreen(screen) ??
+      (said === undefined ? loadPaneChat(key) : said)
     return chatId ? [{ paneId, chatId }] : []
   })
 }

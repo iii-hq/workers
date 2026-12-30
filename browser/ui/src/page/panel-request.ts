@@ -60,7 +60,7 @@ export function openRequested(
   if (last && event.id <= last.id) return event.id === last.id ? last.tab : null
   const opening: Opening = { id: event.id, tab: null }
   kept[OPENING] = opening
-  if (!last && fromAddress && reloaded()) return null
+  if (!last && fromAddress && reloaded() && addressAsks()) return null
   // Asked for on purpose: the page shows it, no preview needed.
   const tab = startBrowserSession(iii, {
     ...open,
@@ -78,6 +78,11 @@ export function openRequested(
 function reloaded(): boolean {
   const [navigation] = globalThis.performance?.getEntriesByType?.('navigation') ?? []
   return (navigation as { type?: string } | undefined)?.type === 'reload'
+}
+
+/** Whether the shell's address carries a request, which a reload sends again. */
+function addressAsks(): boolean {
+  return /[?&]context=/.test(globalThis.location?.hash ?? '')
 }
 
 /** Test seam. */

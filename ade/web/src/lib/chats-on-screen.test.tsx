@@ -10,12 +10,14 @@ import {
   onTestFinished,
   vi,
 } from 'vitest'
+import { savePaneChat } from './chat-pane-selection'
 import {
   askingChatIn,
   chatsShownIn,
   notePaneUsed,
   resetChatsOnScreenForTest,
   setPaneChatShown,
+  useReportPaneChat,
 } from './chats-on-screen'
 import {
   requestPanelOpen,
@@ -60,6 +62,22 @@ beforeEach(() => {
 afterEach(() => {
   resetPanelContextForTests()
   vi.unstubAllGlobals()
+})
+
+it('no chat is asking once the column shows none', () => {
+  const alone: WorkspaceTab = { id: 'one', screens: ['chat'], paneIds: ['p'] }
+  let shown: string | null = null
+  const column = renderHook(() => useReportPaneChat('one:p', shown))
+  savePaneChat('one:p', 'kept')
+  // Still loading: the chat this browser had there counts.
+  expect(askingChatIn(alone)).toBe('kept')
+  shown = 'a'
+  column.rerender()
+  expect(askingChatIn(alone)).toBe('a')
+  // The last chat was deleted.
+  shown = null
+  column.rerender()
+  expect(askingChatIn(alone)).toBeNull()
 })
 
 describe('the chat a page is opened for', () => {
@@ -169,5 +187,31 @@ describe('what is sent to a page', () => {
     const next = requestPanelOpen({ pageId: 'ide', context: 'again' })
     const after = renderHook(() => useFreshContext('ide-a', next, 'a'))
     expect(after.result.current).toBe(next)
+  })
+
+  it('stays old for a page that comes back after its pane changed hands', () => {
+    const event = requestPanelOpen({
+      pageId: 'ide',
+      context: 'before',
+      conversationId: 'a',
+    })
+    let owner: string | null = null
+    const pane = renderHook(() =>
+      useFreshContext('ide-a', owner ? event : undefined, owner),
+    )
+    owner = 'a'
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
+    pane.unmount()
+    expect(
+      renderHook(() => useFreshContext('ide-a', event, 'a')).result.current,
+    ).toBeUndefined()
+  })
+
+  it('waits for a page whose worker is not there yet', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    renderHook(() => useFreshContext('ide-a', event, 'a', false)).unmount()
+    const there = renderHook(() => useFreshContext('ide-a', event, 'a'))
+    expect(there.result.current).toBe(event)
   })
 })

@@ -188,9 +188,13 @@ function opensOffScreen(
 
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
 function focusRequestedPane(tab: WorkspaceTab): void {
-  const screen = takePaneFocusRequest(tab.screens)
-  if (screen === null) return
-  const column = columnForChat(tab, screen, askingChatIn(tab))
+  const request = takePaneFocusRequest(tab.screens)
+  if (request === null) return
+  const column = columnForChat(
+    tab,
+    request.screen,
+    request.forChat ?? askingChatIn(tab),
+  )
   const paneId = tabPaneIds(tab)[column]
   if (!paneId) return
   const root = paneRoot(paneId)
@@ -452,7 +456,7 @@ export function App({
       // panes consume the request once the screen has a pane.
       // A page for a chat that is not on screen takes nothing.
       if (!opensOffScreen(workspaceRef.current.activeTab, screen, placement))
-        requestPaneFocus(screen)
+        requestPaneFocus(screen, placement?.forChat)
       const commands = panelCommandsRef.current
       if (commands) commands.openScreen(screen, placement)
       else workspaceRef.current.openScreen(screen, placement)
@@ -1790,6 +1794,8 @@ export function WorkspacePanes({
   ): PaneActions['chat'] => {
     const asking = askingChatIn(activeTab)
     if (!asking || !workspace.panelsFollowChat || isChatScreen(screen)) return
+    // It holds unsaved settings, which wouldn't outlive a change of chats.
+    if (screen === 'workers') return
     return {
       inEveryChat: activeTab.paneChats?.[paneId] === undefined,
       setInEveryChat: (next) =>

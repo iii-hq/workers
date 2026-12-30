@@ -77,15 +77,16 @@ export function ExtPage({
   setDirty,
   commands,
 }: ExtPageProps) {
+  const pages = useExtPages()
+  const pagesOff = useWorkerPagesOff()
+  const page = [...pages].reverse().find((p) => p.id === pageId)
   const owner = ownedByChat ? (conversationId ?? null) : null
   const panelContext = useFreshContext(
     paneId,
     usePanelContext(pageId, owner ?? undefined),
     owner,
+    page !== undefined,
   )
-  const pages = useExtPages()
-  const pagesOff = useWorkerPagesOff()
-  const page = [...pages].reverse().find((p) => p.id === pageId)
 
   if (!page) {
     return (
