@@ -122,6 +122,24 @@ fn temp_nonce() -> u128 {
         .unwrap_or(0)
 }
 
+/// Whether a process of this machine runs; true where that is not known.
+pub fn is_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 is sent to nobody, it only asks.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
     let path = std::env::temp_dir().join(format!(
         "{prefix}-{}-{owner}-{nonce:032x}",
@@ -1205,6 +1223,17 @@ enum Backing {
 /// navigation for a capture that began before it.
 const SWAP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// See `Session::stay`. The page's router doesn't hear of it.
+const STAY: &str = "(() => {
+  for (const type of ['navigate', 'currententrychange']) {
+    globalThis.navigation?.addEventListener(type, (event) => event.stopImmediatePropagation(), {
+      capture: true,
+      once: true,
+    })
+  }
+  history.replaceState(history.state, '')
+})()";
+
 /// A tab's `page_navigation`, held.
 type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
 
@@ -1463,6 +1492,31 @@ impl Session {
         }
     }
 
+    /// The page asked whether to leave it, and stays. chromiumoxide waits 30 s
+    /// for the document of a navigation that was called off, and no other goes
+    /// out meanwhile. It lets go for a step within the document of a loaded
+    /// page: `STAY` is one that changes nothing, and Chromium, asked for its
+    /// lifecycle events again, says again that the page is loaded.
+    pub async fn stay(&self) {
+        self.leaving.send_replace(None);
+        let stayed = async {
+            if self.page_navigation.try_lock().is_err() {
+                let frame = self.page.target_id().inner().clone();
+                let mut world = cdp_page::CreateIsolatedWorldParams::new(frame);
+                world.world_name = Some("iii-stay".to_string());
+                let world = self.page.execute(world).await?;
+                let mut step = runtime::EvaluateParams::new(STAY);
+                step.context_id = Some(world.result.execution_context_id);
+                self.page.execute(step).await?;
+            }
+            let loaded = cdp_page::SetLifecycleEventsEnabledParams::new(true);
+            self.page.execute(loaded).await
+        };
+        if let Err(error) = stayed.await {
+            tracing::debug!(session_id = %self.id, %error, "a navigation that was called off goes on");
+        }
+    }
+
     /// `Page.navigate`, handed to chromiumoxide only once it has let go of
     /// the tab's previous one. chromiumoxide runs one navigation per tab and
     /// lets go of it only when it loads or at its own fixed 30 s deadline;
@@ -1685,9 +1739,12 @@ impl Session {
     }
 
     /// Someone is watching the tab (a screencast consumer, a recording, or
-    /// a WebRTC live-view stream): it must not be put to sleep.
+    /// a WebRTC live-view stream), or chooses files for its page with the view
+    /// out of sight: it must not be put to sleep.
     pub fn watched(&self) -> bool {
-        self.screencast_on() || self.stream_viewers.load(Ordering::Relaxed) > 0
+        self.screencast_on()
+            || self.stream_viewers.load(Ordering::Relaxed) > 0
+            || self.fields.asks.holds()
     }
 
     /// The tab's streams changed (held lock).
@@ -4738,8 +4795,11 @@ impl Sessions {
                 };
                 sessions.reap_viewers().await;
                 sessions.reap_streams().await;
-                let fields = sessions.live_sessions();
-                let reaps = fields.iter().map(|session| session.reap_fields());
+                let live = sessions.live_sessions();
+                let reaps = live.iter().map(|session| async {
+                    session.reap_asks(&sessions.emitter).await;
+                    session.reap_fields().await;
+                });
                 futures::future::join_all(reaps).await;
             }
         });
@@ -5753,6 +5813,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
+    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
     // detaches from it back to back: the resume is lost and the worker stays

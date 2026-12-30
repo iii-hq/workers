@@ -19,6 +19,8 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+#[path = "native_viewer/asking.rs"]
+mod asking;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]

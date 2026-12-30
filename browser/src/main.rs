@@ -176,6 +176,7 @@ async fn main() -> Result<()> {
     let emitter = Arc::new(Emitter::for_iii(iii.clone()));
 
     tokio::spawn(browser::html_render::sweep());
+    tokio::task::spawn_blocking(browser::field::ask::sweep_files);
     let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
     functions::register_all(&iii, &sessions);
 

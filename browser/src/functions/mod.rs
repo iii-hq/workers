@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod ask;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -264,6 +265,20 @@ pub const FIELD_EDIT_DESC: &str = "Internal: write in that field as a phone's ke
 pub const FIELD_STEP_ID: &str = "browser::field::step";
 pub const FIELD_STEP_DESC: &str = "Internal: move the focus to the next (1) or previous (-1) field of the page, through its \
      frames, or leave the field (0). Returns the state after it. Not an agent function.";
+pub const ASK_GET_ID: &str = "browser::ask::get";
+pub const ASK_GET_DESC: &str = "What the page of a tab asks and nobody answered yet, as browser::on-ask-event says it: \
+     alert, confirm, prompt, leaving a page, and, while somebody who can answer is there, a \
+     list, a date, a colour or files. Whoever calls it counts as there for a minute: the page \
+     waits for an answer that long.";
+pub const ASK_ANSWER_ID: &str = "browser::ask::answer";
+pub const ASK_ANSWER_DESC: &str = "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in \
+     the answer of browser::act): { ok: true } or { ok: false }, with `value` for a prompt, a \
+     date or a colour and `picked` for a list. ok is false when nothing waits for it any more. \
+     With nobody there an alert is accepted and the others refused after a second.";
+pub const ASK_FILE_ID: &str = "browser::ask::file";
+pub const ASK_FILE_DESC: &str = "Internal: a piece of a file that a person chose for a page's question, before \
+     browser::ask::answer gives it to the page. Agents use browser::upload. Not an agent \
+     function.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
 pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
@@ -443,6 +458,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<field::FieldGetInput, crate::field::FieldEvent>(FIELD_GET_ID, FIELD_GET_DESC),
         spec::<field::FieldEditInput, crate::field::FieldEvent>(FIELD_EDIT_ID, FIELD_EDIT_DESC),
         spec::<field::FieldStepInput, crate::field::FieldEvent>(FIELD_STEP_ID, FIELD_STEP_DESC),
+        spec::<ask::AskGetInput, crate::field::ask::AskEvent>(ASK_GET_ID, ASK_GET_DESC),
+        spec::<ask::AskAnswerInput, ask::AskAnswerOutput>(ASK_ANSWER_ID, ASK_ANSWER_DESC),
+        spec::<ask::AskFileInput, ask::AskAnswerOutput>(ASK_FILE_ID, ASK_FILE_DESC),
         spec::<recording::RecordingStartInput, recording::RecordingStartOutput>(
             recording::RECORDING_START_ID,
             recording::RECORDING_START_DESC,
@@ -558,6 +576,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_frame(iii, sessions);
     register_stream(iii, sessions);
     register_field(iii, sessions);
+    register_ask(iii, sessions);
     recording::register(iii, sessions);
     register_pick_hint(iii, sessions);
     register_pick_start(iii, sessions);
@@ -966,9 +985,23 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
-                let navigation = session
-                    .navigate_like_a_browser(&req.url, allow_http, wait)
-                    .await;
+                let from = tokio::time::Instant::now();
+                let navigation = tokio::select! {
+                    navigation = session.navigate_like_a_browser(&req.url, allow_http, wait) => navigation,
+                    // Asked whether to leave the page of now, or by the next
+                    // one: it goes on once a person answered.
+                    () = session.asks().until_page_waits(from) => {
+                        return Ok(navigate::NavigateOutput {
+                            ok: true,
+                            url: session.tab.url(),
+                            title: None,
+                            timed_out: false,
+                            error: None,
+                            download: None,
+                            asked: session.asks().asked(),
+                        });
+                    }
+                };
                 if let Some(policy_error) = session.take_navigation_error() {
                     return Err(handler_err(policy_error));
                 }
@@ -1003,6 +1036,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     timed_out,
                     error,
                     download: outcome.download,
+                    asked: session.asks().asked(),
                 })
             }
         })
@@ -1596,9 +1630,37 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
-                let detail = perform(&session, &req).await?;
+                // It would come to the page once somebody answered, long after.
+                let from = tokio::time::Instant::now();
+                if session.asks().page_waits(None) {
+                    return Ok(act::ActOutput {
+                        ok: false,
+                        detail: "nothing was done: the page waits for a person's answer"
+                            .to_string(),
+                        asked: session.asks().asked(),
+                    });
+                }
+                let by_agent = req.ghost_cursor != Some(false);
+                let acted = session.clone();
+                let mut act = tokio::spawn(async move { perform(&acted, &req).await });
+                let detail = tokio::select! {
+                    done = &mut act => done.map_err(|error| handler_err(error.to_string()))??,
+                    // The rest of it comes to the page after the answer.
+                    () = session.asks().until_page_waits(from) => {
+                        "the page asks something and waits for a person's answer".to_string()
+                    }
+                };
                 session.touch();
-                Ok::<_, Error>(act::ActOutput { ok: true, detail })
+                let asked = match by_agent {
+                    true => session.asks().asked(),
+                    // Those who watch hear it from browser::on-ask-event.
+                    false => Vec::new(),
+                };
+                Ok::<_, Error>(act::ActOutput {
+                    ok: true,
+                    detail,
+                    asked,
+                })
             }
         })
         .description(ACT_DESC),
@@ -4269,6 +4331,87 @@ fn register_field(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FIELD_STEP_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+}
+
+fn register_ask(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    // Whoever observes a tab's questions can answer them: the page's fields are
+    // asked about before the first of them.
+    let sx = sessions.clone();
+    iii.on_observer_added_for(
+        crate::events::ON_ASK_EVENT_FN,
+        move |observer: iii_sdk::Observer| {
+            let sx = sx.clone();
+            async move {
+                let args = observer.args_value();
+                let live = match args.get("session_id").and_then(serde_json::Value::as_str) {
+                    Some(id) => sx.get(id).into_iter().collect(),
+                    None => sx.live_sessions(),
+                };
+                let observed = live
+                    .iter()
+                    .map(|session| session.asks_observed(&sx.emitter));
+                futures::future::join_all(observed).await;
+                Ok::<_, iii_sdk::ObserveRejection>(())
+            }
+        },
+    );
+    // None of them brings a sleeping tab back: its page asks nothing.
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_GET_ID,
+        RegisterFunction::new_async(move |req: ask::AskGetInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                match sx.get(&req.session_id) {
+                    Some(session) => session.read_asks(&sx.emitter).await.map_err(handler_err),
+                    None => Ok(crate::field::ask::AskEvent {
+                        session_id: req.session_id,
+                        asks: Vec::new(),
+                    }),
+                }
+            }
+        })
+        .description(ASK_GET_DESC),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_ANSWER_ID,
+        RegisterFunction::new_async(move |req: ask::AskAnswerInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::answer")?;
+                session.touch();
+                let ok = session.answer_ask(&req.ask_id, req.answer).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .description(ASK_ANSWER_DESC),
+    );
+    let sx = sessions.clone();
+    iii.register_function(
+        ASK_FILE_ID,
+        RegisterFunction::new_async(move |req: ask::AskFileInput| {
+            let sx = sx.clone();
+            async move {
+                get_tab(&sx, &req.session_id)?;
+                let Some(session) = sx.get(&req.session_id) else {
+                    return Ok(ask::AskAnswerOutput { ok: false });
+                };
+                ensure_writable(&session, "browser::ask::file")?;
+                let ok = session.ask_file(&req.ask_id, req.file).await;
+                ok.map(|ok| ask::AskAnswerOutput { ok })
+                    .map_err(handler_err)
+            }
+        })
+        .description(ASK_FILE_DESC)
         .metadata(json!({ "internal": true })),
     );
 }

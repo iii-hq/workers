@@ -1280,6 +1280,11 @@ function inputPump(stream) {
         }
         last = { x, y }
       },
+      /** One of the fingers left: another that lands elsewhere is as far from
+       * where it was, which nobody scrolled. */
+      fewer() {
+        count = 0
+      },
       /** The last finger left (`off`: the gesture is off). */
       leave(off, timestamp) {
         clearTimeout(rest)
@@ -1405,6 +1410,8 @@ function inputPump(stream) {
     if (hand.mouse) {
       if (!points.length || kind === 'c') {
         dropHand(stream, kind === 'e' ? 'touchEnd' : 'touchCancel', timestamp)
+      } else if (kind === 'e') {
+        hand.mouse.fewer()
       }
       return
     }

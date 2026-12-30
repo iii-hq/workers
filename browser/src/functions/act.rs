@@ -4,6 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::field::ask::Asked;
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ActInput {
     pub session_id: String,
@@ -96,9 +98,14 @@ impl ActInput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ActOutput {
+    /// False when nothing was done: the page waits for a person's answer.
     pub ok: bool,
     /// What was done, for the transcript.
     pub detail: String,
+    /// What the page asked meanwhile (alert, confirm, prompt, a list…), and
+    /// what was answered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
 }
 
 pub struct KeySpec {
