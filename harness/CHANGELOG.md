@@ -103,6 +103,9 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **What you asked for last goes along when a chat moves to another agent.** A long chat is
+  shortened for the new agent, to your first message and the newest items. Several long
+  results after your last message pushed that message out. It is kept now, before what is newest.
 - **`compose::validate` no longer answers about another file than the one
   named.** Every `compose::*` call of a turn is pinned to the project's compose
   file, so a `compose::validate` that named a file the agent had written got the

@@ -2768,8 +2768,8 @@ These internal functions serve the owning worker:
   notes to its model and every kind of entry the renderer does not know stay
   behind. Long
   items keep their head and tail; the items up to the person's first
-  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
-  are kept. It fails only when the transcript cannot be read.
+  message, their last message and the newest that fit `handoff_budget_bytes`
+  (`harness-chat`) are kept. It fails only when the transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
