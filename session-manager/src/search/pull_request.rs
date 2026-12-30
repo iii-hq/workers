@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::branch::match_words_or_branch;
 use super::{
-    DocMatch, DocMessage, Query, SearchDoc, Tier, Vocabulary, mark, match_doc, match_messages,
-    needs_texts,
+    DocMatch, DocMessage, Query, SearchDoc, Tier, Vocabulary, mark, match_messages, needs_texts,
 };
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
@@ -327,10 +327,10 @@ pub fn session_needs_texts(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -
 }
 
 /// Match one session: by its pull requests when the query names one, else by
-/// its words ([`match_doc`]).
+/// its words and its branch.
 pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Option<DocMatch> {
     let Some(reference) = &query.reference else {
-        return match_doc(query, &meta.title, doc);
+        return match_words_or_branch(query, meta, doc);
     };
     let Some((pr, source, said)) = named(reference, meta, doc) else {
         return match_written_out(reference, query, &meta.title, doc);
@@ -357,6 +357,7 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
             url: format!("{GITHUB}{}/pull/{}", pr.repo, pr.number),
             source,
         }),
+        branch: None,
     })
 }
 

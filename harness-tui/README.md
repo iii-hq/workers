@@ -120,9 +120,10 @@ empty or in NORMAL mode to return to the same tree row. From the tree, press
 
 Type words from a title or from a user or assistant message to search the full
 history, or a pull request (`#12`, `owner/repo#12` or its link) to find the
-conversations that created or mention it. A match shows its excerpt. Press
-`Enter` to open the conversation at that message. File mentions
-in a resumed conversation use its recorded working folder.
+conversations that created or mention it, or a branch to find the ones that were
+on it at their last turn. A match shows its excerpt. Press `Enter` to open the
+conversation at that message. File mentions in a resumed conversation use its
+recorded working folder.
 
 Press `F2` to open the artifacts panel. It lists pull requests with available
 check results, links, attachments, images, sub-agents and side chats. Type
