@@ -14,6 +14,8 @@ await buildWorkerUi({
       'src/page/branch-actions.ts',
       'src/page/coder.ts',
       'src/page/git-actions.ts',
+      // Both bundles use READ_ONLY. Git helpers keep no state between calls.
+      'src/page/git.ts',
       'src/page/load-error.ts',
       'src/page/new-worker.ts',
       'src/page/paths.ts',
