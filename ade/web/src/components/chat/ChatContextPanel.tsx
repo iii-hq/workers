@@ -1252,7 +1252,9 @@ export function ChatContextPanel({
           (named) => pullRequestKey(named) === key,
         ) ||
         pullRequests.some(
-          (row) => !row.mentioned && pullRequestKey(row) === key,
+          (row) =>
+            pullRequestKey(row) === key &&
+            (!row.mentioned || (row.headRefName === branch && !row.isFork)),
         )
       if (key && stays) dismiss.current?.(key)
     } catch (error) {

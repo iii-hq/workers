@@ -12,6 +12,8 @@ export const LIVE_CHECKS_MS = 20_000
 /** Every how many rounds (two minutes) checks that ended, or never came, are
     looked at: a push starts new ones, a merge can end the pull request. */
 export const SLOW_ROUND = 6
+/** A rule that stays unmet is asked about this often, not for ever. */
+const LOOKS_AGAIN = 3
 /** How many rounds a pull request's checks are read before that slows down:
     they start a while after a push, and one that fails at once ends before
     the others have started. */
@@ -71,6 +73,16 @@ export function useLiveChecks({
     let reading = false
     let rounds = 0
     const missed = new Map<string, number>()
+    /** How often a commit that is blocked for no reason was looked at again. */
+    const looked = new Map<string, number>()
+    const mayBeFree = (row: PullRequestRow, checks: CheckCounts | null) => {
+      if (row.state !== 'open' || !row.merge || !checks) return false
+      if (checks.running > 0 || checks.failed > 0) return false
+      const times = looked.get(row.merge.head) ?? 0
+      if (!isBlockedForNoReason(row.merge) || times >= LOOKS_AGAIN) return false
+      looked.set(row.merge.head, times + 1)
+      return true
+    }
     /** Rounds since a pull request came into the list. */
     const listed = new Map<string, number>()
     const round = async () => {
@@ -113,9 +125,8 @@ export function useLiveChecks({
         const next = checks.length > 0 ? countChecks(checks) : null
         got[key] = next
         const ended = row.counts?.running && !next?.running
-        const mayBeFree =
-          !next?.running && row.merge && isBlockedForNoReason(row.merge)
-        if (ended || (slow && (row.autoMerge || mayBeFree))) settled = true
+        if (ended || (slow && (row.autoMerge || mayBeFree(row, next))))
+          settled = true
       })
       latest.current.onCounts(got)
       if (settled) latest.current.onSettled()

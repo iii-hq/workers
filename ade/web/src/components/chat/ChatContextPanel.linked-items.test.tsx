@@ -361,7 +361,7 @@ describe('what a chat is linked to, in the Context panel', () => {
     // Only its link had it here: nothing is left to hide, or to show again.
     await choose(
       await render([pull], { onDismissPullRequest }),
-      'acme/web#482',
+      '#482',
       'Unlink',
     )
     expect(onDismissPullRequest).not.toHaveBeenCalled()

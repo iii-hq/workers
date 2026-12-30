@@ -227,10 +227,16 @@ describe('useLiveChecks', () => {
     await rounds(SLOW_ROUND)
     expect(settled).toHaveBeenCalledTimes(1)
     settled.mockClear()
-    // A missing review doesn't come by itself.
-    await render([
-      pr({ ...ended, merge: { ...merge, review: 'REVIEW_REQUIRED' } }),
-    ])
+    // A rule that stays unmet isn't asked about for ever.
+    await rounds(SLOW_ROUND * 5)
+    expect(settled).toHaveBeenCalledTimes(2)
+    settled.mockClear()
+    // Neither a missing review nor a failed check goes away by itself.
+    const next = { ...merge, head: 'c0ffee2' }
+    await render([pr({ ...ended, merge: { ...next, review: 'REVIEW_REQUIRED' } })])
+    await rounds(SLOW_ROUND)
+    read.mockResolvedValue(answer(0, 1))
+    await render([pr({ ...ended, merge: next })])
     await rounds(SLOW_ROUND)
     expect(settled).not.toHaveBeenCalled()
   })

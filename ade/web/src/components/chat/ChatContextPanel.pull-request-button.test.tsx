@@ -331,9 +331,8 @@ describe("the button on a pull request's row", () => {
     expect(section()?.textContent).toContain('last known: 1 passed')
     expect(next()).toEqual([])
     await act(async () => button('Actions for o/r#9')?.click())
-    const item = document.querySelector('[role="menuitemcheckbox"]')
-    expect(item?.getAttribute('aria-disabled')).toBe('true')
-    expect(item?.textContent).toContain('checks unavailable')
+    expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+    expect(mergeItem()?.textContent).toContain('checks unavailable')
   })
 
   it('is grey with its reason when something is in the way', async () => {
