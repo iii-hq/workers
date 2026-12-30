@@ -1067,6 +1067,37 @@ async fn a_schedule_runs_by_hand_once_at_a_time_paused_or_not() {
     keeper.shutdown();
 }
 
+/// Prevents: a run whose chat nobody finds, since its schedule has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_a_chat_of_its_own_says_which() {
+    let world = World::new();
+    world.serves(
+        "harness::send",
+        Duration::ZERO,
+        Ok(json!({ "accepted": true })),
+    );
+    world.serves(
+        "harness::status",
+        Duration::ZERO,
+        Ok(json!({ "status": "completed" })),
+    );
+    let keeper = start(&world).await;
+    let agent = json!({ "prompt": "Look", "model": "acme/small", "each_run": "new_chat" });
+    let agents = Wanted {
+        target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+        ..wanted(HOURLY)
+    };
+    let id = create(&keeper, agents).await;
+    let run = keeper.run_now(&id, None).await.unwrap().run;
+    let chat = Some(format!("cron-{id}-{}", run.id));
+    assert_eq!(log(&keeper, &id).active[0].session_id, chat);
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(log(&keeper, &id).runs[0].session_id, chat);
+    let sent = world.calls_of("harness::send");
+    assert_eq!(sent[0].payload["session_id"], json!(chat));
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_ends_after_its_last_fire() {
     let world = World::new();
