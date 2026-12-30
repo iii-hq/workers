@@ -157,7 +157,8 @@ pub const ACT_DESC: &str = "Interact with the page: click (left/right/middle, si
      browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into \
      view first, and a click, type or select on a disabled, hidden or covered element is \
      refused instead of landing on whatever is on top. Typing into an input or textarea by \
-     ref replaces its value. Returns once the page had a moment to react.";
+     ref replaces its value. Returns once the page had a moment to react. `asked` says which \
+     windows the page opened meanwhile (alert, confirm, prompt) and what was answered.";
 pub const RUN_ID: &str = "browser::run";
 pub const RUN_DESC: &str = "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
      step through a wizard): each step reads the visible controls, asks the judge worker which \

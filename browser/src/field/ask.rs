@@ -39,7 +39,7 @@ const OFTEN: usize = 3;
 const OFTEN_IN: Duration = Duration::from_secs(60);
 /// A page that is left has this long to end what it asks, and it asks no more
 /// once it was quiet for that long.
-const LETS_GO: Duration = Duration::from_secs(1);
+const LETS_GO: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(50);
 const MAX_OPEN: usize = 8;
 /// Questions remembered for the acts that caused them, and for how long.
@@ -288,6 +288,9 @@ struct Asking {
     /// Windows closed by an answer of ours, of which the browser has yet to
     /// say so. By then the page may have opened the next one.
     owed: u32,
+    /// When a window was last closed: the script that opened it may be about to
+    /// open the next.
+    closed: Option<Instant>,
     /// The page is being left: until then, no window of it waits for anybody.
     leaving: Option<Instant>,
     /// The script by target (None: the page's own), while it runs there.
@@ -339,7 +342,11 @@ impl Asking {
         if let Some(logged) = self.log.iter_mut().find(|logged| logged.id == id) {
             logged.answered = Some(ok);
         }
-        Some(self.open.remove(at))
+        let open = self.open.remove(at);
+        if matches!(open.of, Of::Dialog) {
+            self.closed = Some(Instant::now());
+        }
+        Some(open)
     }
 
     /// Those that end without an answer, which leave no file behind.
@@ -1087,25 +1094,32 @@ impl Session {
     pub async fn end_asks(&self) {
         let runs = {
             let mut inner = self.asks().lock();
-            let Some(kind) = inner.window().map(|open| open.ask.kind) else {
+            let kind = inner.window().map(|open| open.ask.kind);
+            let lately = inner.closed.is_some_and(|at| at.elapsed() < LETS_GO);
+            if kind.is_none() && !lately {
                 return;
-            };
+            }
             inner.leaving = Some(Instant::now() + LETS_GO);
-            kind != AskKind::Leave
+            kind != Some(AskKind::Leave)
         };
         self.asks().changed.notify_one();
-        if runs {
-            let fields = self.fields.clone();
-            // Answered once the script is over.
-            tokio::spawn(async move {
+        let fields = self.fields.clone();
+        let ended = tokio::spawn(async move {
+            let after = json!({ "expression": "0" });
+            // Answered once no script runs, and what an end finds nothing to
+            // end takes instead.
+            let after = fields.command(None, "Runtime.evaluate", after);
+            if runs {
                 let end = fields.command(None, "Runtime.terminateExecution", json!({}));
-                let _ = end.await;
-            });
-        }
+                let _ = tokio::join!(end, after);
+            } else {
+                let _ = after.await;
+            }
+        });
         let mut quiet = Instant::now();
         while quiet.elapsed() < QUIET && self.asks().lock().is_left() {
             tokio::time::sleep(QUIET / 5).await;
-            if self.asks().lock().window().is_some() {
+            if !ended.is_finished() || self.asks().lock().window().is_some() {
                 quiet = Instant::now();
             }
         }
@@ -1366,5 +1380,151 @@ pub fn sweep_files() {
         if owner.is_some_and(ended) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_keeps_its_name_and_nothing_of_a_path() {
+        for (came, name) in [
+            ("photo 1.jpg", "photo 1.jpg"),
+            ("../../etc/passwd", ".._.._etc_passwd"),
+            ("C:\\a\\b.txt", "C__a_b.txt"),
+            ("..", "file"),
+            (" ", "file"),
+            ("a\0b\n.txt", "a_b_.txt"),
+            (".env", ".env"),
+        ] {
+            assert_eq!(file_name(came), name);
+        }
+        let long = file_name(&format!("{}.jpeg", "ã".repeat(300)));
+        assert!(
+            long.len() <= 255 && long.ends_with("ã.jpeg"),
+            "{}",
+            long.len()
+        );
+        assert!(file_name(&"x".repeat(999)).len() <= 255);
+    }
+
+    #[test]
+    fn a_file_of_a_folder_stays_in_it() {
+        let path = path_in_folder("photos/2026/a?.jpg").unwrap();
+        assert_eq!(path, Path::new("photos/2026/a_.jpg"));
+        for path in [
+            "",
+            "/etc/a",
+            "a/../../b",
+            "a//b",
+            "./a",
+            "a/",
+            "a\\..\\b",
+            "C:/a",
+        ] {
+            assert!(path_in_folder(path).is_err(), "{path}");
+        }
+        assert!(path_in_folder(&"a/".repeat(MAX_FOLDERS)).is_err());
+    }
+
+    #[test]
+    fn the_pieces_of_a_file_make_it_once() {
+        let owner = format!("{:?}", std::thread::current().id()).replace(['(', ')'], "-");
+        let dir = std::env::temp_dir().join(format!("ask-{}-{owner}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut came = Came {
+            dir: Some(dir.clone()),
+            files: BTreeMap::new(),
+        };
+        let mut take = |n: u32, size: u64, at: u64, data: &str| {
+            let piece = Piece {
+                n,
+                name: String::new(),
+                mime: None,
+                size,
+                at,
+                data: String::new(),
+            };
+            let name = PathBuf::from(format!("in/{n}.txt"));
+            let taken = came.take(&dir, &piece, name, data.as_bytes());
+            taken.map(|()| came.files[&n].got)
+        };
+        assert!(take(0, 9, 3, "def").is_err(), "it has no beginning");
+        assert_eq!(take(0, 9, 0, "xyz"), Ok(3));
+        // The person took another file.
+        assert_eq!(take(0, 6, 0, "abc"), Ok(3));
+        assert!(take(0, 9, 3, "def").is_err(), "its size changed");
+        assert!(take(0, 6, 4, "ef").unwrap_err().ends_with("at 3"));
+        assert_eq!(take(0, 6, 3, "def"), Ok(6));
+        assert_eq!(take(0, 6, 3, "def"), Ok(6));
+        assert_eq!(take(1, 0, 0, ""), Ok(0));
+        assert!(take(2, MAX_BYTES, 0, "a").is_err());
+        assert_eq!(take(2, 2, 0, "a"), Ok(1));
+        assert!(came.settle(true).unwrap_err().contains("file 2"));
+        came.files.remove(&2);
+        assert_eq!(came.settle(true).unwrap(), [dir.join("folder/in")]);
+        let whole = std::fs::read(dir.join("folder/in/0.txt")).unwrap();
+        assert_eq!(whole, b"abcdef");
+        came.clear();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_question_says_who_asks() {
+        let page = "https://shop.example:8443/cart";
+        let shop = ("shop.example:8443".to_string(), true);
+        assert_eq!(site_of(page, ""), shop);
+        assert_eq!(site_of("about:srcdoc", page), shop);
+        assert_eq!(
+            site_of("blob:http://a.example/1", page),
+            ("a.example".into(), false)
+        );
+        assert_eq!(site_of("data:text/html,x", page), (String::new(), false));
+        assert_eq!(words("a\u{202e}b\r\nc\u{7}", 9), "ab\nc");
+        assert_eq!(words("ãéî", 2), "ãé");
+    }
+
+    #[test]
+    fn an_answer_has_what_its_question_takes() {
+        let says = |answer: Value| serde_json::from_value::<Answer>(answer).unwrap();
+        let fits = |kind, answer| says(answer).fits(kind, false).is_ok();
+        assert!(fits(AskKind::Confirm, json!({ "ok": true })));
+        assert!(!fits(AskKind::Confirm, json!({})));
+        assert!(fits(AskKind::List, json!({ "ok": false })));
+        assert!(!fits(AskKind::List, json!({ "ok": true })));
+        assert!(!fits(AskKind::List, json!({ "ok": true, "picked": [] })));
+        assert!(!fits(
+            AskKind::List,
+            json!({ "ok": true, "picked": [1, 2] })
+        ));
+        assert!(fits(AskKind::List, json!({ "ok": true, "picked": [1] })));
+        assert!(!fits(AskKind::Date, json!({ "ok": true })));
+        assert!(fits(AskKind::Date, json!({ "ok": true, "value": "" })));
+        let several = says(json!({ "ok": true, "picked": [] }));
+        assert!(several.fits(AskKind::List, true).is_ok());
+    }
+
+    #[test]
+    fn what_was_asked_is_told_until_it_is_answered() {
+        let asks = Asks::default();
+        let ask: Ask = serde_json::from_value(
+            json!({ "id": "a1", "kind": "confirm", "site": "a.example", "by": "agent", "message": "Sure?" }),
+        )
+        .unwrap();
+        asks.lock().push(ask, Of::Dialog);
+        for _ in 0..2 {
+            let told = asks.asked();
+            assert_eq!(told[0].id.as_deref(), Some("a1"));
+            assert_eq!(told[0].answered, None);
+        }
+        assert!(asks.lock().close("a1", true).is_some());
+        assert!(asks.lock().close("a1", false).is_none());
+        let told = asks.asked();
+        assert_eq!(
+            (told[0].id.as_ref(), told[0].answered.as_ref()),
+            (None, Some(&Answered { ok: true }))
+        );
+        assert_eq!(asks.asked(), []);
     }
 }

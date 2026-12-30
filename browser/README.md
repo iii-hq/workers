@@ -1258,6 +1258,7 @@ with `iii.observe`:
 | `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)) | `{ session_id, rev, field, ack, refused? }` |
+| `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1654,6 +1655,62 @@ watches, an `agent` or the `page` gave it the focus.
 - The script behind it runs in a world the page cannot see, and only while
   somebody watches (or asked in the last minute). A read-only tab says no
   field, and so do the engines other than Chromium.
+
+## What a page asks
+
+`alert`, `confirm`, `prompt` and "leave this page?" are windows of the
+browser's, and so are the ones of a list, a date, a colour and files. No
+picture of the page has them. So whoever watches is asked, and answers with
+what their own device has for it.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::ask::get` | `{ session_id }` | `{ session_id, asks }` |
+| `browser::ask::answer` | `{ session_id, ask_id, answer }` | `{ ok }`: false when nothing waits for it any more |
+| `browser::ask::file` | `{ session_id, ask_id, file }` | `{ ok }` |
+
+`asks` holds every open question whole, the oldest first, and
+`browser::on-ask-event` says it whenever it changes. Each is `{ id, kind, site,
+secure?, by, rect? }` and, by its `kind`:
+
+| `kind` | Says | `answer` |
+|---|---|---|
+| `alert` | `message`, `often?` | `{ ok: true }` |
+| `confirm` | `message`, `often?` | `{ ok }` |
+| `prompt` | `message`, `value`, `often?` | `{ ok: true, value }` |
+| `leave` | `message?` | `{ ok: true }` leaves, `false` stays |
+| `list` | `label`, `multiple`, `options: [{ i, text, group?, disabled?, selected? }]` (at most 5000) | `{ ok: true, picked: [i] }` |
+| `date` | `label`, `type`, `value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
+| `color` | `label`, `value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
+| `file` | `label`, `accept`, `multiple`, `folder`, `capture?` | `{ ok: true }` after the files; `{ holding: true }` keeps it open ten minutes more |
+
+`{ ok: false }` closes any of them with nothing chosen.
+
+- **Who is asked.** A question waits ten minutes for those who watch: whoever
+  observes `browser::on-ask-event` (also for ten seconds after they went, a
+  phone may be between two networks), or called `browser::ask::get` in the
+  last minute. A viewer of the video alone does not count, as it may have no
+  way to show a question.
+- **With nobody there** a page never stands still: after a second an `alert` is
+  accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
+  are left to the browser. `browser::act` and `browser::navigate` say in
+  `asked` what the page asked meanwhile and what was answered: `{ kind,
+  message?, answered: { ok } }`. While a person is being asked they return at
+  once, with `answered: null` and the `id` of the question. In a browser window
+  on somebody's screen, only what an agent brought about is answered.
+- **A page that asks too much.** `often` marks the third window of a page in a
+  minute. `{ ok: false, again: false }` answers this one and the page's next
+  ones, until the tab goes to another page. A page that is left is asked to end
+  what it asks first.
+- **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
+  `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
+  1 GB a question. A piece can be sent again, and `at: 0` begins its file
+  again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
+  leaves it is refused. The worker keeps them in a folder of the tab's, which
+  goes with it.
+- A list that the page draws itself (`appearance: base-select`, or a widget of
+  its own) is in the picture and is not asked about, nor is one that the page
+  opens with `showPicker()`. What a person chose or wrote is not in a log.
 
 ## Element picking
 
