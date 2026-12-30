@@ -7,10 +7,12 @@ import {
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import { ArchiveQuestion } from '@/components/sidebar/ArchiveQuestion'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
 import { SettledLine } from '@/components/sidebar/RowSettle'
 import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
+import { useUndoableList } from '@/components/sidebar/use-undoable-list'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -35,6 +37,7 @@ import {
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
 import { useWakeTime } from '@/hooks/use-wake-time'
+import { isChildSession } from '@/lib/archive-calls'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -49,6 +52,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
+import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -194,6 +198,7 @@ export function ChatPanel({
     settling = NO_SETTLING,
     snoozing = NO_SNOOZING,
     grouping = NO_GROUPING,
+    pinning,
     draftGroups = NO_DRAFT_GROUPS,
     missingConversationIds,
     restoreDraft,
@@ -717,10 +722,20 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
-  // Snoozing has to know what waits on the person with the list out of sight too.
+  // The title needs the same approval and archive checks with the list away.
+  const hasTitleMenu =
+    displayedConversation !== null &&
+    !displayedConversation.draft &&
+    !isChildSession(displayedConversation) &&
+    displayedConversation.sessionMetadata?.read_only !== true
   const needs = useNeedsYou(
     backend,
-    showList || (!pinned && (snoozing.available || settling.available)),
+    showList ||
+      (hasTitleMenu &&
+        (!realBackend || chatCaps.needsYou) &&
+        (snoozing.available ||
+          settling.available ||
+          archivedConversations.available === true)),
   )
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(
@@ -765,7 +780,8 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
-  const { pinned: pinnedChats } = usePinnedConversations()
+  const pins = usePinnedConversations(pinning)
+  const { pinned: pinnedChats } = pins
   const settleOf = useMemo(
     () => settleViews(listedConversations, pinnedChats),
     [listedConversations, pinnedChats],
@@ -788,12 +804,25 @@ export function ChatPanel({
     onLeave: openNext,
   })
   const settle = useSettleActions({
+    pinning,
     settling,
     snoozing,
     conversations: listedConversations,
     openId: openBeside,
     onLeave: openNext,
   })
+  const filing = useChatListArrangement()
+  const undoable = useUndoableList(
+    pins,
+    filing,
+    archive.available === false ? undefined : archive,
+    settle,
+  )
+  const [askArchive, setAskArchive] = useState<{
+    id: string
+    title: string
+  } | null>(null)
+  const archived = !openChat || filing.archivedChats.has(openChat.id)
   const groupedChats = useMemo(
     () => [...listedConversations, ...archivedChats],
     [listedConversations, archivedChats],
@@ -816,13 +845,13 @@ export function ChatPanel({
     commands: pinned ? undefined : commands,
     snooze,
     // Not one in the archive, which is put aside already.
-    chat: listedConversations.find((c) => c.id === displayedId) ?? null,
+    chat: archived ? null : openChat,
     asleep: openSnooze !== undefined,
   })
   useSettleCommands({
     commands: pinned ? undefined : commands,
     settle,
-    chat: openChat,
+    chat: archived ? null : openChat,
     view: openSettle,
   })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
@@ -865,6 +894,15 @@ export function ChatPanel({
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
       <CustomSnoozeDialogHost />
+      <ArchiveQuestion
+        waiting={askArchive && [askArchive]}
+        count={1}
+        onClose={() => setAskArchive(null)}
+        onConfirm={() => {
+          if (askArchive && askArchive.id === displayedId && !archived)
+            undoable.archive(askArchive.id)
+        }}
+      />
       <NewChatDialog
         open={newChatOpen}
         onOpenChange={setNewChatOpen}
@@ -938,6 +976,7 @@ export function ChatPanel({
               woken={woken}
               needsKnown={needsAreKnown(needs)}
               groups={groups}
+              pinning={pinning}
               onCreateInGroup={handleCreateInGroup}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
@@ -991,6 +1030,30 @@ export function ChatPanel({
             // The header is the chat's title: no tab row. Chats switch from
             // the sidebar or the palette (⌘K), so the title gets the room.
             panelTitle={displayedConversation.title || 'New chat'}
+            titleActions={
+              hasTitleMenu &&
+              (openChat || archivedChats.some((c) => c.id === displayedId))
+                ? {
+                    conversations: listedConversations,
+                    pinned: pinnedChats.has(displayedConversation.id),
+                    archived,
+                    archiveInEngine: archive.available !== false,
+                    onTogglePin: undoable.pin,
+                    onArchive: (id, hold) => {
+                      if (hold === 'asks')
+                        setAskArchive({
+                          id,
+                          title: displayedConversation.title,
+                        })
+                      else undoable.archive(id)
+                    },
+                    snooze,
+                    asleep: openSnooze !== undefined,
+                    settle,
+                    view: openSettle,
+                  }
+                : undefined
+            }
             onRequestClose={onRequestClose}
             commands={commands}
             onBack={narrow && !pinned ? handleBack : undefined}

@@ -27,11 +27,11 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
+import type { ChatPinning } from '@/hooks/use-chat-pinning'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
@@ -92,6 +92,7 @@ import type { Conversation, ModelOption } from '@/types/chat'
 import type { GroupActions } from '../chat/use-group-actions'
 import type { SettleActions } from '../chat/use-settle-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
+import { ArchiveQuestion } from './ArchiveQuestion'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
@@ -140,6 +141,8 @@ interface ConversationSidebarProps {
   settle?: SettleActions
   /** The person's groups (`Conversation.chatGroup`). */
   groups?: GroupActions
+  /** The pins the engine keeps; without them they are this browser's. */
+  pinning?: ChatPinning
   /** Start a chat that joins a group once it is sent. */
   onCreateInGroup?: (group: ChatGroup, folder?: string) => void
   /** Chats that woke by themselves and were not opened since. */
@@ -362,6 +365,7 @@ export function ConversationSidebar({
   snooze,
   settle,
   groups,
+  pinning,
   onCreateInGroup,
   woken,
   needsKnown = false,
@@ -474,7 +478,7 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const pins = usePinnedConversations()
+  const pins = usePinnedConversations(pinning)
   const { pinned: savedPinned, movePin } = pins
 
   const filing = useChatListArrangement()
@@ -1971,19 +1975,10 @@ export function ConversationSidebar({
       </div>
       <UndoNotice />
       {listGroups.dialog}
-      <ConfirmDialog
-        open={askArchive !== null}
-        onOpenChange={(open) => {
-          if (!open) setAskArchive(null)
-        }}
-        title="Archive a chat that waits for you?"
-        description={
-          <>
-            “{askArchive?.title}” asks for an answer or an approval. Its
-            question stays open, and Archived shows that it waits.
-          </>
-        }
-        confirmLabel="Archive"
+      <ArchiveQuestion
+        waiting={askArchive && [askArchive]}
+        count={1}
+        onClose={() => setAskArchive(null)}
         onConfirm={() => {
           if (askArchive) undoable.archive(askArchive.id)
         }}

@@ -83,6 +83,8 @@
   something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
   approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
   `harness::waiting::needs-person`.
+- **The chat’s title opens its menu.** Pin, snooze, settle or archive a chat without going
+  back to the list. Double-click the title or choose Conversation details to change its name.
 - **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
   browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
   the Archived section shows what any device archived, the last one first. A chat that works, or whose
@@ -110,6 +112,11 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **Pinned chats are the same on every device.** The engine keeps the pins and their order
+  (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
+  browser before go there when it opens the console, in their order. An archived chat keeps its pin
+  and is back in its place once it is unarchived. With a session-manager without `session::pin`
+  they stay in the browser, as before.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

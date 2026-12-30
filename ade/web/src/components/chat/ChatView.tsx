@@ -294,6 +294,7 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import { type ChatTitleActions, ChatTitleMenu } from './ChatTitleMenu'
 import {
   Composer,
   type ComposerSubmitPayload,
@@ -426,6 +427,7 @@ interface ChatViewProps {
   density?: 'route' | 'dock'
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
+  titleActions?: ChatTitleActions
   /** What the list says of this chat, on a line above the composer. */
   statusLine?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
@@ -556,6 +558,7 @@ export function ChatView({
   catalogLoading: contextCatalogLoading,
   density = 'route',
   panelTitle,
+  titleActions,
   statusLine,
   onRequestClose,
   commands,
@@ -834,6 +837,7 @@ export function ChatView({
       })
     )
   }, [gathered, dismissedPrKeys, linked])
+  const titleTrigger = useRef<HTMLButtonElement>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -875,7 +879,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name and the description open Conversation details (§1.3.5).
+  // The title and the account and auto-compact chips share the details dialog.
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -5058,14 +5062,23 @@ export function ChatView({
             ) : null}
             <h2
               className={cn(
-                'min-w-0 truncate font-medium text-ink',
+                'min-w-0 font-medium text-ink',
+                // The menu truncates the name inside the button, clear of its focus ring.
+                !(titleActions && canEditDetails) && 'truncate',
                 // Phone: the chat's name is the screen's title.
                 phoneViewport && 'text-base font-semibold',
               )}
               title={panelTitle ?? 'Chat'}
             >
-              {canEditDetails ? (
-                /* The name opens Conversation details (§1.3.4). */
+              {titleActions && canEditDetails ? (
+                <ChatTitleMenu
+                  title={panelTitle ?? 'Chat'}
+                  conversation={conversation}
+                  actions={titleActions}
+                  triggerRef={titleTrigger}
+                  onDetails={() => openDetails()}
+                />
+              ) : canEditDetails ? (
                 <Pressable
                   onClick={() => openDetails()}
                   className="max-w-full truncate rounded-sm text-left hover:text-ink"
@@ -5179,6 +5192,9 @@ export function ChatView({
           conversation={conversation}
           onOpenChange={setDetailsOpen}
           initialSection={detailsSection}
+          returnFocusTo={
+            titleActions && !detailsSection ? titleTrigger : undefined
+          }
           onSave={(draft) =>
             conversationsCtx.saveDetails(conversation.id, draft)
           }

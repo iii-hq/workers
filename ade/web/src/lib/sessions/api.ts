@@ -19,6 +19,7 @@ import type {
   PutAttachmentResponse,
 } from '@/lib/attachments/store'
 import type { ChatGroup } from '@/lib/chat-groups'
+import type { PinPlace } from '@/lib/chat-pins'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type {
@@ -243,6 +244,12 @@ export function listGroupedSessions(): Promise<PlacedSessions> {
   return listPlaced({ grouped: true, order: 'updated_desc' })
 }
 
+/** The pinned main chats, however old. Only for an engine with
+ *  `session::pin`, for the same reason. */
+export function listPinnedSessions(): Promise<PlacedSessions> {
+  return listPlaced({ pinned: true, order: 'updated_desc' })
+}
+
 export interface PlacedSessions {
   sessions: SessionMeta[]
   /** Every one of them is here: what is missing isn't one any more. */
@@ -276,6 +283,31 @@ async function listPlaced(
     if (cursor === null) return { sessions, complete: true }
   }
   return { sessions, complete: false }
+}
+
+/** Pin a main chat, or move its pin: on top, or beside another pinned one. */
+export async function pinSession(
+  sessionId: string,
+  place: PinPlace,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::pin',
+    { session_id: sessionId, ...place },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Take its pin off. Nothing happens to one that has none. */
+export async function unpinSession(sessionId: string): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    'session::unpin',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
 }
 
 /** Settle a main chat, or open it again. Nothing happens to one that is

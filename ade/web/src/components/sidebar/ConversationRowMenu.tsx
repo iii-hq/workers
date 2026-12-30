@@ -25,11 +25,11 @@ import type { ConversationRowProps } from './ConversationRow'
 import { SettleMenuEntry } from './RowSettle'
 import { SnoozeMenuEntry } from './RowSnooze'
 
-/** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
+/** The chat's menu, shared by its row and the title above the conversation. */
 export function ConversationRowMenu({
   conversation,
   depth = 0,
-  pinned = false,
+  pinned,
   onTogglePin,
   projects,
   onMoveToProject,
@@ -60,9 +60,9 @@ export function ConversationRowMenu({
   | 'archivedWith'
   /** Only for a row that has no button for it. */
   | 'onDiscardDraft'
-  | 'onRemove'
 > & {
-  /** Open the details dialog, which the row holds. */
+  /** Only the list offers deletion. */
+  onRemove?: () => void
   onDetails: () => void
 }) {
   const PinIcon = pinned ? PinOff : Pin
@@ -108,10 +108,12 @@ export function ConversationRowMenu({
           </ChatMenuSubContent>
         </DropdownMenuSub>
       ) : null}
-      <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-        <PinIcon aria-hidden />
-        {pinned ? 'Unpin' : 'Pin'}
-      </ChatMenuItem>
+      {pinned !== undefined ? (
+        <ChatMenuItem disabled={!onTogglePin} onClick={onTogglePin}>
+          <PinIcon aria-hidden />
+          {pinned ? 'Unpin' : 'Pin'}
+        </ChatMenuItem>
+      ) : null}
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
       {settle ? <SettleMenuEntry {...settle} /> : null}
       {group ? (
@@ -132,17 +134,19 @@ export function ConversationRowMenu({
         onToggleArchive={onToggleArchive}
         archivedWith={archivedWith}
       />
-      <DropdownMenuSeparator className="my-1.5" />
+      {onRemove ? <DropdownMenuSeparator className="my-1.5" /> : null}
       {onDiscardDraft ? (
         <ChatMenuItem onClick={(event) => onDiscardDraft(event.detail === 0)}>
           <X aria-hidden />
           Discard draft
         </ChatMenuItem>
       ) : null}
-      <ChatMenuItem variant="destructive" onClick={onRemove}>
-        <Trash2 aria-hidden />
-        Delete
-      </ChatMenuItem>
+      {onRemove ? (
+        <ChatMenuItem variant="destructive" onClick={onRemove}>
+          <Trash2 aria-hidden />
+          Delete
+        </ChatMenuItem>
+      ) : null}
     </>
   )
 }
