@@ -5,6 +5,7 @@ use crate::PROVIDER_ID;
 use crate::accounts::CallAuth;
 use crate::errors::{USAGE_LIMIT_REACHED, classify, usage_limit_details};
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
+use chrono::{DateTime, SecondsFormat};
 use futures::StreamExt;
 use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
@@ -70,8 +71,8 @@ fn failure_event(
     } else {
         classify(Some(status.as_u16()), &text)
     };
-    let msg = if details.is_some() {
-        usage_limit_message(&text)
+    let msg = if let Some(details) = &details {
+        usage_limit_message(details.resets_at_ms, &text)
     } else if text.is_empty() {
         format!("openai http {status}")
     } else {
@@ -93,17 +94,25 @@ fn credits_depleted(resp: &reqwest::Response) -> bool {
         .is_some_and(|value| value.trim().ends_with("_credits_depleted"))
 }
 
-/// What a person reads when the usage limit is reached: that, then OpenAI's
-/// own reason in parentheses when it gave one.
-fn usage_limit_message(body: &str) -> String {
+/// What a person reads when the usage limit is reached: that, when it resets if
+/// the body said so, then OpenAI's own reason in parentheses when it gave one.
+fn usage_limit_message(resets_at_ms: Option<u64>, body: &str) -> String {
+    let mut message = USAGE_LIMIT_REACHED.to_string();
+    let resets_at = resets_at_ms
+        .and_then(|at| i64::try_from(at).ok())
+        .and_then(DateTime::from_timestamp_millis);
+    if let Some(at) = resets_at {
+        let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        message.push_str(&format!(" Resets at {at}."));
+    }
     let reason = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_owned))
         .filter(|reason| !reason.is_empty());
-    match reason {
-        Some(reason) => format!("{USAGE_LIMIT_REACHED} ({reason})"),
-        None => USAGE_LIMIT_REACHED.to_string(),
+    if let Some(reason) = reason {
+        message.push_str(&format!(" ({reason})"));
     }
+    message
 }
 
 async fn run_upstream(
@@ -455,8 +464,25 @@ mod tests {
         );
         assert_eq!(
             error.error_message.as_deref(),
-            Some(format!("{USAGE_LIMIT_REACHED} (The usage limit has been reached)").as_str())
+            Some(
+                "This ChatGPT account has reached its usage limit. \
+                 Resets at 2027-01-15T08:00:00Z. (The usage limit has been reached)"
+            )
         );
+    }
+
+    #[test]
+    fn a_reset_or_reason_that_is_missing_stays_out_of_the_message() {
+        let reason = r#"{"error":{"message":"Try later"}}"#;
+        assert_eq!(
+            usage_limit_message(None, reason),
+            format!("{USAGE_LIMIT_REACHED} (Try later)")
+        );
+        assert_eq!(
+            usage_limit_message(Some(1_800_000_000_000), "{}"),
+            format!("{USAGE_LIMIT_REACHED} Resets at 2027-01-15T08:00:00Z.")
+        );
+        assert_eq!(usage_limit_message(Some(u64::MAX), ""), USAGE_LIMIT_REACHED);
     }
 
     #[tokio::test(flavor = "multi_thread")]

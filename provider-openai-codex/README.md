@@ -300,7 +300,8 @@ is removed by hand.
   `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`. A
   429 whose error `type` is `usage_limit_reached` (the plan's allowance is used
   up) also carries `error_details {usage_limit, window?, resets_at_ms?}`, so
-  the router doesn't retry it and the Chat can say when the limit resets. A
+  the router doesn't retry it, and its message says when the limit resets if
+  the backend gave a time. A
   spend limit (`code: spend_limit_reached`) or depleted workspace credits
   (`x-codex-rate-limit-reached-type`) come with the same type and are
   `permanent` without them: waiting does not help there. The
