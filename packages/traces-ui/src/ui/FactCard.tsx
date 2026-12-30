@@ -123,7 +123,7 @@ const TONE_DOT: Record<FactTone, string> = {
   ok: 'bg-ok',
   alert: 'bg-alert',
   warn: 'bg-warn',
-  pending: 'bg-sky-500 pulse-dot',
+  pending: 'bg-sky-500 pulse-dot [--pulse-dot-color:var(--color-sky-500)]',
   unset: 'bg-ink-faint',
 }
 

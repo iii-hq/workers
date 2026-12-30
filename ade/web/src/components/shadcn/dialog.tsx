@@ -73,17 +73,21 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  scrim = true,
   variant = 'default',
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
+  /** Off for a dialog that covers the window: nobody would see it, and the
+   *  browser would still draw it with everything below. */
+  scrim?: boolean
   variant?: keyof typeof DIALOG_VARIANT
 }) {
   return (
     <DialogPortal>
       {/* A worker's dialog stays under its `[data-iii-ui]` CSS scope. */}
       <PortalScope>
-        <DialogOverlay />
+        {scrim ? <DialogOverlay /> : null}
         <DialogPrimitive.Popup
           data-slot="dialog-content"
           className={cn(

@@ -14,14 +14,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
-function mount(className?: string) {
+function mount(className?: string, scrim?: boolean) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   act(() =>
     root.render(
       <Dialog open>
-        <DialogContent className={className}>
+        <DialogContent className={className} scrim={scrim}>
           <DialogTitle>Context</DialogTitle>
           <div data-card="">
             <span style={{ whiteSpace: 'nowrap' }}>≥ $76.96 ≥ $166.96</span>
@@ -58,5 +58,15 @@ describe('DialogContent sheet', () => {
     const sheet = mount('grid-cols-2')
     expect(sheet.className).toContain('grid-cols-2')
     expect(sheet.className).not.toContain('grid-cols-[minmax(0,1fr)]')
+  })
+
+  it('brings its scrim, unless it covers the window anyway', () => {
+    mount()
+    expect(
+      document.querySelector('[data-slot="dialog-overlay"]'),
+    ).not.toBeNull()
+    for (const cleanup of cleanups.splice(0)) cleanup()
+    mount(undefined, false)
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
   })
 })

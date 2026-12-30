@@ -641,32 +641,38 @@ export function App({
       }}
     >
       <Sheet>
-        <WorkspaceHeader
-          workspace={workspace}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onCloseTab={requestCloseTab}
-          settingsOpen={view === 'configuration'}
-          onToggleSettings={toggleSettings}
-          onOpenPalette={() => {
-            setPaletteQuery('')
-            setPaletteOpen(true)
-          }}
-          theme={themePreference}
-          onThemeChange={setThemePreference}
-        />
-        <ConnectionNotice />
-        <WorkspacePanes
-          workspace={workspace}
-          commandsRef={panelCommandsRef}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onRequestClosePanes={requestClosePanes}
-          onRequestClosePaneTab={requestClosePaneTab}
-          onPaneInteraction={(paneId) => {
-            decisionCaller.current = { tabId: activeTabId, paneId }
-          }}
-        />
+        {/* Settings covers all of it. Out of sight it keeps its state and its
+            scroll, but is not painted with every change of theme. */}
+        <div
+          className={cn('contents', view === 'configuration' && 'invisible')}
+        >
+          <WorkspaceHeader
+            workspace={workspace}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onCloseTab={requestCloseTab}
+            settingsOpen={view === 'configuration'}
+            onToggleSettings={toggleSettings}
+            onOpenPalette={() => {
+              setPaletteQuery('')
+              setPaletteOpen(true)
+            }}
+            theme={themePreference}
+            onThemeChange={setThemePreference}
+          />
+          <ConnectionNotice />
+          <WorkspacePanes
+            workspace={workspace}
+            commandsRef={panelCommandsRef}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onRequestClosePanes={requestClosePanes}
+            onRequestClosePaneTab={requestClosePaneTab}
+            onPaneInteraction={(paneId) => {
+              decisionCaller.current = { tabId: activeTabId, paneId }
+            }}
+          />
+        </div>
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />
@@ -2077,6 +2083,7 @@ export function ConfigurationOverlay({
     >
       <DialogContent
         showCloseButton={false}
+        scrim={false}
         initialFocus={() =>
           document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
           true
