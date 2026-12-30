@@ -139,7 +139,7 @@ A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives 
 - **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs; a picture from another origin is a chip naming its host until you tap "Show picture"
 - **Conversation sidebar** — create, delete, auto-title from the first message; **Conversation details** (F2, a double-click or the row menu) edits the name, the one-line description, the agent's switch and the project in one `session::patch-meta` (`session::set-meta` on an older session-manager). On an engine with chat projects (`harness::projects`, chat-projects phase 1) the list groups by project — a colour dot, the folder count, the 3 newest conversations then "N more", "No project" last — with **New project**, **Edit project**, **Move to project** and a second line per row (the status, else the description, else the folder); without them it groups by folder as before. Saved folders live in `harness::folders` ("Add folder"), with the old `harness::projects` ids on an older harness
 - **Chat header** — the name, the description in a muted line with "by agent · 2m" when the agent wrote it (`harness::set-description`, whose calls the transcript hides), the project and folder chips, and the context pane button (⌘⌥0 / Ctrl+Alt+0)
-- **Context pane** — Checklists first (the lists the agent finished, read from `harness::status`), then Agents, Pull requests, Links, Attachments and Images, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; every row has "Show in conversation". On a phone it is a drawer from the right with filter chips and the item count on the header button
+- **Context pane** — Checklists first (the lists the agent finished, read from `harness::status`), then Agents, Pull requests and issues, Links, Attachments and Images, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; a row whose item the conversation names has "Show in conversation". With a harness that has `harness::link` and `harness::unlink`, **+ Link** in Pull requests and issues takes the address of a pull request, an issue or a ticket of any service, or a number (`482`, `#482`, `gh pr checkout 482`) of the folder's GitHub repository, and shows which one it is before you link it; **Unlink** in a linked row's menu takes it off. An older harness shows what is linked and offers neither. On a phone it is a drawer from the right with filter chips and the item count on the header button
 - **Settings › General › Chat** — Projects (the list, New project) and Session descriptions (`descriptions.agent_writes` through `harness::chat-settings`), shown when the engine has them
 - **Context-usage meter** — token estimate with warn / danger thresholds and a `/compact` nudge
 - **Session ID** — copyable, deep-links every conversation into the trace explorer via `iii.session.id`
@@ -447,15 +447,14 @@ key and host. So the console reports only when the engine reports, and its
 events join the same PostHog person as the engine and harness events.
 
 To stop the reports, turn off the engine's telemetry: set
-`III_TELEMETRY_ENABLED=false` in the engine's environment, or set
-`enabled: false` on the engine's telemetry worker. The engine also stops in a
-CI environment, with `III_TELEMETRY_DEV=true`, or when
-`~/.iii/telemetry_dev_optout` exists.
+`III_TELEMETRY_ENABLED=false` in the engine's environment. No setting in the
+engine's config does it. The engine also stops in a CI environment, with
+`III_TELEMETRY_DEV=true`, or when `~/.iii/telemetry_dev_optout` exists.
 
 An engine that does not have `iii-telemetry::settings` gets a local check
 instead: the ADE worker reads the same environment variables and files in its
-own process, and its device id from `~/.iii/telemetry.yaml`. This check cannot
-see the engine's config, and `POSTHOG_PROJECT_API_KEY` (or `POSTHOG_API_KEY`)
+own process, and its device id from `~/.iii/telemetry.yaml`. This check sees
+its own environment, not the engine's, and `POSTHOG_PROJECT_API_KEY` (or `POSTHOG_API_KEY`)
 and `POSTHOG_HOST` in the ADE worker's environment change the PostHog project and
 host.
 
