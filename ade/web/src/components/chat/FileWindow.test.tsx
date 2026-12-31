@@ -221,6 +221,9 @@ describe('a file link in a chat', () => {
     await press('data-home')
     await click(button(fileWindow(), 'Open in panel'))
     expect(beside()).toBe('/repo/~/n/a.md:12')
+    expect(getPanelContext('ide')?.context).toMatchObject({
+      homePath: '~/n/a.md',
+    })
   })
 
   it('gives every window an id of its own, for the page to keep nothing under', async () => {
