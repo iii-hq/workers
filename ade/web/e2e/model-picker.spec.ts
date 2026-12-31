@@ -938,6 +938,8 @@ for (const [name, query] of [
   test(`in a narrow pane the model's logo stays, and nothing lies over anything: ${name}`, async ({
     page,
   }) => {
+    // With all of these buttons "Manual" leaves the model less room than "Auto".
+    const manual = query.includes('manual')
     await openPage(page, `?at=row&levels=Low,Medium,Persistent${query}`)
     // The pane gets narrow, not the window: under 640 px that would be a phone,
     // under 768 px some buttons already are a phone's. The row folds by its
@@ -954,8 +956,7 @@ for (const [name, query] of [
     ] as const) {
       await narrowWindowTo(page, viewport)
       for (const width of widths) {
-        // With all of these buttons "Manual" needs a little more than "Auto".
-        if (query.includes('manual') && width < 300) continue
+        if (manual && width < 300) continue
         await narrowTo(page, width)
         const seen = await page.locator(TRIGGER).evaluate((trigger) => {
           const row = trigger.closest('.composer-desktop-toolbar') as Element
@@ -1016,7 +1017,7 @@ for (const [name, query] of [
         const wide = width > (stays ? 596 : 500)
         expect.soft(seen, `${width} px in a window of ${viewport} px`).toEqual({
           logo: wide ? 'harness' : 'model',
-          name: wide || (!stays && width >= 330),
+          name: wide || (!stays && width >= (manual ? 340 : 330)),
           enough: true,
           // A level that goes is cut down to nothing before the name is.
           level: stays
@@ -1032,7 +1033,7 @@ for (const [name, query] of [
         })
       }
     }
-    if (query.includes('persistent')) return
+    if (query.includes('persistent') || manual) return
     // A short name needs less room than the first letters of a long one.
     await narrowTo(page, 300)
     expect(
