@@ -3,7 +3,6 @@ import path from 'node:path'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 const MODEL_ID = 'claude-sonnet-5-5'
-const MODEL_LABEL = /^sonnet[\s-]+5\.5(?:\s+default)?$/i
 const CAPABILITY_FUNCTION = 'shell::exec'
 const CAPABILITY_OUTPUT_MARKER = 'HARNESS_FIRST_CAPABILITY_OUTPUT'
 const RESPONSE_MARKER = 'HARNESS_FIRST_CAPABILITY_OK'
@@ -23,14 +22,13 @@ async function selectSonnet(page: Page) {
   await expect(modelPicker).toBeEnabled()
   await modelPicker.click()
 
-  const modelMenu = page.getByRole('menu', { name: /^model:/i })
-  await modelMenu.getByRole('combobox', { name: 'filter models' }).fill('Sonnet 5.5')
-  const sonnet = modelMenu.getByRole('button', { name: MODEL_LABEL })
-  await expect(sonnet).toHaveCount(1)
-  await sonnet.click()
-  await expect(modelPicker).toHaveAccessibleName(
-    /^model:\s*claude[\s-]+sonnet[\s-]+5\.5\s+via\s+anthropic,\s*reasoning effort:/i,
-  )
+  const choice = page.getByRole('dialog', { name: 'Choose model' })
+  await choice.getByRole('combobox', { name: 'Search models...' }).fill('Sonnet 5.5')
+  await choice.locator(`[data-model-option="anthropic::${MODEL_ID}"]`).click()
+  await expect(modelPicker).toHaveAccessibleName(/^model: Sonnet 5\.5,/i)
+  // It stays open for the effort.
+  await page.keyboard.press('Escape')
+  await expect(choice).toHaveCount(0)
 }
 
 // The Console names the model once per turn, in the header of the turn's

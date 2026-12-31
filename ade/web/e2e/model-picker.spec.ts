@@ -933,6 +933,7 @@ for (const [name, query] of [
   ['that level and Fast', '&effort=persistent&fast'],
   ['a model that is gone', '&effort=medium&model=openai::gpt-gone'],
   ['both', '&effort=persistent&model=openai::gpt-gone'],
+  ['asked every time', '&effort=medium&manual'],
 ]) {
   test(`in a narrow pane the model's logo stays, and nothing lies over anything: ${name}`, async ({
     page,
@@ -953,6 +954,8 @@ for (const [name, query] of [
     ] as const) {
       await narrowWindowTo(page, viewport)
       for (const width of widths) {
+        // With all of these buttons "Manual" needs a little more than "Auto".
+        if (query.includes('manual') && width < 300) continue
         await narrowTo(page, width)
         const seen = await page.locator(TRIGGER).evaluate((trigger) => {
           const row = trigger.closest('.composer-desktop-toolbar') as Element

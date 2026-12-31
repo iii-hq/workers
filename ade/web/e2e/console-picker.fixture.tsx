@@ -182,7 +182,10 @@ export function ConsolePicker({ at }: { at: string }) {
                 className="composer-fold flex shrink-0 items-center"
                 data-fold="permissions"
               >
-                <PermissionModePicker value="auto" onChange={() => {}} />
+                <PermissionModePicker
+                  value={query.has('manual') ? 'manual' : 'auto'}
+                  onChange={() => {}}
+                />
               </span>
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">

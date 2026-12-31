@@ -1011,6 +1011,11 @@
 }
 
 @container (max-width: 20rem) {
+  /* The permission mode's word needs all of its button. */
+  .composer-desktop-toolbar .composer-fold[data-fold="permissions"] button {
+    padding-inline: 0;
+  }
+
   /* The logo alone needs this much of the button. */
   .composer-desktop-toolbar [data-model-picker-trigger] {
     padding-inline: 6px;

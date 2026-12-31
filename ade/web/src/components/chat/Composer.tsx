@@ -1848,9 +1848,9 @@ export function Composer({
           ) : null}
 
           {/* Desktop toolbar: on the left what the message goes out with —
- attach, then a worker's controls (the judge), the agent, memory and
- permissions, each folding to its icon as the row narrows
- (`.composer-fold`); on the right what answers — the harness and its
+ attach, then a worker's controls (the judge), the agent and memory,
+ each folding to its icon as the row narrows (`.composer-fold`), and
+ permissions, whose word stays; on the right what answers — the harness and its
  model — then a worker's actions (the mic) and send. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             {/* No `min-w-0`: this group keeps the width of its controls, so
