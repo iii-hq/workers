@@ -3,7 +3,7 @@
 //! function that acts in a page or reads it is registered with `on_page`, and
 //! answers as it always did when there is nothing to tell.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
@@ -20,17 +20,22 @@ use super::handler_err;
 use super::run::{RunOutput, RunStatus};
 use crate::caller::Caller;
 use crate::field::By;
+use crate::field::ask::AskKind;
 use crate::holder::{Deed, Held, Who, words};
 use crate::session::holds::Leave;
+use crate::session::steps::{Act, UnderWay};
 use crate::session::{Sessions, Tab};
+use crate::steps::Doing;
 
 /// What a function does with a page, and what a person did there who called it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Does {
     /// An act: not an agent's while a person has the page.
     Acts(Deed),
-    /// A look, which an agent may always have.
+    /// A look at the page, which an agent may always have.
     Looks,
+    /// The same of what the browser has for the page, and is not seen there.
+    Reads,
     /// An act in every page there is.
     ActsInAll,
 }
@@ -42,6 +47,7 @@ pub(super) const RESIZES: Does = Does::Acts(Deed::Automatic);
 pub(super) const ALL: Does = Does::ActsInAll;
 pub(super) const TYPES: Does = Does::Acts(Deed::Typed);
 pub(super) const LOOKS: Does = Does::Looks;
+pub(super) const READS: Does = Does::Reads;
 
 /// The input of a function on a page, and what says who calls. `by` is for the
 /// worker's own screens: the schemas, which agents read, are silent about it.
@@ -90,6 +96,11 @@ impl<T: JsonSchema> JsonSchema for Call<T> {
 pub trait Answer: Serialize + JsonSchema + Send + Sized + 'static {
     /// Whether it has a `held`, for the schemas.
     const SAYS_NO: bool = true;
+
+    /// Whether what was called for was done.
+    fn is_done(&self) -> bool {
+        true
+    }
 
     /// How it says that nothing was done, as a person has the page. None: it has
     /// no `ok` for that, and fails with the words.
@@ -209,6 +220,8 @@ struct Turn {
     leave: OnceLock<Leave>,
     /// Why it went no further, for the agent that reads it.
     stopped: OnceLock<String>,
+    /// What the agent does with it now.
+    step: Mutex<Option<UnderWay>>,
 }
 
 impl Turn {
@@ -225,6 +238,25 @@ impl Turn {
         };
         let _ = self.stopped.set(words);
         true
+    }
+
+    /// The one before is over.
+    fn begins(&self, doing: Doing) -> Option<Act> {
+        if self.person {
+            return None;
+        }
+        let tab = self.sessions.tab(&self.tab)?;
+        let step = self.sessions.agent_does(&tab, doing, &self.who);
+        let act = step.act();
+        *self.step.lock().unwrap_or_else(|p| p.into_inner()) = Some(step);
+        Some(act)
+    }
+
+    fn ends(&self, ok: bool) {
+        let step = self.step.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(step) = step {
+            step.is_over(ok);
+        }
     }
 
     async fn refusal(&self, held: &Held) -> String {
@@ -260,6 +292,16 @@ pub(super) async fn in_its_turn<T>(done: Result<T, String>) -> Result<T, Error> 
             Err(handler_err(error))
         }
     }
+}
+
+/// The agent whose call is under way does this from now on, for whoever watches:
+/// until `ends`, or the end of the call. None: a person does it.
+pub(super) fn begins(doing: Doing) -> Option<Act> {
+    TURN.try_with(|turn| turn.begins(doing)).ok().flatten()
+}
+
+pub(super) fn ends(ok: bool) {
+    let _ = TURN.try_with(|turn| turn.ends(ok));
 }
 
 /// Nothing is done, for a reason that only the function knows.
@@ -316,6 +358,7 @@ where
                 person: caller.person,
                 leave: OnceLock::new(),
                 stopped: OnceLock::new(),
+                step: Mutex::default(),
             });
             let run = |input| TURN.scope(turn.clone(), run(input));
             if turn.person {
@@ -350,12 +393,16 @@ async fn for_agent<O: Answer>(
             let _ = turn.leave.set(leave);
             None
         }
-        Does::Looks => {
+        Does::Looks | Does::Reads => {
             sessions.agent_looks(tab, who);
             None
         }
     };
+    if turn.does == Does::Looks {
+        turn.begins(Doing::Look);
+    }
     let answer = run.await;
+    turn.ends(answer.as_ref().is_ok_and(Answer::is_done));
     drop(act);
     if let Some(words) = turn.stopped.get() {
         return match answer {
@@ -381,18 +428,16 @@ async fn for_agent<O: Answer>(
     }
 }
 
-/// Those that say `ok: false` when nothing was done, and the page's address
-/// where they have one.
+/// Those that say `ok: false` when nothing was done.
 macro_rules! say_no {
-    ($($answer:ty $({ $url:ident })?),* $(,)?) => {
+    ($($answer:ty),* $(,)?) => {
         $(impl Answer for $answer {
-            #[allow(unused_variables)]
-            fn held(tab: Option<&Tab>, words: &str) -> Option<Told<Self>> {
-                let answer = Self {
-                    $($url: tab.map(Tab::url).unwrap_or_default(),)?
-                    ..Self::default()
-                };
-                Some(Told::held(answer, Some(words)))
+            fn is_done(&self) -> bool {
+                self.ok
+            }
+
+            fn held(_: Option<&Tab>, words: &str) -> Option<Told<Self>> {
+                Some(Told::held(Self::default(), Some(words)))
             }
         })*
     };
@@ -407,9 +452,27 @@ macro_rules! fail {
     };
 }
 
+impl Answer for super::navigate::NavigateOutput {
+    fn is_done(&self) -> bool {
+        // A person may have to say first whether to leave the page of now.
+        let mut leaves = self
+            .asked
+            .iter()
+            .filter(|asked| asked.kind == AskKind::Leave);
+        let leave = leaves.next_back().map(|asked| asked.answered.as_ref());
+        self.ok && leave.is_none_or(|answer| answer.is_some_and(|answer| answer.ok))
+    }
+
+    fn held(tab: Option<&Tab>, words: &str) -> Option<Told<Self>> {
+        let answer = Self {
+            url: tab.map(Tab::url).unwrap_or_default(),
+            ..Self::default()
+        };
+        Some(Told::held(answer, Some(words)))
+    }
+}
+
 say_no!(
-    super::navigate::NavigateOutput { url },
-    super::history::HistoryOutput { url },
     super::act::ActOutput,
     super::evaluate::EvaluateOutput,
     super::execute::ExecuteOutput,
@@ -424,6 +487,20 @@ say_no!(
     super::clear_data::ClearBrowserDataOutput,
     super::ask::AskAnswerOutput,
 );
+
+impl Answer for super::history::HistoryOutput {
+    fn is_done(&self) -> bool {
+        self.ok && self.moved
+    }
+
+    fn held(tab: Option<&Tab>, words: &str) -> Option<Told<Self>> {
+        let answer = Self {
+            url: tab.map(Tab::url).unwrap_or_default(),
+            ..Self::default()
+        };
+        Some(Told::held(answer, Some(words)))
+    }
+}
 
 impl Answer for super::sessions::StopOutput {
     fn held(_: Option<&Tab>, words: &str) -> Option<Told<Self>> {
