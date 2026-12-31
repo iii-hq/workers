@@ -1,6 +1,6 @@
 import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
@@ -9,11 +9,7 @@ import {
 } from '@/components/RegistrySearch'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
-import {
-  type ClaudeInstallOutcome,
-  type ClaudeInstallProgress,
-  installClaude,
-} from '@/lib/onboarding/claude-install'
+import { claudeCommand } from '@/lib/onboarding/claude-install'
 import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
@@ -44,6 +40,7 @@ import {
   WaitingNotice,
 } from './parts'
 import { ScanButton } from './ScanButton'
+import { useClaudeInstall } from './use-claude-install'
 import type { OnboardingController } from './use-onboarding'
 
 interface Draft {
@@ -831,41 +828,6 @@ function ProviderTile({
 }
 
 /**
- * Installs Claude Code while `wanted`, once: it follows the install until it
- * ends or `wanted` turns false (the worker carries on by itself), and starts
- * again only from `retry`.
- */
-function useClaudeInstall(wanted: boolean, onInstalled: () => void) {
-  const [progress, setProgress] = useState<ClaudeInstallProgress | null>(null)
-  const [outcome, setOutcome] = useState<ClaudeInstallOutcome | null>(null)
-  const following = useRef<AbortController | null>(null)
-  const onInstalledRef = useRef(onInstalled)
-  onInstalledRef.current = onInstalled
-
-  const start = useCallback(() => {
-    const abort = new AbortController()
-    following.current = abort
-    setProgress(null)
-    setOutcome(null)
-    void installClaude({ onProgress: setProgress, signal: abort.signal }).then(
-      (ended) => {
-        if (!ended) return
-        setOutcome(ended)
-        if (ended.kind === 'succeeded') onInstalledRef.current()
-      },
-    )
-  }, [])
-
-  useEffect(() => {
-    if (!wanted) return
-    start()
-    return () => following.current?.abort()
-  }, [wanted, start])
-
-  return { progress, outcome, retry: start }
-}
-
-/**
  * A coding agent: what it pays with, and — until it is signed in on this
  * machine — the exact commands that get it there. When the provider turned
  * that sign-in down, and can sign in from here, its sign-in comes first.
@@ -917,16 +879,12 @@ function SubscriptionRow({
   const installed =
     installs && install.outcome?.kind === 'succeeded' ? install.outcome : null
   const cliInstalled = tool?.installed || installed !== null
-  // By its path: a shell may not have the installer's folder on its PATH.
-  // Not quoted, or the shell would not expand its `~`.
   const claudePath =
     tool?.binary_path ??
     installed?.path ??
     (cliInstalled ? null : '~/.local/bin/claude')
   const signIn =
-    claudeCode && claudePath
-      ? claudePath.replaceAll(' ', '\\ ')
-      : provider.signIn
+    claudeCode && claudePath ? claudeCommand(claudePath) : provider.signIn
   return (
     <div
       data-setup-target={choice.providerId}

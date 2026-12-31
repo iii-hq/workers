@@ -78,6 +78,14 @@ export function parseClaudeInstallStatus(value: unknown): ClaudeInstallStatus {
   }
 }
 
+/**
+ * `claude` as a command, by its path: a shell may not have the installer's
+ * folder on its PATH. Not quoted, or the shell would not expand its `~`.
+ */
+export function claudeCommand(path: string): string {
+  return path.replaceAll(' ', '\\ ')
+}
+
 /** One add at a time: ticking again while it runs must not ask compose twice. */
 let adding: Promise<void> | null = null
 
