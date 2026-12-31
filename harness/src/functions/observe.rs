@@ -1890,7 +1890,8 @@ async fn observe_post_turn(
         &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
         validator,
-        ObserverOptions::default().id(crate::ids::agents_validator_id()),
+        crate::ids::agents_validator_id(),
+        session_id.to_string(),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -1910,27 +1911,27 @@ async fn observe_post_turn(
     })
 }
 
-/// A post-turn validator's observer. When the engine disposes it while the
-/// harness is away, it is observed again under the same id, the one its agent
-/// holds, as long as the agent still owns it.
-fn observe_validator(
+/// A post-turn validator's observer. The engine puts its metadata on each call of
+/// the validator: the call says which session it is for, as every other one does.
+/// When the engine disposes it while the harness is away, it is observed again
+/// under the same id, the one its agent holds, as long as the agent still owns it.
+pub(crate) fn observe_validator(
     hooks: &crate::hooks::HookRegistry,
     source: Source,
     validator: String,
-    options: ObserverOptions,
+    id: String,
+    session_id: String,
 ) -> ObserverHandle {
+    let options = ObserverOptions::default()
+        .id(id.clone())
+        .metadata(crate::clients::engine::check_stamp(&session_id));
     let handle = hooks
         .iii
         .observe_with(source.clone(), validator.as_str(), options);
-    let (hooks, id) = (hooks.clone(), handle.id().to_string());
+    let hooks = hooks.clone();
     crate::observers::when_disposed_while_away(&handle, move || {
         hooks.replace_owned(&id, || {
-            let handle = observe_validator(
-                &hooks,
-                source,
-                validator,
-                ObserverOptions::default().id(id.clone()),
-            );
+            let handle = observe_validator(&hooks, source, validator, id.clone(), session_id);
             // No agent waits on this observe, so a refusal is only this log line.
             let replaced = handle.clone();
             tokio::spawn(async move {
