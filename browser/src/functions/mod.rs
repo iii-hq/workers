@@ -1673,20 +1673,23 @@ async fn action_point(
     }
 }
 
+fn mouse_button(name: &str) -> Result<input::MouseButton, Error> {
+    match name {
+        "left" => Ok(input::MouseButton::Left),
+        "right" => Ok(input::MouseButton::Right),
+        "middle" => Ok(input::MouseButton::Middle),
+        other => Err(handler_err(format!("unknown button '{other}'"))),
+    }
+}
+
 async fn dispatch_click(
     session: &Session,
     x: f64,
     y: f64,
-    button: &str,
+    button: input::MouseButton,
     click_count: i64,
 ) -> Result<(), Error> {
-    use input::{DispatchMouseEventParams, DispatchMouseEventType, MouseButton};
-    let button = match button {
-        "left" => MouseButton::Left,
-        "right" => MouseButton::Right,
-        "middle" => MouseButton::Middle,
-        other => return Err(handler_err(format!("unknown button '{other}'"))),
-    };
+    use input::{DispatchMouseEventParams, DispatchMouseEventType};
     let moved = DispatchMouseEventParams::builder()
         .r#type(DispatchMouseEventType::MouseMoved)
         .x(x)
@@ -1953,7 +1956,7 @@ async fn perform(
         None => None,
     };
     let group = object_group();
-    let done = perform_in(session, req, &group).await;
+    let done = perform_in(session, req, by, &group).await;
     // A picture of the page waits for the act alone, not for what follows.
     drop(acting);
     let acts = matches!(req.action.as_str(), "click" | "type" | "select" | "press");
@@ -2010,12 +2013,19 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+async fn perform_in(
+    session: &Session,
+    req: &act::ActInput,
+    by: By,
+    group: &str,
+) -> Result<String, Error> {
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
+            let pressed = mouse_button(button)?;
             let clicks = req.clicks();
+            session.is_pressed(by, x, y);
             // A phone has no mouse: its left click is a tap. Lightpanda and
             // Obscura answer touch events without dispatching them, so their
             // phone mode (a viewport resize only) keeps the mouse.
@@ -2024,7 +2034,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             if tap && !over_other_site(session, x, y).await {
                 dispatch_tap(session, x, y, clicks).await?;
             } else {
-                dispatch_click(session, x, y, button, clicks).await?;
+                dispatch_click(session, x, y, pressed, clicks).await?;
             }
             if tap {
                 format!("tapped x{clicks} at ({x:.0}, {y:.0})")

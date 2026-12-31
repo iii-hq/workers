@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -55,6 +55,7 @@ use crate::preview::{Casts, Previews};
 use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
+use crate::recorder::marks::Marks;
 use crate::sharp::{Next, Rest};
 use crate::steps::{Doing, Element, Steps};
 use crate::wrong::Wrongs;
@@ -648,8 +649,11 @@ pub struct Tab {
     /// every renderer process (a cross-site navigation, a wake), so they
     /// cannot name refs themselves.
     dom_counter: AtomicU64,
+    /// What the film that is made of it is told of.
+    pub(crate) film: Mutex<Weak<Marks>>,
     /// What agents did here lately. A worker that starts again begins anew: they
-    /// have words of the page, which are kept nowhere.
+    /// have words of the page, which are kept with a film of it alone
+    /// (`recorder::moments`).
     steps: Mutex<Steps>,
     address: Mutex<Address>,
     title: Mutex<String>,
@@ -753,6 +757,7 @@ impl Tab {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             steps: Mutex::default(),
             address: Mutex::new(Address::of("about:blank".to_string())),
             title: Mutex::new(String::new()),
@@ -1624,8 +1629,12 @@ impl Session {
     }
 
     pub fn set_viewport(&self, width: u32, height: u32) {
+        let before = self.viewport();
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
+        if let Some(film) = self.tab.film().filter(|_| before != (width, height)) {
+            film.is_resized();
+        }
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2081,7 +2090,7 @@ impl Session {
     /// Whether a frame of the current viewport has gone out, newer than
     /// `since` when given. A tab in the user's own browser (attach) is not
     /// sized by the worker, so any frame counts there.
-    fn has_fresh_frame(&self, since: Option<u64>) -> bool {
+    pub(crate) fn has_fresh_frame(&self, since: Option<u64>) -> bool {
         let slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
         let Some(latest) = slot.as_ref() else {
             return false;
@@ -2765,6 +2774,7 @@ impl Sessions {
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
                 dom_counter: AtomicU64::new(0),
+                film: Mutex::default(),
                 steps: Mutex::default(),
                 address: Mutex::new(Address::of(record.url)),
                 title: Mutex::new(record.title),
@@ -3718,6 +3728,7 @@ impl Sessions {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             steps: Mutex::default(),
             address: Mutex::new(Address::of(
                 url.clone().unwrap_or_else(|| "about:blank".to_string()),
@@ -4607,6 +4618,7 @@ impl Sessions {
     fn on_live_input(&self, event: crate::live::HostEvent) -> Option<crate::live::HostEvent> {
         use crate::live::HostEvent;
         let (deed, stream_id) = match &event {
+            HostEvent::Tapped { stream_id, .. } => (Deed::Other, stream_id),
             HostEvent::Pressed { stream_id, what } => (what.deed(), stream_id),
             HostEvent::Edit { stream_id, .. } => (Deed::Typed, stream_id),
             _ => return Some(event),
@@ -4616,6 +4628,17 @@ impl Sessions {
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
+        if let HostEvent::Tapped {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = event
+        {
+            session.is_pressed_on_picture(By::Person, x, y, (width, height));
+            return None;
+        }
         self.person_did(&session.id, deed);
         // Nothing in the page is for a wheel.
         if deed != Deed::Scrolled {
@@ -4655,6 +4678,7 @@ impl Sessions {
     async fn on_live_event(&self, event: crate::live::HostEvent) {
         match event {
             crate::live::HostEvent::Pressed { .. }
+            | crate::live::HostEvent::Tapped { .. }
             | crate::live::HostEvent::Edit { .. }
             | crate::live::HostEvent::Holds { .. } => {}
             crate::live::HostEvent::Closed { stream_id, reason } => {
@@ -7553,6 +7577,7 @@ mod tests {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            film: Mutex::default(),
             steps: Mutex::default(),
             address: Mutex::new(Address::of(url.to_string())),
             title: Mutex::new(title.to_string()),
