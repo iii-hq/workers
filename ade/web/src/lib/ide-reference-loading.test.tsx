@@ -530,6 +530,14 @@ describe('quietPage', () => {
     expect(left).not.toContain('frame')
   })
 
+  it("keeps a file's head when the file starts with a byte order mark", () => {
+    const page = parse(
+      '\uFEFF<!doctype html><html><head><title>Hi</title><style>h1{margin:0}</style></head><body><h1>Hi</h1></body></html>',
+    )
+    expect(page.head.querySelector('style')).not.toBeNull()
+    expect(page.body.textContent).toBe('Hi')
+  })
+
   it('leaves names that only start the same', () => {
     const file =
       '<linkage>a</linkage><link-list>b</link-list><framed>c</framed>'
