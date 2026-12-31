@@ -779,3 +779,51 @@ describe('envFileName', () => {
     ).toBe("this project's .env.staging")
   })
 })
+
+describe("providerChoices with the engine's device providers", () => {
+  const acme = {
+    providerId: 'acme',
+    worker: 'provider-acme',
+    title: 'Acme AI',
+    plan: 'your Acme AI account',
+    site: 'Acme AI',
+    loginStart: 'provider::acme::login::start',
+    loginPoll: 'provider::acme::login::poll',
+    handle: 'device_code' as const,
+  }
+  const codex = {
+    ...acme,
+    providerId: 'openai-codex',
+    worker: 'provider-openai-codex',
+    title: 'Codex',
+    site: 'ChatGPT',
+  }
+  const copilot = {
+    ...acme,
+    providerId: 'github-copilot',
+    worker: 'provider-github-copilot',
+    title: 'GitHub Copilot',
+    site: 'GitHub',
+  }
+
+  it('adds a device provider the catalog never heard of, once', () => {
+    const choices = providerChoices({
+      tools: [],
+      providers: [],
+      detections: [],
+      deviceProviders: [acme, codex, copilot],
+    })
+    const devices = choices.filter((choice) => choice.kind === 'device')
+    expect(devices.map((choice) => choice.providerId)).toEqual([
+      'github-copilot',
+      'acme',
+    ])
+    expect(devices[1].reason).toBe(
+      'Sign in with Acme AI in your browser — uses your Acme AI account, no API key.',
+    )
+    // Codex keeps its subscription row.
+    expect(
+      choices.filter((choice) => choice.providerId === 'openai-codex'),
+    ).toHaveLength(1)
+  })
+})

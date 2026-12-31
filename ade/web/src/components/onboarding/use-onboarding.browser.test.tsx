@@ -19,6 +19,10 @@ const harness = vi.hoisted(() => ({
   follow: null as null | ((options: FollowInstallOptions) => Promise<unknown>),
 }))
 
+// The registry read is the engine's: here nothing signs in from here.
+vi.mock('@/lib/onboarding/device-providers', () => ({
+  discoverDeviceProviders: async () => [],
+}))
 vi.mock('@/lib/onboarding/api', () => ({
   detectKeys: async () => [],
   installedWorkerNames: async () => harness.workers,

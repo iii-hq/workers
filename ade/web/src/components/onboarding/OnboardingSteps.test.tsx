@@ -56,6 +56,7 @@ function controller(
       envFile: '.env',
       installed,
       consoleConfig: null,
+      deviceProviders: [],
       browser: null,
       browserError: null,
       waitingFor: [],

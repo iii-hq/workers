@@ -123,6 +123,7 @@ function controller(snapshot: Partial<MachineSnapshot>) {
       envFile: '.env',
       installed: new Set<string>(['llm-router']),
       consoleConfig: null,
+      deviceProviders: [],
       browser: null,
       browserError: null,
       waitingFor: [],

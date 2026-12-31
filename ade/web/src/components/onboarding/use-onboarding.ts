@@ -14,6 +14,7 @@ import {
   scanMachine,
 } from '@/lib/onboarding/api'
 import {
+  type DeviceProvider,
   JUDGE_HUB_WORKER,
   JUDGE_OPTIONS,
   KEY_PROVIDERS,
@@ -32,6 +33,7 @@ import {
   readChromiumState,
   setChromiumMissing,
 } from '@/lib/onboarding/chromium'
+import { discoverDeviceProviders } from '@/lib/onboarding/device-providers'
 import { awaitFunctions } from '@/lib/onboarding/functions'
 import {
   describeStep,
@@ -111,6 +113,12 @@ export interface MachineSnapshot {
   judgeKeyless: ReadonlySet<string>
   consoleConfig: Record<string, unknown> | null
   /**
+   * The providers whose running worker signs in with a device code from
+   * here, as the engine's function registry lists them (`login::start` and
+   * `login::poll`): the source of truth over the catalog once a worker runs.
+   */
+  deviceProviders: readonly DeviceProvider[]
+  /**
    * Chromium where the browser worker runs; `null` when no browser worker
    * is installed, or it was not read yet.
    */
@@ -136,6 +144,7 @@ const EMPTY: MachineSnapshot = {
   judgeProvider: null,
   judgeKeyless: new Set(),
   consoleConfig: null,
+  deviceProviders: [],
   browser: null,
   browserError: null,
   waitingFor: [],
@@ -255,12 +264,15 @@ export function useOnboarding(
 
   const refresh = useCallback(async () => {
     setScanning(true)
-    const [tools, providers, installed, consoleConfig] = await Promise.all([
-      settle(scanMachine()),
-      settle(readProviderStates()),
-      settle(installedWorkerNames()),
-      readConsoleConfig(),
-    ])
+    const [tools, providers, installed, consoleConfig, devices] =
+      await Promise.all([
+        settle(scanMachine()),
+        settle(readProviderStates()),
+        settle(installedWorkerNames()),
+        readConsoleConfig(),
+        // A registry that cannot be read offers the catalog's sign-ins.
+        discoverDeviceProviders().catch(() => [] as DeviceProvider[]),
+      ])
     const names = installed.value ?? new Set<string>()
     const hostedJudges = JUDGE_OPTIONS.filter(
       (option) => option.envVar !== undefined && names.has(option.worker),
@@ -304,6 +316,7 @@ export function useOnboarding(
       judgeProvider,
       judgeKeyless,
       consoleConfig,
+      deviceProviders: devices,
       browser: browser.value,
       browserError: browser.error,
       waitingFor,

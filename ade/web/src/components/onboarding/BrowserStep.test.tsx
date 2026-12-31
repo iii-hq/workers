@@ -58,6 +58,7 @@ function controller(
       envFile: '.env',
       installed: new Set(['browser']),
       consoleConfig: null,
+      deviceProviders: [],
       browser: MISSING,
       browserError: null,
       waitingFor: [],

@@ -47,6 +47,19 @@ function LoginInstructions({ login, canceling }: { login: LoginStartResponse; ca
     }, 3000)
     return () => clearTimeout(timer)
   }, [clipboard])
+  // A fresh code is copied once, as it lands, as the GitHub Copilot sign-in
+  // does; Copy code copies it again. A browser that refuses says so.
+  useEffect(() => {
+    let live = true
+    void copyText(login.user_code).then((ok) => {
+      if (!live) return
+      setCopied(ok)
+      setClipboard(ok ? 'Code copied to your clipboard.' : 'Could not copy. Select and copy the code manually.')
+    })
+    return () => {
+      live = false
+    }
+  }, [login.user_code])
   const remaining = Math.max(0, Math.ceil(login.expires_at - now / 1000))
   const link = verificationLink(login.verification_uri)
   async function copyCode() {

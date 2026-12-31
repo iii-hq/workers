@@ -56,6 +56,7 @@ export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
       site: 'ChatGPT',
       loginStart: 'provider::openai-codex::login::start',
       loginPoll: 'provider::openai-codex::login::poll',
+      loginCancel: 'provider::openai-codex::login::cancel',
       handle: 'login_id',
     },
   },
@@ -63,7 +64,11 @@ export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
 
 /**
  * A provider that signs in with a device flow from the ADE: the worker hands
- * out a code, the person enters it on `site`'s page, the ADE polls.
+ * out a code, the person enters it on `site`'s page, the ADE polls. The
+ * entries here are what the wizard knows before the worker runs; once it
+ * runs, the engine's function registry is the source of truth
+ * (`discoverDeviceProviders`), and a provider the catalog never heard of
+ * gets the same sign-in from its `provider::<id>::login::*` functions.
  */
 export interface DeviceProvider {
   providerId: string
@@ -76,6 +81,11 @@ export interface DeviceProvider {
   loginStart: string
   /** Takes `{ [handle] }`, returns `{ status }`. */
   loginPoll: string
+  /**
+   * Takes `{ [handle] }` and ends the sign-in on the worker. A provider
+   * without one (GitHub Copilot) lets an unused code lapse.
+   */
+  loginCancel?: string
   /** What `loginStart` names the sign-in that `loginPoll` follows. */
   handle: 'device_code' | 'login_id'
 }

@@ -4,6 +4,7 @@
  * and the ADE polls the worker until the sign-in lands. The device code
  * stays in memory here; only the user code is shown.
  */
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type { StepProgress } from './api'
 import { addWorkersWithProgress, installedWorkerNames } from './api'
@@ -18,22 +19,34 @@ export type DevicePollStatus =
   /** The worker ended the sign-in with an error, or another one replaced it. */
   | 'failed'
 
+/** One poll's answer: the status, and the worker's reason when it failed. */
+export interface DevicePoll {
+  status: DevicePollStatus
+  /** The worker's own code (`device_login_disabled`), when it gave one. */
+  code?: string
+  message?: string
+}
+
 export interface DeviceCode {
   user_code: string
   verification_uri: string
   /** What `loginPoll` follows: the provider's `handle` value. */
   device_code: string
-  expires_in?: number
+  /** When the code stops working, ms since the epoch. */
+  expires_at: number
   /** Seconds the provider wants between polls. */
   interval?: number
 }
 
-/** The first check comes this long after Authenticate. */
-export const FIRST_POLL_MS = 8_000
-/** Then, and in a round started by a return to the tab or Retry, this apart. */
+/** A provider that says nothing: GitHub's and ChatGPT's codes last 15 min. */
+const DEFAULT_EXPIRES_IN_S = 900
+
+/** The first check comes this long after the page was opened. */
+export const FIRST_POLL_MS = 5_000
+/** Then this apart, unless the provider asks for more. */
 export const POLL_EVERY_MS = 5_000
-/** Checks per round. */
-export const POLL_TRIES = 5
+/** A check that could not reach the worker is tried again after this. */
+const RETRY_AFTER_ERROR_MS = 10_000
 
 const TERMINAL: ReadonlySet<DevicePollStatus> = new Set([
   'ok',
@@ -43,93 +56,85 @@ const TERMINAL: ReadonlySet<DevicePollStatus> = new Set([
 ])
 
 export interface LoginPoller {
-  /** Authenticate: a round whose first check is `FIRST_POLL_MS` away. */
+  /** Start checking, the first check `FIRST_POLL_MS` away. */
   begin(): void
-  /** Back on the tab, or Retry: a new round, first check `POLL_EVERY_MS` away. */
-  restart(): void
+  /** Back on the tab: check now, keeping the provider's interval. */
+  checkNow(): void
   stop(): void
 }
 
 /**
- * Polls in rounds of `POLL_TRIES` checks, one at a time, and stops for good
- * on a terminal status (`ok`, `expired`, `denied`). `onResult` gets each
- * result with its try number in the round; an error counts as a try. After
- * the last try of a round, `onIdle`.
+ * Polls one check at a time from `begin` until a terminal status (`ok`,
+ * `expired`, `denied`, `failed`) or `until`, when the code has expired and
+ * `onResult` gets `expired` without a poll. An error counts as a result and
+ * the polling goes on. The provider's `interval` is the floor between two
+ * checks (GitHub answers `slow_down` to a faster one, and then asks for 5 s
+ * more).
  */
 export function createLoginPoller({
   poll,
   onResult,
-  onIdle,
   minIntervalMs = 0,
+  until = Number.POSITIVE_INFINITY,
 }: {
-  poll: () => Promise<DevicePollStatus>
-  onResult: (result: DevicePollStatus | Error, attempt: number) => void
-  /** The round ran out; nothing is checked until the next restart. */
-  onIdle?: () => void
-  /**
-   * GitHub's `interval`: a poll sooner than this after the last one (or
-   * after `begin`) gets `slow_down`, never the token, so a due poll waits
-   * for it. Each `slow_down` adds 5 s, as GitHub does.
-   */
+  poll: () => Promise<DevicePoll>
+  onResult: (result: DevicePoll | Error) => void
   minIntervalMs?: number
+  /** When the code expires, ms since the epoch. */
+  until?: number
 }): LoginPoller {
   let timer: ReturnType<typeof setTimeout> | undefined
-  let attempt = 0
-  let round = 0
   let stopped = false
-  let gap = minIntervalMs
-  let last = Date.now()
+  let started = false
+  let inFlight = false
+  let gap = Math.max(minIntervalMs, POLL_EVERY_MS)
+  let last = 0
 
   const schedule = (delay: number) => {
     clearTimeout(timer)
     if (stopped) return
-    const mine = round
-    timer = setTimeout(
-      () => void check(mine),
-      Math.max(delay, last + gap - Date.now()),
-    )
+    const at = Math.max(Date.now() + delay, last + gap)
+    timer = setTimeout(() => void check(), Math.max(0, at - Date.now()))
   }
 
-  const check = async (mine: number) => {
-    if (stopped || mine !== round) return
+  const check = async () => {
+    if (stopped || inFlight) return
+    if (Date.now() >= until) {
+      stopped = true
+      onResult({ status: 'expired' })
+      return
+    }
+    inFlight = true
     last = Date.now()
-    let result: DevicePollStatus | Error
+    let result: DevicePoll | Error
     try {
       result = await poll()
     } catch (error) {
-      result = error instanceof Error ? error : new Error(String(error))
+      result = error instanceof Error ? error : new Error(errText(error))
     }
-    // A restart while this poll was out started a new round; it owns the
-    // count and the schedule now.
-    if (stopped || mine !== round) return
-    if (result === 'slow_down') gap += 5_000
-    attempt += 1
-    onResult(result, attempt)
-    if (typeof result === 'string' && TERMINAL.has(result)) {
+    inFlight = false
+    if (stopped) return
+    if (!(result instanceof Error) && result.status === 'slow_down') {
+      gap += 5_000
+    }
+    onResult(result)
+    if (!(result instanceof Error) && TERMINAL.has(result.status)) {
       stopped = true
       return
     }
-    if (attempt >= POLL_TRIES) {
-      onIdle?.()
-      return
-    }
-    schedule(POLL_EVERY_MS)
-  }
-
-  const startRound = (delay: number) => {
-    if (stopped) return
-    round += 1
-    attempt = 0
-    schedule(delay)
+    schedule(result instanceof Error ? RETRY_AFTER_ERROR_MS : POLL_EVERY_MS)
   }
 
   return {
     begin() {
+      if (stopped || started) return
+      started = true
       last = Date.now()
-      startRound(FIRST_POLL_MS)
+      schedule(FIRST_POLL_MS)
     },
-    restart() {
-      startRound(POLL_EVERY_MS)
+    checkNow() {
+      if (stopped || !started) return
+      schedule(0)
     },
     stop() {
       stopped = true
@@ -153,9 +158,11 @@ export async function startDeviceLogin(
   report({ note: `asking ${provider.site} for a code` })
   const client = await getIiiClient()
   const code = await client.call<
-    Partial<Omit<DeviceCode, 'device_code'>> & {
+    Partial<Omit<DeviceCode, 'device_code' | 'expires_at'>> & {
       device_code?: string
       login_id?: string
+      /** Seconds from now. */
+      expires_in?: number
       /** Unix seconds, where the provider gives a deadline instead. */
       expires_at?: number
     }
@@ -164,15 +171,16 @@ export async function startDeviceLogin(
   if (!code?.user_code || !code.verification_uri || !handle) {
     throw new Error(`${provider.title} did not return a sign-in code.`)
   }
+  const now = Date.now()
+  const expiresAt =
+    code.expires_at !== undefined
+      ? code.expires_at * 1_000
+      : now + (code.expires_in ?? DEFAULT_EXPIRES_IN_S) * 1_000
   return {
     user_code: code.user_code,
     verification_uri: code.verification_uri,
     device_code: handle,
-    expires_in:
-      code.expires_in ??
-      (code.expires_at === undefined
-        ? undefined
-        : code.expires_at - Math.floor(Date.now() / 1_000)),
+    expires_at: expiresAt,
     interval: code.interval,
   }
 }
@@ -180,21 +188,42 @@ export async function startDeviceLogin(
 export async function pollDeviceLogin(
   provider: DeviceProvider,
   deviceCode: string,
-): Promise<DevicePollStatus> {
+): Promise<DevicePoll> {
   const client = await getIiiClient()
-  const reply = await client.call<{ status?: string }>(provider.loginPoll, {
-    [provider.handle]: deviceCode,
-  })
+  const reply = await client.call<{
+    status?: string
+    error?: { code?: string; message?: string } | null
+  }>(provider.loginPoll, { [provider.handle]: deviceCode })
+  const detail = reply?.error
+    ? {
+        code: reply.error.code ?? undefined,
+        message: reply.error.message ?? undefined,
+      }
+    : {}
   switch (reply?.status) {
     case 'ok':
     case 'slow_down':
     case 'expired':
     case 'denied':
-      return reply.status
+      return { status: reply.status, ...detail }
     case 'error':
     case 'canceled':
-      return 'failed'
+      return { status: 'failed', ...detail }
     default:
-      return 'pending'
+      return { status: 'pending' }
   }
+}
+
+/**
+ * End a sign-in on the worker, where the provider can (Codex). A provider
+ * without a cancel (GitHub Copilot) lets the unused code lapse; nothing is
+ * stored until the code is approved.
+ */
+export async function cancelDeviceLogin(
+  provider: DeviceProvider,
+  deviceCode: string,
+): Promise<void> {
+  if (!provider.loginCancel) return
+  const client = await getIiiClient()
+  await client.call(provider.loginCancel, { [provider.handle]: deviceCode })
 }

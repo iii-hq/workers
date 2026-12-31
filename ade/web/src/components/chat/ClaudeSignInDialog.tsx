@@ -62,6 +62,7 @@ export function ClaudeSignInDialog({
   globalWeek,
   isGlobal,
   onMakeGlobal,
+  onSignedIn,
 }: {
   /** The account to sign in; null closes the dialog. */
   target: SignInTarget | null
@@ -70,6 +71,8 @@ export function ClaudeSignInDialog({
   globalWeek: number | null
   isGlobal: boolean
   onMakeGlobal?: (account: string) => void
+  /** The sign-in landed on the account (the setup wizard waits for its models). */
+  onSignedIn?: (account: string) => void
 }) {
   const open = target !== null
   const [phase, setPhase] = useState<Phase>({ kind: 'starting' })
@@ -146,6 +149,7 @@ export function ClaudeSignInDialog({
       loginRef.current = null
       setPhase({ kind: 'done', email: account?.email ?? null, asked: email })
       void refreshClaudeAccounts(true)
+      onSignedIn?.(account?.id ?? target.id)
     } catch (err) {
       if (run !== runRef.current) return
       const e = parseAccountsError(err)

@@ -19,10 +19,15 @@ vi.mock('@/lib/registry-search', () => ({
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: fetchProviders,
 }))
-// The sign-in talks to the engine; here it only has to stand in its place.
+// The sign-ins talk to the engine; here they only have to stand in their place.
 vi.mock('@/components/chat/DeviceSignIn', () => ({
   DeviceSignIn: ({ provider }: { provider: { providerId: string } }) => (
     <div data-testid="device-sign-in" data-provider={provider.providerId} />
+  ),
+}))
+vi.mock('./ClaudeSignInRow', () => ({
+  ClaudeSignInRow: ({ choice }: { choice: { providerId: string } }) => (
+    <div data-testid="claude-sign-in" data-provider={choice.providerId} />
   ),
 }))
 
@@ -67,6 +72,7 @@ function controller(
       envFile: '.env',
       installed: new Set(['llm-router']),
       consoleConfig: null,
+      deviceProviders: [],
       browser: null,
       browserError: null,
       waitingFor: [],
@@ -303,9 +309,13 @@ describe('ModelsStep optional sign-ins', () => {
 
     act(() => checkbox('Codex').click())
     expect(checkbox('Codex').checked).toBe(true)
+    // The ChatGPT sign-in from here first, the CLI command as the other way.
+    expect(
+      container.querySelector('[data-testid="device-sign-in"]'),
+    ).toHaveProperty('dataset.provider', 'openai-codex')
     expect(container.textContent).toContain('codex login')
     expect(container.textContent).toContain(
-      'Codex connects once it is signed in',
+      'Or run this in a terminal, then scan again.',
     )
 
     // Connect sets up Claude Code only: Codex has nothing to connect yet.
@@ -319,6 +329,73 @@ describe('ModelsStep optional sign-ins', () => {
 
     act(() => checkbox('Codex').click())
     expect(container.textContent).not.toContain('codex login')
+  })
+
+  it('offers a running Codex the device sign-in only when its worker registers it', () => {
+    const codexRunning: ProviderState = {
+      id: 'openai-codex',
+      title: 'Codex',
+      configured: false,
+      available: true,
+      modelCount: 0,
+      ownsAuthentication: true,
+    }
+    const render = (deviceProviders: MachineSnapshot['deviceProviders']) =>
+      act(() =>
+        root.render(
+          <ModelsStep
+            onboarding={controller({
+              tools: [CLAUDE, NOT_SIGNED_IN],
+              providers: [codexRunning],
+              installed: new Set(['llm-router', 'provider-openai-codex']),
+              deviceProviders,
+            })}
+            onBack={() => undefined}
+            onNext={() => undefined}
+          />,
+        ),
+      )
+    // An older worker without login::start: the commands alone.
+    render([])
+    act(() => checkbox('Codex').click())
+    expect(container.querySelector('[data-testid="device-sign-in"]')).toBeNull()
+    expect(container.textContent).toContain('codex login')
+
+    render([
+      {
+        providerId: 'openai-codex',
+        worker: 'provider-openai-codex',
+        title: 'Codex',
+        plan: 'your ChatGPT plan',
+        site: 'ChatGPT',
+        loginStart: 'provider::openai-codex::login::start',
+        loginPoll: 'provider::openai-codex::login::poll',
+        handle: 'login_id',
+      },
+    ])
+    expect(
+      container.querySelector('[data-testid="device-sign-in"]'),
+    ).toHaveProperty('dataset.provider', 'openai-codex')
+  })
+
+  it('offers the Claude Code account sign-in beside its commands', () => {
+    act(() =>
+      root.render(
+        <ModelsStep
+          onboarding={controller({
+            tools: [{ ...CLAUDE, signed_in: false }, CODEX],
+          })}
+          onBack={() => undefined}
+          onNext={() => undefined}
+        />,
+      ),
+    )
+    act(() => checkbox('Claude Code').click())
+    expect(
+      container.querySelector('[data-testid="claude-sign-in"]'),
+    ).toHaveProperty('dataset.provider', 'claude-code')
+    expect(container.querySelector('[data-testid="device-sign-in"]')).toBeNull()
+    expect(container.textContent).toContain('/login')
   })
 
   it('shows how to install a missing coding agent once it is ticked', () => {

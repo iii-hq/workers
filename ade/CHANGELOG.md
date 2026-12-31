@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Sign in to a provider from setup, the way its own page does.** The Providers step signs in to
+  Codex with a ChatGPT device code, and to Claude Code through its account dialog, beside the
+  terminal commands; GitHub Copilot as before. A device code is copied to the clipboard once, as it
+  lands, and Copy code copies it again; the page says when the browser refused. The time the code
+  still works counts down, the sign-in is asked for until it lands or the code expires, Cancel
+  sign-in ends it, and an expired or refused code offers a new one. Which providers sign in this way
+  is read from the engine: any running provider whose worker registers `login::start` and
+  `login::poll` gets the same sign-in, in setup and in the model picker.
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
   It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
   are not available inside a story; one that uses them without a guard shows an error or stays

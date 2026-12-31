@@ -28,6 +28,10 @@ const harness = vi.hoisted(() => {
 
 // Each wait-models step takes the next outcome: Codex turning the sign-in
 // down, or its models arriving.
+// The registry read is the engine's: here nothing signs in from here.
+vi.mock('@/lib/onboarding/device-providers', () => ({
+  discoverDeviceProviders: async () => [],
+}))
 vi.mock('@/lib/onboarding/api', () => ({
   detectKeys: async () => [],
   installedWorkerNames: async () => new Set(['llm-router']),

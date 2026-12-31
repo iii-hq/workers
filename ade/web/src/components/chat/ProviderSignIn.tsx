@@ -1,11 +1,15 @@
-import { SquareTerminal } from '@iii-workers/icons'
+import { LoaderCircle, SquareTerminal } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { Chip } from '@/components/ui/Chip'
 import { scanMachine } from '@/lib/onboarding/api'
 import {
-  DEVICE_PROVIDERS,
+  type DeviceProvider,
   SUBSCRIPTION_PROVIDERS,
 } from '@/lib/onboarding/catalog'
+import {
+  deviceProviderFor,
+  discoverDeviceProviders,
+} from '@/lib/onboarding/device-providers'
 import type { ToolScan } from '@/lib/onboarding/plan'
 import { DeviceSignIn } from './DeviceSignIn'
 
@@ -21,15 +25,52 @@ function scanOnce(): Promise<ToolScan[]> {
 }
 
 /**
+ * The device sign-in the running provider offers, read from the engine's
+ * function registry: `undefined` while that is being read, `null` when it
+ * offers none.
+ */
+export function useDeviceProvider(
+  providerId: string,
+): DeviceProvider | null | undefined {
+  const [found, setFound] = useState<DeviceProvider | null | undefined>(
+    undefined,
+  )
+  useEffect(() => {
+    let cancelled = false
+    setFound(undefined)
+    void discoverDeviceProviders()
+      .catch(() => [] as DeviceProvider[])
+      .then((discovered) => {
+        if (cancelled) return
+        setFound(deviceProviderFor(providerId, true, discovered) ?? null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [providerId])
+  return found
+}
+
+/**
  * Authentication for a provider that signs in on its own (no API key): a
- * device-flow provider (GitHub Copilot) signs in from here; a subscription
- * provider shows the local CLI sign-in it uses, the same fact the setup
- * wizard shows; any other one says where its login lives.
+ * provider whose worker signs in with a device code (GitHub Copilot, Codex)
+ * signs in from here; a subscription provider without that shows the local
+ * CLI sign-in it uses, the same fact the setup wizard shows; any other one
+ * says where its login lives.
  */
 export function ProviderSignIn({ providerId }: { providerId: string }) {
-  const device = DEVICE_PROVIDERS.find(
-    (entry) => entry.providerId === providerId,
-  )
+  const device = useDeviceProvider(providerId)
+  if (device === undefined) {
+    return (
+      <p
+        role="status"
+        className="flex items-center gap-2 px-1 font-sans text-body text-ink-faint"
+      >
+        <LoaderCircle className="iii-ui-spin size-4 shrink-0" aria-hidden />
+        Checking how this provider signs in…
+      </p>
+    )
+  }
   return device ? (
     <DeviceSignIn provider={device} />
   ) : (
@@ -80,10 +121,10 @@ function CliSignIn({ providerId }: { providerId: string }) {
       <p className="text-sm leading-relaxed text-ink-faint">
         {subscription
           ? tool?.signed_in
-            ? `Uses your ${subscription.title} sign-in on this machine — ${subscription.plan}, no API key.`
+            ? `Uses your ${subscription.title} sign-in on the computer running iii — ${subscription.plan}, no API key.`
             : tool?.installed
-              ? `${subscription.title} is installed but not signed in. Sign in with its CLI on this machine, then refresh the models.`
-              : `Uses a ${subscription.title} sign-in on this machine; the CLI was not found here.`
+              ? `${subscription.title} is installed but not signed in. Sign in with its CLI on the computer running iii, then refresh the models.`
+              : `Uses a ${subscription.title} sign-in on the computer running iii; the CLI was not found there.`
           : 'This provider signs in on its own; there is no API key to set here.'}
       </p>
       {tool?.credentials_path ? (

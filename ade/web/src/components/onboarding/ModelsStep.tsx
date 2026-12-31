@@ -8,7 +8,12 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
+import {
+  type DeviceProvider,
+  KEY_PROVIDERS,
+  SUBSCRIPTION_PROVIDERS,
+} from '@/lib/onboarding/catalog'
+import { deviceProviderFor } from '@/lib/onboarding/device-providers'
 import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
@@ -20,6 +25,7 @@ import {
   type SubscriptionChoice,
 } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
+import { ClaudeSignInRow } from './ClaudeSignInRow'
 import { Button, Checkbox } from './controls'
 import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import {
@@ -129,8 +135,14 @@ export function ProviderChooser({
         tools: snapshot.tools ?? [],
         providers: snapshot.providers ?? [],
         detections: snapshot.detections ?? [],
+        deviceProviders: snapshot.deviceProviders,
       }),
-    [snapshot.tools, snapshot.providers, snapshot.detections],
+    [
+      snapshot.tools,
+      snapshot.providers,
+      snapshot.detections,
+      snapshot.deviceProviders,
+    ],
   )
   const extra = useMemo(
     () => registryChoices(registry.workers ?? [], snapshot.installed, choices),
@@ -410,6 +422,7 @@ export function ProviderChooser({
                     scanning={scanning}
                     onScan={() => void refresh()}
                     rejected={signInNeeded.has(choice.providerId)}
+                    deviceProviders={snapshot.deviceProviders}
                     onSignedIn={() => waitForSignedIn(choice)}
                   />
                 ) : null,
@@ -643,7 +656,7 @@ export function connectBlocker({
       text:
         waitingSignIn.kind === 'device'
           ? `Finish signing in to ${waitingSignIn.title}`
-          : `Sign in to ${waitingSignIn.title}, then scan again`,
+          : `Sign in to ${waitingSignIn.title} to connect it`,
       target: waitingSignIn.providerId,
     }
   }
@@ -818,9 +831,11 @@ function ProviderTile({
 }
 
 /**
- * A coding agent: what it pays with, and — until it is signed in on this
- * machine — the exact commands that get it there. When the provider turned
- * that sign-in down, and can sign in from here, its sign-in comes first.
+ * A coding agent: what it pays with, and — until it is signed in on the
+ * computer running iii — the sign-in from here first (a device code for
+ * Codex, the account dialog for Claude Code), then the exact commands that
+ * get it there in a terminal. A provider whose worker runs offers the
+ * device sign-in only when its functions are registered.
  */
 function SubscriptionRow({
   choice,
@@ -830,6 +845,7 @@ function SubscriptionRow({
   scanning,
   onScan,
   rejected: signInRejected,
+  deviceProviders,
   onSignedIn,
 }: {
   choice: SubscriptionChoice
@@ -840,6 +856,8 @@ function SubscriptionRow({
   onScan: () => void
   /** A run found the provider rejecting this machine's sign-in. */
   rejected: boolean
+  /** The device providers the engine serves now. */
+  deviceProviders: readonly DeviceProvider[]
   /** The sign-in from here landed. */
   onSignedIn: () => void
 }) {
@@ -847,7 +865,11 @@ function SubscriptionRow({
   const id = useId()
   const rejected = signInRejected && !choice.ready
   const needsSetup = !choice.ready && (!choice.usable || rejected)
-  const deviceLogin = rejected ? provider.deviceLogin : undefined
+  const deviceLogin = needsSetup
+    ? deviceProviderFor(choice.providerId, choice.installed, deviceProviders)
+    : undefined
+  const claudeLogin = needsSetup && provider.toolId === 'claude-code'
+  const fromHere = Boolean(deviceLogin) || (claudeLogin && tool?.installed)
   return (
     <div
       data-setup-target={choice.providerId}
@@ -908,6 +930,13 @@ function SubscriptionRow({
               onConnected={onSignedIn}
             />
           ) : null}
+          {claudeLogin ? (
+            <ClaudeSignInRow
+              choice={choice}
+              disabled={disabled}
+              onSignedIn={onSignedIn}
+            />
+          ) : null}
           <Terminal>
             {!tool?.installed ? (
               <CommandLine command={provider.install} />
@@ -919,7 +948,7 @@ function SubscriptionRow({
               right edge (a ghost button's glyphs sat inset). */}
           <div className="flex min-h-7 items-center gap-3">
             <span className="min-w-0 flex-1 text-pretty font-sans text-body text-muted-foreground">
-              {deviceLogin
+              {fromHere
                 ? 'Or run this in a terminal, then scan again.'
                 : `Run ${tool?.installed ? 'this' : 'these'} in a terminal, then scan again. ${choice.title} connects once it is signed in.`}
             </span>

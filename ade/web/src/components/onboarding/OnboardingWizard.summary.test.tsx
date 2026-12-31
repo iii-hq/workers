@@ -86,6 +86,7 @@ function controller(
       envFile: '.env',
       installed: new Set<string>(),
       consoleConfig: null,
+      deviceProviders: [],
       browser: null,
       browserError: null,
       waitingFor: [],

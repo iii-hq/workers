@@ -19,6 +19,7 @@ function controller(snapshot: Partial<MachineSnapshot>): OnboardingController {
       envFile: '.env',
       installed,
       consoleConfig: null,
+      deviceProviders: [],
       browser: null,
       browserError: null,
       waitingFor: [],

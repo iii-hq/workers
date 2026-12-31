@@ -199,18 +199,33 @@ describe('Codex console login', () => {
     expect(button('New attempt').disabled).toBe(false)
   })
 
-  it('copies the code with recoverable clipboard feedback', async () => {
+  it('copies a fresh code once, and says when the browser refused', async () => {
     const writeText = vi.fn().mockRejectedValueOnce(new Error('denied')).mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     await mount()
     await click('Sign in with ChatGPT')
-    await click('Copy code')
+    // The automatic copy, refused: the person copies by hand.
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenLastCalledWith(attempt.user_code)
     expect(container.textContent).toContain('Select and copy the code manually')
     await click('Copy code')
-    expect(writeText).toHaveBeenLastCalledWith(attempt.user_code)
+    expect(writeText).toHaveBeenCalledTimes(2)
     expect(container.textContent).toContain('Code copied')
     await advance(3000)
     expect(container.textContent).not.toContain('Code copied')
+  })
+
+  it('copies a fresh code to the clipboard by itself', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    await mount()
+    await click('Sign in with ChatGPT')
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenLastCalledWith(attempt.user_code)
+    expect(container.textContent).toContain('Code copied to your clipboard.')
+    expect(button('Copy code').disabled).toBe(false)
+    await advance(3000)
+    expect(container.textContent).toContain('Waiting for approval in your browser')
   })
 
   it.each(['local', 'vault'])('keeps the %s session while switching and supports explicit logout', async (source) => {

@@ -105,7 +105,8 @@ export interface KeyChoice extends BaseChoice {
   credentialError?: string
 }
 
-/** Signs in with a device flow from the ADE (GitHub Copilot). */
+/** Signs in with a device flow from the ADE (GitHub Copilot, and any
+ * running provider that registers `login::start` and `login::poll`). */
 export interface DeviceChoice extends BaseChoice {
   kind: 'device'
   provider: DeviceProvider
@@ -182,6 +183,12 @@ export interface ChoiceInputs {
   tools: readonly ToolScan[]
   providers: readonly ProviderState[]
   detections: readonly KeyDetection[]
+  /**
+   * The device providers the engine serves now (`discoverDeviceProviders`),
+   * on top of the catalog's: a running provider the catalog never heard of
+   * gets its row and sign-in from its `login::*` functions.
+   */
+  deviceProviders?: readonly DeviceProvider[]
 }
 
 /**
@@ -193,6 +200,7 @@ export function providerChoices({
   tools,
   providers,
   detections,
+  deviceProviders = [],
 }: ChoiceInputs): ProviderChoice[] {
   const byProvider = new Map(providers.map((entry) => [entry.id, entry]))
   const byName = new Map(detections.map((entry) => [entry.name, entry]))
@@ -242,7 +250,22 @@ export function providerChoices({
     }
   })
 
-  const devices: DeviceChoice[] = DEVICE_PROVIDERS.map((provider) => {
+  // A subscription provider (Codex) signs in on its own row; the catalog's
+  // device providers come first, then any the engine serves besides them.
+  const subscriptionIds = new Set(
+    SUBSCRIPTION_PROVIDERS.map((provider) => provider.providerId),
+  )
+  const deviceList = [
+    ...DEVICE_PROVIDERS,
+    ...deviceProviders.filter(
+      (provider) =>
+        !subscriptionIds.has(provider.providerId) &&
+        !DEVICE_PROVIDERS.some(
+          (known) => known.providerId === provider.providerId,
+        ),
+    ),
+  ]
+  const devices: DeviceChoice[] = deviceList.map((provider) => {
     const state = byProvider.get(provider.providerId)
     const ready = state !== undefined && servesUsableModels(state)
     return {
@@ -256,7 +279,7 @@ export function providerChoices({
       recommended: false,
       reason: ready
         ? `Connected — models from ${provider.plan}.`
-        : `Sign in with GitHub in your browser — uses ${provider.plan}, no API key.`,
+        : `Sign in with ${provider.site} in your browser — uses ${provider.plan}, no API key.`,
       modelCount: state?.modelCount ?? 0,
     }
   })

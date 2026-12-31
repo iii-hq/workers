@@ -49,6 +49,7 @@ function controller(
     envFile: '.env',
     installed: new Set(['llm-router']),
     consoleConfig: null,
+    deviceProviders: [],
     browser: null,
     browserError: null,
     waitingFor: [],

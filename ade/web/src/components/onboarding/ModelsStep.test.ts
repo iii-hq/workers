@@ -103,7 +103,7 @@ describe('connectBlocker', () => {
     expect(
       connectBlocker({ waitingSignIn: claude, nothingToDo: true }),
     ).toEqual({
-      text: 'Sign in to Claude Code, then scan again',
+      text: 'Sign in to Claude Code to connect it',
       target: 'claude-code',
     })
     expect(
