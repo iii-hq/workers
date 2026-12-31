@@ -41,6 +41,28 @@ fn what_nobody_reads_makes_no_difference() {
     );
 }
 
+// Prevents: a part with a `<br/>` in it, as React writes every line break,
+// counting as empty: a watch of it would not start, or would tell that all of
+// it went.
+#[test]
+fn a_line_break_empties_no_element_around_it() {
+    for br in ["<br>", "<BR>", "<br/>", "<br />", "<br class=x/>", "<hr/>"] {
+        let page = html(&format!(
+            "<main><section id=hero><H1>World Fair{br}<b>Returns</b></h1><p>Tickets soon</p></section>\
+             <div class=ad>Buy{br}shoes</div><p>Contact</p></main>"
+        ));
+        let hero = read(&page, &part(Some("#hero"))).unwrap();
+        assert_eq!(
+            hero.lines,
+            ["World Fair", "Returns", "Tickets soon"],
+            "{br}"
+        );
+        let whole = read(&page, &part(None)).unwrap();
+        let left = ["World Fair", "Returns", "Tickets soon", "Contact"];
+        assert_eq!(whole.lines, left, "{br}");
+    }
+}
+
 #[test]
 fn the_clock_and_the_counter_of_a_page_make_no_difference() {
     for (a, b) in [

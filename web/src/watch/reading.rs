@@ -256,8 +256,14 @@ fn prepare(html: &str) -> String {
         } else if !name.is_empty() && !INLINE.contains(&name) {
             out.push('\n');
         }
-        out.push('<');
-        at = inside;
+        out.push_str(if closes { "</" } else { "<" });
+        out.push_str(name);
+        at = inside + usize::from(closes) + name.len();
+        // The parser takes `br/` and `BR` for names of their own and waits for
+        // their end: every element around such a line break would look empty.
+        if !closes && lower[at..].starts_with('/') {
+            out.push(' ');
+        }
     }
     copy(&mut out, &html[at..], keep_breaks);
     out
