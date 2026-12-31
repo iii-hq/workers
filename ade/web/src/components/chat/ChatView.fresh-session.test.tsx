@@ -284,8 +284,12 @@ function later<T>() {
     refuse: (text: string) => now(() => refuse(new Error(text))),
   }
 }
-const strip = () =>
-  [...host.querySelectorAll('.composer-queue-row')].map((li) => li.textContent)
+const queuedRows = () => [
+  ...host.querySelectorAll('[aria-label="queued messages"] .chat-queued'),
+]
+const wordsOf = (row: Element) =>
+  row.querySelector('[data-queued-bubble]')?.textContent
+const strip = () => queuedRows().map(wordsOf)
 
 // Prevents: a `/clear` that is sent too early, or once more for each message.
 it('says so above the composer, and goes out right before the next message', async () => {
@@ -438,9 +442,7 @@ describe('in the queue', () => {
     await say('/clear')
     await say('After.')
     expect(strip()).toHaveLength(3)
-    const clear = [...host.querySelectorAll('.composer-queue-row')].find(
-      (li) => li.textContent === '/clear',
-    )
+    const clear = queuedRows().find((row) => wordsOf(row) === '/clear')
     const button = (label: string) =>
       clear?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
     expect(button('Edit')?.disabled).toBe(true)
@@ -588,7 +590,11 @@ describe('between `/clear` and its message', () => {
     'it is kept to be found: %s',
     async (how) => {
       const clear = later<boolean>()
-      await open(quiet({ clearSession: () => clear.promise }))
+      const stream = (() =>
+        (async function* () {
+          yield { kind: 'turn-status', phase: 'accepted' }
+        })()) as unknown as ChatBackend['stream']
+      await open(quiet({ clearSession: () => clear.promise, stream }))
       await say('/clear')
       await say('What now?')
       expect([...kept.values()].map(({ text }) => text)).toEqual(['What now?'])
@@ -611,10 +617,13 @@ describe('between `/clear` and its message', () => {
     await open(quiet({ clearSession }))
     await say('/clear')
     await say('What now?')
+    // It waits in the composer until the harness has the message before it.
     await say('/clear')
-    await say('And then?')
     expect(sent).toEqual(['/clear'])
     await clear.answer(false)
+    expect(sent).toEqual(['/clear', 'What now?'])
+    expect(banner()).not.toBeNull()
+    await say('And then?')
     expect(sent).toEqual(['/clear', 'What now?', '/clear', 'And then?'])
   })
 
@@ -714,7 +723,8 @@ describe('a message in front of `/clear` that is taken out while the chat works'
     queue.dropClear()
     await write('Now.')
     await press('queue message')
-    expect(queue.texts()).toEqual(['After.', 'Before. Now.'])
+    // Still in front of what stood behind it.
+    expect(queue.texts()).toEqual(['Before. Now.', 'After.'])
     if (ran) expect(lastNotice()).toContain(behind)
     else expect(lastNotice()).toBeUndefined()
   })
