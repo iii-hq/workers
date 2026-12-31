@@ -1102,6 +1102,15 @@ impl Worker {
         let waits_ms = own_settings
             .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
             .flatten();
+        let mut defaults = String::new();
+        if own_settings {
+            let asked = self.call_defaults(id, &target, cwd_path);
+            let (given, ended) = self.watching_stop(id, asking.as_deref(), asked).await;
+            if ended {
+                return Err(EnsureError::Stopped);
+            }
+            defaults = given;
+        }
         // Claude Code takes `--dangerously-skip-permissions`,
         // `--permission-mode` and the gate of a conversation with limits
         // only at its start, and its daemon resumes a
@@ -1145,7 +1154,9 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
+        if own_settings
+            && let Err(error) = self.write_conversation_settings(id, waits_ms, &defaults)
+        {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
