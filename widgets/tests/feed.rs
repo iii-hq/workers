@@ -239,12 +239,47 @@ async fn what_does_something_as_it_is_observed_is_in_no_widget() {
 
 /// The whole worker on an engine of its own, over the folder of `bench`.
 async fn booted(bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
-    let mini = Mini::start().await;
+    booted_on(Mini::start().await, bench)
+}
+
+fn booted_on(mini: Mini, bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
     let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
     let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
     let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
     (mini, iii, worker)
+}
+
+/// What was deleted while the worker was off, it hears of from nobody. `null` is
+/// what session-manager says of a conversation it doesn't have, and nothing else is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_forgets_the_widgets_of_a_deleted_conversation() {
+    for (talk, stays) in [
+        (json!({}), true),
+        (json!("busy"), true),
+        (Value::Null, false),
+    ] {
+        let bench = bench();
+        let written = bench.worker.write(writing(&[])).await;
+        let id = written
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+            .widget
+            .id;
+        let (mini, _iii, worker) = booted_on(Mini::with_talk(talk.clone()).await, &bench);
+        let asked = |frame: &Value| frame["function_id"] == "session::get";
+        mini.wait("the question", asked).await;
+        let there = async || {
+            let id = id.clone();
+            worker.shelf(move |shelf| shelf.get(&id)).await.is_ok()
+        };
+        for _ in 0..if stays { 10 } else { 100 } {
+            if !there().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(there().await, stays, "{talk}");
+    }
 }
 
 /// It is an app that draws widgets, by its own word, or a worker. An agent would
@@ -257,14 +292,14 @@ async fn an_agent_is_told_of_no_widget_and_is_no_app() {
     let (mini, _iii, worker) = booted(&bench).await;
     let is_it = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == CHANGES;
     mini.wait(CHANGES, is_it).await;
-    for (target, code) in [
-        ("harness::observer::deliver", json!("not_allowed")),
-        ("harness::outside::on-event", json!("not_allowed")),
-        ("iii-app-7::on-widgets", Value::Null),
+    for (revision, target, code) in [
+        (2, "harness::observer::deliver", json!("not_allowed")),
+        (3, "harness::outside::on-event", json!("not_allowed")),
+        (4, "iii-app-7::on-widgets", Value::Null),
     ] {
         mini.say(
             json!({ "type": "observeradded", "function_id": CHANGES, "namespace": "default",
-            "revision": 2, "observer": { "id": target, "args": { "draws": 99 }, "filters": {},
+            "revision": revision, "observer": { "id": target, "args": { "draws": 99 }, "filters": {},
                 "target": target, "capture": ["output"] } }),
         );
         let is_ack = |frame: &Value| frame["type"] == "observerack" && frame["id"] == target;

@@ -213,10 +213,15 @@ impl Others for Engine {
             let Some(id) = next.take() else { break };
             let ask = json!({ "session_id": id });
             let answer = self.ask("session::get", ask, ASK_MS).await?;
-            let meta = &answer["meta"];
-            if !meta.is_object() {
+            if answer.is_null() {
                 // One above that is gone puts nothing away.
                 break;
+            }
+            let meta = &answer["meta"];
+            if !meta.is_object() {
+                // Not a word on whether it is there: widgets are deleted by this answer.
+                let why = "session-manager: what session::get answered can't be read";
+                return Err(refuse(codes::OFFLINE, why.to_string()));
             }
             let of_this = talk.get_or_insert(Talk {
                 busy: meta["status"] == "working",

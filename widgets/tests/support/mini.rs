@@ -15,8 +15,8 @@ pub struct Mini {
     says: mpsc::UnboundedSender<Value>,
 }
 
-/// What it answers `frame` with.
-fn answer(frame: &Value) -> Value {
+/// What it answers `frame` with, and `session::get` with `talk`.
+fn answer(frame: &Value, talk: &Value) -> Value {
     let id = &frame["id"];
     match frame["type"].as_str().unwrap_or_default() {
         "registerfunction" => {
@@ -27,6 +27,10 @@ fn answer(frame: &Value) -> Value {
         "unobserve" => {
             json!({ "type": "observerstatechanged", "id": id, "state": "disposed", "fires": 0 })
         }
+        "invokefunction" if frame["function_id"] == "session::get" => {
+            json!({ "type": "invocationresult", "invocation_id": frame["invocation_id"],
+            "function_id": "session::get", "result": talk })
+        }
         "invokefunction" if !frame["invocation_id"].is_null() => {
             json!({ "type": "invocationresult", "invocation_id": frame["invocation_id"],
             "function_id": frame["function_id"], "result": null })
@@ -36,7 +40,12 @@ fn answer(frame: &Value) -> Value {
 }
 
 impl Mini {
+    /// Every conversation is there.
     pub async fn start() -> Self {
+        Self::with_talk(json!({ "meta": { "status": "idle" } })).await
+    }
+
+    pub async fn with_talk(talk: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -55,7 +64,7 @@ impl Mini {
                     frame = socket.next() => {
                         let Some(Ok(frame)) = frame else { return };
                         let Ok(frame) = serde_json::from_str(frame.to_text().unwrap_or_default()) else { continue };
-                        let answer = answer(&frame);
+                        let answer = answer(&frame, &talk);
                         kept.lock().unwrap().push(frame);
                         if !answer.is_null() {
                             socket.send(text(answer)).await.unwrap();
