@@ -222,6 +222,16 @@ record a worker keeps for a chat carries `conversation_id`, taken from the
 call's `iii.session.id` baggage, else from the caller's input. It decides what
 is shown, never what is allowed.
 
+A page with tabs of its own (web pages, files, terminals) lends them to its
+panel's row, so a panel has one row of tabs and not two. When `lendTabs` is
+there, call it from an effect, at once with `tabs: null` and again when
+something shown changes, and draw neither a strip nor a `PageHeader`: split,
+expand and close stand at the end of the row. When it's absent (an older
+console, `#/worker/<scope>`), draw your own. The gear leaves with the header:
+offer `openConfiguration?.()` in a menu of the page. A tab is data (`title`,
+`glyph`, `state`, `unsaved`, …), never an element. `onClose` resolves with
+whether the tab is closed; to ask first, call `bringToFront?.()`, then ask.
+
 Live data: a page registers a handler over `host.iii` with an id like
 `iii::<worker>-ui::events` and observes its worker's event functions with
 `<id>::<browserId>` as the target (the `iii::` prefix keeps it out of the

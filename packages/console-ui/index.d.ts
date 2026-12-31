@@ -244,8 +244,8 @@ export interface LentTabs {
       field: on a double click (but for a tab with `preview`), and by "Rename"
       in the right-click menu, which it adds. */
   onRename?(id: string, title: string): void
-  /** The right-click menu of a tab, asked for when it opens. Without it, or
-      with no rows, there is none. */
+  /** The rows of a tab's right-click menu, asked for when it opens. Holding a
+      finger on a tab picks it up instead, so offer them elsewhere too. */
   menu?(id: string): readonly LentMenuItem[]
   /** What the row's + offers for this page. */
   onNew?: { label: string; run(): void }

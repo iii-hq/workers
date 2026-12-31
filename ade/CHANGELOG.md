@@ -108,6 +108,10 @@
 - **The key that fills the workspace with a panel works with none open, too.** With only the chat on
   screen, Alt+Shift+E (⌃⌘E on a Mac) opens the panel you closed last and fills the workspace with
   it, or an empty one where you pick a page. The same key then shows the chat beside it.
+- **One row of tabs in a panel.** A page with tabs of its own, such as files or web pages, can show
+  them in the panel's row beside the other pages, instead of in a second row below it: with their
+  picture, who has them, unsaved work, a new name on a double click and a menu on a right click.
+  For pages of workers: `lendTabs` in `PageRenderProps`. Nothing changes for a page that doesn't.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
