@@ -28,6 +28,9 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::chat::relay::{CallerGone, FrameSink, ReadEvent, RelayRead, RouterChannel};
 
+/// How the SDK says that nobody reads a stream any more.
+const READER_LEFT: &str = "its reader left";
+
 enum SinkMsg {
     Frame(String),
     Close,
@@ -105,10 +108,12 @@ fn spawn_writer_forwarder(iii: IIIClient, r: StreamChannelRef) -> Arc<SdkSink> {
         }
         if let Some(output) = writer {
             match output.close().await {
-                // Its reader has left: after every ordinary answer, since the
-                // relay stops reading at the last frame, and after a stop.
-                Ok(()) | Err(Error::StreamClosed(_)) => {}
+                Ok(()) => {}
                 Err(_) if write_failed => {}
+                // After every ordinary answer, since the relay stops reading at
+                // the last frame, and after a stop. The SDK has this error for a
+                // stream it could not open, too, and only its text tells them apart.
+                Err(Error::StreamClosed(why)) if why.ends_with(READER_LEFT) => {}
                 Err(error) => {
                     tracing::info!(channel_id = %r.channel_id, %error, "router stream: closing the write end failed");
                 }
