@@ -13,6 +13,7 @@ import type {
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SavedEngine } from './engines'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
@@ -155,6 +156,33 @@ describe('namespaced browser connection', () => {
         },
       },
     ])
+  })
+
+  it('says whether the person trusts the saved engine it is on', async () => {
+    vi.stubGlobal('window', { location: { href: 'http://console.test/' } })
+    vi.stubGlobal('document', { baseURI: 'http://console.test/' })
+    const direct = {
+      id: 'engine-b',
+      name: 'Engine B',
+      url: 'ws://127.0.0.1:1',
+      addedAt: 1,
+    }
+    const cloud = { ...direct, cloud: { team: 't', computer: 'c' } }
+    const connect = async (saved: SavedEngine) => {
+      __setIiiClientDepsForTests({
+        savedEngine: () => saved,
+        registerWorker: () => fakeSdk().sdk,
+      })
+      return (await getIiiClient()).connection.saved
+    }
+    for (const saved of [direct, cloud]) {
+      expect(await connect(saved)).toEqual({
+        id: 'engine-b',
+        name: 'Engine B',
+        trusted: false,
+      })
+      expect((await connect({ ...saved, trusted: true }))?.trusted).toBe(true)
+    }
   })
 
   it('uses the namespace returned by the runtime endpoint', async () => {

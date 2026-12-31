@@ -110,7 +110,8 @@ impl Drop for Machine {
 }
 
 impl Machine {
-    async fn boot(binaries: &Binaries) -> Self {
+    /// `provider`: in the settings of `identity`, which finds the only one itself.
+    async fn boot(binaries: &Binaries, provider: &str) -> Self {
         // Free again at the end of the block: the engine takes it.
         let port = {
             let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -125,7 +126,7 @@ impl Machine {
             ),
         )
         .unwrap();
-        write("identity.yaml", "provider: oidc\n".into()).unwrap();
+        write("identity.yaml", format!("provider: \"{provider}\"\n")).unwrap();
         let url = format!("ws://127.0.0.1:{port}");
         let mut machine = Self {
             running: Vec::new(),
@@ -194,7 +195,7 @@ impl Machine {
 
     /// The machine a team is on, whose people come from `provider`.
     async fn team(binaries: &Binaries, provider: &FakeProvider, host: &str) -> Self {
-        let machine = Self::boot(binaries).await;
+        let machine = Self::boot(binaries, "oidc").await;
         let setup = json!({ "name": host, "url": machine.url });
         machine.get("identity::team::setup", setup).await;
         let entry = json!({ "id": "identity-oidc" });
@@ -294,7 +295,7 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
     let (a, b, member) = tokio::join!(
         Machine::team(&binaries, &provider, "clara"),
         Machine::team(&binaries, &provider, "mallory"),
-        Machine::boot(&binaries),
+        Machine::boot(&binaries, ""),
     );
     let renewed = Arc::new(AtomicBool::new(false));
     let theirs = client(&member.url, "oauth");

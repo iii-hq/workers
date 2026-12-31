@@ -56,8 +56,8 @@ provider: oidc
 
 ### On a member's machine
 
-`provider: oidc` in the settings of `identity`. In those of `oauth` the provider,
-and a token with the address of the team's server in its name:
+In the settings of `oauth` the provider, and a token with the address of the
+team's server in its name:
 
 ```yaml
 providers:
@@ -79,7 +79,9 @@ iii call identity::join url=wss://team.example.com
 ```
 
 Check before you sign in that the server is the one you mean to join and that the
-page names the provider you know. `identity-oidc` itself needs no settings here.
+page names the provider you know. `identity-oidc` itself needs no settings here,
+and `identity` finds it. Only if another provider's worker is here too, such as
+`iii-cloud`, set `provider: oidc` in the settings of `identity`.
 
 ## Configuration
 
