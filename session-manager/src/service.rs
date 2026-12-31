@@ -4199,6 +4199,7 @@ mod tests {
                     .cloned(),
                 unset: None,
                 touch: None,
+                expected_title: None,
             })
             .await
             .expect("patch");
@@ -4222,6 +4223,7 @@ mod tests {
                 set: on_branch("fix/till").as_object().cloned(),
                 unset: None,
                 touch: Some(false),
+                expected_title: None,
             })
             .await
             .expect("patch");
