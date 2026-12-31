@@ -381,11 +381,14 @@ mod tests {
         let cases = |part: &str| fixtures[part].as_array().unwrap().clone();
         let stored =
             |case: &Value| json!({ "chatPanels": { "c": { "at": 1, "panels": case["panels"] } } });
-        let same = |layout: &Value, case: &Value| {
-            assert_eq!(json!(panels_of(layout, "c")), case["expect"], "{case}");
+        // A chat without panels is forgotten: nothing is what an empty list says.
+        let written = |layout: &Value, case: &Value| {
+            let panels = layout.pointer("/chatPanels/c/panels").cloned();
+            assert_eq!(panels.unwrap_or(json!([])), case["expect"], "{case}");
         };
         for case in cases("read") {
-            same(&stored(&case), &case);
+            let read = panels_of(&stored(&case), "c");
+            assert_eq!(json!(read), case["expect"], "{case}");
         }
         for case in cases("open") {
             let mut layout = stored(&case);
@@ -395,18 +398,12 @@ mod tests {
             };
             let screen = case["screen"].as_str().unwrap();
             open(&mut layout, "c", screen, side, None, || "new".into(), 7);
-            assert_eq!(
-                layout["chatPanels"]["c"]["panels"], case["expect"],
-                "{case}"
-            );
+            written(&layout, &case);
         }
         for case in cases("close") {
             let mut layout = stored(&case);
             assert!(close(&mut layout, "c", case["screen"].as_str().unwrap(), 7));
-            assert_eq!(
-                layout["chatPanels"]["c"]["panels"], case["expect"],
-                "{case}"
-            );
+            written(&layout, &case);
         }
         for case in cases("owners") {
             let screen = case["screen"].as_str().unwrap();
