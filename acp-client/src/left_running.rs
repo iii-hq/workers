@@ -43,6 +43,19 @@ struct Command {
     listed: bool,
 }
 
+impl Command {
+    fn learn(&mut self, update: &Value) {
+        if let Some(title) = update["title"].as_str().filter(|title| !title.is_empty()) {
+            self.title = single_line(title, TITLE);
+        }
+        let output = content_lines(&update["content"]).join("\n");
+        if !output.trim().is_empty() {
+            self.output = output;
+        }
+        self.failed |= update["status"] == "failed";
+    }
+}
+
 /// The commands of one process on the chat's own session.
 #[derive(Default)]
 pub(crate) struct LeftRunning {
@@ -85,10 +98,13 @@ impl LeftRunning {
         let at = match self.running.iter().position(|command| command.id == id) {
             Some(at) => at,
             None => {
-                // Another update of one that ended is no step of the model's.
-                if !self.unseen.iter().any(|command| command.id == id) {
-                    self.unseen.clear();
+                // The list can drop a command before its own end comes, which
+                // still says how it ended. It is no step of the model's.
+                let mut over = self.unseen.iter_mut().chain(&mut self.ended);
+                if let Some(command) = over.find(|command| command.id == id) {
+                    return command.learn(update);
                 }
+                self.unseen.clear();
                 // Reading and searching are commands too.
                 if !update["rawInput"]["command"].is_string() {
                     return;
@@ -106,21 +122,9 @@ impl LeftRunning {
                 self.running.len() - 1
             }
         };
-        let command = &mut self.running[at];
-        if let Some(title) = update["title"].as_str().filter(|title| !title.is_empty()) {
-            command.title = single_line(title, TITLE);
-        }
-        let output = content_lines(&update["content"]).join("\n");
-        if !output.trim().is_empty() {
-            command.output = output;
-        }
-        match update["status"].as_str() {
-            Some("completed") => self.end(at),
-            Some("failed") => {
-                command.failed = true;
-                self.end(at);
-            }
-            _ => {}
+        self.running[at].learn(update);
+        if let Some("completed" | "failed") = update["status"].as_str() {
+            self.end(at);
         }
     }
 
@@ -433,5 +437,26 @@ mod tests {
             background.note(&ended("c", "completed", ""), Some("t1"));
             assert!(background.take(keep).is_some());
         }
+    }
+
+    /// Prevents: a failed command told as ended with nothing printed, because
+    /// Codex took it off its list before it said how it ended.
+    #[test]
+    fn an_end_that_comes_after_the_list_dropped_the_command_still_counts() {
+        let mut background = LeftRunning::default();
+        background.note(&started("c1", "make"), Some("t1"));
+        background.state(&json!({"background": [{"type": "terminal", "terminalId": "c1"}]}));
+        background.turn_over(false);
+        background.state(&json!({"background": []}));
+        background.note(&ended("c1", "failed", "boom\nexit code 3"), None);
+        let told = background.take(keep);
+        assert_eq!(
+            told.as_ref().unwrap()["details"]["background"]["turn_id"],
+            "t1"
+        );
+        let text = text(told);
+        assert!(text.contains("failed with exit code 3"), "{text}");
+        assert!(text.contains("/files/output-c1.txt"), "{text}");
+        assert_eq!(background.take(keep), None);
     }
 }

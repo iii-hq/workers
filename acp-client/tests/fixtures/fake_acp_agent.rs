@@ -44,7 +44,8 @@
 //!   `exit` (exits with `exit_code`, default 1, without answering);
 //!   `exit_after_end` exits with that code right after an `end`, before
 //!   any `later`. After the answer, `later`: updates sent with `later_delay_ms` before each,
-//!   as an agent whose sub-agents work on after its turn.
+//!   as an agent whose sub-agents work on after its turn; `exit_after_later`
+//!   exits with that code right after them.
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
 //!   end the agent: it is stuck in its turn until a signal ends it.
 //! - `prompt_image` (default true): the `promptCapabilities.image` the
@@ -697,6 +698,9 @@ impl Agent {
         }
         let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));
         self.updates(session, &step["later"], later);
+        if let Some(code) = step["exit_after_later"].as_i64() {
+            std::process::exit(code as i32);
+        }
     }
 
     /// A v2 prompt taken in: each of its blocks echoed as one user message,

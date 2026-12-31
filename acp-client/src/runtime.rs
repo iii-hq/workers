@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -54,6 +55,11 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const TELL_AGAIN: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -160,6 +166,9 @@ pub struct RunTimings {
     pub quiet: Duration,
     pub shutdown: Duration,
     pub render_timeout: Duration,
+    /// The waits before each try to go on with a chat after a command it left
+    /// running: the harness can be away for a moment, as for an update.
+    pub tell_again: Vec<Duration>,
 }
 
 impl Default for RunTimings {
@@ -177,6 +186,7 @@ impl Default for RunTimings {
             quiet: QUIET,
             shutdown: SHUTDOWN,
             render_timeout: RENDER_TIMEOUT,
+            tell_again: TELL_AGAIN.to_vec(),
         }
     }
 }
@@ -417,6 +427,7 @@ impl Runs {
             live: Mutex::default(),
             stopping: Mutex::default(),
             turn: Mutex::default(),
+            stops: Arc::default(),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
         Ok((conv, replaced))
@@ -447,6 +458,9 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
+    /// How often it was told to stop: what is still under way with no turn
+    /// goes no further once this grew.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 /// An agent process with its ACP session open.
@@ -497,6 +511,8 @@ pub(crate) struct Live {
     /// Whether this agent needs a turn after a command ends.
     pub(crate) continues_commands: bool,
     pub(crate) left_running: LeftRunning,
+    /// The conversation's count of stops.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -975,6 +991,9 @@ impl Manager {
             .filter(|c| c.key == key)
             .cloned();
         conv.is_some_and(|conv| {
+            if event.stops() {
+                conv.stops.fetch_add(1, Ordering::SeqCst);
+            }
             lock(&conv.turn).as_ref().is_some_and(|h| {
                 h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })

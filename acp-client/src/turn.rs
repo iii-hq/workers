@@ -243,6 +243,8 @@ struct Turn {
     /// Why the agent ended the turn early, from its stop reason: written
     /// after the turn's output.
     early_stop: Option<Value>,
+    /// The person's stop came, read or not.
+    stop_came: bool,
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
@@ -321,6 +323,7 @@ pub(crate) async fn run(
         said_no: false,
         held_notice: None,
         early_stop: None,
+        stop_came: false,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
@@ -440,7 +443,10 @@ impl Turn {
                 kept
             }
             None => match self.start(&cwd, events).await? {
-                Some(started) => slot.insert(started),
+                Some(mut started) => {
+                    started.stops = conv.stops.clone();
+                    slot.insert(started)
+                }
                 None => return Ok(StopReason::Aborted),
             },
         };
@@ -550,11 +556,16 @@ impl Turn {
         self.row.left_out = Some(self.row.cwd.clone());
     }
 
-    /// A stale turn writes and saves nothing more.
+    /// A stale turn writes and saves nothing more. A stop of the person's that
+    /// nobody read before the agent's own end is why the agent ended.
     fn note(&mut self, event: &TurnEvent) {
-        if let TurnEvent::Stale = event {
-            self.stale = true;
-            self.writer.mute();
+        match event {
+            TurnEvent::Stale => {
+                self.stale = true;
+                self.writer.mute();
+            }
+            TurnEvent::Cancel => self.stop_came = true,
+            _ => {}
         }
     }
 
@@ -790,6 +801,7 @@ impl Turn {
                     named: Named::default(),
                     continues_commands,
                     left_running: LeftRunning::default(),
+                    stops: Arc::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -2065,7 +2077,7 @@ impl Turn {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
-                        self.permission(rpc, folder, &mut live.named, id, params)
+                        self.permission(rpc, folder, &mut live.named, id, params, false)
                             .await
                     }
                 }
@@ -2211,7 +2223,7 @@ impl Turn {
     /// folder) is answered with its allow option at once, with no card.
     /// Otherwise the person answers on a card; one that comes while a card is
     /// open waits for its own, and one that cannot be a card is declined,
-    /// never allowed on the person's behalf.
+    /// never allowed on the person's behalf. `waited`: its turn came.
     async fn permission(
         &mut self,
         rpc: &RpcClient,
@@ -2219,6 +2231,7 @@ impl Turn {
         named: &mut Named,
         mut id: Value,
         mut params: Value,
+        waited: bool,
     ) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
         if rpc.wire() != Wire::V2
@@ -2293,7 +2306,8 @@ impl Turn {
             None => permission::card(&params, name),
         };
         if let Some(card) = card {
-            if self.question.is_some() {
+            // Those that wait came first.
+            if self.question.is_some() || !waited && !self.waiting.is_empty() {
                 self.wait(rpc, id, params);
                 return;
             }
@@ -2347,8 +2361,15 @@ impl Turn {
     /// The next request that waited, judged now: the chat's mode may have changed.
     async fn show_waiting(&mut self, live: &mut Live) {
         if let Some(Waiting { id, params, rpc }) = self.waiting.pop_front() {
-            self.permission(&rpc, live.folder.as_ref(), &mut live.named, id, params)
-                .await;
+            self.permission(
+                &rpc,
+                live.folder.as_ref(),
+                &mut live.named,
+                id,
+                params,
+                true,
+            )
+            .await;
         }
     }
 
@@ -2649,6 +2670,9 @@ impl Turn {
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
         let mut early_stop = self.early_stop.take();
+        if status == Cancelled && self.stop_came {
+            early_stop = None;
+        }
         // Codex ends its turn for a no as for a cancel, and its adapter names both the
         // same: after a no the person decides how to go on.
         let mut by = None;

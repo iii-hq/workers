@@ -33,12 +33,6 @@ use crate::writer::TranscriptWriter;
 /// How many cancelled permission requests one stretch between turns tells.
 const MAX_DECLINED_NOTICES: u32 = 3;
 const SEND_TIMEOUT_MS: u64 = 30_000;
-/// The harness can be away for a moment, as for an update.
-const SEND_AGAIN: [Duration; 3] = [
-    Duration::ZERO,
-    Duration::from_secs(10),
-    Duration::from_secs(60),
-];
 
 /// The process with no turn, read by its task, which hands it to the turn
 /// that wakes it and stops it otherwise. It stays in `conv.live` until the
@@ -315,7 +309,13 @@ async fn read(
         tokio::select! {
             woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
-                let Some(message) = message else { break (true, None) };
+                let Some(message) = message else {
+                    // It exited by itself: what ended before is still told.
+                    while live.left_running.due().is_some() {
+                        tell(&manager, &conv, &mut live).await;
+                    }
+                    break (true, None);
+                };
                 if let Inbound::State { session_id, state } = &message
                     && *session_id == live.acp_session_id
                 {
@@ -331,7 +331,7 @@ async fn read(
                 live.tick().await;
             }
             () = sleep_until(stops) => break (true, None),
-            () = sleep_until(told.unwrap_or(last)), if told.is_some() => tell(&manager, &mut live).await,
+            () = sleep_until(told.unwrap_or(last)), if told.is_some() => tell(&manager, &conv, &mut live).await,
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
@@ -358,8 +358,9 @@ async fn read(
 }
 
 /// Goes on with the chat after commands it left running. The harness queues
-/// the turn when another one runs.
-async fn tell(manager: &Manager, live: &mut Live) {
+/// the turn when another one runs. A stop meanwhile, or a chat that left this
+/// agent, ends the tries; what the harness took before is the harness's to stop.
+async fn tell(manager: &Manager, conv: &Arc<Conversation>, live: &mut Live) {
     let mut folder = Folder::new(manager.options.uploads_cache.clone());
     let told = live.left_running.take(|name, output| {
         let saved = folder.text(name, output);
@@ -379,10 +380,16 @@ async fn tell(manager: &Manager, live: &mut Live) {
         "options": {"require_existing_session": true},
     });
     let host = manager.host().clone();
+    let waits = manager.options.run.tell_again.clone();
+    let (stops, conv) = (conv.stops.load(Ordering::SeqCst), Arc::downgrade(conv));
     // On its own: the turn it starts waits for this task to hand the process over.
     tokio::spawn(async move {
-        for wait in SEND_AGAIN {
+        for wait in waits {
             sleep(wait).await;
+            let now = conv.upgrade().map(|c| c.stops.load(Ordering::SeqCst));
+            if now != Some(stops) {
+                return;
+            }
             let sent = host
                 .call("harness::send", payload.clone(), SEND_TIMEOUT_MS)
                 .await;
@@ -486,10 +493,16 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let folder = live.folder.as_ref();
     let allow = match permission {
         true => {
+            let stops = live.stops.load(Ordering::SeqCst);
             let level = match live.limited {
                 true => AutoAllow::Off,
                 false => manager.level_now(&live.session_id, &live.key).await,
             };
+            // As in a turn: a stop while the mode was read wins over it.
+            if live.stops.load(Ordering::SeqCst) != stops {
+                let _ = rpc.respond(id, Ok(permission::cancelled()));
+                return;
+            }
             allow::answer(level, params, folder, &live.named)
         }
         false => None,

@@ -2160,3 +2160,41 @@ async fn a_nested_card_result_cut_off_before_it_is_written_is_written_by_the_sto
     subagents.lose(&mut mapper).await;
     assert_eq!(nested_results(&host), 2);
 }
+
+/// Prevents: a request that is allowed after Stop, because the chat's mode was
+/// still being read when it came.
+#[tokio::test]
+async fn a_stop_while_the_mode_is_read_between_turns_wins_over_full() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore")],
+        "later_delay_ms": 800,
+        "later": [raw_permission("bg-1")],
+    }]});
+    let s = boot_with(
+        script,
+        json!({}),
+        json!({"auto_allow": null}),
+        fast_run(),
+        None,
+    )
+    .await;
+    let gate = "approval::get-settings";
+    let settings = json!({"settings": {"mode": "full"}, "source": "stored"});
+    s.host.answer(gate, settings);
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    // What the turn's end still tells reads the mode too.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = s.host.calls().iter().filter(|(id, _)| id == gate).count();
+    s.host.delay_state(gate, "", Duration::from_secs(1), 1);
+    eventually("the mode is being read", || async {
+        s.host.calls().iter().filter(|(id, _)| id == gate).count() > before
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake"});
+    let id = "acp-fake::harness::cancel";
+    s.host.invoke(id, stop).await.unwrap();
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "bg-1").await, cancelled);
+}

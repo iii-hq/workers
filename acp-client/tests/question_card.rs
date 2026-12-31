@@ -20,6 +20,7 @@ use support::{
 const OPEN: &str = "harness::ask::open";
 const WITHDRAW: &str = "harness::ask::withdraw";
 const ANSWER: &str = "acp-fake::harness::answer";
+const STATE_SET: &str = "acp-client::state::compare-and-set";
 
 fn permission(options: Value) -> Value {
     json!({"toolCall": {"toolCallId": "t1", "title": "Run ls"}, "options": options})
@@ -636,6 +637,36 @@ async fn a_request_while_a_card_is_open_gets_its_own_card_next() {
     assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+/// Prevents: a request that waits behind a later one, which came as the first
+/// card was answered.
+#[tokio::test]
+async fn a_new_request_waits_behind_those_that_wait() {
+    // Which of the two the turn sees first then is left to chance.
+    for _ in 0..4 {
+        let mut last = permission(allow_reject());
+        last["id"] = json!("last");
+        let text = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "on"}});
+        let step = json!({"updates": [text], "delay_ms": 600, "permission": last});
+        let s = boot(asks_both(step), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let first = opened(&s, 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Storing that the first is over takes until the last one is there.
+        let slow = Duration::from_secs(1);
+        s.host.delay_state(STATE_SET, SESSION_SCOPE, slow, 1);
+        let req = json!({"question_id": first});
+        assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+        for (n, id) in [(2, "perm-2"), (3, "last")] {
+            let req = json!({"question_id": opened(&s, n).await});
+            assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+            assert_eq!(answer_to(&s, id).await, selected("allow"));
+        }
+        cancel_turn(&s).await;
+        s.completed("s1", "t1").await;
+    }
 }
 
 #[tokio::test]

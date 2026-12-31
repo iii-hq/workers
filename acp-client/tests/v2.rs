@@ -1970,3 +1970,61 @@ async fn other_v2_agents_do_not_get_an_extra_turn_after_a_command() {
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     assert!(sends(&s).is_empty());
 }
+
+/// Prevents: a chat that goes on after Stop, because the notice of a command
+/// did not reach the harness at first and is sent again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_the_tries_to_go_on_with_the_chat() {
+    for stop in [true, false] {
+        let steps = json!([{"updates": left_running(), "later_delay_ms": 100, "later": command_ends()},
+            {"updates": [msg("At work.")], "then": "stall"}]);
+        let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+        // Away for the first try, as while it is updated.
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        s.host.answer_with("harness::send", move |_| {
+            match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err("timeout".into()),
+                _ => Ok(json!({"accepted": true})),
+            }
+        });
+        run_command_turn(&s, "t1", json!({})).await;
+        eventually("the first try", || async { !sends(&s).is_empty() }).await;
+        if stop {
+            s.turn_for("commands", "s1", "t2", json!({})).await.unwrap();
+            eventually("the next turn works", || async {
+                let shown = s.host.transcript("s1");
+                shown.iter().any(|e| e.to_string().contains("At work."))
+            })
+            .await;
+            let stop = json!({"session_id": "s1", "turn_id": "t2", "harness": "acp-commands"});
+            let id = "acp-commands::harness::cancel";
+            s.host.invoke(id, stop).await.unwrap();
+            assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+        }
+        // Longer than the wait before the second try.
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let sent = sends(&s);
+        assert_eq!(sent.len(), if stop { 1 } else { 2 }, "{sent:?}");
+        assert_eq!(
+            sent.first().unwrap()["idempotency_key"],
+            sent.last().unwrap()["idempotency_key"]
+        );
+    }
+}
+
+/// Prevents: a command whose end nobody hears of, because the agent exited
+/// right after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_ended_before_the_agent_exited_is_still_told() {
+    let steps = json!([{"updates": left_running(), "later_delay_ms": 100,
+        "later": command_ends(), "exit_after_later": 1}]);
+    let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+    run_command_turn(&s, "t1", json!({})).await;
+    eventually("the chat goes on", || async { !sends(&s).is_empty() }).await;
+    let sent = sends(&s);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0]["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("`make` failed with exit code 3."), "{text}");
+}
