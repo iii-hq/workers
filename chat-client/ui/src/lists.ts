@@ -56,9 +56,14 @@ const ORDER = {
   name: byName,
 }
 
-/** Whether it has a row at all: a channel nobody is in here is found by browsing. */
+/**
+ * Whether it has a row at all: a channel nobody is in here is found by browsing. An archived one stays while it has to
+ * tell of a change that was not saved.
+ */
 export const isListed = (c: Conversation): boolean =>
-  c.kind === 'direct' ? !!c.last || c.unread > 0 || c.starred || c.section !== null : c.member && !c.archived
+  c.kind === 'direct'
+    ? !!c.last || c.unread > 0 || c.starred || c.section !== null
+    : c.member && (!c.archived || !!c.bookmarks_refused)
 
 /**
  * The parts of the list. `selected` is the conversation on screen, which is always there. Of the unread only, `stays`

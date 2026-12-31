@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Command, Conversation, Person, TeamEmoji } from '../src/api'
-import { begin, beginsCommand, commandLine, commandsFor, readCommand } from '../src/commands'
+import { begin, beginsCommand, commandLine, commandsFor, readCommand, saidIn } from '../src/commands'
 import { type Around, asksBefore, choicesFor, tells, told, wordAt } from '../src/complete'
 
 const person = (name: string, display_name: string, more: Partial<Person> = {}) =>
@@ -61,7 +61,16 @@ describe('what is offered', () => {
     expect(offered('@ra')).toEqual(['@bia'])
     expect(offered('@joa')).toEqual(['@joao'])
     expect(offered('@joã')).toEqual(['@joao'])
-    expect(choicesFor(around, '@jo', 3)[0].hint).toBe('@joao, not in this channel')
+    expect(choicesFor(around, '@jo', 3)[0].hint).toBe('Not in this channel')
+    expect(choicesFor(around, '@bi', 3)[0].hint).toBe('In this conversation')
+    const twins = [...people, person('bia2', 'Bia Ramos')]
+    expect(choicesFor({ ...around, people: twins }, '@bi', 3).map((c) => c.hint)).toEqual([
+      '@bia, in this conversation',
+      '@bia2, not in this channel',
+    ])
+    // One who is not among the first six counts too.
+    const many = Array.from({ length: 9 }, (_, i) => person(`z${i}`, i % 8 ? `Z ${i}` : 'Zoe'))
+    expect(choicesFor({ ...around, people: many }, '@z', 2)[0].hint).toBe('@z0, not in this channel')
   })
 
   it('says how many get a notice', () => {
@@ -90,7 +99,8 @@ describe('what is offered', () => {
     expect(first).toMatchObject({ insert: ':ship_day: ', label: ':ship_day:', hint: 'Team' })
     expect(rest.map((c) => c.emoji)).toContain('🚀')
     expect(offered(':s')).toEqual([])
-    expect(offered(':a').length).toBeLessThanOrEqual(8)
+    const many = Array.from({ length: 9 }, (_, i) => ({ name: `ship_${i}` }) as TeamEmoji)
+    expect(offered(':ship', { emoji: many })).toHaveLength(6)
   })
 })
 
@@ -98,6 +108,16 @@ describe('a command', () => {
   it('is told from a path', () => {
     expect(readCommand('/remind me  x')).toEqual({ name: 'remind', rest: 'me  x', ended: true })
     for (const text of ['/usr/bin', '/', '/ me', 'a /me', '/1', '/a.txt']) expect(readCommand(text)).toBeNull()
+  })
+
+  it('counts what others will read of it', () => {
+    expect(['/me waves', '/msg @ana hi there', '/topic x', '/mean it', 'a /me b'].map(saidIn)).toEqual([
+      'waves',
+      'hi there',
+      '/topic x',
+      '/mean it',
+      'a /me b',
+    ])
   })
 
   it('is offered as it is typed, and only where it does something', () => {

@@ -92,6 +92,9 @@ export function Closed(props: { conversation: Conversation; side: number }) {
   )
 }
 
+/** The keys that send what is written, on a computer: there Enter makes a new line. */
+const SEND = [{ id: 'send', keys: 'mod+enter', label: 'Send' }]
+
 export const canWrite = (c: Conversation) => c.member && !c.archived && !c.blocked
 
 /** Under the title: who is writing now, or what the page says when nobody is. It takes no room of its own. */
@@ -157,6 +160,7 @@ export function ConversationView(props: {
   const left = takeLeft(props.id)
   const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
   const [stands, setStands] = createSignal('')
+  let sends = () => {}
   createEffect((was: Conversation | undefined) => {
     const now = c()
     // With no list there is another team, or none.
@@ -199,6 +203,8 @@ export function ConversationView(props: {
   return (
     <Page
       testTag="conversation"
+      shortcuts={writable() ? SEND : []}
+      onShortcut={() => sends()}
       title={c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : 'Conversation'}
       subtitle={under(talk, subtitle())}
       leading={
@@ -243,6 +249,9 @@ export function ConversationView(props: {
                 onBack={again}
                 onUnder={setStands}
                 onSent={talk.wrote}
+                onReady={(send) => {
+                  sends = send
+                }}
               />
             </Show>
           )}
@@ -300,6 +309,7 @@ export function ThreadPage(props: { params: JsonObject }) {
   const left = takeLeft(root)
   const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
   const [stands, setStands] = createSignal('')
+  let sends = () => {}
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -307,6 +317,8 @@ export function ThreadPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="thread"
+      shortcuts={writable() ? SEND : []}
+      onShortcut={() => sends()}
       title="Thread"
       subtitle={under(talk, c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : null)}
       bottom={[
@@ -324,6 +336,9 @@ export function ThreadPage(props: { params: JsonObject }) {
                 onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
                 onUnder={setStands}
                 onSent={talk.wrote}
+                onReady={(send) => {
+                  sends = send
+                }}
               />
             </Show>
           )}

@@ -148,8 +148,9 @@ of, its people, pins and files. Whoever writes there can put up to 20
 **bookmarks** over it, for everyone: links that begin with `https://`, `http://`
 or `iii://`. When two people change them at once, the one who saves second is
 told and looks again; when neither machine could know, the last one wins. Without
-a connection the change goes out later, and is dropped without a word if you may
-not write there by then.
+a connection the change goes out later. If you may not write there by then, the
+conversation says why it was not saved, with the links you typed, to copy, until
+you put that away.
 
 On your machines the last change wins, too, so two at the same moment can leave a
 conversation where the other machine put it. None is lost or listed twice.
@@ -159,9 +160,13 @@ conversation where the other machine put it. None is lost or listed twice.
 Mark words in the field as **bold** or `code`, in a list or a link, with the row
 of buttons or by hand. After an `@`, a `#`, a `:` and, at the beginning, a `/`,
 people, channels, emoji and commands are offered; in an open channel no private
-one is. In the iii app this works at the end of what you write, and the marks and
-**Send later** are behind the **+**. A message has up to 12,000 characters. The
-ADE offers to send a longer text as a file.
+one is. In the ADE the words look in the field as they will in the message. In
+the iii app names are offered at the end of what you write. **Aa** has the marks,
+and the arrow beside **Send** has **Send later**. On a computer the iii app sends
+with Cmd+Enter or Ctrl+Enter, for there Enter begins a new line. Where a
+conversation is encrypted, the field says so. A message has up to 12,000
+characters, and you are told when few are left. The ADE offers to send a longer
+text as a file.
 
 - **Commands** do what you would press: `/me`, `/msg`, `/invite`, `/topic`,
   `/remind`, `/status`, `/pause`, `/mute` and `/leave`. A line with another name

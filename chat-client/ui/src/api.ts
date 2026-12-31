@@ -213,6 +213,8 @@ export interface Conversation {
   /** Null: as the person's preferences say. */
   level: Level | null
   bookmarks: Bookmark[]
+  /** The person's last change to them, when it went out later and was not taken. `links`: those that are not there. */
+  bookmarks_refused: { reason: string; links: Bookmark[] } | null
   /** How many messages are pinned. */
   pins: number
   /** Something was begun here, or in a thread of it, and not sent. */

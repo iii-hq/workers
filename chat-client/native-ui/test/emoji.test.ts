@@ -36,13 +36,14 @@ const drawn = (host: Host) =>
 const react = async (host: Host) => {
   await host.itemPress('messages', 'b', 'menu')
   await host.tick(20)
+  await press(host, 'more-reactions')
 }
 
 describe('every emoji', () => {
   test('is there to react with: by group, and by what one calls it', async () => {
     const w = world()
     w.emoji = [teamEmoji('ship_day'), teamEmoji('capivara')]
-    const { host, did } = await open(w, { actionMenu: pick('React', 'React') }, { 'emoji::all': () => ALL })
+    const { host, did } = await open(w, {}, { 'emoji::all': () => ALL })
     await into(host)
     // They are many: nobody waits for them who does not look for one.
     expect(did('emoji::all')).toEqual([])
@@ -79,7 +80,7 @@ describe('every emoji', () => {
   test('cannot be had: it says so, the usual ones stay, and it asks again', async () => {
     const w = world()
     w.failing['emoji::all'] = 'away'
-    const { host } = await open(w, { actionMenu: pick('React') }, { 'emoji::all': () => ALL })
+    const { host } = await open(w, {}, { 'emoji::all': () => ALL })
     await into(host)
     await react(host)
     expect(host.prop('emoji-missing', 'text')).toBe('The other emoji cannot be read now.')
@@ -107,14 +108,14 @@ describe('every emoji', () => {
     const chips = async (text: string) => {
       await type(host, 'message', text)
       return host
-        .findAll({ type: 'Chip' })
+        .findAll({ type: 'ListRow' })
         .filter((c) => String(c.props?.testTag).startsWith('choice-'))
-        .map((c) => c.props?.text)
+        .map((c) => c.props?.title)
     }
-    expect(await chips('at :bus')).toEqual(['🚌 bus'])
-    expect(await chips('at :thinking')).toEqual(['🤔 thinking'])
+    expect(await chips('at :bus')).toEqual([':bus:'])
+    expect(await chips('at :thinking')).toEqual([':thinking:'])
     // Those of the team come first; a name that has it in the middle of a word is none.
-    expect(await chips('at :sh')).toEqual([':ship_day:', '🤷 shrug', '🚢 ship'])
+    expect(await chips('at :sh')).toEqual([':ship_day:', ':shrug:', ':ship:'])
     await press(host, 'choice-🚢')
     expect(host.prop('message', 'value')).toBe('at 🚢 ')
   })
