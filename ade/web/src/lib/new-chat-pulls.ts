@@ -3,7 +3,6 @@
  * an empty new chat. The github worker says which (`github::pending`), for
  * whoever gh is signed in as.
  */
-import { parseGithubRemote } from '@/lib/chat-aside'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 import { type PullRow, shortHash } from './new-chat-rows'
@@ -154,6 +153,15 @@ export function readPulls(
     const once = new Map(rows.map((row) => [row.key, row]))
     return { rows: [...once.values()], hasMore: before !== undefined }
   }
+}
+
+/** `owner/name` from a GitHub remote URL (https, scp-style or ssh://). */
+function parseGithubRemote(remote: string): string | null {
+  const match =
+    /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com(?::\d+)?[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
+      remote.trim(),
+    )
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null
 }
 
 /** Where a folder's pull requests are: its own repository, and the one it was
