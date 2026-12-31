@@ -29,7 +29,8 @@ export function Voice({ message, voice }: { message: Message; voice: VoiceMessag
   const at = Math.min(now?.at ?? 0, seconds)
   const plays = now?.state === 'plays'
   const goTo = (to: number) => player.seek(id, Math.max(0, Math.min(seconds, to)), load)
-  const bars = barsOf(voice.peaks, DRAWN)
+  // Of one that does not say how loud it is, there is a line.
+  const bars = voice.peaks.length > 0 ? barsOf(voice.peaks, DRAWN) : Array<number>(DRAWN).fill(0)
   const press = (e: PointerEvent<HTMLDivElement>) => {
     if (waits || (e.type === 'pointermove' && !e.currentTarget.hasPointerCapture(e.pointerId))) return
     if (e.type === 'pointerdown') e.currentTarget.setPointerCapture(e.pointerId)

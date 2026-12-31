@@ -180,7 +180,7 @@
   color: var(--color-ink);
 }
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-field-card > .tc-field-card__out {
-  top: 8px;
+  top: 9px;
   right: 8px;
   width: 44px;
   height: 44px;
@@ -210,8 +210,10 @@
 [data-iii-ui="chat-client"] textarea.tc-poll__question::placeholder {
   color: var(--color-ink-ghost);
 }
+/* The size of the question: where a finger points, the console gives a field the size of what it stands in. */
 [data-iii-ui="chat-client"] .tc-poll {
   container-type: inline-size;
+  font-size: 17px;
 }
 [data-iii-ui="chat-client"] .tc-options {
   --tc-beside: 12px;
@@ -324,13 +326,20 @@
   font-size: 13px;
   font-weight: var(--font-weight-semibold);
 }
+/* Over the words, however many lines they take. */
+[data-iii-ui="chat-client"] .tc-option__label {
+  position: relative;
+}
 [data-iii-ui="chat-client"] .tc-crew {
   position: absolute;
   right: 12px;
-  bottom: 38px;
+  bottom: calc(100% + 9px);
   display: flex;
   align-items: flex-end;
   gap: 5px;
+}
+[data-iii-ui="chat-client"] .tc-option[data-words] .tc-option__label {
+  position: static;
 }
 [data-iii-ui="chat-client"] .tc-option[data-words] .tc-crew {
   bottom: 12px;
@@ -356,6 +365,22 @@
 }
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-option__label {
   padding-inline: 7px;
+}
+/* On a phone and in a thread: many stand in two rows or three, and words that stand large are a little smaller. */
+@container (max-width: 460px) {
+  [data-iii-ui="chat-client"] .tc-option__label {
+    padding-inline: 7px;
+  }
+  [data-iii-ui="chat-client"] .tc-options[data-rows] {
+    --tc-room: calc((100cqw - 2 * var(--tc-beside) + 6px) / var(--tc-in-row) - 6px);
+    grid-template-columns: repeat(var(--tc-in-row), minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
+  [data-iii-ui="chat-client"] .tc-options:has(> :nth-child(3)) .tc-option[data-words] .tc-option__label > span:first-child {
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    line-height: 20px;
+  }
 }
 /* What is typed on a choice stands on a line of its own. */
 [data-iii-ui="chat-client"] .tc-option input {
@@ -391,6 +416,7 @@
     width: calc(100% / var(--tc-drawn));
     height: calc(24px / var(--tc-drawn));
     margin: calc(24px - 24px / var(--tc-drawn)) calc(100% - 100% / var(--tc-drawn)) 0 0;
+    padding-top: 2px;
     border-bottom-width: calc(1.5px / var(--tc-drawn));
     transform: scale(var(--tc-drawn));
     transform-origin: 0 100%;
@@ -434,6 +460,10 @@
 [data-iii-ui="chat-client"] .tc-field-card svg:is(.tc-field-card__out *, .tc-option__out *) {
   width: 14px;
   height: 14px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-field-card > .tc-field-card__out svg {
+  width: 16px;
+  height: 16px;
 }
 [data-iii-ui="chat-client"] .tc-option-add {
   display: grid;
@@ -555,6 +585,7 @@
     flex: none;
     width: calc((100% - 24px) / var(--tc-drawn));
     margin-right: calc((100% - 24px) - (100% - 24px) / var(--tc-drawn));
+    padding-top: 2px;
     transform: scale(var(--tc-drawn));
     transform-origin: 0 50%;
   }

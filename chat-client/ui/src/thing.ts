@@ -37,6 +37,12 @@ export function leadsTo(url: string, here: string): string | null {
   }
 }
 
+/** So many of the lanes of a ticket are drawn, with the one it is in: the first and the last of them. */
+export function lanesNear(at: number, all: number, most: number): [number, number] {
+  const from = Math.max(0, Math.min(at - Math.floor(most / 2), all - most))
+  return [from, Math.min(all, from + most) - 1]
+}
+
 /** Who has a ticket, of "Assigned to bia". */
 export const assigned = (text: string): string | null => /^Assigned to (.+)$/.exec(text)?.[1] ?? null
 

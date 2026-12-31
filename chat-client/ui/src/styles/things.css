@@ -99,7 +99,12 @@
 
 /* a ticket in its lanes */
 
+[data-iii-ui="chat-client"] .tc-lanes-room {
+  container-type: inline-size;
+}
 [data-iii-ui="chat-client"] .tc-lanes {
+  --tc-lanes: var(--tc-lanes-wide);
+  --tc-at: var(--tc-at-wide);
   position: relative;
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -180,6 +185,20 @@
   flex: none;
   width: 13px;
   height: 13px;
+}
+
+[data-iii-ui="chat-client"] .tc-lanes > span[data-far="always"] {
+  display: none;
+}
+/* Where there is no room for more, it stands between the two beside it. */
+@container (max-width: 460px) {
+  [data-iii-ui="chat-client"] .tc-lanes {
+    --tc-lanes: var(--tc-lanes-few);
+    --tc-at: var(--tc-at-few);
+  }
+  [data-iii-ui="chat-client"] .tc-lanes > span[data-far] {
+    display: none;
+  }
 }
 
 /* a pull request, on its colour */

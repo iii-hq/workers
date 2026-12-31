@@ -18,7 +18,7 @@ import type { Thing, ThingKind } from './api'
 import { Figure } from './figure'
 import { useScreen } from './screen'
 import { shortNames } from './short'
-import { assigned, checked, leadsTo, lookOf, named, partOf } from './thing'
+import { assigned, checked, lanesNear, leadsTo, lookOf, named, partOf } from './thing'
 
 const ICONS: Record<ThingKind['kind'], ComponentType<{ size?: number }>> = {
   ticket: SquareKanban,
@@ -38,38 +38,52 @@ export function KindTile({ kind, dark, size }: { kind: string; dark?: boolean; s
   )
 }
 
+/** How many lanes there are, and which of them has the ticket: on a wide card, and on a narrow one. */
+const inRoom = (name: string, at: number, [from, to]: [number, number]) => ({
+  [`--tc-lanes-${name}`]: to - from + 1,
+  [`--tc-at-${name}`]: at - from,
+})
+
 function Ticket({ thing }: { thing: Thing }) {
   const { people } = useScreen()
   const who = assigned(thing.text)
   const known = people.find((p) => p.name === who)
   const at = thing.lanes.indexOf(thing.state)
+  const wide = lanesNear(at, thing.lanes.length, 5)
+  const few = lanesNear(at, thing.lanes.length, 3)
   return (
     <>
       <Top kind="ticket" name="Kanban" right={<span className="tc-thing__key">{thing.key}</span>} />
       {at < 0 ? (
         <Plain thing={thing} />
       ) : (
-        <div className="tc-lanes" style={{ '--tc-lanes': thing.lanes.length, '--tc-at': at } as CSSProperties}>
-          {thing.lanes.map((lane, i) => (
-            <span data-on={i === at ? '' : undefined} key={lane}>
-              <span>{lane}</span>
+        <div className="tc-lanes-room">
+          <div className="tc-lanes" style={{ ...inRoom('wide', at, wide), ...inRoom('few', at, few) } as CSSProperties}>
+            {thing.lanes.map((lane, i) => (
+              <span
+                data-far={i < wide[0] || i > wide[1] ? 'always' : i < few[0] || i > few[1] ? '' : undefined}
+                data-on={i === at ? '' : undefined}
+                key={lane}
+              >
+                <span>{lane}</span>
+              </span>
+            ))}
+            <span className="tc-lanes__ticket" data-hue="indigo">
+              <b dir="auto" title={thing.title}>
+                <span>{thing.title}</span>
+              </b>
+              <span>
+                {who ? (
+                  <>
+                    <User size={16} />
+                    <span>{known ? (shortNames(people).get(known.name) ?? known.display_name) : who}</span>
+                  </>
+                ) : (
+                  <span>Nobody</span>
+                )}
+              </span>
             </span>
-          ))}
-          <span className="tc-lanes__ticket" data-hue="indigo">
-            <b dir="auto" title={thing.title}>
-              <span>{thing.title}</span>
-            </b>
-            <span>
-              {who ? (
-                <>
-                  <User size={16} />
-                  <span>{known ? (shortNames(people).get(known.name) ?? known.display_name) : who}</span>
-                </>
-              ) : (
-                <span>Nobody has it</span>
-              )}
-            </span>
-          </span>
+          </div>
         </div>
       )}
     </>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thing } from '../src/api'
-import { assigned, checked, leadsTo, lookOf, named, partOf } from '../src/thing'
+import { assigned, checked, lanesNear, leadsTo, lookOf, named, partOf } from '../src/thing'
 
 const thing = (more: Partial<Thing> = {}): Thing => ({
   kind: 'ticket',
@@ -63,5 +63,16 @@ describe('what a card says', () => {
   it('is read as one line', () => {
     expect(named(thing())).toBe('Kanban, WEB-31, Pictures, In progress')
     expect(named(thing({ kind: 'rows', key: '', state: '' }))).toBe('Database, Pictures')
+  })
+})
+
+describe('the lanes of a ticket', () => {
+  it('are those around the one it is in', () => {
+    expect(lanesNear(1, 3, 3)).toEqual([0, 2])
+    expect(lanesNear(0, 5, 3)).toEqual([0, 2])
+    expect(lanesNear(2, 5, 3)).toEqual([1, 3])
+    expect(lanesNear(4, 5, 3)).toEqual([2, 4])
+    expect(lanesNear(1, 2, 5)).toEqual([0, 1])
+    expect(lanesNear(6, 9, 5)).toEqual([4, 8])
   })
 })

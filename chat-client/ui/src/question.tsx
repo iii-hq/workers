@@ -33,13 +33,15 @@ export function Options({
   adds?: boolean
   children: ReactNode
 }) {
+  const all = options.length + (adds ? 1 : 0)
   return (
     <fieldset
       aria-label={label}
       className="tc-options"
       data-long={options.some(isLong) ? '' : undefined}
       data-many={options.length > 3 ? '' : undefined}
-      style={{ '--tc-columns': options.length + (adds ? 1 : 0) } as CSSProperties}
+      data-rows={all > 4 ? '' : undefined}
+      style={{ '--tc-columns': all, '--tc-in-row': Math.min(4, Math.ceil(all / 2)) } as CSSProperties}
     >
       {children}
     </fieldset>
@@ -101,11 +103,11 @@ function Card({ message, question, canWrite }: { message: Message; question: Que
                 <span className="tc-option__label">
                   <span dir="auto">{option.text}</span>
                   {shown.count && option.total > 0 ? <span className="tc-option__sum">{option.total}</span> : null}
-                </span>
-                <span aria-hidden className="tc-crew">
-                  {option.people.slice(0, 5).map((p, i) => (
-                    <Figure key={p.name} tall={tallOf(p.name, i)} />
-                  ))}
+                  <span aria-hidden className="tc-crew">
+                    {option.people.slice(0, 5).map((p, i) => (
+                      <Figure key={p.name} tall={tallOf(p.name, i)} />
+                    ))}
+                  </span>
                 </span>
               </button>
               <span aria-hidden className="tc-option-cell__names" title={chose ? capital(chose) : undefined}>
