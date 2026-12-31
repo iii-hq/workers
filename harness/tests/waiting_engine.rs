@@ -275,7 +275,7 @@ async fn harness(engine: &Engine) -> Arc<Deps> {
     ));
     harness::functions::register_all(&iii, &deps);
     connect(&iii).await;
-    harness::discovery::seed(&iii, &deps.functions, 5_000).await;
+    harness::discovery::seed(&iii, &deps.functions, 5_000, &tokio::sync::Notify::new()).await;
     harness::functions::waiting::start_needs_person(&deps);
     harness::background::register(&deps);
     deps

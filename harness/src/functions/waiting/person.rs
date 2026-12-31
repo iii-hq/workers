@@ -267,7 +267,9 @@ fn hangs_on(items: &[Entry], ids: &[String]) -> Hung {
             let short = own.split_once(':').map_or(own, |(_, short)| short);
             let run = short.rsplit('/').next().unwrap_or(short);
             // An agent knows its job by the id it chose, without the start of this run.
-            let job = entry.since_ms.map(|since| super::commands::job_id(run, since));
+            let job = entry
+                .since_ms
+                .map(|since| super::commands::job_id(run, since));
             [own, short, run].contains(&id) || job == Some(id)
         };
         is(&entry.id) || entry.observer.as_deref().is_some_and(is)
@@ -594,7 +596,10 @@ mod tests {
         let none = String::new;
         assert_eq!(
             on(&[]),
-            ("command:build@1800 command:login observer:o2".into(), none())
+            (
+                "command:build@1800 command:login observer:o2".into(),
+                none()
+            )
         );
         // An observer on a job's end stands behind the job.
         assert_eq!(

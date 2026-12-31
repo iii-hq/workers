@@ -886,14 +886,14 @@ async fn stopping_the_conversation_is_the_person_s_stop() {
 }
 
 #[tokio::test]
-async fn a_worker_that_closes_blames_nobody() {
+async fn a_worker_that_closes_blames_no_person() {
     let _alone = alone().await;
     let job = start(cfg(0), "sleep 30").await;
     assert!(close().await >= 1);
     assert_eq!(sent(&job.id).last().unwrap().1["state"], "stopped");
     let item = job.ended().await;
     assert_eq!(item["state"], "stopped");
-    assert!(item.get("stopped_by").is_none(), "{item}");
+    assert_eq!(item["stopped_by"], "restart", "{item}");
 }
 
 /// It ended by itself just before, so there is nothing left to kill.

@@ -564,7 +564,10 @@ mod tests {
             .iter()
             .map(|e| e.title.as_deref().unwrap())
             .collect();
-        assert_eq!(titles, ["tests is done", "vite", "Dev server", "npm", "npm"]);
+        assert_eq!(
+            titles,
+            ["tests is done", "vite", "Dev server", "npm", "npm"]
+        );
         assert_eq!(entries[1].kind, Kind::Server);
         assert_eq!(entries[4].kind, Kind::Command);
         // Left running by a sub-agent that has ended.
