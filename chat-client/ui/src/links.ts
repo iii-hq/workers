@@ -55,6 +55,10 @@ const PAGE = /^https?:\/\/[^\s#]+#\/worker\/chat-client\/chat-client\?context=([
 const SHORT = /^iii:\/\/chat\/([\w-]{1,80})$/i
 const ID = /^[\w-]{1,80}$/
 
+/** Where it leads, who wrote it and when, each once: a conversation with one person is called like them. */
+export const wordsOf = (...parts: (string | null | undefined)[]): string =>
+  [...new Set(parts)].filter(Boolean).join(', ')
+
 /** What a link asks for. Somebody else wrote it: only ids are taken from it. */
 export function linkTo(context: unknown): LinkTo | null {
   if (!context || typeof context !== 'object') return null

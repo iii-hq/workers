@@ -3,6 +3,8 @@
  * here loads anything: a picture linked in a message would tell its server who read a private conversation.
  */
 
+import { namedAt } from './names'
+
 export type Inline =
   | { is: 'text'; text: string }
   | { is: 'code'; text: string }
@@ -22,8 +24,8 @@ export type Block =
   | { is: 'code'; language: string; text: string }
 
 export interface Names {
-  /** Names of the people on the team, in lower case. */
-  people: ReadonlySet<string>
+  /** The people of the team, by what stands for them after an `@`: see `calledBy` in names.ts. */
+  people: ReadonlyMap<string, string>
   channels: ReadonlySet<string>
   /** The team's own. */
   emoji: ReadonlySet<string>
@@ -36,6 +38,7 @@ const INLINE = new RegExp(
     String.raw`(?<tick>\x60+)(?<code>[^\n]*?[^\x60\n])\k<tick>(?!\x60)`,
     String.raw`\*\*(?<strong>\S(?:[^\n]*?\S)??)\*\*`,
     String.raw`~~(?<del>\S(?:[^\n]*?\S)??)~~`,
+    String.raw`(?<![\p{L}\p{N}~])~(?<wave>[^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{N}~])`,
     String.raw`(?<![\p{L}\p{N}*])\*(?<star>[^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])`,
     String.raw`(?<![\p{L}\p{N}_])_(?<under>[^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])`,
     String.raw`!?\[(?<label>[^\]\n]+)\]\((?<href>(?:https?:\/\/|mailto:)[^\s)]+)\)`,
@@ -76,7 +79,7 @@ export function inline(source: string, names: Names): Inline[] {
     at = found.index + found[0].length
     if (g.code !== undefined) out.push({ is: 'code', text: g.code })
     else if (g.strong) out.push({ is: 'strong', children: inline(g.strong, names) })
-    else if (g.del) out.push({ is: 'del', children: inline(g.del, names) })
+    else if (g.del ?? g.wave) out.push({ is: 'del', children: inline((g.del ?? g.wave) as string, names) })
     else if (g.star ?? g.under) out.push({ is: 'em', children: inline((g.star ?? g.under) as string, names) })
     else if (g.href) out.push({ is: 'link', href: g.href, children: [{ is: 'text', text: g.label as string }] })
     else if (g.url) {
@@ -87,11 +90,15 @@ export function inline(source: string, names: Names): Inline[] {
     } else if (g.mail) {
       out.push({ is: 'link', href: `mailto:${g.mail}`, children: [{ is: 'text', text: g.mail }] })
     } else if (g.person) {
-      const name = g.person.replace(/[.-]+$/u, '')
-      at = found.index + 1 + name.length
-      if (EVERYONE.has(name.toLowerCase())) out.push({ is: 'everyone', text: `@${name}` })
-      else if (names.people.has(name.toLowerCase())) out.push({ is: 'person', name, text: `@${name}` })
-      else text(`@${name}`)
+      const from = found.index + 1
+      const word = g.person.replace(/[.-]+$/u, '')
+      const person = namedAt(source, from, names.people)
+      const everyone = EVERYONE.has(word.toLowerCase()) && !(person && person.length > word.length)
+      at = from + (person && !everyone ? person.length : word.length)
+      const written = `@${source.slice(from, at)}`
+      if (everyone) out.push({ is: 'everyone', text: written })
+      else if (person) out.push({ is: 'person', name: person.name, text: written })
+      else text(written)
     } else if (g.channel) {
       if (names.channels.has(g.channel.toLowerCase())) {
         out.push({ is: 'channel', name: g.channel, text: `#${g.channel}` })
@@ -106,7 +113,13 @@ export function inline(source: string, names: Names): Inline[] {
   return out
 }
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/
+export const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/
+
+/** The line that closes the block of code that begins at `from`, or the end of the text. */
+export function closeOf(lines: readonly string[], from: number, fence: string): number {
+  const close = lines.findIndex((l, j) => j > from && l.trim().startsWith(fence) && /^[`~]+$/.test(l.trim()))
+  return close < 0 ? lines.length : close
+}
 const ITEM = /^(\s*)(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/
 
 /** Quotes inside quotes: deeper ones are read as words, or a line of a thousand `>` would end the page. */
@@ -125,8 +138,7 @@ export function parse(source: string, names: Names, depth = 0): Block[] {
     const line = lines[i]
     const fence = line.match(FENCE)
     if (fence) {
-      const close = lines.findIndex((l, j) => j > i && l.trim().startsWith(fence[1]) && /^[`~]+$/.test(l.trim()))
-      const end = close < 0 ? lines.length : close
+      const end = closeOf(lines, i, fence[1])
       flush()
       blocks.push({ is: 'code', language: fence[2], text: lines.slice(i + 1, end).join('\n') })
       i = end

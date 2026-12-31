@@ -16,8 +16,9 @@ import { Fragment, memo, type ReactNode, useEffect, useRef, useState } from 'rea
 import type { Message, Reaction } from './api'
 import { ActButton, Avatar, firstName, namesOf, Tile, useWhen } from './bits'
 import { Glyph } from './custom'
-import { QUICK } from './emoji'
+import { labelOf as emojiLabel, FEW, QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
+import { useEmoji } from './every-emoji'
 import { Files } from './files'
 import { ForwardCard } from './forward'
 import { Smile } from './icons'
@@ -295,7 +296,7 @@ export const MessageRow = memo(function MessageRow({
                 <div className="tc-menu__quick">
                   {QUICK.map((emoji) => (
                     <DropdownMenuItem
-                      aria-label={`React with ${emoji}`}
+                      aria-label={`React with ${emojiLabel(emoji, FEW)}`}
                       key={emoji}
                       onSelect={() => actions.react(m, emoji, !m.reactions.some((r) => r.emoji === emoji && r.mine))}
                     >
@@ -406,6 +407,7 @@ function ReactionChip({
   disabled: boolean
   onToggle: () => void
 }) {
+  const known = useEmoji(useScreen().model, false)
   const people = [
     ...(r.mine ? [{ name: me ?? '', display_name: 'You' }] : []),
     ...r.people.filter((p) => p.name !== me),
@@ -415,7 +417,7 @@ function ReactionChip({
       <TooltipTrigger
         render={
           <Toggle
-            aria-label={`${r.emoji}, ${namesOf(people, 8)}`}
+            aria-label={`${emojiLabel(r.emoji, known)}, ${namesOf(people, 8)}`}
             className="tc-reaction"
             disabled={disabled}
             onPressedChange={onToggle}

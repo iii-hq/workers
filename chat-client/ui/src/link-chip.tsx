@@ -5,7 +5,7 @@ import { Hash, Lock, MessageCircle, MessageSquareText } from '@iii-workers/icons
 import { useEffect, useState } from 'react'
 import type { Linked } from './api'
 import { useWhen } from './bits'
-import type { LinkTo } from './links'
+import { type LinkTo, wordsOf } from './links'
 import type { ChatModel } from './model'
 import { useScreen } from './screen'
 
@@ -51,7 +51,7 @@ export function LinkChip({ to }: { to: LinkTo }) {
   // A channel can be called otherwise since.
   const title = c ? (c.kind === 'direct' ? c.title : `#${c.title}`) : linked?.title
   const words = linked
-    ? [title, linked.person?.display_name, linked.at ? when.short(linked.at) : null].filter(Boolean).join(', ')
+    ? wordsOf(title, linked.person?.display_name, linked.at ? when.short(linked.at) : null)
     : linked === null
       ? 'Not in your chat'
       : 'A message'

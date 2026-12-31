@@ -37,32 +37,33 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Conversation as ConversationInfo, Message } from './api'
-import { Avatar, namesOf, Tile } from './bits'
+import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
+import { Avatar, namesOf, Tile, useGoes } from './bits'
 import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { star } from './conversation-actions'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
-import { ForwardDialog } from './forward'
+import { leftOf, NEAR_END, type Stands, standsAt } from './end'
+import { ForwardDialog, WentTo } from './forward'
 import { StarLine } from './icons'
 import { MessageRow } from './message'
 import type { MessageActions } from './message-actions'
 import { useChat } from './model'
-import { follows, sameDay } from './order'
+import { follows, lastSeq, newSince, sameDay } from './order'
+import type { Went } from './places'
 import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
-
-/** This close to the end counts as being there. */
-const NEAR_END = 60
 
 /** What a message's buttons do, the same in a conversation and in a thread. */
 export function useActions(thread: string | null, focus: () => void, onUnread?: () => void) {
   const { model, act, openThread } = useScreen()
   const { confirm, dialog } = useConfirm()
   const [forwarding, setForwarding] = useState<Message | null>(null)
+  const [went, setWent] = useState<Went | null>(null)
+  useGoes(went, () => setWent(null))
   const actions = useMemo((): MessageActions => {
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
@@ -78,7 +79,8 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
       remove: async (m) => {
         const yes = await confirm({
           title: 'Delete this message?',
-          description: 'It is deleted for everyone, with its files. This cannot be undone.',
+          description:
+            'It is deleted for everyone, with its files. Copies that somebody forwarded stay where they are. This cannot be undone.',
           confirmLabel: 'Delete',
           tone: 'danger',
         })
@@ -119,14 +121,16 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
         {forwarding ? (
           <ForwardDialog
             message={forwarding}
-            onClose={() => {
+            onClose={(to) => {
               setForwarding(null)
+              setWent(to)
               focus()
             }}
           />
         ) : null}
       </>
     ),
+    went: <WentTo went={went} />,
   }
 }
 
@@ -147,13 +151,14 @@ export function useLooking(visible: boolean): boolean {
   return visible && focused
 }
 
-export function Typing({ id }: { id: string }) {
+export function Typing({ id, among }: { id: string; among: readonly PersonRef[] }) {
   const { model } = useScreen()
   const typing = useChat(
     model,
     useCallback((s) => s.typing[id], [id]),
   )
-  const people = typing?.map((t) => t.person) ?? []
+  // Who was taken out of the conversation while they wrote writes nothing in it.
+  const people = typing?.map((t) => t.person).filter((p) => among.some((q) => q.name === p.name)) ?? []
   return (
     <div aria-live="polite" className="tc-typing">
       {people.length > 0 ? `${namesOf(people)} ${people.length === 1 ? 'is' : 'are'} writing…` : null}
@@ -253,7 +258,8 @@ export function Conversation({
   )
   const { editing } = useDraft(c.id)
   const [atEnd, setAtEnd] = useState(true)
-  const [below, setBelow] = useState(0)
+  /** The last message that was there when the person left the end of the list: what came after it is new below. */
+  const [left, setLeft] = useState(0)
   const [flash, setFlash] = useState<string | null>(null)
   /** "Mark unread" holds until the person comes back to the conversation. */
   const kept = useRef(false)
@@ -264,7 +270,7 @@ export function Conversation({
   const looking = useLooking(visible)
   const canWrite = c.member && !c.archived && !c.blocked
   const drop = useDrop(composer, canWrite && !editing)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     null,
     useCallback(() => composer.current?.focus(), []),
     useCallback(() => {
@@ -284,8 +290,11 @@ export function Conversation({
     last: undefined as string | undefined,
     height: 0,
     top: 0,
+    room: 0,
     stick: true,
     placed: false,
+    /** Newer ones were still to be read on: what comes then was there before. */
+    more: false,
   })
 
   const toEnd = useCallback((smooth = false) => {
@@ -307,20 +316,20 @@ export function Conversation({
       const line = element.querySelector<HTMLElement>('[data-new-line]')
       if (line && !focusOn) {
         element.scrollTop = line.offsetTop - 80
-        v.stick = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
+        v.stick = leftOf(element) < NEAR_END
         setAtEnd(v.stick)
       } else if (!focusOn) toEnd()
     } else if (v.first !== first && v.last === last?.id) {
       element.scrollTop = v.top + (element.scrollHeight - v.height)
-    } else if (v.last !== last?.id) {
-      if (v.stick) toEnd()
-      else if (last && !last.happened && !last.mine) setBelow((n) => n + 1)
-    }
+    } else if (v.stick) toEnd()
+    if (v.stick || v.more || !v.last) setLeft(lastSeq(messages))
+    v.more = !!talk?.moreAfter
     v.first = first
     v.last = last?.id
     v.height = element.scrollHeight
     v.top = element.scrollTop
-  }, [loaded, first, last, focusOn, toEnd])
+  }, [loaded, messages, first, last, talk?.moreAfter, focusOn, toEnd])
+  const below = atEnd ? 0 : newSince(messages, left)
 
   // Pictures and long replies change the height after they were placed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the observed element is there once the list was read
@@ -330,6 +339,7 @@ export function Conversation({
     const watch = new ResizeObserver(() => {
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
       view.current.height = outer.scrollHeight
+      view.current.room = outer.clientHeight
     })
     watch.observe(content)
     watch.observe(outer)
@@ -362,12 +372,12 @@ export function Conversation({
   const onScroll = () => {
     const element = list.current
     if (!element || !talk) return
-    const left = element.scrollHeight - element.scrollTop - element.clientHeight
-    const end = left < NEAR_END && !talk.moreAfter
-    view.current.stick = end
-    view.current.top = element.scrollTop
+    const { back, ...now } = standsAt(element, view.current)
+    const left = leftOf(element)
+    const end = now.stick && !talk.moreAfter
+    Object.assign(view.current, now, { stick: end })
+    if (back && end) return toEnd()
     setAtEnd(end)
-    if (end) setBelow(0)
     if (element.scrollTop < 400 && talk.moreBefore && !talk.loading && !reading) void more('before')
     if (left < 400 && talk.moreAfter && !talk.loading && !reading) void more('after')
   }
@@ -533,7 +543,6 @@ export function Conversation({
             className="tc-to-end"
             onClick={() => {
               kept.current = false
-              setBelow(0)
               if (talk?.moreAfter) {
                 view.current.placed = false
                 void model.latest(c.id)
@@ -547,6 +556,7 @@ export function Conversation({
             {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
           </Button>
         ) : null}
+        {went}
         {canWrite ? (
           <>
             <Composer
@@ -562,7 +572,7 @@ export function Conversation({
               }}
               ref={composer}
             />
-            <Typing id={c.id} />
+            <Typing among={c.people} id={c.id} />
           </>
         ) : (
           <CannotWrite conversation={c} online={status.online} onAct={act} />
@@ -718,11 +728,11 @@ export function Thread({
   const [atEnd, setAtEnd] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
+  const view = useRef<Stands>({ stick: true, room: 0, height: 0, top: 0 })
   const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     id,
     useCallback(() => composer.current?.focus(), []),
   )
@@ -750,9 +760,12 @@ export function Thread({
     const [outer, content] = [list.current, inner.current]
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
-      if (stick.current) outer.scrollTop = outer.scrollHeight
+      if (view.current.stick) outer.scrollTop = outer.scrollHeight
+      const { stick } = view.current
+      view.current = { stick, room: outer.clientHeight, height: outer.scrollHeight, top: outer.scrollTop }
     })
     watch.observe(content)
+    watch.observe(outer)
     return () => watch.disconnect()
   }, [ready])
 
@@ -761,7 +774,7 @@ export function Thread({
     if (!opened.message || !ready) return
     const row = list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(opened.message)}"]`)
     if (!row) return
-    stick.current = false
+    view.current.stick = false
     row.scrollIntoView({ block: 'center' })
     setFlash(opened.message)
     const timer = setTimeout(() => setFlash(null), 2_400)
@@ -795,8 +808,10 @@ export function Thread({
         className="tc-list"
         onScroll={(e) => {
           const el = e.currentTarget
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END
-          setAtEnd(stick.current)
+          const { back, ...now } = standsAt(el, view.current)
+          view.current = now
+          if (back) el.scrollTop = el.scrollHeight
+          else setAtEnd(now.stick)
         }}
         ref={list}
         role="log"
@@ -839,6 +854,7 @@ export function Thread({
         </div>
       </div>
       <div className="tc-foot">
+        {went}
         {c && canWrite ? (
           <>
             <Composer
@@ -846,12 +862,12 @@ export function Thread({
               key={id}
               lastOwn={() => [...replies].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted)}
               onSent={() => {
-                stick.current = true
+                view.current.stick = true
               }}
               ref={composer}
               thread={id}
             />
-            <Typing id={id} />
+            <Typing among={c.people} id={id} />
           </>
         ) : null}
       </div>
