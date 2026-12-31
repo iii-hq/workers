@@ -1,10 +1,14 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { z } from 'zod'
+// tests/run_completed.rs observes the same on a real engine.
+import sources from './sources.json'
 
 let instance = 0
-const runChanged = 'workflow::on-run-changed'
-const node = { 'input.session_id': { $prefix: 'wf_' } }
-const approval = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
+
+/** A source with its `{name}` filled in. */
+function fill<T>(source: T, name: string, value: string): T {
+  return JSON.parse(JSON.stringify(source).replaceAll(`{${name}}`, JSON.stringify(value).slice(1, -1)))
+}
 
 function register(dispose: Array<() => void>, subscribe: () => () => void) {
   try {
@@ -49,13 +53,9 @@ export function observeChanges(iii: ExtensionIii, refresh: (runId?: string) => P
   try {
     dispose.push(iii.on(id, onChange))
     // An observer of a missing function stays pending. Watch only our own.
-    const state = { function_id: 'engine::on-observers-changed', filters: { 'input.observer_id': { $eq: target } } }
-    register(dispose, () => iii.observe(state, target))
-    register(dispose, () => iii.observe(runChanged, target, { id: target }))
-    for (const function_id of ['approval::on-pending-created', 'approval::on-pending-resolved']) {
-      const source = { function_id, filters: approval, capture: [] }
-      register(dispose, () => iii.observe(source, target))
-    }
+    register(dispose, () => iii.observe(fill(sources.observer_state, 'target', target), target))
+    register(dispose, () => iii.observe(sources.run_changed, target, { id: target }))
+    for (const source of sources.approvals) register(dispose, () => iii.observe(source, target))
   } catch {
     // Focus, reconnect and the fallback read still work.
   }
@@ -72,14 +72,11 @@ export function observeChanges(iii: ExtensionIii, refresh: (runId?: string) => P
 /** Only an unfolded row shows the turn's usage and whether it is parked. */
 export function observeTurns(iii: ExtensionIii, runId: string, refresh: () => void) {
   const id = `iii::workflow_steps_${++instance}`
-  const filters = { 'input.session_id': { $prefix: `wf_${runId}_` } }
   const dispose: Array<() => void> = []
   try {
     dispose.push(iii.on(id, refresh))
-    for (const function_id of ['harness::on-turn-started', 'harness::on-turn-completed']) {
-      const source = { function_id, filters, capture: [] }
+    for (const source of fill(sources.turns, 'run_id', runId))
       register(dispose, () => iii.observe(source, `${id}::${iii.browserId}`))
-    }
   } catch {
     // The next change to the run also refreshes its steps.
   }

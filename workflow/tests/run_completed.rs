@@ -1884,6 +1884,111 @@ async fn run_changes_follow_visible_writes_once_each() {
     host.shutdown_async().await;
 }
 
+/// Prevents: a Workflows page whose observers a real engine refuses, or whose
+/// filters let nothing through, or every chat's events.
+#[tokio::test]
+async fn the_pages_observers_hear_their_events_and_no_others() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (state, _, _) = kv_state(&engine.url, Arc::default()).await;
+    let (host, _deps) = workflow_host(&engine.url);
+    let target = "test::workflows-page";
+    let sources = include_str!("../ui/src/page/sources.json")
+        .replace("{target}", target)
+        .replace("{run_id}", "r-page");
+    let sources: Value = serde_json::from_str(&sources).unwrap();
+    let source = |of: &Value| {
+        let mut source = Source::function(of["function_id"].as_str().unwrap());
+        if let Some(filters) = of.get("filters") {
+            source = source.filters(filters.clone());
+        }
+        match of.get("capture") {
+            Some(_) => source.capture([]),
+            None => source.capture([Capture::Output]),
+        }
+    };
+    let many = |key: &str| sources[key].as_array().unwrap().clone();
+    let calls: Vec<Value> = [many("approvals"), many("turns")].concat();
+
+    // Stand-ins for approval-gate's and the harness's events.
+    let others = register_worker(&engine.url, named("workflow-test-events"));
+    for of in &calls {
+        let id = of["function_id"].as_str().unwrap();
+        others.register_function(id, RegisterFunction::new(|v: Value| Ok::<_, Error>(v)));
+        wait_registered(&others, id).await;
+    }
+    let page = register_worker(&engine.url, named("workflow-test-page"));
+    wait_registered(&page, ON_RUN_CHANGED_FN).await;
+    let ready = async |handle: ObserverHandle| {
+        timeout(Duration::from_secs(10), handle.ready())
+            .await
+            .expect("the observer settles")
+            .expect("the engine accepts it");
+        handle
+    };
+
+    // The changes, and that the page's observer of them stands.
+    let changes = recorder(&page, target);
+    let of_state = source(&sources["observer_state"]);
+    let mut handles =
+        vec![ready(page.observe_with(of_state, target, ObserverOptions::default())).await];
+    let of_runs = source(&sources["run_changed"]);
+    let options = ObserverOptions::default().id(target);
+    handles.push(ready(page.observe_with(of_runs, target, options)).await);
+    wait_until("the page to hear that its observer stands", || {
+        changes.all().iter().any(|event| {
+            event["output"]["observer_id"] == target && event["output"]["state"] == "active"
+        })
+    })
+    .await;
+    workflow::state::put_run(&host, &record("r-page", RunStatus::Running))
+        .await
+        .unwrap();
+    wait_until("the stored run", || {
+        let all = changes.all();
+        all.iter()
+            .any(|event| event["output"]["run_id"] == "r-page")
+    })
+    .await;
+
+    // The bells of the approvals and of an unfolded run's turns.
+    let bell = "test::workflows-page-bell";
+    let bells = recorder(&page, bell);
+    for of in &calls {
+        handles.push(ready(page.observe_with(source(of), bell, ObserverOptions::default())).await);
+    }
+    let of_a_chat = json!({ "session_id": "s_other", "session_metadata": {} });
+    let of_a_step = json!({ "session_id": "wf_r-page_a@r0", "session_metadata": {} });
+    let below_a_step = json!({
+        "session_id": "s_sub", "session_metadata": { "parent_session_id": "wf_r-page_a@r0" }
+    });
+    let of_another_run = json!({ "session_id": "wf_r-other_a@r0", "session_metadata": {} });
+    let send = async |sources: &str, input: &Value| {
+        for of in many(sources) {
+            let id = of["function_id"].as_str().unwrap();
+            call(&host, id, input.clone()).await.unwrap();
+        }
+    };
+    send("approvals", &of_a_chat).await;
+    send("turns", &of_a_chat).await;
+    send("turns", &of_another_run).await;
+    send("approvals", &of_a_step).await;
+    send("approvals", &below_a_step).await;
+    send("turns", &of_a_step).await;
+    bells.wait_for("the bells", 6).await;
+    sleep(QUIET).await;
+    assert_eq!(bells.all().len(), 6, "{:?}", bells.all());
+
+    for handle in handles {
+        handle.dispose().await.unwrap();
+    }
+    for client in [&page, &others, &state] {
+        client.shutdown_async().await;
+    }
+    host.shutdown_async().await;
+}
+
 /// Prevents: accepting a chat observer of changes across all chats.
 #[tokio::test]
 async fn run_changes_refuse_a_chat_observer() {

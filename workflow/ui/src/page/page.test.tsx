@@ -264,7 +264,7 @@ it('observes stored changes and approvals, with turn events only for an unfolded
   status.mockResolvedValue(LIVE)
   await render()
   expect(observe).toHaveBeenCalledTimes(4)
-  expect(observe).toHaveBeenCalledWith('workflow::on-run-changed', target, { id: target })
+  expect(observe).toHaveBeenCalledWith({ function_id: 'workflow::on-run-changed' }, target, { id: target })
   expect(observe).toHaveBeenCalledWith(
     { function_id: 'engine::on-observers-changed', filters: { 'input.observer_id': { $eq: target } } },
     target,
