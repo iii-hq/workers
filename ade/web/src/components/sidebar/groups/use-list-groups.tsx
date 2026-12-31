@@ -66,16 +66,17 @@ export function useListGroups({
   // A filter or a snooze can put some members out of sight.
   const members = useMemo(() => {
     const byGroup = new Map<string, Conversation[]>()
-    if (!available || !settle?.available) return byGroup
+    if (!available) return byGroup
     for (const chat of held) {
-      if (!chat.chatGroup || archivedIds.has(chat.id)) continue
+      if (!chat.chatGroup || isChildSession(chat) || archivedIds.has(chat.id))
+        continue
       const { id } = chat.chatGroup
       const list = byGroup.get(id)
       if (list) list.push(chat)
       else byGroup.set(id, [chat])
     }
     return byGroup
-  }, [available, settle?.available, held, archivedIds])
+  }, [available, held, archivedIds])
   const groupOf = (id: string) => held.find((c) => c.id === id)?.chatGroup
   /* The last request stays for the dialog's way out. */
   const [asked, setAsked] = useState<{
@@ -123,7 +124,7 @@ export function useListGroups({
     shelf,
   }: ConversationGroup & { chatGroup: ChatGroup }): GroupHeaderActions => {
     const chats = roots.map((node) => node.conversation)
-    const pins = chats.filter((c) => pinned.has(c.id))
+    const isPinned = (c: Conversation) => pinned.has(c.id)
     // A heading under Settled acts only on the chats there. In the main
     // list a partial group needs both actions, each with its own Undo.
     const all = members.get(chatGroup.id) ?? NO_CHATS
@@ -135,7 +136,9 @@ export function useListGroups({
       onTogglePin: shelf
         ? undefined
         : () => {
-            for (const chat of pins.length > 0 ? pins : chats) onPin(chat.id)
+            // As the heading stands, for those out of sight too.
+            const has = chats.some(isPinned)
+            for (const chat of open) if (isPinned(chat) === has) onPin(chat.id)
           },
       onSettle:
         settle?.available && open.length > 0
@@ -157,7 +160,7 @@ export function useListGroups({
         !shelf && snooze?.available
           ? (to, keyboard) =>
               snooze.snooze(
-                chats.map((c) => c.id),
+                open.map((c) => c.id),
                 to,
                 { order: awakeOrder(), keyboard },
               )

@@ -182,7 +182,8 @@
   it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
   lead the list in the order you give them, by drag or in their menu, on every device, and don't move
   when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
-  in the group, pins, snoozes or archives the chats under it, and ungroups them. One pinned chat brings
+  in the group, archives the chats under it, pins or snoozes all that are open, also those a filter
+  hides, and ungroups them. One pinned chat brings
   its group under Pinned, and its heading stays in sight there while one of its chats needs you.
   Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
   elsewhere since stays there. Two devices never write over each other: the second one sees what
