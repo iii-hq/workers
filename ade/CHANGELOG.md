@@ -267,3 +267,7 @@
   arguments are left alone. The transcript does not say which exposure a turn ran in, so in
   native exposure a function whose own arguments are exactly `{payload}` or `{description,
   payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.
+- **An attached file stays one block in the message.** A file whose text holds the console's own
+  `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
+  backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
+  and the stored original are as before.
