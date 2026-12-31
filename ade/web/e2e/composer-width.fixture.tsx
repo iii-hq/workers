@@ -1,7 +1,10 @@
+import { ChevronDown } from '@iii-workers/icons'
+import type { CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Composer } from '../src/components/chat/Composer'
 import { HarnessPicker } from '../src/components/chat/HarnessPicker'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
+import { Button } from '../src/components/ui/Button'
 import { BUILT_IN_CATALOG } from '../src/lib/harnesses'
 import '../src/index.css'
 
@@ -31,10 +34,12 @@ function StartedChat() {
       memoryBank={null}
       onMemoryBankChange={noop}
       composerControls={
-        <button type="button" className="flex items-center gap-1 px-2">
+        // As the judge worker draws it (`judge/ui/src/session`).
+        <Button variant="quiet" className="judge-ui-session-trigger">
           <span aria-hidden>⚖</span>
-          <span className="composer-fold-label">Decision model</span>
-        </button>
+          <span className="judge-ui-session-trigger-label">Decision model</span>
+          <ChevronDown aria-hidden />
+        </Button>
       }
       onWorkingDirChange={noop}
       onModelChange={noop}
@@ -50,7 +55,10 @@ Object.assign(window, {
   showComposer: (width: number) =>
     root.render(
       <TooltipProvider>
-        <div className="conversation-surface" style={{ width }}>
+        <div
+          className="conversation-surface w-(--fixture-width)"
+          style={{ '--fixture-width': `${width}px` } as CSSProperties}
+        >
           <StartedChat />
         </div>
       </TooltipProvider>,

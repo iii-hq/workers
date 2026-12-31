@@ -34,6 +34,13 @@ export const refusal = (code: string, message: string, more: object = {}) => ({
   message: `handler error: ${JSON.stringify({ code, message, ...more })}`,
 })
 
+/** Where the harness puts a repository: nobody else says it. */
+export const folderFor = (url: string) =>
+  `/home/ada/code/${url
+    .split('/')
+    .pop()
+    ?.replace(/\.git$/, '')}`
+
 const missing = { code: 'S211', message: 'path not found or not accessible' }
 
 const DEFAULTS: Record<string, (payload: never) => unknown> = {
@@ -65,18 +72,15 @@ const DEFAULTS: Record<string, (payload: never) => unknown> = {
     project: project('prj_new', input.folders[0], { name: input.name }),
     moved: 0,
   }),
-  'harness::projects::clone': ({ path }: { path: string }) => ({
+  'harness::projects::clone': ({ url }: { url: string }) => ({
     revision: 2,
-    project: project('prj_clone', path, {
+    project: project('prj_clone', folderFor(url), {
       clone: { id: 'c1', state: 'running', revision: 1 } as never,
     }),
   }),
-  'harness::projects::create-new': (input: {
-    name: string
-    folder: string
-  }) => ({
+  'harness::projects::create-new': (input: { name: string }) => ({
     revision: 2,
-    project: project('prj_named', `${input.folder}/notes`, {
+    project: project('prj_named', '/home/ada/code/notes', {
       name: input.name,
     }),
   }),

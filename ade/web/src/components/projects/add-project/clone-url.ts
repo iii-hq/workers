@@ -59,8 +59,9 @@ function withoutScpQuery(path: string): string {
   return query ? query[1] : path.replace(/\?[^/]*\/*$/, '')
 }
 
+// The name of a GitHub Enterprise managed user has an underscore: `ada_acme`.
 const REPOSITORY_SHORTHAND =
-  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/
+  /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?\/[A-Za-z0-9._-]+(?:\.git)?$/
 
 const GITHUB_REPOSITORY_PAGE_PATH =
   /^\/(?!(?:orgs|enterprises|settings|marketplace|sponsors|apps|topics|collections|users|pulls|issues)\/)([^/]+\/[^/]+)(?:\/?$|\/(?:tree|blob|blame|raw|pulls?|issues|commits?|compare|releases|tags|branches|actions|discussions|wiki)(?:\/|$))/u
@@ -144,7 +145,7 @@ export function withoutPastedLogin(
 const plainHost = (host: string) =>
   host.toLowerCase().replace(/^(?:www|(?:alt)?ssh)\./, '')
 
-/** Whose repositories are at the hosts everybody uses. */
+/** Whose repositories are at the hosts everybody uses; the service itself first. */
 const PUBLIC_HOSTS: Record<string, readonly string[]> = {
   'github.com': ['github'],
   'gitlab.com': ['gitlab'],
@@ -209,6 +210,48 @@ export function repositoryNameIn(
   return name.includes('/') ? name : null
 }
 
+/** iii: where everybody has their repositories of `source`, if there is such a host. */
+export function publicHostOf(source: string): string | null {
+  const known = Object.entries(PUBLIC_HOSTS).find(
+    ([, [service]]) => service === source,
+  )
+  return known ? known[0] : null
+}
+
+/**
+ * iii: the address of what was typed for a service nobody can be asked about:
+ * `acme/web` at its public host, or an address as it is. `null` when it is no
+ * whole name, or no repository of this service.
+ */
+export function repositoryAddress(
+  source: string,
+  input: string,
+): string | null {
+  const host = publicHostOf(source)
+  const url = withoutPastedLogin(input)?.url
+  const name = repositoryNameIn(source, input)
+  if (host === null || url === undefined || name === null) return null
+  if (name !== url) {
+    // It says itself where it is, which can be a server of the person's own.
+    if (/[:@]/.test(url)) return url
+    // Without `https://` only the public host is one for sure: `acme.io/a/web`
+    // can be a server, or a group with a dot.
+    return plainHost(url.split('/', 1)[0]) === host ? `https://${url}` : null
+  }
+  // `example.com/acme` and `/srv/web` are no names: the whole address tells.
+  // A group with a dot in its name takes its whole address too.
+  if (/^\/|^[^/]*\./.test(name)) return null
+  const parts = name
+    .replace(/\.git\/*$/i, '')
+    .split('/')
+    .filter(Boolean)
+  const whole =
+    // Only GitLab has groups in groups.
+    (source === 'gitlab' ? parts.length >= 2 : parts.length === 2) &&
+    parts.every((part) => /^(?!\.{1,2}$)[\w.-]+$/.test(part))
+  return whole ? `https://${host}/${parts.join('/')}.git` : null
+}
+
 /**
  * iii: what a service is searched for: words or `acme/web`, not addresses.
  * `null` when there is nothing of that kind to look for.
@@ -258,4 +301,9 @@ export function getCloneDirectoryName(
     ? lastSegment.slice(0, -'.git'.length)
     : lastSegment
   return name === '.' || name === '..' ? '' : name
+}
+
+/** The folder of a clone, as the harness calls it: never a hidden one. */
+export function projectFolderName(url: string): string {
+  return getCloneDirectoryName(url).replace(/^[.\s]+/, '') || 'repository'
 }

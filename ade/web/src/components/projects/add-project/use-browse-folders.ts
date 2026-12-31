@@ -8,17 +8,11 @@
  *
  * iii: the IDE worker lists the folders, and without it a path can still be typed.
  */
-import { getCloneDirectoryName } from './clone-url'
 import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
 } from './filesystem'
 import { prefetchBrowsePath, useFolderListing } from './folder-listing'
-import {
-  getCloneDestinationBrowsePath,
-  getCloneDestinationPath,
-} from './operations'
-import { filterPinnedBrowseEntries } from './palette-logic'
 import {
   appendBrowsePathSegment,
   getBrowseDirectoryPath,
@@ -34,18 +28,8 @@ export function useBrowseFolders(
   { canBrowse, currentProjectCwd }: AddProjectHost,
   flow: AddProject,
 ) {
-  const { query, step, addProjectCloneFlow } = flow
-  const isCloneDestinationStep = addProjectCloneFlow?.step === 'confirm'
-  const isFolderStep =
-    step === 'local' || step === 'folder' || isCloneDestinationStep
-
-  const pinnedCloneDirectoryName =
-    addProjectCloneFlow?.step === 'confirm'
-      ? getCloneDirectoryName(
-          addProjectCloneFlow.repository?.nameWithOwner ??
-            addProjectCloneFlow.remoteUrl,
-        )
-      : ''
+  const { query } = flow
+  const isFolderStep = flow.step === 'local'
   const platform = flow.folders?.platform ?? ''
   const browsePath = getFilesystemBrowsePath(query, platform, isFolderStep)
   const { isBrowsing } = browsePath
@@ -64,13 +48,7 @@ export function useBrowseFolders(
   )
   const browseEntries = listing.result?.entries ?? NO_ENTRIES
   const { visibleEntries: visibleBrowseEntries, exactEntry: exactBrowseEntry } =
-    pinnedCloneDirectoryName
-      ? filterPinnedBrowseEntries({
-          browseEntries,
-          filterQuery: browsePath.filterQuery,
-          pinnedDirectoryName: pinnedCloneDirectoryName,
-        })
-      : filterFilesystemBrowseEntries(browseEntries, browsePath.filterQuery)
+    filterFilesystemBrowseEntries(browseEntries, browsePath.filterQuery)
 
   const goTo = (pendingItemValue: string | null, nextQuery: string) =>
     flow.runBrowseNavigation(
@@ -89,21 +67,12 @@ export function useBrowseFolders(
     const entry = visibleBrowseEntries.find((each) => each.name === name)
     return goTo(
       entry ? `browse:${entry.fullPath}` : null,
-      pinnedCloneDirectoryName
-        ? getCloneDestinationBrowsePath({
-            browseDirectoryPath: browsePath.directoryPath,
-            selectedDirectoryName: name,
-            cloneDirectoryName: pinnedCloneDirectoryName,
-          })
-        : appendBrowsePathSegment(browsePath.directoryPath, name),
+      appendBrowsePathSegment(browsePath.directoryPath, name),
     )
   }
   const browseUp = async (): Promise<void> => {
     if (browsePath.parentPath === null) return
-    await goTo(
-      'browse:up',
-      getCloneDestinationPath(browsePath.parentPath, pinnedCloneDirectoryName),
-    )
+    await goTo('browse:up', browsePath.parentPath)
   }
   const resolvedAddProjectPath = hasTrailingPathSeparator(query)
     ? (listing.result?.parentPath ?? query.trim())
@@ -111,13 +80,11 @@ export function useBrowseFolders(
 
   return {
     isFolderStep,
-    isCloneDestinationStep,
     browsePath,
     isBrowsing,
     relativePathNeedsActiveProject,
     hasBrowseTarget,
     listing,
-    pinnedCloneDirectoryName,
     visibleBrowseEntries,
     exactBrowseEntry,
     browseTo,

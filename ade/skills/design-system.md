@@ -116,6 +116,7 @@ aliases below.
 | `accent-muted` / `accent-border` | `primary` at 10% / 35% | Accent tint / legacy accent stroke |
 | `alert` / `alert-muted` / `alert-strong` | `destructive` / 10% / mixed 85% into `foreground` | Errors, failed calls |
 | `warn` / `warn-muted` / `warn-strong` | `#a87a00` / 12% / `#7a5700` (dark `#f5a524` / 12% / `#d49b00`) | Warnings, pending approval |
+| `person` | `#4f39f6` (dark `#a3b3ff`) | A chat that asks the person something |
 | `ok` / `ok-muted` | `#356f3d` / 12% (dark `#36c98f` / 12%) | Success, completed calls, diff additions |
 | `workdir` / `workdir-muted` | `#0ea5e9` / 12% | Console-only: the chat activity folder mark |
 | `ring` | `ring` | Tailwind's `ring` colour; `--tw-ring-color` defaults to 5% `foreground` |

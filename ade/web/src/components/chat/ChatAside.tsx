@@ -1965,6 +1965,11 @@ function KeptPanel({
   )
 }
 
+/** Not from a menu of something in the drawer: React hands those on too. The
+ *  drawer can stay mounted, and a menu would stay open without it. */
+const isOwn = ({ currentTarget, target }: React.SyntheticEvent) =>
+  currentTarget.contains(target as Node)
+
 /** How far a finger travels right before the drawer follows it shut. */
 const SWIPE_CLOSE_PX = 64
 
@@ -1997,13 +2002,14 @@ function PhonePanelContent({
       onKeyDown={(event) => {
         // The drawer is portaled out of the chat's workspace pane, where
         // the pane's own commands listen: its shortcut closes it here.
+        if (!isOwn(event)) return
         if (bindingMatchesEvent(CONTEXT_PANE_SHORTCUT, event)) {
           event.preventDefault()
           onClose()
         }
       }}
       onPointerDown={(event) => {
-        if (event.pointerType === 'mouse') return
+        if (event.pointerType === 'mouse' || !isOwn(event)) return
         swipe.current = {
           x: event.clientX,
           y: event.clientY,

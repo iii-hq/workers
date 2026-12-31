@@ -249,6 +249,7 @@ export function useChatProjects(enabled = true): ChatProjectsState & {
 export function seedChatProjectsForTests(
   projects: readonly ChatProject[] | null,
   revision = 1,
+  error: string | null = null,
 ): void {
   if (projects === null) {
     stop()
@@ -256,6 +257,6 @@ export function seedChatProjectsForTests(
     emit()
     return
   }
-  state = { loaded: true, revision, projects, error: null }
+  state = { loaded: true, revision, projects, error }
   emit()
 }

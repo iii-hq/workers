@@ -2,103 +2,139 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { NewChatDraft } from './NewChatDialog'
+import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
+import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
-  open: undefined as undefined | ((draft: unknown) => void),
   store: {} as Record<string, unknown>,
+  /** What each panel gave its chat, by the chat. */
+  facts: new Map<string, unknown>(),
+  narrow: false,
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.store,
 }))
+vi.mock('@/hooks/use-container-narrow', () => ({
+  useContainerNarrow: () => [() => {}, mocks.narrow],
+}))
+vi.mock('@/hooks/use-media-query', () => ({
+  DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
+  useMediaQuery: () => false,
+}))
+vi.mock('@/components/sidebar/ConversationSidebar', () => ({
+  ConversationSidebar: () => null,
+}))
 vi.mock('./ChatView', () => ({
-  ChatView: (props: { onOpenNewChat?: (draft: unknown) => void }) => {
-    mocks.open = props.onOpenNewChat
+  ChatView: (props: { conversation: Conversation; newChatFacts?: unknown }) => {
+    mocks.facts.set(props.conversation.id, props.newChatFacts)
     return null
   },
 }))
 
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  chatPaneKey,
+  resetChatPanesForTest,
+  savePaneChat,
+} from '@/lib/chat-pane-selection'
 import { ChatPanel } from './ChatPanel'
 
-const chat = {
-  id: 'c-1',
-  title: 'c-1',
+const chat = (id: string, more: Partial<Conversation> = {}): Conversation => ({
+  id,
+  title: id,
   model: null,
   messages: [],
   hydrated: true,
+  started: true,
   createdAt: 1,
   updatedAt: 1,
-}
-const draft = {
-  text: '',
-  model: null,
-  thinkingLevel: 'default',
-  workingDir: '/w/acme.chat-1',
-  systemPrompt: null,
-  attachments: [],
-} as unknown as NewChatDraft
+  ...more,
+})
+const fresh = chat('new', { draft: true, started: false })
 
-let root: Root
-let host: HTMLDivElement
-beforeEach(async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  localStorage.clear()
+function store(conversations: Conversation[], more: object = {}) {
   mocks.store = {
-    conversations: [chat],
-    activeId: 'c-1',
-    active: chat,
+    conversations,
+    activeId: 'new',
+    active: conversations.find((c) => c.id === 'new') ?? null,
     watchConversation: () => () => {},
-    createNew: () => 'c-2',
+    createNew: vi.fn(),
     select: vi.fn(),
-    setSystemPrompt: vi.fn(),
-    setModel: vi.fn(),
-    setThinkingLevel: vi.fn(),
-    setWorkingDir: vi.fn(),
-    moveToProject: vi.fn(async () => {}),
-    chooseNoProject: vi.fn(),
-    setDraftAttachments: vi.fn(),
     backend: {},
     modelOptions: [],
     catalogLoading: false,
+    conversationsLoading: false,
     connectionState: 'connected',
     missingConversationIds: new Set(),
+    ...more,
   }
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  await act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ChatPanel density="dock" />
-      </TooltipProvider>,
-    ),
-  )
+}
+
+let root: Root
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  localStorage.clear()
+  sessionStorage.clear()
+  resetChatPanesForTest()
+  mocks.facts.clear()
+  root = createRoot(document.createElement('div'))
 })
-afterEach(async () => {
-  await act(async () => root.unmount())
-  host.remove()
-  vi.unstubAllGlobals()
+afterEach(() => act(async () => root.unmount()))
+
+const draw = (...panels: React.ReactElement[]) =>
+  act(async () => root.render(<TooltipProvider>{panels}</TooltipProvider>))
+const facts = () => mocks.facts.get('new') as NewChatFacts | null | undefined
+
+it('knows somebody new from somebody who has used iii', async () => {
+  // A new element each time: React skips one it has drawn already.
+  const panel = () => <ChatPanel key="a" />
+  store([fresh])
+  await draw(panel())
+  // The first steps.
+  expect(facts()).toBeUndefined()
+  // Two hundred newer runs of automations fill the page of the list.
+  store([fresh], { conversationsHasMore: true })
+  await draw(panel())
+  expect(facts()).toMatchObject({ needs: [] })
+  store([fresh, chat('old')])
+  await draw(panel())
+  expect(facts()?.conversations).toHaveLength(2)
 })
 
-it("goes on in another chat's folder without making it the next one's default", async () => {
-  await act(async () =>
-    mocks.open?.({ ...draft, keepFolder: true, projectId: 'prj_a' }),
-  )
-  expect(mocks.store.setWorkingDir).toHaveBeenCalledWith(
-    'c-2',
-    '/w/acme.chat-1',
-    { keep: true, remember: false },
-  )
-  expect(mocks.store.moveToProject).toHaveBeenCalledWith('c-2', 'prj_a')
+it('says nothing until the list was read, and keeps the rows on a reconnect', async () => {
+  const panel = () => <ChatPanel key="a" />
+  const chats = [fresh, chat('old')]
+  store([fresh], { conversationsLoading: true })
+  await draw(panel())
+  expect(facts()).toBeNull()
+  store(chats)
+  await draw(panel())
+  expect(facts()).toBeTruthy()
+  store(chats, { conversationsLoading: true })
+  await draw(panel())
+  expect(facts()).toBeTruthy()
 })
 
-it('takes a picked folder as the default, and lets it have a worktree', async () => {
-  await act(async () => mocks.open?.(draft))
-  expect(mocks.store.setWorkingDir).toHaveBeenCalledWith(
-    'c-2',
-    '/w/acme.chat-1',
-    { keep: false, remember: true },
-  )
-  expect(mocks.store.moveToProject).not.toHaveBeenCalled()
+it('has no rows in a column that is one chat, nor in a chat that has begun', async () => {
+  store([fresh, chat('old')])
+  await draw(<ChatPanel key="a" conversationId="new" />)
+  expect(facts()).toBeNull()
+  mocks.facts.clear()
+  store([chat('new'), chat('old')])
+  await draw(<ChatPanel key="b" />)
+  expect(facts()).toBeNull()
+})
+
+it('counts a chat beside it as in sight, not one behind another tab', async () => {
+  store([fresh, chat('beside')])
+  savePaneChat(chatPaneKey('t', 'left'), 'new')
+  savePaneChat(chatPaneKey('t', 'right'), 'beside')
+  const both = (visible: boolean) => [
+    <ChatPanel key="l" paneKey={chatPaneKey('t', 'left')} />,
+    <ChatPanel key="r" paneKey={chatPaneKey('t', 'right')} visible={visible} />,
+  ]
+  await draw(...both(true))
+  expect([...(facts()?.inSight ?? [])].sort()).toEqual(['beside', 'new'])
+  await draw(...both(false))
+  expect([...(facts()?.inSight ?? [])]).toEqual(['new'])
 })

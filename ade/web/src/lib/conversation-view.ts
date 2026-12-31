@@ -1,6 +1,6 @@
 /**
  * The sidebar's list view: which session kinds it shows, how the roots are
- * grouped, and how they are ordered. One persisted record and one "Clear
+ * grouped, how they are ordered, and how much each row says. One persisted record and one "Clear
  * filters" that puts every setting back to its default.
  *
  * The kind filter judges ROOT rows. A spawned sub-agent is a session of its
@@ -23,6 +23,7 @@ import {
   isConversationGrouping,
 } from './conversation-groups'
 import type { ConvNode } from './conversation-tree'
+import { isScheduleChat } from './started-by'
 
 export type ConversationSort = 'activity' | 'created' | 'title'
 
@@ -32,17 +33,29 @@ export function isConversationSort(value: unknown): value is ConversationSort {
   return value === 'activity' || value === 'created' || value === 'title'
 }
 
+/** `detailed` puts the project above a chat's title and the harness beside it;
+ *  `compact` is one line per chat. Sub-agents have one line in both. */
+export type ConversationRows = 'detailed' | 'compact'
+
+export const DEFAULT_CONVERSATION_ROWS: ConversationRows = 'detailed'
+
+export function isConversationRows(value: unknown): value is ConversationRows {
+  return value === 'detailed' || value === 'compact'
+}
+
 export interface ConversationListView {
   /** Kinds shown, in `CONVERSATION_KINDS` order. Empty hides every chat. */
   kinds: ConversationKind[]
   grouping: ConversationGrouping
   sort: ConversationSort
+  rows: ConversationRows
 }
 
 export const DEFAULT_CONVERSATION_LIST_VIEW: ConversationListView = {
   kinds: ['user'],
   grouping: DEFAULT_CONVERSATION_GROUPING,
   sort: DEFAULT_CONVERSATION_SORT,
+  rows: DEFAULT_CONVERSATION_ROWS,
 }
 
 /** The kinds the Type submenu offers, in menu order. */
@@ -63,6 +76,15 @@ export const CONVERSATION_SORT_OPTIONS: readonly {
   { value: 'activity', label: 'Last activity' },
   { value: 'created', label: 'Created' },
   { value: 'title', label: 'Title' },
+]
+
+/** The row forms the Rows submenu offers, in menu order. */
+export const CONVERSATION_ROWS_OPTIONS: readonly {
+  value: ConversationRows
+  label: string
+}[] = [
+  { value: 'detailed', label: 'Detailed' },
+  { value: 'compact', label: 'Compact' },
 ]
 
 /**
@@ -90,6 +112,7 @@ export function isDefaultConversationListView(
   return (
     view.grouping === defaults.grouping &&
     view.sort === defaults.sort &&
+    view.rows === defaults.rows &&
     view.kinds.length === defaults.kinds.length &&
     view.kinds.every((kind, i) => kind === defaults.kinds[i])
   )
@@ -133,6 +156,9 @@ export function parseConversationListView(
     sort: isConversationSort(record.sort)
       ? record.sort
       : DEFAULT_CONVERSATION_SORT,
+    rows: isConversationRows(record.rows)
+      ? record.rows
+      : DEFAULT_CONVERSATION_ROWS,
   }
 }
 
@@ -157,19 +183,21 @@ export function describeConversationListView(
   const sort =
     CONVERSATION_SORT_OPTIONS.find((o) => o.value === view.sort)?.label ??
     view.sort
-  return `${kindsLabel(view.kinds)} · ${grouping} · ${sort}`
+  const rows =
+    CONVERSATION_ROWS_OPTIONS.find((o) => o.value === view.rows)?.label ??
+    view.rows
+  return `${kindsLabel(view.kinds)} · ${grouping} · ${sort} · ${rows} rows`
 }
 
 /**
- * The kind a row is listed under: its root's. Walks `parentId` through
- * `byId`; a parent that is not loaded ends the walk (the child is then a
- * root of its own, as the tree builder treats it), and a cycle stops at the
- * first repeat.
+ * The root a row is listed with. Walks `parentId` through `byId`; a parent
+ * that is not loaded ends the walk (the child is then a root of its own, as
+ * the tree builder treats it), and a cycle stops at the first repeat.
  */
-export function effectiveConversationKind(
+function rootConversation(
   conversation: Conversation,
   byId: ReadonlyMap<string, Conversation>,
-): ConversationKind {
+): Conversation {
   const seen = new Set<string>([conversation.id])
   let current = conversation
   for (;;) {
@@ -178,6 +206,15 @@ export function effectiveConversationKind(
     seen.add(parent.id)
     current = parent
   }
+  return current
+}
+
+/** The kind a row is listed under: its root's. */
+export function effectiveConversationKind(
+  conversation: Conversation,
+  byId: ReadonlyMap<string, Conversation>,
+): ConversationKind {
+  const current = rootConversation(conversation, byId)
   if (
     typeof current.sessionMetadata?.side_chat_question === 'string' &&
     current.sessionMetadata.side_chat_keep === true
@@ -186,15 +223,22 @@ export function effectiveConversationKind(
   return isConversationKind(current.kind) ? current.kind : 'user'
 }
 
-/** The conversations whose root's kind is one of `kinds`; order preserved. */
+/**
+ * The conversations whose root's kind is one of `kinds`; order preserved. A
+ * saved schedule's own chat is listed with the person's too: a person made
+ * the schedule, and what it did, or asks, would otherwise stay out of sight.
+ */
 export function filterConversationsByKind(
   conversations: Conversation[],
   kinds: readonly ConversationKind[],
 ): Conversation[] {
   if (kinds.length === CONVERSATION_KINDS.length) return conversations
   const byId = new Map(conversations.map((c) => [c.id, c]))
-  return conversations.filter((c) =>
-    kinds.includes(effectiveConversationKind(c, byId)),
+  return conversations.filter(
+    (c) =>
+      kinds.includes(effectiveConversationKind(c, byId)) ||
+      (kinds.includes('user') &&
+        isScheduleChat(rootConversation(c, byId).sessionMetadata)),
   )
 }
 

@@ -52,13 +52,17 @@ for (const width of [760, 560, 430]) {
     page,
   }) => {
     const toolbar = await show(page, width)
-    const model = toolbar.locator('.composer-model')
+    const model = toolbar.locator('[data-model-trigger]')
     const name = model.getByText('Sonnet 5.6').last()
     await expect(name).toBeVisible()
     expect((await name.boundingBox())?.width).toBeGreaterThan(40)
     expect(
-      await cutOff(page, '.composer-desktop-toolbar .composer-model'),
+      await cutOff(page, '.composer-desktop-toolbar [data-model-trigger]'),
     ).toBe(0)
+    // Whether the agent asks reads at a glance, however narrow it is.
+    await expect(
+      toolbar.locator('[data-fold="permissions"]').getByText('Manual').last(),
+    ).toBeVisible()
     // The harness is only its mark in this line.
     await expect(
       toolbar.locator('[data-harness-trigger] .composer-fold-label'),

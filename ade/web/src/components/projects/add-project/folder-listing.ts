@@ -13,6 +13,7 @@ import {
   WORKSPACE_ROOTS_FUNCTION_ID,
 } from '@/lib/working-dir'
 import type { FilesystemBrowseEntry } from './filesystem'
+import { getAddProjectInitialQuery } from './operations'
 import { isWindowsDrivePath, resolveProjectPathForDispatch } from './paths'
 
 export interface HostFolders {
@@ -65,6 +66,18 @@ interface BrowseResult {
 type Listing =
   | { readonly ok: true; readonly result: BrowseResult }
   | { readonly ok: false; readonly error: string; readonly missing: boolean }
+
+/** Where a folder field starts. Without a known home folder `~` leads nowhere, so
+ *  it is a folder that is known then. */
+export function startingFolder(
+  base: string | null | undefined,
+  { home, roots }: HostFolders,
+): string {
+  const wanted = getAddProjectInitialQuery(base)
+  const known = roots.find((path) => path !== '/') ?? roots[0]
+  if (home !== null || !wanted.startsWith('~') || !known) return wanted
+  return getAddProjectInitialQuery(known)
+}
 
 /** `null`: it is a path of the home folder, and nobody knows where that is. */
 export function hostPath(

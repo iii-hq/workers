@@ -37,6 +37,7 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'chat.undo'
   | 'chat.newLocal'
   | 'chat.newWithoutProject'
   | 'project.add'
@@ -295,7 +296,7 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     title: 'New chat in this project',
     group: 'Chat',
     scope: 'global',
-    bindings: { mac: ['Ctrl+Cmd+O'], other: ['Alt+Shift+O'] },
+    bindings: { mac: ['Ctrl+Cmd+G'], other: ['Alt+Shift+G'] },
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'current', 'here', 'folder'],
   },
@@ -307,6 +308,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: { mac: ['Ctrl+Shift+N'], other: ['Alt+Shift+N'] },
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'no project', 'none', 'scratch'],
+  },
+  {
+    id: 'chat.undo',
+    title: 'Undo the last change to the chat list',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+Z'],
+    // Only while the list offers it, and a field takes it back on the first
+    // letter typed there (`shortcutUndo`).
+    firesWhileTyping: true,
+    keywords: ['pin', 'archive', 'restore'],
   },
   {
     id: 'palette.next',

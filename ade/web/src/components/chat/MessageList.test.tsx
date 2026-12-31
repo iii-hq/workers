@@ -278,7 +278,7 @@ describe('MessageList function-call groups', () => {
       'Execution is paused until you approve or deny this call in namespace laptop.',
     )
     expect(html).toContain(
-      'title="approve and stop asking for this function in namespace laptop this session"',
+      'title="approve and stop asking for state::list in namespace laptop in the chat that made this call"',
     )
   })
 
@@ -369,6 +369,21 @@ describe('MessageList paged history', () => {
     )
     expect(html).toContain('data-history-edge="beginning"')
     expect(html).toContain('beginning of conversation')
+  })
+
+  it('says there who started the chat, once its beginning is loaded', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy="Started by the schedule “Morning check”"
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by the schedule “Morning check”<')
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
   })
 
   it('offers a retry when the last page failed', () => {

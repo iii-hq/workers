@@ -1,18 +1,28 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { PaletteEntry } from '@/lib/palette/sources'
 
-const seen = vi.hoisted(() => ({ entries: [] as PaletteEntry[] }))
+const seen = vi.hoisted(() => ({
+  entries: [] as PaletteEntry[],
+  page: null as ReactElement<{ source?: string }> | null,
+}))
 const world = vi.hoisted(() => ({ active: null as object | null }))
 vi.mock('@/lib/backend/folders', async (original) => ({
   ...(await original<typeof import('@/lib/backend/folders')>()),
   recentFolderPaths: () => ['/w/api'],
 }))
 vi.mock('@/components/CommandPalette', () => ({
-  CommandPalette: ({ localEntries }: { localEntries: PaletteEntry[] }) => {
+  CommandPalette: ({
+    localEntries,
+    page,
+  }: {
+    localEntries: PaletteEntry[]
+    page: { content: typeof seen.page } | null
+  }) => {
     seen.entries = localEntries
+    seen.page = page?.content ?? null
     return null
   },
 }))
@@ -39,33 +49,49 @@ vi.mock('@/lib/conversations-context', () => ({
 import { onChatDialogRequest, onProjectChatRequest } from '@/lib/chat-requests'
 import { PaletteHost } from './PaletteHost'
 
-it('New chat does what the button does: it opens the chat and asks', async () => {
+async function show(
+  props: Partial<ComponentProps<typeof PaletteHost>>,
+): Promise<() => Promise<void>> {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const tab = { id: 'tab', columns: [], panes: [], screens: [] }
-  const openScreen = vi.fn()
-  const requested = vi.fn()
-  const off = onChatDialogRequest(requested)
   const root = createRoot(document.createElement('div'))
   await act(async () =>
     root.render(
       <PaletteHost
         open
         onOpenChange={vi.fn()}
-        openScreen={openScreen}
+        openScreen={vi.fn()}
         workspace={{ tabs: [tab], activeTabId: 'tab', activeTab: tab } as never}
         onOpenSettings={vi.fn()}
         onOpenShortcuts={vi.fn()}
         theme="dark"
         onThemeChange={vi.fn()}
+        {...props}
       />,
     ),
   )
+  return async () => {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+}
+
+it('New chat does what the button does: it opens the chat and asks', async () => {
+  const openScreen = vi.fn()
+  const requested = vi.fn()
+  const off = onChatDialogRequest(requested)
+  const close = await show({ openScreen })
   seen.entries.find((entry) => entry.id === 'action:new-chat')?.run()
   expect(openScreen).toHaveBeenCalledWith('chat')
   expect(requested).toHaveBeenCalledWith('new-chat')
   off()
-  await act(async () => root.unmount())
-  vi.unstubAllGlobals()
+  await close()
+})
+
+it('Add project begins at the source it was asked for', async () => {
+  const close = await show({ page: { page: 'add-project', source: 'gitlab' } })
+  expect(seen.page?.props.source).toBe('gitlab')
+  await close()
 })
 
 it('starts a chat without a project, and none "in" a project while none is open', async () => {

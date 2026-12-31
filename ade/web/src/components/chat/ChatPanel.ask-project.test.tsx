@@ -488,6 +488,15 @@ it('starts one without a project, and takes the unsent chat out of its own', asy
   expect(loadNewChatNoProject()).toBe(true)
 })
 
+// Prevents: the key taking a chat with something written in it out of its project.
+it('starts another one beside a chat that is written, and leaves that as it is', async () => {
+  const chooseNoProject = vi.fn()
+  await mount(true, { chooseNoProject, getDraftText: () => 'half a thought' })
+  await act(async () => requestChatDialog('new-chat-without-project'))
+  expect(createNew).toHaveBeenCalledWith({ text: '', noProject: true })
+  expect(chooseNoProject).not.toHaveBeenCalled()
+})
+
 it('makes one without a project when no unsent chat is there', async () => {
   const chooseNoProject = vi.fn()
   await mount(true, { chooseNoProject, conversations: [], active: null })
@@ -525,7 +534,7 @@ const pressChord = (key: string) =>
         bubbles: true,
         cancelable: true,
         ...(mac
-          ? { ctrlKey: true, metaKey: key === 'O', shiftKey: key === 'N' }
+          ? { ctrlKey: true, metaKey: key === 'G', shiftKey: key === 'N' }
           : { altKey: true, shiftKey: true }),
       }),
     )
@@ -553,7 +562,7 @@ it.each([
     await click('[data-new]')
     await rerender()
     expect(list()).not.toBeNull()
-    await pressChord('O')
+    await pressChord('G')
     expect(list()).toBeNull()
     expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
   },
@@ -565,7 +574,7 @@ it('means the chat that is shown once the question is gone', async () => {
   await click('[data-new]')
   await rerender()
   await act(async () => leaveNewChatPage())
-  await pressChord('O')
+  await pressChord('G')
   expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web')
 })
 

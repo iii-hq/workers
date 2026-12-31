@@ -5,7 +5,7 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: without publishing it to a host, and with the folder it goes into.
+ * iii: without publishing it to a host.
  */
 import { stackedToast, toastManager } from '@/components/ui/Toast'
 import { applyProject, refreshChatProjects } from '@/hooks/use-chat-projects'
@@ -20,14 +20,14 @@ import { failureTeller } from './failure-message'
 
 /** Whether it was made. */
 export async function createNamedProject(
-  input: { readonly name: string; readonly folder: string },
+  name: string,
   openProject: (project: ChatProject) => void,
 ): Promise<boolean> {
-  const attempt = { kind: 'new', ...input }
+  const attempt = { kind: 'new', name }
   const tell = failureTeller()
   let created: Awaited<ReturnType<typeof createNewProject>>
   try {
-    created = await createNewProject({ ...input, key: attemptKey(attempt) })
+    created = await createNewProject({ name, key: attemptKey(attempt) })
   } catch (error) {
     settleAttempt(attempt, error)
     tell('Could not create the project', projectErrorMessage(error))

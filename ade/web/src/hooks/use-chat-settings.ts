@@ -144,6 +144,14 @@ function subscribe(listener: () => void): () => void {
 
 const getState = () => state
 
+function parseProjectsFolder(
+  settings: ChatSettings | null,
+): string | null | undefined {
+  if (!settings || !('projects_folder' in settings)) return undefined
+  const folder = settings.projects_folder
+  return typeof folder === 'string' && folder ? folder : null
+}
+
 export interface ChatSettingsApi {
   /** The engine has `harness::chat-settings::*`. */
   available: boolean
@@ -183,6 +191,10 @@ export interface ChatSettingsApi {
   worktrees: GlobalWorktrees | null
   /** Change it; a rejection is thrown back with the shown value restored. */
   setWorktrees: (patch: Partial<GlobalWorktrees>) => Promise<void>
+  /** Where clones and new projects go (`projects_folder`): null is the home
+   *  folder; undefined until read, and on a harness without it. */
+  projectsFolder: string | null | undefined
+  setProjectsFolder: (folder: string | null) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -251,6 +263,10 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
             set({ ...state.settings, worktrees: before?.worktrees })
           throw err
         }
+      },
+      projectsFolder: parseProjectsFolder(current.settings),
+      setProjectsFolder: async (folder: string | null) => {
+        set(await setChatSettings({ projects_folder: folder }))
       },
     }),
     [available, current],

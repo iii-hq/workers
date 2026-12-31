@@ -1,4 +1,4 @@
-import { Settings2, ShieldCheck } from '@iii-workers/icons'
+import { Settings2, ShieldQuestion } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
@@ -7,14 +7,16 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
+import { PERMISSION_MODE_ICONS } from './PermissionButton'
 
 interface PermissionModePickerProps {
   /** Backend-owned mode for THIS conversation. */
   value: PermissionMode
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
-  /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** `value` is not known yet: disabled, and no mode's icon. */
+  loading?: boolean
 }
 
 /**
@@ -26,9 +28,12 @@ interface PermissionModePickerProps {
 export function PermissionModePicker({
   value,
   onChange,
-  disabled,
+  disabled: locked,
+  loading = false,
 }: PermissionModePickerProps) {
+  const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
+  const ModeIcon = loading ? ShieldQuestion : PERMISSION_MODE_ICONS[value]
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -50,7 +55,7 @@ export function PermissionModePicker({
           onChange={handleSelect}
           disabled={disabled}
           aria-label="approval mode"
-          leading={<ShieldCheck className="size-4" />}
+          leading={<ModeIcon className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
           options={[
@@ -72,18 +77,20 @@ export function PermissionModePicker({
           ]}
         />
         {value === 'auto' ? (
-          <IconButton
-            label="Configure the Auto mode allowlist"
-            disabled={disabled}
-            onClick={() =>
-              openGeneralSettingsRow([
-                GENERAL_ANCHOR.allowlist,
-                GENERAL_ANCHOR.permissions,
-              ])
-            }
-          >
-            <Settings2 aria-hidden className="size-4" />
-          </IconButton>
+          <span className="composer-fold-extra inline-flex">
+            <IconButton
+              label="Configure the Auto mode allowlist"
+              disabled={disabled}
+              onClick={() =>
+                openGeneralSettingsRow([
+                  GENERAL_ANCHOR.allowlist,
+                  GENERAL_ANCHOR.permissions,
+                ])
+              }
+            >
+              <Settings2 aria-hidden className="size-4" />
+            </IconButton>
+          </span>
         ) : null}
       </span>
       <FullModeConfirmDialog
@@ -97,8 +104,11 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  value: PermissionMode
+  /** `null`: not known yet, so none is shown as chosen. */
+  value: PermissionMode | null
   onChange: (next: PermissionMode) => void
+  /** A tap on the mode that holds already. */
+  onReselect?: () => void
   onRequestFull: () => void
   disabled?: boolean
   className?: string
@@ -108,6 +118,7 @@ interface PermissionModePickerPanelProps {
 export function PermissionModePickerPanel({
   value,
   onChange,
+  onReselect,
   onRequestFull,
   disabled,
   className,
@@ -117,6 +128,7 @@ export function PermissionModePickerPanel({
       value={value}
       disabled={disabled}
       className={className}
+      onReselect={onReselect}
       onChange={(next) => {
         if (next === 'full') onRequestFull()
         else onChange(next)

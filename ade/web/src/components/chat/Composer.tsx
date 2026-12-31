@@ -25,12 +25,15 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
@@ -48,7 +51,8 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { promptPieces } from '@/lib/attachments/placement'
+import { withOwnNames } from '@/lib/attachments/names'
+import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
   hasPromptOffsets,
@@ -58,9 +62,12 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import {
+  claimHeldFiles,
   markComposerUsed,
   onComposerAttach,
   onComposerInsert,
@@ -297,6 +304,21 @@ const actionPressSpring = {
   mass: 0.6,
 } as const
 
+/** Why a held send did not go out: what it waited for failed, the chat came
+ *  into a block that does not end by itself, or another composer took this
+ *  one's place first. */
+export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
+
+interface PendingSubmit {
+  text: string
+  /** The person's Enter; false for an insert that asked to be sent. */
+  own: boolean
+  /** How many texts of pages waited already: they go first. */
+  behind?: number
+}
+
+const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
+
 /** The project row chevron folds the editor away on phones. */
 interface ComposerProps {
   model: ModelId | null
@@ -324,6 +346,11 @@ interface ComposerProps {
    * to `true` so existing callers / Storybook keep the picker.
    */
   showPermissionMode?: boolean
+  /**
+   * What holds in a chat the mode above does not decide, shown in its place:
+   * Claude Code's own mode, or that nothing asks.
+   */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** This chat's inference speed; shown for models that advertise a tier. */
   speed?: SpeedLevel
@@ -377,6 +404,13 @@ interface ComposerProps {
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
   submitBlocked?: boolean
+  /** Counts up when what a held send waited for did not happen (a model
+   *  switch that failed): the send is off, its text stays in the editor. */
+  dropHeld?: number
+  /** A held send is off, because of `dropHeld`, because the chat came into a
+   *  block that `holdSubmit` does not wait for, or because the composer went
+   *  away. Say so: nothing went out. */
+  onHeldDropped?: (why: HeldDropReason) => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -384,6 +418,10 @@ interface ComposerProps {
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
+  /** A message before this one is still on its way. A text a page asks to send
+   *  waits beside the draft then, not in the editor, where typing would call it
+   *  off. */
+  insertsWait?: boolean
   /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
@@ -396,6 +434,14 @@ interface ComposerProps {
    * that text.
    */
   claimDraftSend?: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `onSubmit`, which gets every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
   /** Placeholder while `blocked` is true. */
   blockedPlaceholder?: string
   /**
@@ -500,6 +546,12 @@ interface ComposerProps {
   modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
+  /** What stands under the box instead of the starter prompts. */
+  renderSuggestions?: (box: {
+    /** Something is typed or attached. */
+    dormant: boolean
+    fill: (prompt: string) => void
+  }) => ReactNode
   /**
    * Injected per-session settings rendered beside the model picker (the
    * `host.chat.registerComposerControl` slot), already built by the host.
@@ -591,10 +643,11 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 /**
- * The chips with their place in `text`, the trimmed draft a send carries
- * (`lib/attachments/placement`), measured where each chip sits in the
- * editor. One it cannot place (inside a code block, or the draft changed
- * under the measure) goes without, and its reference after the words.
+ * The chips in the order they stand in the draft, each with its place in
+ * `text`, the trimmed draft a send carries (`lib/attachments/placement`),
+ * measured where each chip sits in the editor. One it cannot place (inside a
+ * code block, or the draft changed under the measure) goes last and without a
+ * place, and its reference after the words.
  */
 function chipsPlacedIn(
   editor: LexicalEditor | null,
@@ -602,21 +655,27 @@ function chipsPlacedIn(
   text: string,
 ): Attachment[] {
   const bare = attachments.map(withoutOffset)
-  if (!editor || bare.length === 0 || text === '') return bare
+  if (!editor || bare.length === 0) return bare
   const measured = editor
     .getEditorState()
     .read(() => $exportComposerMarkdownWithChips())
   if (measured.text.trim() !== text) return bare
   const lead = measured.text.length - measured.text.trimStart().length
+  // The first place of a chip that stands twice.
   const at = new Map(
-    measured.chips.map(({ id, offset }) => [
-      id,
-      Math.min(Math.max(offset - lead, 0), text.length),
-    ]),
+    [...measured.chips]
+      .reverse()
+      .map(({ id, offset }) => [
+        id,
+        Math.min(Math.max(offset - lead, 0), text.length),
+      ]),
   )
-  return bare.map((a) => {
+  return chipsInOrder(
+    bare,
+    measured.chips.map(({ id }) => id),
+  ).map((a) => {
     const offset = at.get(a.id)
-    return offset === undefined ? a : { ...a, offset }
+    return offset === undefined || text === '' ? a : { ...a, offset }
   })
 }
 
@@ -630,6 +689,7 @@ export function Composer({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -657,8 +717,12 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  insertsWait,
+  dropHeld,
+  onHeldDropped,
   heldSends,
   claimDraftSend,
+  onSentByHand,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
   inputLabel,
@@ -682,6 +746,7 @@ export function Composer({
   harness,
   modelProviders,
   showSuggestions = false,
+  renderSuggestions,
   composerControls,
   projectControls,
   projectColor,
@@ -715,6 +780,13 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openMobileSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setMobileSettingsOpen(true)
+  }
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
@@ -724,7 +796,16 @@ export function Composer({
   // The draft a send waits for, as the editor writes it: an Enter held by
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
-  const pendingSubmitRef = useRef<string | null>(null)
+  const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // Texts of pages that wait beside the draft.
+  const ownHeldSendsRef = useRef<string[]>([])
+  const heldSendsRef = heldSends ?? ownHeldSendsRef
+  // The person's own send that waits, for the button to show it.
+  const [waits, setWaits] = useState(false)
+  const setPending = useCallback((next: PendingSubmit | null) => {
+    pendingSubmitRef.current = next
+    setWaits(next?.own === true)
+  }, [])
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -777,25 +858,44 @@ export function Composer({
   // Bumped on every browse change, so a reservation answer is matched to the
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
+  // The browsed message as it was put into the editor.
+  const loadedRef = useRef<HistoryTarget | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
       browseIdRef.current = id
+      setPending(null)
       setBrowseId(id)
       onBrowseChange?.(id)
     },
-    [onBrowseChange],
+    [onBrowseChange, setPending],
   )
 
   // The browsed message already went to the agent: the copy here would only
-  // be sent a second time, so the editor goes back to a blank draft.
+  // be sent a second time, so the editor goes back to a blank draft. An edit
+  // whose Enter waits is the host's to keep, as if it had gone right away.
   const dropBrowsed = useCallback(() => {
+    const id = browseIdRef.current
+    const text = textRef.current.trim()
+    const files = attachmentsRef.current
+    const loaded = loadedRef.current
+    const changed =
+      text !== loaded?.text.trim() ||
+      files.length !== loaded.attachments.length ||
+      files.some((file, i) => file.id !== loaded.attachments[i].id)
+    if (id !== null && changed && pendingSubmitRef.current?.own) {
+      const placed = chipsPlacedIn(lexicalEditorRef.current, files, text)
+      onEditQueued?.(
+        id,
+        text || files.length > 0 ? { text, attachments: placed } : null,
+      )
+    }
     textRef.current = ''
     setHasText(false)
     setAttachments([])
     setBrowse(null)
     setClearToken((t) => t + 1)
-  }, [setAttachments, setBrowse])
+  }, [setAttachments, setBrowse, onEditQueued])
 
   // The message being browsed left the queue without this composer sending
   // it: it drained into the chat. The host keeps a browsed message's row
@@ -821,6 +921,19 @@ export function Composer({
     },
     [],
   )
+  // A send that waits is off when another box takes this one's place: the
+  // draft is that one's then.
+  const onHeldDroppedRef = useRef(onHeldDropped)
+  onHeldDroppedRef.current = onHeldDropped
+  useLayoutEffect(
+    () => () => {
+      // Of an edited message of the queue `onAbandonQueued` says it (above).
+      if (pendingSubmitRef.current?.own && browseIdRef.current === null) {
+        onHeldDroppedRef.current?.('replaced')
+      }
+    },
+    [],
+  )
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
@@ -833,6 +946,7 @@ export function Composer({
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
       setBrowse(target)
+      loadedRef.current = next
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
@@ -909,10 +1023,10 @@ export function Composer({
   const updateAttachments = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
       setAttachments(next)
-      pendingSubmitRef.current = null
+      setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
     },
-    [setAttachments, onAttachmentsChange],
+    [setAttachments, onAttachmentsChange, setPending],
   )
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
@@ -921,20 +1035,39 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  // Before the effects that send: a send that is off must not go out in the
+  // same moment the chat can send again.
+  const dropped = useRef(dropHeld)
+  useEffect(() => {
+    const failed = dropped.current !== dropHeld
+    dropped.current = dropHeld
+    if (!pendingSubmitRef.current?.own) return
+    if (!failed && (!submitDisabled || holdSubmit)) return
+    setPending(null)
+    onHeldDropped?.(failed ? 'failed' : 'blocked')
+  }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
+
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
-      // A chat that has just opened is still reading its transcript: the
-      // send is held and goes the moment it can (the pending-send effect
-      // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
+      // A block that ends by itself, like a chat still loading: the send is
+      // held and goes the moment it can (the pending-send effect below), its
+      // text left in the editor until then.
+      if (
+        holdSubmit &&
+        (browseId !== null || textRef.current.trim() || attachments.length > 0)
+      ) {
         // Not `textRef`: a restored draft can be spelled otherwise.
-        pendingSubmitRef.current =
-          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-          textRef.current
+        setPending({
+          text:
+            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+            textRef.current,
+          own: true,
+          behind: heldSendsRef.current.length,
+        })
       }
       return
     }
-    pendingSubmitRef.current = null
+    setPending(null)
     const text = textRef.current.trim()
     const empty = !text && attachments.length === 0
     // Each chip carries where it sits in the words, so the message keeps it.
@@ -979,6 +1112,7 @@ export function Composer({
   }, [
     submitDisabled,
     holdSubmit,
+    heldSendsRef,
     attachments,
     onSubmit,
     browseId,
@@ -986,6 +1120,47 @@ export function Composer({
     setBrowse,
     onTextChange,
     updateAttachments,
+    setPending,
+  ])
+
+  // Whether the person wrote in this box, or the page alone put words there.
+  const typedRef = useRef(false)
+  useEffect(() => {
+    const box = shell.current
+    if (!box) return
+    const typed = (event: Event) => {
+      const kind = event instanceof InputEvent ? event.inputType : 'paste'
+      if (/^(paste|insert(?!Paragraph|LineBreak))/.test(kind))
+        typedRef.current = true
+    }
+    box.addEventListener('beforeinput', typed, true)
+    box.addEventListener('paste', typed, true)
+    return () => {
+      box.removeEventListener('beforeinput', typed, true)
+      box.removeEventListener('paste', typed, true)
+    }
+  }, [])
+
+  /** Enter and the button: the person's own hand, unlike the sends below. */
+  const submitByHand = useCallback(() => {
+    const text = textRef.current.trim()
+    // One that waits goes out by itself, so it counts now.
+    if (text && browseId === null && (!submitDisabled || holdSubmit)) {
+      onSentByHand?.({
+        text,
+        typed: typedRef.current,
+        withFiles: attachments.length > 0,
+      })
+      typedRef.current = false
+    }
+    handleSubmit()
+  }, [
+    browseId,
+    submitDisabled,
+    holdSubmit,
+    onSentByHand,
+    handleSubmit,
+    attachments.length,
   ])
 
   // A draft whose send was decided before the chat opened goes the moment
@@ -1006,9 +1181,10 @@ export function Composer({
   const handleAttach = useCallback(
     (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (picked.length === 0) return
-      const { fit: next, notice } = splitOversized(picked)
+      const { fit, notice } = splitOversized(picked)
       setAttachNotice(notice)
-      if (next.length === 0) return
+      if (fit.length === 0) return
+      const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
@@ -1087,9 +1263,10 @@ export function Composer({
           }
         }
         if (restored.length > 0) {
-          updateAttachmentsRef.current([...next, ...restored], {
-            reason: 'attach',
-          })
+          updateAttachmentsRef.current(
+            [...next, ...withOwnNames(restored, next)],
+            { reason: 'attach' },
+          )
         }
         if (strays.length > 0) {
           editor.update(() => {
@@ -1239,7 +1416,8 @@ export function Composer({
         return chip && present.has(id) ? [{ ...chip, id }] : []
       })
       if (back.length === 0) return
-      updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
+      const kept = attachmentsRef.current
+      updateAttachmentsRef.current([...kept, ...withOwnNames(back, kept)], {
         reason: 'attach',
       })
     }
@@ -1259,10 +1437,19 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
+  const shell = useRef<HTMLDivElement>(null)
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shell.current?.closest('[inert]')),
+    [],
+  )
   // One of the chats outside text can be handed to while it is mounted.
   useEffect(
-    () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
-    [composerId, externalInput, sessionId],
+    () =>
+      externalInput
+        ? registerComposer(composerId, sessionId, isHidden)
+        : undefined,
+    [composerId, externalInput, sessionId, isHidden],
   )
   useEffect(
     () =>
@@ -1271,12 +1458,19 @@ export function Composer({
         : undefined,
     [attachFiles, externalInput, composerId],
   )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
 
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
   // editor, where the person sees it, or beside the draft they are writing.
-  const ownHeldSendsRef = useRef<string[]>([])
-  const heldSendsRef = heldSends ?? ownHeldSendsRef
+  // Behind a message that is on its way it always waits beside the draft.
+  const insertsWaitRef = useRef(insertsWait)
+  insertsWaitRef.current = insertsWait
   const sendNowRef = useRef<((text: string) => void) | null>(null)
   sendNowRef.current =
     submitDisabled || !model
@@ -1299,7 +1493,7 @@ export function Composer({
             $exportComposerMarkdown().trim() !== '' ||
             $attachmentIdsInDraft().size > 0,
         )
-      if (!editor || drafting) {
+      if (!editor || drafting || insertsWaitRef.current) {
         heldSendsRef.current.push(text)
         return
       }
@@ -1314,27 +1508,36 @@ export function Composer({
         },
         { discrete: true },
       )
-      pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      setPending({
+        text: editor.read(() => $exportComposerMarkdown()),
+        own: false,
+      })
     }, composerId)
-  }, [externalInput, composerId, heldSendsRef])
+  }, [externalInput, composerId, heldSendsRef, setPending])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
-    if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
-      pendingSubmitRef.current = null
-      handleSubmit()
-    }
-    for (const text of heldSendsRef.current.splice(0)) {
+    if (submitDisabled) return
+    const pending = pendingSubmitRef.current
+    const held = model ? heldSendsRef.current.splice(0) : []
+    for (const text of held.splice(0, pending?.behind ?? 0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+    // Without a model the person's own goes too: the chat says what is
+    // missing, as for any Enter then.
+    if (pending !== null && (model || pending.own)) {
+      setPending(null)
+      handleSubmit()
+    }
+    for (const text of held) {
+      onSubmit({ text, attachments: [] })
+    }
+  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
-  const shell = useRef<HTMLDivElement>(null)
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
@@ -1352,6 +1555,8 @@ export function Composer({
   // menu's footer names the chord and does the same on click.
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
+  const permissionModeDecides =
+    showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
@@ -1461,9 +1666,16 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
-              disabled={submitDisabled}
-              aria-label={isStreaming ? 'queue message' : 'send message'}
+              onClick={submitByHand}
+              disabled={inputDisabled || (submitBlocked && !holdSubmit)}
+              aria-busy={waits || undefined}
+              aria-label={
+                waits
+                  ? 'waiting to send'
+                  : isStreaming
+                    ? 'queue message'
+                    : 'send message'
+              }
               className={cn(
                 actionButtonClass,
                 hasText || attachments.length > 0
@@ -1471,11 +1683,19 @@ export function Composer({
                   : actionIdleClass,
               )}
             >
-              <SendGlyph />
+              {waits ? (
+                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+              ) : (
+                <SendGlyph />
+              )}
             </MotionPressable>
           }
         />
-        <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+        <TooltipContent side="top">
+          {waits
+            ? WAITS_TO_SEND
+            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+        </TooltipContent>
       </Tooltip>
     )
 
@@ -1487,10 +1707,12 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
+          // Emptied again: what comes next can be the page's.
+          if (!text.trim()) typedRef.current = false
           if (browseIdRef.current === null) onTextChange?.(text)
-          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
+          if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
-        onSubmit={handleSubmit}
+        onSubmit={submitByHand}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1525,11 +1747,27 @@ export function Composer({
   // message is on its way, and while a notice asks for another folder.
   const below = showSuggestions && folderRow
   const folderInHeadline = below && !folderInRow
-  const permissionPicker = showPermissionMode ? (
+  // In both phone layouts: a message can be sent from either.
+  const permissionButton =
+    permissionNote || permissionModeDecides ? (
+      <PermissionButton
+        note={permissionNote}
+        mode={permissionModeLoading ? null : permissionMode}
+        named={below}
+        // A note is explained in the sheet; a mode is picked on its page.
+        onOpen={() =>
+          openMobileSettings(permissionNote ? 'settings' : 'permissions')
+        }
+      />
+    ) : null
+  const permissionPicker = permissionNote ? (
+    <PermissionNotePill note={permissionNote} />
+  ) : permissionModeDecides ? (
     <PermissionModePicker
       value={permissionMode}
       onChange={onPermissionModeChange}
-      disabled={optionsDisabled || !!permissionModeLoading}
+      disabled={optionsDisabled}
+      loading={permissionModeLoading}
     />
   ) : null
 
@@ -1561,6 +1799,24 @@ export function Composer({
       requestAnimationFrame(() => focusProjectControl(trayRef.current))
     }
   }, [folderRequest, showTray, folderInHeadline, openInHeadline])
+
+  const dormant = hasText || attachments.length > 0
+  const fillFromSuggestion = (prompt: string) => {
+    if (textRef.current.trim()) return
+    // What was typed before is gone: these words are the page's.
+    typedRef.current = false
+    const target = lexicalEditorRef.current
+    // Commit the content before focus adds a history-merge tag,
+    // which the editor's draft-change listener deliberately skips.
+    target?.update(
+      () => {
+        $fillComposerMarkdown(prompt)
+        $getRoot().getLastChild()?.selectEnd()
+      },
+      { discrete: true },
+    )
+    target?.focus()
+  }
 
   return (
     <div
@@ -1623,12 +1879,13 @@ export function Composer({
                 variant="quiet"
                 size="icon-touch"
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setMobileSettingsOpen(true)}
+                onClick={() => openMobileSettings('settings')}
                 aria-label="attach files, model and settings"
                 className="relative"
               >
                 <Plus className="size-5 shrink-0" aria-hidden />
               </Button>
+              {below ? null : permissionButton}
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
@@ -1657,12 +1914,13 @@ export function Composer({
                 <Button
                   variant="secondary"
                   size="icon"
-                  onClick={() => setMobileSettingsOpen(true)}
+                  onClick={() => openMobileSettings('settings')}
                   aria-label="attach files, model and settings"
                   className="relative"
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
+                {below ? null : permissionButton}
                 {showTray && !below ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
@@ -1781,14 +2039,20 @@ export function Composer({
                   <AgentOptionsMenu
                     options={agentOptions}
                     running={!!isStreaming}
+                    permissionMode={
+                      showPermissionMode && !permissionModeLoading
+                        ? permissionMode
+                        : null
+                    }
                     disabled={blocked}
                   />
                 </span>
               ) : null}
+              {/* It folds only here: the row under a new chat's box has room. */}
               {permissionPicker && !below ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
-                  data-fold="permissions"
+                  data-fold={permissionNote ? 'permission-note' : 'permissions'}
                 >
                   {permissionPicker}
                 </span>
@@ -1819,7 +2083,7 @@ export function Composer({
                   providers={modelProviders}
                   showProviderConfiguration={modelProviders === undefined}
                   triggerAppearance="subtle"
-                  className="composer-model min-w-0 max-w-[20rem]"
+                  className="min-w-0 max-w-[20rem]"
                 />
               )}
               <ComposerActionsSlot layout="wide">
@@ -1852,6 +2116,7 @@ export function Composer({
                 !showTray ||
                 folderInHeadline
               }
+              hidden={!showTray || folderInHeadline}
               openRequest={
                 folderRequest?.part === 'folder' ? folderRequest.seq : undefined
               }
@@ -1865,7 +2130,7 @@ export function Composer({
         worktree={worktreeChoice}
         locked={optionsDisabled || workingDirPending}
         error={workingDirError}
-        permissions={permissionPicker}
+        permissions={mobileLayout ? permissionButton : permissionPicker}
       >
         {/* Who answers sits at the strip's right end, opposite where the
             message runs; the card's own row keeps only the model. */}
@@ -1878,34 +2143,24 @@ export function Composer({
       {/* The prompts stay mounted while a draft exists, faded and inert:
           clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
-        <StarterPrompts
-          dormant={hasText || attachments.length > 0}
-          onPick={(prompt) => {
-            if (textRef.current.trim()) return
-            const target = lexicalEditorRef.current
-            // Commit the content before focus adds a history-merge tag,
-            // which the editor's draft-change listener deliberately skips.
-            target?.update(
-              () => {
-                $fillComposerMarkdown(prompt)
-                $getRoot().getLastChild()?.selectEnd()
-              },
-              { discrete: true },
-            )
-            target?.focus()
-          }}
-        />
+        renderSuggestions ? (
+          renderSuggestions({ dormant, fill: fillFromSuggestion })
+        ) : (
+          <StarterPrompts dormant={dormant} onPick={fillFromSuggestion} />
+        )
       ) : null}
 
       <ChatSettingsSheet
         open={mobileSettingsOpen}
+        openAt={settingsPage}
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
-        showPermissionMode={showPermissionMode}
+        showPermissionMode={permissionModeDecides}
+        permissionNote={permissionNote}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
