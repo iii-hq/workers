@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { addWorkersWithProgress, type StepProgress } from '@/lib/onboarding/api'
 import { awaitFunctions } from '@/lib/onboarding/functions'
+import { oneRead, WORKERS_SETTLE_MS } from '@/lib/one-read'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { followOperation } from '@/pages/Workers/follow-operation'
-import { workerListed } from './use-worker-presence'
+import { readWorkers, workerListed } from './use-worker-presence'
 import { useWorkersChanged } from './use-workers-changed'
 
 /**
@@ -116,11 +117,8 @@ export function harnessDeclaration(list: unknown): HarnessDeclaration | null {
   return null
 }
 
-async function checkHarnessPresent(client: IiiClient): Promise<boolean> {
-  return workerListed(
-    await client.call('engine::workers::list', {}),
-    HARNESS_WORKER_NAME,
-  )
+async function checkHarnessPresent(settleMs?: number): Promise<boolean> {
+  return workerListed(await readWorkers(settleMs), HARNESS_WORKER_NAME)
 }
 
 /** The harness's compose declaration; null when compose does not answer. */
@@ -135,6 +133,10 @@ async function readHarnessDeclaration(
     return null
   }
 }
+
+const readDeclaration = oneRead(async () =>
+  readHarnessDeclaration(await getIiiClient()),
+)
 
 function withFile(
   file: string | undefined,
@@ -256,8 +258,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++composeReads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyDeclaration(seq, await readHarnessDeclaration(client))
+        applyDeclaration(seq, await readDeclaration(WORKERS_SETTLE_MS))
       } catch {
         // keep the last known declaration
       }
@@ -270,8 +271,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyPresence(seq, await checkHarnessPresent(client))
+        applyPresence(seq, await checkHarnessPresent(WORKERS_SETTLE_MS))
       } catch {
         // keep the last known presence
       }
@@ -325,11 +325,11 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++reads.current.issued
     const composeSeq = ++composeReads.current.issued
     void (async () => {
-      const client = await getIiiClient()
+      await getIiiClient()
       try {
         const [found, declaration] = await Promise.all([
-          checkHarnessPresent(client).catch(() => false),
-          readHarnessDeclaration(client),
+          checkHarnessPresent().catch(() => false),
+          readDeclaration(),
         ])
         if (cancelled) return
         applyPresence(seq, found)
@@ -369,7 +369,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
           // the same ordering as events, including a newer external recovery.
           const seq = ++reads.current.issued
           try {
-            applyPresence(seq, await checkHarnessPresent(client))
+            applyPresence(seq, await checkHarnessPresent())
           } catch {
             // Keep the last known presence.
           }

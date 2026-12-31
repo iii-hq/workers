@@ -54,6 +54,7 @@ const client = vi.hoisted(() => {
 })
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => client }))
 
+import { WORKERS_SETTLE_MS } from '@/lib/one-read'
 import { isChatBlockedByHarness, useHarnessStatus } from './use-harness-status'
 import { useWorkerPresence } from './use-worker-presence'
 
@@ -62,6 +63,11 @@ import { useWorkerPresence } from './use-worker-presence'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const flush = () => act(async () => {})
+/** Until the reads that wait for the rest of a burst have begun. */
+const settle = () =>
+  act(
+    async () => new Promise((done) => setTimeout(done, WORKERS_SETTLE_MS + 50)),
+  )
 const listed = (...names: string[]): Reply => ({
   workers: names.map((name) => ({ name })),
 })
@@ -77,7 +83,7 @@ const reset = () => {
   client.state.up = { status: 'ok' }
 }
 
-async function outOfOrderReplies(
+async function repliesToTwoWorkers(
   usePresent: () => boolean,
   name: string,
 ): Promise<boolean[]> {
@@ -92,23 +98,26 @@ async function outOfOrderReplies(
   await flush()
   await act(async () => client.reads.shift()?.(listed()))
 
+  // A worker that connects and says its name is one read.
   const handler = workersHandler()
   handler?.({ event: 'worker_connected', worker_id: 'w-1' })
   handler?.({ event: 'worker_metadata_updated', worker_id: 'w-1' })
-  await flush()
-  expect(client.reads).toHaveLength(2)
-  const [older, newer] = client.reads.splice(0)
-  // The newer read sees the worker; the older one answers last.
-  await act(async () => newer?.(listed(name)))
-  await act(async () => older?.(listed()))
+  await settle()
+  expect(client.reads).toHaveLength(1)
+  // One that comes while that read is on its way is read after it.
+  handler?.({ event: 'worker_connected', worker_id: 'w-2' })
+  await settle()
+  expect(client.reads).toHaveLength(1)
+  await act(async () => client.reads.shift()?.(listed()))
+  await act(async () => client.reads.shift()?.(listed(name)))
 
   act(() => root.unmount())
   return seen
 }
 
 describe('presence re-reads', () => {
-  it('useWorkerPresence keeps the newest read when replies arrive out of order', async () => {
-    const seen = await outOfOrderReplies(
+  it('useWorkerPresence reads once for a burst, and ends with the newest answer', async () => {
+    const seen = await repliesToTwoWorkers(
       () =>
         useWorkerPresence({
           workerName: 'shell',
@@ -120,8 +129,8 @@ describe('presence re-reads', () => {
     expect(seen.at(-1)).toBe(true)
   })
 
-  it('useHarnessStatus keeps the newest read when replies arrive out of order', async () => {
-    const seen = await outOfOrderReplies(
+  it('useHarnessStatus reads once for a burst, and ends with the newest answer', async () => {
+    const seen = await repliesToTwoWorkers(
       () => useHarnessStatus(true).present,
       'harness',
     )
@@ -150,11 +159,9 @@ describe('presence re-reads', () => {
     const { root, status } = await failedInstall()
     const handler = workersHandler()
     handler?.({ event: 'worker_disconnected', worker_id: 'w-1' })
-    await flush()
-    expect(client.reads).toHaveLength(2)
-    const [recheck, newer] = client.reads.splice(0)
-    await act(async () => recheck?.(listed('harness')))
-    await act(async () => newer?.(listed()))
+    await settle()
+    await act(async () => client.reads.shift()?.(listed('harness')))
+    await act(async () => client.reads.shift()?.(listed()))
 
     expect(status().present).toBe(false)
     act(() => root.unmount())
@@ -167,7 +174,7 @@ describe('presence re-reads', () => {
     expect(isChatBlockedByHarness(status())).toBe(true)
 
     workersHandler()?.({ event: 'worker_metadata_updated', worker_id: 'w-1' })
-    await flush()
+    await settle()
     await act(async () => client.reads.shift()?.(listed('harness')))
     expect(status().error).toBeNull()
     expect(status().action).toBeNull()
@@ -175,16 +182,50 @@ describe('presence re-reads', () => {
     act(() => root.unmount())
   })
 
-  it('does not restore a stale failure after a newer read confirmed harness', async () => {
+  it('clears a failure once a newer read confirms harness', async () => {
     const { root, status } = await failedInstall()
     workersHandler()?.({ event: 'worker_connected', worker_id: 'w-1' })
-    await flush()
-    const [recheck, newer] = client.reads.splice(0)
-    await act(async () => newer?.(listed('harness')))
-    await act(async () => recheck?.(listed()))
+    await settle()
+    await act(async () => client.reads.shift()?.(listed()))
+    await act(async () => client.reads.shift()?.(listed('harness')))
     expect(status().present).toBe(true)
     expect(status().error).toBeNull()
     expect(isChatBlockedByHarness(status())).toBe(false)
+    act(() => root.unmount())
+  })
+
+  it('reads once for all that follow the workers', async () => {
+    reset()
+    const present: Record<string, boolean> = {}
+    function Follows({ name }: { name: string }) {
+      present[name] = useWorkerPresence({
+        workerName: name,
+        watchFnId: `ade::${name}-watch`,
+        enabled: true,
+      }).present
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () =>
+      root.render(
+        <>
+          <Follows name="shell" />
+          <Follows name="memory" />
+        </>,
+      ),
+    )
+    await flush()
+    expect(client.reads).toHaveLength(1)
+    await act(async () => client.reads.shift()?.(listed('shell')))
+    expect(present).toEqual({ shell: true, memory: false })
+
+    for (const tell of client.handlers.values())
+      for (const event of ['worker_connected', 'worker_metadata_updated'])
+        tell({ event, worker_id: 'w-1' })
+    await settle()
+    expect(client.reads).toHaveLength(1)
+    await act(async () => client.reads.shift()?.(listed('memory')))
+    expect(present).toEqual({ shell: false, memory: true })
     act(() => root.unmount())
   })
 })
