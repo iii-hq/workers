@@ -8,7 +8,7 @@ import { batch, createSignal, createStore, iii, reconcile, unwrap } from '@iii-d
 import { isBlank, tabTitle } from './address'
 import { browser, EVENT, listen, type Recording } from './api'
 import { readable } from './format'
-import { type OpenTab, selected, sessionOf, since } from './state'
+import { type OpenTab, selected, since } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
 export interface Fault {
@@ -78,14 +78,12 @@ export const byWhom = (rec: Recording): string => {
 }
 
 /**
- * What of the page goes in besides its picture. A person's touches are not in
- * an agent's recording while the page is theirs: they may be typing a code.
+ * What of the page goes in besides its picture. A person's touches are never
+ * in a recording that an agent began: they may be typing a code.
  */
 export function goesIn(rec: Recording): string {
   if (!rec.taps) return 'No sound'
-  const holder = sessionOf(rec.tab)?.holder?.kind
-  const yours = holder === 'person' || holder === 'asked'
-  return rec.by?.kind === 'agent' && yours ? "Your taps aren't drawn" : 'Taps are drawn'
+  return rec.by?.kind === 'person' ? 'Taps are drawn' : "The agent's taps are drawn"
 }
 
 /** What it is a recording of. */

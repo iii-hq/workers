@@ -172,29 +172,23 @@ describe('while a page is recorded', () => {
     expect(words(again.host, 'recorder-who')).toBe('Recorded by you')
   })
 
-  it('says that taps are drawn where they are, and that a person’s aren’t in an agent’s', async () => {
-    const agent = { kind: 'agent', conversation: TALK }
+  it.each([
+    ['a person’s own has all taps', { kind: 'person' }, true, 'Taps are drawn'],
+    ['an agent’s has only its own', { kind: 'agent', conversation: TALK }, true, "The agent's taps are drawn"],
+    ['a film that draws none', { kind: 'person' }, false, 'No sound'],
+  ])('says whose taps are drawn, whoever has the page: %s', async (_, started_by, taps_drawn, says) => {
     const { host } = await opened({
-      tab: { holder: { ...agent, since: 1 } },
-      recordings: [running({ started_by: agent, taps_drawn: true })],
+      tab: { holder: { kind: 'agent', conversation: TALK, since: 1 } },
+      recordings: [running({ started_by, taps_drawn })],
     })
-    expect(words(host, 'recorder-film')).toBe('Taps are drawn')
-    const holds = (holder: FakeTab['holder'] & object) =>
-      host.emitObserved('browser::on-session-updated', {
-        session_id: 's1',
-        active: true,
-        holder,
-        timestamp: 1,
-      } as never)
-    await holds({ kind: 'person', since: 2 })
-    expect(words(host, 'recorder-film')).toBe("Your taps aren't drawn")
-    await holds({ ...agent, kind: 'asked', since: 2 })
-    expect(words(host, 'recorder-film')).toBe("Your taps aren't drawn")
-    const own = await opened({
-      tab: { holder: { kind: 'person', since: 2 } },
-      recordings: [running({ started_by: { kind: 'person' }, taps_drawn: true })],
-    })
-    expect(words(own.host, 'recorder-film')).toBe('Taps are drawn')
+    expect(words(host, 'recorder-film')).toBe(says)
+    await host.emitObserved('browser::on-session-updated', {
+      session_id: 's1',
+      active: true,
+      holder: { kind: 'person', since: 2 },
+      timestamp: 1,
+    } as never)
+    expect(words(host, 'recorder-film')).toBe(says)
   })
 
   it('the agent’s line, with Take over, stays over it', async () => {
