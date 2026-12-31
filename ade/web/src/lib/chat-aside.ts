@@ -183,6 +183,18 @@ export function sideChatOf(
   return typeof value === 'string' && value !== '' ? value : null
 }
 
+/**
+ * Whether iii runs this side chat for a chat of another harness
+ * (`side_chat_consults`). The harness asks that chat's rules about each call and
+ * shows a card where they would ask, with or without an approval worker.
+ */
+export function sideChatConsults(
+  conversation: Pick<Conversation, 'sessionMetadata'>,
+): boolean {
+  const value = conversation.sessionMetadata?.side_chat_consults
+  return typeof value === 'object' && value !== null
+}
+
 export function isSideChat(
   conversation: Pick<Conversation, 'sessionMetadata'>,
 ): boolean {

@@ -64,12 +64,16 @@
   "Working" until its next turn.
 - **The model's name stays readable in a narrow composer.** In the message box itself the harness
   is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
+  agent and the effort fold earlier than before, one after the other, and the permissions give up
+  everything but their word.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder can't be reached. A chat keeps the folder it was
   started in; one that was started without gets a folder once, in the Context pane. The pane says
   which it is, under Project, and has the branch; "Change branch" in the palette leads there.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own:
+  a shield for Manual, one with a check for Auto, a crossed-out one for Full.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -113,6 +117,12 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
+  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
+  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
+  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
+  the project's or the general one, or to the workers page, and the tooltip says which.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers

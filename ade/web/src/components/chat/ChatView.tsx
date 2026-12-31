@@ -37,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useClaudePermissionMode } from '@/hooks/use-claude-permission-mode'
 import {
   harnessStartingModel,
   hasOnlyNotices,
@@ -131,7 +132,9 @@ import {
   SideChatQuotesContext,
   SideChatRepliesContext,
   selectionQuote,
+  sideChatConsults,
   sideChatMessages,
+  sideChatOf,
   sideChatQuote,
   sideChatQuotes,
   sideChatRows,
@@ -139,6 +142,13 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  asItsChat,
+  claudeCodePermissions,
+  NO_APPROVAL_WORKER,
+  projectDecides,
+  settingSkips,
+} from '@/lib/chat-permissions'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import { useHiddenSections } from '@/lib/context-groups'
@@ -194,6 +204,7 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import { heldCall } from '@/lib/sessions/stored-records'
+import { CLAUDE_CODE_HARNESS_ID } from '@/lib/skip-permissions'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -2351,6 +2362,74 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+
+  // What this chat really runs on; `harnessId` is iii's in a side chat, which
+  // runs on its parent's harness.
+  const runsOn = harnessUi
+    ? harnessId
+    : (conversation.harness ?? DEFAULT_HARNESS_ID)
+  const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
+  const claude = useClaudePermissionMode(
+    onClaudeCode && conversation.draft !== true ? conversation.id : null,
+    `${streamingIndicator}:${conversation.messages.length}`,
+    backend.onAskChanged,
+  )
+  // A side chat runs by its conversation's project of today, not by the one it
+  // was copied with.
+  const sideOf = sideChatOf(conversation)
+  const main = sideOf
+    ? (listedConversations?.find(({ id }) => id === sideOf) ?? sideChatParent)
+    : null
+  const ruledBy = (main ?? conversation).projectId
+  const rulingProject =
+    chatProjects.projects.find((project) => project.id === ruledBy) ?? null
+  const consultsAChat = sideChatConsults(conversation)
+  const permissionNote = useMemo(() => {
+    if (onClaudeCode) {
+      const inProject = ruledBy && ruledBy !== NO_PROJECT
+      // A sub-agent never skips by a setting; its worker's word counts alone.
+      const skips = conversation.parentId
+        ? null
+        : settingSkips(
+            // Not read yet, or not readable: its own setting may say "off".
+            inProject &&
+              !rulingProject &&
+              (!chatProjects.loaded || chatProjects.error !== null)
+              ? undefined
+              : rulingProject,
+            chatSettings.claudeCode?.skipPermissions ?? null,
+          )
+      return claudeCodePermissions(
+        claude.mode,
+        skips,
+        conversation.parentId ? null : projectDecides(rulingProject),
+        claude.limited,
+      )
+    }
+    if (
+      !realBackend ||
+      runsOn !== DEFAULT_HARNESS_ID ||
+      conversationsCtx?.approvalGateMissing !== true
+    )
+      return null
+    return consultsAChat
+      ? asItsChat(projectDecides(rulingProject))
+      : NO_APPROVAL_WORKER
+  }, [
+    onClaudeCode,
+    claude.mode,
+    claude.limited,
+    consultsAChat,
+    rulingProject,
+    chatProjects.loaded,
+    chatProjects.error,
+    chatSettings.claudeCode,
+    ruledBy,
+    conversation.parentId,
+    realBackend,
+    runsOn,
+    conversationsCtx?.approvalGateMissing,
+  ])
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -5981,6 +6060,7 @@ export function ChatView({
                 permissionMode={approvalSettings.settings.mode}
                 permissionModeLoading={!approvalSettings.loaded}
                 showPermissionMode={approvalEnabled}
+                permissionNote={permissionNote}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
                 speed={speed}
