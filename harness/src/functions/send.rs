@@ -545,10 +545,9 @@ fn is_automated(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
 
 /// Whether a call comes straight from a client a person uses: not automated,
 /// and made on its own, not while a function of the calling worker ran (a
-/// schedule, a hook, an agent's tool). Stricter than [`is_person`], which
-/// takes every worker it doesn't know for a person's. A call whose caller the
-/// engine doesn't name is nobody's. Goes once a call says which chat it came
-/// from (iii-hq/iii#2906): then that is asked instead.
+/// schedule, a hook, an agent's tool). Stricter than [`is_person`]. A call
+/// whose caller the engine doesn't name is nobody's. Goes once a call says
+/// which chat it came from (iii-hq/iii#2906): then that is asked instead.
 pub(crate) fn is_from_a_client(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
     let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
     !is_automated(ctx)
