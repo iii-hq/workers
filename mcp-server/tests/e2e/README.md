@@ -8,7 +8,7 @@ no cost: the model is `fake-model.mjs` on loopback.
 It checks that
 
 - a project and its chats are listed, page by page,
-- `iii_chat_wait` answers `still_working` when its time is up, and wakes when
+- `iii_chat_wait` answers `still_working` when its time is up, and at once when
   the turn ends or a call is held for the person,
 - a held call is named without its arguments,
 - a long message is read in parts,

@@ -10,11 +10,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::stages::{Stage, Stages};
+
 pub const CONFIG_ID: &str = "kanban";
 pub const CONFIG_NAME: &str = "Kanban";
 pub const CONFIG_DESCRIPTION: &str = "Board file, ticket keys and columns.";
+/// What every kanban numbers its tickets with until told otherwise.
+pub const DEFAULT_PREFIX: &str = "KAN";
 pub const DEFAULT_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
-const DEFAULT_PREFIX: &str = "KAN";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Column {
@@ -22,6 +25,20 @@ pub struct Column {
     pub id: String,
     /// Name shown on the board.
     pub label: String,
+    /// What the column means: todo, doing, review, done or canceled. In the
+    /// configuration it is absent on a column whose place says it
+    /// ([`Stages::of_columns`]); every answer fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+}
+
+/// The team board this kanban works on next to its own: the one of a server
+/// that this machine joined ([`crate::remote`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteConfig {
+    /// The server, as the identity worker of this machine calls it
+    /// (`identity::servers::list`). That worker has its address and the token.
+    pub server: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -51,6 +68,26 @@ pub struct KanbanConfig {
     /// Board dispatch rules ([`crate::dispatch`]); empty turns dispatch off.
     #[serde(default)]
     pub dispatch: Vec<crate::dispatch::DispatchRule>,
+    /// Days a daily copy of the board file is kept ([`crate::backup`]); 0
+    /// makes none.
+    #[serde(default = "default_backups")]
+    pub backups: u32,
+    /// Folder of the copies. Unset: `backups` next to the board file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+    /// This machine's board is its team's as well ([`crate::team`]).
+    #[serde(default)]
+    pub team: bool,
+    /// The board of a team, next to the local one. Its server's columns,
+    /// priorities, key prefix and dispatch rules apply there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteConfig>,
+}
+
+const DEFAULT_BACKUPS: u32 = 14;
+
+fn default_backups() -> u32 {
+    DEFAULT_BACKUPS
 }
 
 pub fn default_columns() -> Vec<Column> {
@@ -66,6 +103,7 @@ pub fn default_columns() -> Vec<Column> {
     .map(|(id, label)| Column {
         id: id.to_string(),
         label: label.to_string(),
+        stage: None,
     })
     .collect()
 }
@@ -86,6 +124,10 @@ impl Default for KanbanConfig {
             priorities: default_priorities(),
             agents_path: iii_worker_paths::default_path("agents"),
             dispatch: Vec::new(),
+            backups: DEFAULT_BACKUPS,
+            backup_path: None,
+            team: false,
+            remote: None,
         }
     }
 }
@@ -103,12 +145,44 @@ impl KanbanConfig {
         self.data_path_resolved().join("board.json")
     }
 
+    pub fn backup_folder(&self) -> PathBuf {
+        match &self.backup_path {
+            Some(path) => iii_worker_paths::resolve_path(path),
+            None => self.data_path_resolved().join("backups"),
+        }
+    }
+
+    /// The tickets' plans, beside the board file ([`crate::store`]).
+    pub fn plans_file(&self) -> PathBuf {
+        self.data_path_resolved().join("plans.json")
+    }
+
     pub fn agents_path_resolved(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.agents_path)
     }
 
     pub fn has_column(&self, id: &str) -> bool {
         self.columns.iter().any(|column| column.id == id)
+    }
+
+    pub fn stages(&self) -> Stages {
+        Stages::of_columns(
+            &self.columns,
+            &self.done_status,
+            self.canceled_status.as_deref(),
+        )
+    }
+
+    /// The columns with the stage each one has, its own or worked out.
+    pub fn staged_columns(&self) -> Vec<Column> {
+        let stages = self.stages();
+        self.columns
+            .iter()
+            .map(|column| Column {
+                stage: Some(stages.of(&column.id)),
+                ..column.clone()
+            })
+            .collect()
     }
 }
 
@@ -162,7 +236,12 @@ pub fn schema() -> Value {
                     "required": ["id", "label"],
                     "properties": {
                         "id": { "type": "string", "minLength": 1, "description": "Stable column id stored on tickets." },
-                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." }
+                        "label": { "type": "string", "minLength": 1, "description": "Name shown on the board." },
+                        "stage": {
+                            "type": "string",
+                            "enum": Stage::ALL.map(Stage::name),
+                            "description": "What the column means. Leave it out to have it worked out: the done and the canceled column are what done_status and canceled_status say, the first column and one named To do are todo, the last one before Done is review, the rest is doing."
+                        }
                     }
                 }
             },
@@ -177,7 +256,32 @@ pub fn schema() -> Value {
                 "minLength": 1,
                 "description": "Fallback folder of agent profiles used when iii-directory is unavailable."
             },
-            "dispatch": crate::dispatch::schema()
+            "dispatch": crate::dispatch::schema(),
+            "backups": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3650,
+                "description": "Days a daily copy of the board file is kept. The first write of a day makes it. 0 makes none."
+            },
+            "backup_path": {
+                "type": ["string", "null"],
+                "description": "Folder of the copies, e.g. on another disk. Relative paths resolve from the project root. Unset: `backups` next to the board file."
+            },
+            "team": {
+                "type": "boolean",
+                "description": "The members of this engine's team work on this board. kanban::team::setup turns it on; off, the board is only for this machine again."
+            },
+            "remote": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "description": "A team's board on another engine, next to the board here. Joining with an invite (kanban::team::join) writes it. Unset or null: only the local board.",
+                "properties": {
+                    "server": {
+                        "type": "string",
+                        "description": "The server, as the identity worker calls it (identity::servers::list)."
+                    }
+                }
+            }
         }
     })
 }
@@ -190,10 +294,17 @@ fn clean_string(value: Option<&Value>) -> String {
         .to_string()
 }
 
-fn valid_prefix(prefix: &str) -> bool {
+pub fn valid_prefix(prefix: &str) -> bool {
     let mut chars = prefix.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A `remote` that names a server, as written: one that this machine did not
+/// join is kept and reported by the connection.
+fn normalize_remote(raw: Option<&Value>) -> Option<RemoteConfig> {
+    let server = clean_string(raw.and_then(|remote| remote.get("server")));
+    (!server.is_empty()).then_some(RemoteConfig { server })
 }
 
 /// Repair whatever is stored into a usable config: unknown default column
@@ -217,6 +328,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             columns.push(Column {
                 label: if label.is_empty() { id.clone() } else { label },
                 id,
+                stage: Stage::parse(&clean_string(entry.get("stage"))),
             });
         }
     }
@@ -295,6 +407,13 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             agents_path
         },
         dispatch: crate::dispatch::normalize(field("dispatch")),
+        backups: field("backups")
+            .and_then(Value::as_u64)
+            .and_then(|days| u32::try_from(days).ok())
+            .unwrap_or(DEFAULT_BACKUPS),
+        backup_path: Some(clean_string(field("backup_path"))).filter(|path| !path.is_empty()),
+        team: field("team").and_then(Value::as_bool).unwrap_or_default(),
+        remote: normalize_remote(field("remote")),
     }
 }
 
@@ -329,11 +448,13 @@ mod tests {
             vec![
                 Column {
                     id: "open".into(),
-                    label: "Open".into()
+                    label: "Open".into(),
+                    stage: None,
                 },
                 Column {
                     id: "closed".into(),
-                    label: "closed".into()
+                    label: "closed".into(),
+                    stage: None,
                 },
             ]
         );
@@ -404,10 +525,57 @@ mod tests {
     }
 
     #[test]
+    fn a_column_keeps_the_stage_it_says_and_answers_carry_all_of_them() {
+        let config = normalize(&json!({ "columns": [
+            { "id": "todo", "label": "To do", "stage": " TODO " },
+            { "id": "build", "stage": "building" },
+            { "id": "done" },
+            { "id": "shipped", "stage": "done" },
+        ], "done_status": "done" }));
+        let stored: Vec<_> = config.columns.iter().map(|column| column.stage).collect();
+        assert_eq!(
+            stored,
+            [Some(Stage::Todo), None, None, Some(Stage::Done)],
+            "a stage that is none of the five is dropped"
+        );
+        assert_eq!(
+            normalize(&config.to_json()),
+            config,
+            "a worked-out stage is never written into the configuration"
+        );
+        assert_eq!(
+            config.to_json()["columns"][1],
+            json!({ "id": "build", "label": "build" })
+        );
+        let told: Vec<_> = config
+            .staged_columns()
+            .iter()
+            .map(|column| column.stage.unwrap().name())
+            .collect();
+        assert_eq!(told, ["todo", "doing", "done", "done"]);
+    }
+
+    #[test]
     fn lowercase_prefix_is_upcased_and_paths_keep_absolute_form() {
         let config = normalize(&json!({ "id_prefix": "proj2", "data_path": "/srv/board" }));
         assert_eq!(config.id_prefix, "PROJ2");
         assert_eq!(config.board_file(), PathBuf::from("/srv/board/board.json"));
+    }
+
+    #[test]
+    fn a_remote_needs_a_server_and_sharing_is_off_until_it_is_turned_on() {
+        for local in [
+            json!({}),
+            json!({ "remote": null, "team": "yes" }),
+            json!({ "remote": { "server": "  " } }),
+        ] {
+            let config = normalize(&local);
+            assert_eq!((config.remote, config.team), (None, false), "{local}");
+        }
+        let joined = normalize(&json!({ "remote": { "server": " s1 " }, "team": true }));
+        assert_eq!(joined.remote.as_ref().unwrap().server, "s1");
+        assert!(joined.team);
+        assert_eq!(normalize(&joined.to_json()), joined);
     }
 
     #[test]

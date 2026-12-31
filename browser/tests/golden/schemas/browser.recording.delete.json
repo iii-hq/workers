@@ -1,0 +1,35 @@
+{
+  "function_id": "browser::recording::delete",
+  "description": "Delete a recording for good. A video in a folder the caller chose stays there; only the worker's record of it goes. A copy in Storage stays too.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingDeleteInput",
+    "type": "object",
+    "required": [
+      "recording_id"
+    ],
+    "properties": {
+      "recording_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingDeleteOutput",
+    "type": "object",
+    "required": [
+      "ok",
+      "video_deleted"
+    ],
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "video_deleted": {
+        "description": "The video's file was deleted. False when it is in a folder the caller chose, or was gone already.",
+        "type": "boolean"
+      }
+    }
+  }
+}

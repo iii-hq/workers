@@ -217,7 +217,7 @@ and tool selection, see the [worker configuration](../../mcp-server/README.md#co
 | Tool | Input | Output | Session |
 |---|---|---|---|
 | `iii_call` | `function_id` (required), `payload` (object, default `{}`), `timeout_ms`, `void`, `max_chars` (default 100000) | `{ result }` as compact JSON; when the reply would exceed `max_chars`, `{ result: <cut JSON text>, truncated: true, total_chars }`, cut so the whole reply fits; `{ result: null, void: true }` for `void` | no |
-| `iii_secret_store` | `name`, `value`, `consumers` (all required), `description` | `{ ref, hint, fingerprint, consumers }` | no |
+| `iii_secret_store` | `name`, `value`, `consumers` (all required), `description` | `{ ref, hint, consumers }` | no |
 | `iii_observe` | `function_id` (required), `filters`, `args`, `capture`, `namespace`, `max_observations`, `expires_in_ms`, `target_function_id` | `{ observer_id, function_id, state, delivery: "poll" \| "target", target_function_id? }` | yes |
 | `iii_observations_sse` | as `iii_observe`, without `target_function_id` | `{ observer_id, function_id, state, delivery: "sse" }` | yes |
 | `iii_observations_poll` | `observer_id` (optional: all poll observers), `max` (default 50) | `{ observations, remaining, dropped }` | yes |
@@ -246,6 +246,12 @@ Rules shared by all tools:
   initialize and send `Mcp-Session-Id`.
 - An unknown tool name is a tool error ("unknown tool"); function-style
   names (`myworker__echo`) are **not** forwarded.
+
+The project and chat tools are tools and not functions on purpose. What they
+read is there as functions already: `session::list`, `session::messages-tail`,
+`harness::status`, `harness::needs-you::list` and the two observers. These four
+are a view of those for one connected client. What that client may see depends
+on its connection, and `mcp-server` is the one that has it.
 
 `initialize.instructions` open with the first call every agent makes:
 `iii_get_agent { activate: true }` with no id, which reads iii-directory's built-in
@@ -281,7 +287,7 @@ function's input. Instead:
 - `iii_secret_store` validates `name` (`^[A-Za-z_][A-Za-z0-9_.-]{0,127}$`,
   not `III_SECRETS_KEY`), a non-empty string `value` (stored byte for byte)
   and at least one consumer, then calls `secrets::set` (vault store). It
-  returns only `ref`, `hint`, `fingerprint` and `consumers`, whatever
+  returns only `ref`, `hint` and `consumers`, whatever
   `secrets` answers. Storing an existing name rotates it.
 - **No value can be read back through the MCP server.** Every MCP client
   shares the server's one identity, so if one could resolve a secret, any
