@@ -1,5 +1,6 @@
 //! An observable function that says "something changed, read again" to every
-//! browser: `ade::workspace::on-changed` and `ade::themes::on-changed`.
+//! browser: `ade::workspace::on-changed`, `ade::themes::on-changed` and
+//! `ade::chat-rows::on-changed`.
 
 use std::sync::Arc;
 use std::time::Duration;

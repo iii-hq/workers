@@ -47,10 +47,10 @@ export function sidebarRowItemFlexClassName(
     case 'spacer':
       return 'min-w-0 flex-1'
     case 'title':
-      // A crowded line still leaves the title a few characters.
+      // A crowded line leaves the title half of it; what has no room is cut.
       return titleStretches
-        ? 'min-w-12 basis-0 grow-[100]'
-        : 'min-w-12 max-w-max basis-0 grow-[100]'
+        ? 'min-w-1/2 basis-0 grow-[100]'
+        : 'max-w-max shrink-0 basis-1/2 grow-[100]'
     case 'projectName':
       return SHARED_TEXT_CLASS_NAME
     case 'environment':

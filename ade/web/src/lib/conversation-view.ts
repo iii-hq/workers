@@ -162,6 +162,24 @@ export function parseConversationListView(
   }
 }
 
+export const CONVERSATION_LIST_VIEW_KEY = 'iii-chat-list-view'
+/** The grouping-only key this view record replaced; read as a fallback. */
+const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
+
+/** The view this browser's chat list has, as it was last saved. */
+export function loadConversationListView(): ConversationListView {
+  if (typeof window === 'undefined') return DEFAULT_CONVERSATION_LIST_VIEW
+  try {
+    const raw = window.localStorage.getItem(CONVERSATION_LIST_VIEW_KEY)
+    return parseConversationListView(
+      raw ? JSON.parse(raw) : undefined,
+      window.localStorage.getItem(LEGACY_GROUPING_KEY),
+    )
+  } catch {
+    return DEFAULT_CONVERSATION_LIST_VIEW
+  }
+}
+
 /** What the Type row shows: `User`, `User, E2E`, `All`, or `None`. */
 export function kindsLabel(kinds: readonly ConversationKind[]): string {
   if (kinds.length === 0) return 'None'

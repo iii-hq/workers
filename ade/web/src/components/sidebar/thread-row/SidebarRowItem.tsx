@@ -8,7 +8,7 @@
  * requests and issues come in ready-made. No branch.
  */
 import { Bot, Monitor } from '@iii-workers/icons'
-import { Fragment, type ReactNode } from 'react'
+import { type CSSProperties, Fragment, type ReactNode } from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -70,7 +70,7 @@ interface SidebarRowItemsProps {
   row: SidebarThreadRowProps
   titleStretches: boolean
   title: ReactNode
-  /** The status, or the time: where the layout puts it inside a line. */
+  /** The time, where the layout puts it inside a line; none beside a status. */
   time: ReactNode
 }
 
@@ -89,8 +89,7 @@ function SidebarRowItem({
     case 'title':
       return title
     case 'time':
-      return (
-        // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
+      return !time ? null : (
         <span
           className={cn(
             'min-w-0 shrink-[0.01] truncate tabular-nums',
@@ -190,17 +189,48 @@ function SidebarRowItem({
   }
 }
 
+/** A clipped line keeps room past its right edge without moving its items: for
+ *  the focus ring of a badge that ends it, and for a finger. */
+export const LINE_END_ROOM = '-mr-0.75 pr-0.75'
+
 /** The items of one line, without those this thread has nothing for. */
 export function SidebarRowItems({
   tokens,
   content,
   ...item
 }: SidebarRowItemsProps) {
-  return tokens
-    .filter((token) => content.has(token.id) || namesModel(token))
-    .map((token) => (
+  const draw = (some: readonly SidebarRowToken[]) =>
+    some.map((token) => (
       <Fragment key={token.key}>
         <SidebarRowItem token={token} {...item} />
       </Fragment>
     ))
+  const shown = tokens.filter((token) =>
+    token.id === 'time'
+      ? item.time !== null
+      : content.has(token.id) || namesModel(token),
+  )
+  const title = shown.findIndex(({ id }) => id === 'title')
+  if (title < 1) return draw(shown)
+  // Icons and badges don't shrink. What stands before the title is cut as one,
+  // or on a crowded line it would push the title out of sight.
+  const before = shown.slice(0, title)
+  return (
+    <>
+      <div
+        className={cn(
+          'flex h-5 min-w-0 grow-(--spacers) items-center gap-1.5 overflow-x-clip',
+          LINE_END_ROOM,
+        )}
+        style={
+          {
+            '--spacers': before.filter(({ id }) => id === 'spacer').length,
+          } as CSSProperties
+        }
+      >
+        {draw(before)}
+      </div>
+      {draw(shown.slice(title))}
+    </>
+  )
 }

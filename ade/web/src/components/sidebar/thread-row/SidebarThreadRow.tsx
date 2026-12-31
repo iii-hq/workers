@@ -20,7 +20,7 @@ import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { SidebarProjectMark } from './SidebarProjectMark'
-import { CompactIcon, SidebarRowItems } from './SidebarRowItem'
+import { CompactIcon, LINE_END_ROOM, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
 import { SidebarThreadTooltip } from './SidebarThreadTooltip'
 import { sidebarRowContent } from './sidebarRowContent'
@@ -47,10 +47,6 @@ import {
   setFileDragActive,
 } from './workspaceFileDrop'
 import './thread-row.css'
-
-/* A clipped line keeps room past its right edge without moving its items: for
-   the focus ring of a badge that ends it, and for a finger. */
-const LINE_END_ROOM = '-mr-0.75 pr-0.75'
 
 export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const {
@@ -111,6 +107,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
+        // One line has the marks and the controls beside it, and cuts none.
+        variant !== 'card' && 'min-w-12',
         // One weight where it may wrap: a heavier one could need a second line,
         // and a click on a chat would move every row below it.
         shouldRecede || titleWraps ? 'font-normal' : 'font-medium',
@@ -127,17 +125,19 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       {thread.title}
     </span>
   )
-  // The status takes the time's place, wherever the layout puts the time.
-  const time = topStatus ? (
+  // A status always stands in the corner, outside the clipped lines, whatever the
+  // layout does with the time: it says when a chat waits for the person.
+  const age = (
+    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+  )
+  const corner = topStatus ? (
     <ThreadTopStatusLabel
       topStatus={topStatus}
       status={status}
       thread={thread}
       iconOnly={props.signOnly}
     />
-  ) : (
-    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
-  )
+  ) : null
   const items = (tokens: Parameters<typeof SidebarRowItems>[0]['tokens']) => (
     <SidebarRowItems
       tokens={tokens}
@@ -145,7 +145,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       row={props}
       titleStretches={titleStretches}
       title={title}
-      time={time}
+      time={topStatus ? null : age}
     />
   )
 
@@ -192,11 +192,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     !layout.hidden.some((token) => token.id === id)
   const slotTime =
     layout.top.at(-1)?.id === 'time' ? layout.top.at(-1) : undefined
-  // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
-  // never goes missing.
+  // One-line rows always show it there.
   const ownsTime = variant !== 'card' || slotTime !== undefined
-  const slot = ownsTime || (topStatus && !shows('time')) ? time : null
-  const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
+  const statusSlot = (
+    <SidebarStatusSlot row={props}>
+      {corner ?? (ownsTime ? age : null)}
+    </SidebarStatusSlot>
+  )
 
   const metaLine =
     lines.bottom === null ? null : (

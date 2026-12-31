@@ -133,6 +133,20 @@ fn an_agent_sets_a_theme_and_touches_no_persons() {
     }
 }
 
+/// An agent may arrange the chat rows when asked; what goes between the window
+/// and the worker is not for it.
+#[test]
+fn an_agent_arranges_the_chat_rows_and_does_not_play_the_window() {
+    let decide = |name: &str| {
+        let id = format!("ade::chat-rows::{name}");
+        repository_permissions().check(&id, &json!({}), PermissionMode::Manual)
+    };
+    assert!(matches!(decide("arrange"), Decision::Allow { .. }));
+    for name in ["read", "shown", "on-changed"] {
+        assert!(matches!(decide(name), Decision::Deny { .. }), "{name}");
+    }
+}
+
 /// The queue worker has its functions under two names. Its own give an agent no
 /// more than the engine's names for the same calls, whoever's rules are read.
 #[test]

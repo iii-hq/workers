@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { AgentLookNotice } from '@/components/AgentLookNotice'
+import { ArrangedChatRows } from '@/components/ArrangedChatRows'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { InstalledThemes } from '@/components/InstalledThemes'
@@ -92,6 +93,7 @@ export function Standalone({
         <ExtOverlays />
         <AgentLookNotice />
         <InstalledThemes />
+        <ArrangedChatRows />
         <EngineHost />
         {settingsOpen ? (
           <ConfigurationOverlay

@@ -208,6 +208,11 @@
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.
+- **Ask an agent to arrange the chat rows.** "Show the pull request at the top of each chat": the rows
+  change in the browsers that have that chat open, with Undo and Keep, also in Settings, Appearance.
+  Undo is back at what you had, also after several changes, a reload and changes of your own on top.
+  Nobody can move or hide a chat's status: it always stands at the end of the top line
+  (`ade::chat-rows::arrange`).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

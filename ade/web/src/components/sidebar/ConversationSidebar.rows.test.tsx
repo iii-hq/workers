@@ -8,10 +8,19 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import {
+  arrangedSidebarRowLayout,
+  parseAgentRowChange,
+} from '@/lib/sidebar-row-arrange'
+import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
   moveSidebarRowToken,
 } from '@/lib/sidebar-row-layout'
-import { saveSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
+import {
+  readSidebarRowLayout,
+  saveSidebarRowLayout,
+  takeAgentRows,
+  undoAgentRows,
+} from '@/lib/sidebar-row-layout-store'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 import { conversationBadges } from './conversation-badges'
@@ -308,6 +317,58 @@ describe('the chat list’s row forms', () => {
     )
     expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
+  })
+
+  it('says that a chat waits for the person, whatever an agent does to the rows', () => {
+    const named = ['project_icon', 'project_name', 'pull_request', 'issues']
+    const items = [
+      ...named,
+      'time',
+      'title',
+      'harness',
+      'sub_agents',
+      ...Array(16).fill('spacer'),
+    ].map((item) => ({ item, line: 'top' }))
+    expect(items).toHaveLength(24)
+    // Before the time where nothing says otherwise: here it stays in the middle.
+    const change = parseAgentRowChange({
+      id: 'worst',
+      session_id: 'Webhooks',
+      items: items.map((item, at) => ({ ...item, at })),
+      reset: true,
+    })
+    if (!change) throw new Error('not read')
+    const waiting = chat('Webhooks', {
+      projectId: 'prj_acme',
+      harness: 'agent',
+      status: 'working',
+      needsYou: 'approval',
+    })
+    render(
+      { grouping: 'recent' },
+      {
+        conversations: [waiting],
+        badgesOf: () => ({ pullRequests: <b>+53</b>, issues: <b>2256</b> }),
+      },
+    )
+    act(() =>
+      takeAgentRows(
+        change.id,
+        arrangedSidebarRowLayout(readSidebarRowLayout(), change),
+      ),
+    )
+    expect(readSidebarRowLayout().top[4]?.id).toBe('time')
+    expect(row('Webhooks').querySelectorAll('[data-row-line]')).toHaveLength(1)
+    const status = row('Webhooks').querySelectorAll('[data-status]')
+    expect(status).toHaveLength(1)
+    expect(status[0].getAttribute('data-status')).toBe('approval')
+    expect(status[0].closest('[data-row-time]')).not.toBeNull()
+    // What is crowded out of the line is cut; the corner isn't part of that.
+    expect(status[0].closest('.overflow-x-clip')).toBeNull()
+    expect(row('Webhooks').querySelector('[data-row-title]')?.textContent).toBe(
+      'Webhooks',
+    )
+    act(() => undoAgentRows())
   })
 
   it('draws the badges of what a chat is linked to', () => {

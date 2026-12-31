@@ -3,9 +3,11 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: its own settings row, dialog and buttons. The editor loads
- * when the dialog opens: Settings comes with the console's first download.
+ * when the dialog opens: Settings comes with the console's first download. An
+ * agent's arrangement can be undone or kept here.
  */
-import { lazy, Suspense, useRef } from 'react'
+import { lazy, type RefObject, Suspense, useRef } from 'react'
+import { AgentRows } from '@/components/AgentLookNotice'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -19,12 +21,10 @@ import {
 } from '@/components/shadcn/dialog'
 import { SettingsRow } from '@/components/ui/Settings'
 import type { SidebarPointerSensor } from '@/lib/sidebar-pointer-sensor'
+import { isDefaultSidebarRowLayout } from '@/lib/sidebar-row-layout'
 import {
-  DEFAULT_SIDEBAR_ROW_LAYOUT,
-  isDefaultSidebarRowLayout,
-} from '@/lib/sidebar-row-layout'
-import {
-  saveSidebarRowLayout,
+  resetSidebarRowLayout,
+  useAgentRows,
   useSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
 
@@ -56,8 +56,6 @@ const SidebarRowLayoutEditor = lazy(() =>
   ),
 )
 
-const reset = () => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
-
 /** Settings › Appearance: what a chat's row in the sidebar shows, and where. */
 export function SidebarRowLayoutRow({
   id,
@@ -65,8 +63,34 @@ export function SidebarRowLayoutRow({
   /** The row's anchor, for settings search. */
   id?: string
 }) {
-  const isDefault = isDefaultSidebarRowLayout(useSidebarRowLayout())
   const customizeRef = useRef<HTMLButtonElement>(null)
+  const { rows } = useAgentRows()
+  return (
+    <>
+      {rows ? (
+        <li className="flex py-4 text-ink">
+          <AgentRows
+            className="flex-1"
+            onAnswered={() => customizeRef.current?.focus()}
+          />
+        </li>
+      ) : null}
+      <CustomizeRow id={id} customizeRef={customizeRef} />
+    </>
+  )
+}
+
+function CustomizeRow({
+  id,
+  customizeRef,
+}: {
+  id?: string
+  customizeRef: RefObject<HTMLButtonElement | null>
+}) {
+  const layout = useSidebarRowLayout()
+  const { rows } = useAgentRows()
+  // An agent can show iii's own arrangement over another one the person has.
+  const isDefault = !rows && isDefaultSidebarRowLayout(layout)
   const doneRef = useRef<HTMLButtonElement>(null)
   const sensorRef = useRef<SidebarPointerSensor | null>(null)
   return (
@@ -93,6 +117,8 @@ export function SidebarRowLayoutRow({
                 Choose what each chat in the sidebar shows, and where.
               </DialogDescription>
             </DialogHeader>
+            {/* What is arranged here is still the agent's until one is pressed. */}
+            <AgentRows onAnswered={() => doneRef.current?.focus()} />
             {/* Only the middle scrolls: Done and the close button stay. */}
             <div
               data-layout-scroll=""
@@ -113,7 +139,7 @@ export function SidebarRowLayoutRow({
                 variant="ghost"
                 disabled={isDefault}
                 onClick={() => {
-                  reset()
+                  resetSidebarRowLayout()
                   // Reset disables itself, which would drop focus out of the dialog.
                   doneRef.current?.focus()
                 }}
@@ -132,7 +158,7 @@ export function SidebarRowLayoutRow({
             size="sm"
             aria-label="Reset chat rows to default"
             onClick={() => {
-              reset()
+              resetSidebarRowLayout()
               // This button goes with the layout it resets.
               customizeRef.current?.focus()
             }}

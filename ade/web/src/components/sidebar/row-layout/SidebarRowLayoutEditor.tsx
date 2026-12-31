@@ -334,13 +334,12 @@ export function SidebarRowLayoutEditor({
           </div>
         </section>
         <p className="-mt-3 text-xs text-ink-faint">
-          A chat's status, such as Working or Done, shows in place of its time.
-          With the time hidden, the status stays at the end of the top line. A
-          chat with nothing else for that line, such as one without a project or
-          under its project's name, has its harness there, or its model. Compact
-          and archived rows stay on one line, whatever the layout, and always
-          show the time. The harness shows once a chat runs on another one than
-          iii.
+          A chat's status, such as Working or Done, always stands at the end of
+          the top line; its time shows while it has none. A chat with nothing
+          else for that line, such as one without a project or under its
+          project's name, has its harness there, or its model. Compact and
+          archived rows stay on one line, whatever the layout, and always show
+          the time. The harness shows once a chat runs on another one than iii.
         </p>
         <RowHeightChoice
           same={layout.keepLines.length > 0}

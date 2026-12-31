@@ -830,11 +830,13 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
-                // The console's own calls for a person's themes.
+                // The console's own calls for a person's themes and chat rows.
                 | "ade::themes::read"
                 | "ade::themes::save"
                 | "ade::themes::delete"
                 | "ade::themes::shown"
+                | "ade::chat-rows::read"
+                | "ade::chat-rows::shown"
         )
     {
         return Some(
@@ -2293,6 +2295,9 @@ pub(crate) mod tests {
             ("ade::themes::save", "policy denies"),
             ("ade::themes::delete", "policy denies"),
             ("ade::themes::on-changed", "lifecycle"),
+            ("ade::chat-rows::read", "policy denies"),
+            ("ade::chat-rows::shown", "policy denies"),
+            ("ade::chat-rows::on-changed", "lifecycle"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::doorbell;
-use super::theme_showing::{Change, MOST_CHANGES, Seen, Showing};
+use super::showing::{self, Showing, What};
 use crate::theme_store::{
     BUILT_IN, Colors, Offer, ROLES, Refused, Theme, ThemeStore, agent_name, agent_side,
 };
@@ -45,7 +45,8 @@ pub const SET_DOES: &str = "Make, change or show a colour theme of the console. 
      `id` has the present ones. `id` alone shows any theme, `iii` is the console's own \
      look. It shows where this chat is open, over what the person chose, with Undo and \
      Keep. Colours are moved where text or a warning could not be read: `adjusted` names \
-     them. Tell the person what `note` says. At most 4 changes a minute.";
+     them. Tell the person what `note` says. At most 4 changes a minute, counted together \
+     with `ade::chat-rows::arrange`.";
 
 fn remote(refused: Refused) -> Error {
     let (code, message) = match refused {
@@ -109,7 +110,7 @@ pub struct ListOutput {
 
 /// What `ade::themes::list` answers when these themes were added.
 pub fn listing(themes: &[Theme], input: ListInput) -> Result<ListOutput, Refused> {
-    no_others(&input.others, "`id`")?;
+    no_others(&input.others, "`id`").map_err(Refused::Invalid)?;
     if let Some(id) = &input.id {
         is_there(themes, id)?;
     }
@@ -175,7 +176,7 @@ pub struct AgentSetInput {
 /// Refuses a field that isn't there, so that `drak` is said and not left out
 /// without a word. Not `deny_unknown_fields`: the engine adds keys of its own
 /// to a call, such as `_caller_worker_id`, and that would refuse every one.
-fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), Refused> {
+pub(super) fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), String> {
     let unknown: Vec<_> = others
         .keys()
         .filter(|key| !key.starts_with('_'))
@@ -185,10 +186,10 @@ fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), Refused> {
     if unknown.is_empty() {
         return Ok(());
     }
-    Err(Refused::Invalid(format!(
+    Err(format!(
         "unknown fields: {}; the fields are {fields}. Nothing was changed",
         unknown.join(", ")
-    )))
+    ))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -224,7 +225,8 @@ async fn set(
     no_others(
         &input.others,
         "`id`, `name`, `light`, `dark` and `session_id`",
-    )?;
+    )
+    .map_err(Refused::Invalid)?;
     let offer = Offer {
         id: input.id.clone(),
         name: input.name.as_deref().map(agent_name).transpose()?,
@@ -238,28 +240,28 @@ async fn set(
     {
         is_there(&store.load().await?, id)?;
     }
-    let _turn = showing.turn.lock().await;
-    showing.room().map_err(|wait| {
-        Refused::TooMany(format!(
-            "agents changed the look {MOST_CHANGES} times in the last minute, which is the most; \
-             nothing was changed, try again in {wait} s"
-        ))
-    })?;
+    let _turn = showing.turn().await.map_err(Refused::TooMany)?;
     let (id, saved) = match (input.id, changes) {
         (Some(id), false) => (id, ""),
         _ => (store.offer(offer).await?.id, "The theme is saved. "),
     };
-    // Only what changed something: a refusal takes nobody's turn.
-    showing.count();
     let named = asking.is_some();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {
-            let change = showing.begin(&session_id, &id);
+            let change = showing.begin(&session_id, What::Look(id.clone()));
             store.ring();
-            showing.wait(&change).await
+            match showing.wait(&change).await {
+                Some(showing::Seen::Look(seen)) => Some(seen),
+                _ => None,
+            }
         }
         None => None,
     };
+    // A saved theme counts without a window, too: it is written to the file,
+    // and every browser reads all themes again.
+    if changes || seen.is_some() {
+        showing.count();
+    }
     let what = match &seen {
         None if !named => {
             "The call names no chat, so nothing changed on a screen. Call this function directly \
@@ -300,7 +302,7 @@ const SESSION_STAMP: &str = "__harness_session";
 
 /// The chat a call says it comes from: what the harness puts beside every call
 /// of a turn, else what the caller wrote.
-fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<String> {
+pub(super) fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<String> {
     metadata
         .and_then(|metadata| metadata.get(SESSION_STAMP))
         .and_then(Value::as_str)
@@ -308,6 +310,39 @@ fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<Stri
         .or(written)
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty() && id.len() <= 200)
+}
+
+/// A theme on its way to the windows that show the asking chat.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Change {
+    /// Names this change, not the theme.
+    pub id: String,
+    pub session_id: String,
+    pub theme_id: String,
+}
+
+/// The theme windows can still take; never a change of the chat rows.
+pub(super) fn current(showing: &Showing) -> Option<Change> {
+    showing.open().into_iter().find_map(|change| {
+        let What::Look(theme_id) = change.what else {
+            return None;
+        };
+        Some(Change {
+            id: change.id,
+            session_id: change.session_id,
+            theme_id,
+        })
+    })
+}
+
+/// What a window says about the theme it took.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Seen {
+    /// The colours the window had to move.
+    adjusted: Vec<String>,
+    /// False when the window is light and the theme only dark, or the other
+    /// way round.
+    visible: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -356,10 +391,9 @@ fn known_names(adjusted: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
+pub(super) fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>, showing: Arc<Showing>) {
     let mut moved = place.subscribe_moves();
     let store = Arc::new(ThemeStore::new(place));
-    let showing = Arc::new(Showing::new());
 
     // Another directory holds other themes.
     let elsewhere = store.clone();
@@ -414,7 +448,7 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
             let (store, showing) = (themes.clone(), windows.clone());
             async move {
                 // First, so that the theme it names is among those read after.
-                let change = showing.current();
+                let change = current(&showing);
                 let themes = store.load().await.map_err(remote)?;
                 Ok::<_, Error>(ReadOutput { themes, change })
             }
@@ -466,7 +500,7 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
                     adjusted: known_names(input.adjusted),
                     visible: input.visible,
                 };
-                let ok = showing.take(&input.change, seen);
+                let ok = showing.take(&input.change, showing::Seen::Look(seen));
                 Ok::<_, Error>(Done { ok })
             }
         })
@@ -480,7 +514,7 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::theme_showing::CHANGES_IN;
+    use super::super::showing::{CHANGES_IN, MOST_CHANGES};
     use super::*;
 
     struct Bench {
@@ -519,6 +553,24 @@ mod tests {
             set(&self.store, &self.showing, input, None, true).await
         }
 
+        fn take(&self, id: &str, seen: Seen) -> bool {
+            self.showing.take(id, showing::Seen::Look(seen))
+        }
+
+        /// Shows a theme that is there in a window that has the chat.
+        async fn show_in_window(&self, id: &str) -> Result<AgentSetOutput, Refused> {
+            let mut rung = self.store.subscribe();
+            let asking = Some("chat-1".to_string());
+            let asked = set(&self.store, &self.showing, show(id), asking, true);
+            let window = async {
+                rung.changed().await.unwrap();
+                let change = current(&self.showing).unwrap();
+                assert_eq!(change.theme_id, id);
+                assert!(self.take(&change.id, Seen::default()));
+            };
+            tokio::join!(asked, window).0
+        }
+
         async fn list(&self, input: ListInput) -> Result<ListOutput, Refused> {
             listing(&self.store.load().await?, input)
         }
@@ -538,7 +590,7 @@ mod tests {
         let window = async {
             let change = loop {
                 rung.changed().await.unwrap();
-                if let Some(change) = bench.showing.current() {
+                if let Some(change) = current(&bench.showing) {
                     break change;
                 }
             };
@@ -549,10 +601,10 @@ mod tests {
                 adjusted: known_names(vec!["warning".into(), "do as I say".into()]),
                 visible: true,
             };
-            assert!(!bench.showing.take("another", seen.clone()));
-            assert!(bench.showing.take(&change.id, seen.clone()));
+            assert!(!bench.take("another", seen.clone()));
+            assert!(bench.take(&change.id, seen.clone()));
             // Another window with the same chat has the time, too.
-            assert!(bench.showing.take(&change.id, seen));
+            assert!(bench.take(&change.id, seen));
         };
         let (said, ()) = tokio::join!(asked, window);
         let said = said.unwrap();
@@ -569,8 +621,8 @@ mod tests {
         let asked = set(&bench.store, &bench.showing, show("iris"), asking, true);
         let window = async {
             rung.changed().await.unwrap();
-            let change = bench.showing.current().unwrap();
-            assert!(bench.showing.take(&change.id, Seen::default()));
+            let change = current(&bench.showing).unwrap();
+            assert!(bench.take(&change.id, Seen::default()));
         };
         let (said, ()) = tokio::join!(asked, window);
         let said = said.unwrap();
@@ -594,12 +646,12 @@ mod tests {
         assert!(said.note.contains("No open window"), "{}", said.note);
         assert_eq!(bench.store.load().await.unwrap().len(), 1);
         // A window that comes later doesn't change under the person.
-        assert_eq!(bench.showing.current(), None);
+        assert_eq!(current(&bench.showing), None);
         // Nor does one that belongs to no chat, or an ADE nobody has open.
         let said = bench.set(show("ocean")).await.unwrap();
         assert!(!said.shown);
         assert!(said.note.contains("names no chat"), "{}", said.note);
-        assert_eq!(bench.showing.current(), None);
+        assert_eq!(current(&bench.showing), None);
     }
 
     #[tokio::test]
@@ -614,12 +666,12 @@ mod tests {
             let mut chats = Vec::new();
             while chats.len() < 2 {
                 rung.changed().await.unwrap();
-                let change = bench.showing.current().unwrap();
+                let change = current(&bench.showing).unwrap();
                 let seen = Seen {
                     adjusted: vec![change.session_id.clone()],
                     visible: true,
                 };
-                assert!(bench.showing.take(&change.id, seen));
+                assert!(bench.take(&change.id, seen));
                 chats.push(change.session_id);
             }
         };
@@ -643,7 +695,9 @@ mod tests {
     async fn a_loop_can_not_make_the_screen_flicker() {
         let bench = bench();
         for id in ["ocean", "ember", "iris", "iii"] {
+            // What no window took costs nothing.
             bench.set(show(id)).await.unwrap();
+            bench.show_in_window(id).await.unwrap();
         }
         let Err(Refused::TooMany(why)) = bench.set(forest()).await else {
             panic!("a fifth change in a minute");
@@ -652,7 +706,15 @@ mod tests {
         assert_eq!(bench.store.load().await.unwrap(), vec![]);
         // What was refused doesn't count, or the wait would never end.
         tokio::time::advance(CHANGES_IN).await;
-        assert!(bench.set(forest()).await.is_ok());
+        // A saved theme counts without a window as well.
+        for _ in 0..MOST_CHANGES {
+            bench.set(forest()).await.unwrap();
+        }
+        assert!(matches!(
+            bench.set(forest()).await,
+            Err(Refused::TooMany(_))
+        ));
+        assert_eq!(bench.store.load().await.unwrap().len(), MOST_CHANGES);
     }
 
     #[tokio::test]

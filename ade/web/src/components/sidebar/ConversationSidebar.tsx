@@ -57,11 +57,12 @@ import {
   isInactiveToggle,
 } from '@/lib/conversation-tree'
 import {
+  CONVERSATION_LIST_VIEW_KEY,
   type ConversationListView,
   DEFAULT_CONVERSATION_LIST_VIEW,
   effectiveConversationKind,
   filterConversationsByKind,
-  parseConversationListView,
+  loadConversationListView,
   sortConversationRoots,
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
@@ -178,7 +179,6 @@ const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
 /** Parents whose inactive sub-agents the reader chose to show. */
 const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
-const LIST_VIEW_KEY = 'iii-chat-list-view'
 const rootKey = ({ conversation }: ConvNode) => conversation.id
 const groupKey = ({ key }: { key: string }) => key
 const always = () => true
@@ -207,8 +207,6 @@ const LIST_OVERSCAN_ROWS = 12
 /** `.iii-ui-tree`'s gap: a spacer is a flex child, so it brings one itself. */
 const LIST_GAP_PX = 1
 
-/** The grouping-only key this view record replaced; read as a fallback. */
-const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
 /**
  * Set once the reader picks a grouping on this device. Until then an engine
  * with chat projects groups by Project (chat-projects §1.3.1).
@@ -284,19 +282,6 @@ function persistStringSet(storageKey: string, set: Set<string>): void {
   }
 }
 
-function loadListView(): ConversationListView {
-  if (typeof window === 'undefined') return DEFAULT_CONVERSATION_LIST_VIEW
-  try {
-    const raw = window.localStorage.getItem(LIST_VIEW_KEY)
-    return parseConversationListView(
-      raw ? JSON.parse(raw) : undefined,
-      window.localStorage.getItem(LEGACY_GROUPING_KEY),
-    )
-  } catch {
-    return DEFAULT_CONVERSATION_LIST_VIEW
-  }
-}
-
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -362,7 +347,9 @@ export function ConversationSidebar({
   }, [collapsedGroups])
 
   /* Kinds shown, grouping and order — one record, one Clear filters. */
-  const [view, setView] = useState<ConversationListView>(loadListView)
+  const [view, setView] = useState<ConversationListView>(
+    loadConversationListView,
+  )
   /* Project is the default grouping while the engine has projects and the
      reader has not picked one on this device. */
   const [groupingChosen, setGroupingChosen] = useState(loadGroupingChosen)
@@ -589,7 +576,10 @@ export function ConversationSidebar({
   useEffect(() => {
     if (typeof window === 'undefined') return
     try {
-      window.localStorage.setItem(LIST_VIEW_KEY, JSON.stringify(view))
+      window.localStorage.setItem(
+        CONVERSATION_LIST_VIEW_KEY,
+        JSON.stringify(view),
+      )
     } catch {
       // best-effort persistence
     }

@@ -218,6 +218,11 @@ rules:
   - '!ade::themes::delete'
   - '!ade::themes::shown'
   - '!ade::themes::on-changed'
+  # The same for the chat rows; an agent has ade::chat-rows::arrange (allowed
+  # below).
+  - '!ade::chat-rows::read'
+  - '!ade::chat-rows::shown'
+  - '!ade::chat-rows::on-changed'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
   # An agent that can write here can rewrite its own transcript; the raw
   # store protocol (session::store::*) bypasses every invariant. Reads stay
@@ -577,6 +582,10 @@ rules:
   # made or kept, a few changes a minute, with Undo on the screen.
   - ade::themes::list
   - ade::themes::set
+  # ade::chat-rows::arrange moves what a chat's row shows: known names and
+  # places only, never the chat's status, within the same few changes a
+  # minute, with Undo on the screen.
+  - ade::chat-rows::arrange
   # browser::chromium::status only reports which Chromium the worker would
   # launch (path, version, where it searched) and the latest install job:
   # read-only, never starts a browser. browser::chromium::install downloads

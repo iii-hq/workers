@@ -75,6 +75,58 @@ describe('what stands on a card', () => {
     expect(line('top')).toBe('acme-webFailed')
   })
 
+  it('keeps a status there wherever the time is, outside what is cut', () => {
+    const asks = sample({ hasPendingApprovals: true })
+    const everything = ['pullRequest', 'title', 'agents', 'subagents', 'time']
+    const layouts: Record<string, string[]>[] = [
+      { top: ['projectName', 'time', 'spacer', 'issues'] },
+      { middle: ['title', 'time'] },
+      { middle: [...everything, ...Array(20).fill('spacer')], top: [] },
+      { bottom: ['time'] },
+    ]
+    for (const lines of layouts) {
+      const layout = resolveSidebarRowLayout(lines)
+      draw({ layout, thread: asks, pullRequestBadge: <b>+53</b> })
+      const status = host.querySelector('[data-status="approval"]')
+      expect(status?.closest('[data-row-time]')).not.toBeNull()
+      expect(status?.closest('.overflow-x-clip')).toBeNull()
+      expect(host.querySelectorAll('[data-status]')).toHaveLength(1)
+      // Said instead of the age, not beside it.
+      expect(row().textContent).not.toContain('5m')
+      expect(host.querySelector('[data-row-title]')).not.toBeNull()
+    }
+  })
+
+  // How wide that leaves the title only a browser says.
+  it('cuts what stands before the title as one, never the title for it', () => {
+    const title = () => host.querySelector('[data-row-title]')
+    const badge = <b data-testid="badge">+53</b>
+    const drawn = (...middle: string[]) =>
+      draw({
+        layout: resolveSidebarRowLayout({ middle }),
+        thread: sample({ hasPendingApprovals: true }),
+        pullRequestBadge: badge,
+      })
+    const box = () =>
+      host.querySelector('[data-testid="badge"]')?.closest('.overflow-x-clip')
+    drawn('pullRequest', 'spacer', 'title')
+    expect(box()?.contains(title())).toBe(false)
+    expect(box()?.parentElement).toBe(title()?.parentElement)
+    expect(box()?.getAttribute('style')).toBe('--spacers: 1;')
+    drawn('title', 'pullRequest')
+    expect(box()?.contains(title())).toBe(true)
+    // The time says nothing beside a status, and leaves no gap either.
+    drawn('time', 'title')
+    expect(title()?.previousElementSibling).toBeNull()
+  })
+
+  it('leaves a compact row’s title less, or its caret would be cut', () => {
+    draw({ variant: 'folder' })
+    const title = host.querySelector('[data-row-title]')
+    expect(title?.classList.contains('min-w-12')).toBe(true)
+    expect(title?.classList.contains('min-w-1/2')).toBe(false)
+  })
+
   it('stacks the last three harnesses, the current one in front', () => {
     draw({
       thread: sample({

@@ -85,11 +85,8 @@ export const SIDEBAR_ROW_ITEMS = [
     label: 'Harness',
   },
   { id: 'subagents', label: 'Running sub-agents' },
-  // A thread's status, such as Working or Done, shows in the time's place.
-  {
-    id: 'time',
-    label: 'Time and status',
-  },
+  // While a thread has no status, such as Working or Done: that is not the layout's to place.
+  { id: 'time', label: 'Time' },
   { id: 'spacer', label: 'Spacer' },
 ] as const satisfies ReadonlyArray<{
   readonly id: SidebarRowItemId
