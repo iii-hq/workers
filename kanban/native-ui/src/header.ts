@@ -6,15 +6,17 @@
  */
 
 import { createMemo, createRoot } from '@iii-dev/native-ui'
+import { which } from './boards'
 import { view } from './choices'
 import { groupings } from './lanes'
 import { subject } from './pulse'
-import { meta } from './state'
+import { inbox, meta, remote } from './state'
 import { isWide, room } from './ui'
 
 /** The page's sides, the button that makes things, the ⋮ and one of the app's own. */
 const FIXED = 32 + 95 + 44 + 44
-const SIGN = 44
+/** A button of the bar. */
+export const SIGN = 44
 const FIELD = 220
 /** The four views and the gap before them: 306 on a computer, 334 on an iPad, up to 345 on Android. */
 export const VIEWS_ROOM = 354
@@ -36,10 +38,11 @@ export interface Header {
   name: number
 }
 
-export function headerOf(wide: boolean, width: number, picker: number): Header {
+/** `signs`: the buttons that are only there sometimes. */
+export function headerOf(wide: boolean, width: number, picker: number, signs = 0): Header {
   // A phone: the search, the +, the ⋮ and the page's sides.
-  if (!wide) return { views: false, picker: false, field: false, name: width - 190 }
-  let left = width - FIXED - SIGN
+  if (!wide) return { views: false, picker: false, field: false, name: width - 190 - signs * SIGN }
+  let left = width - FIXED - SIGN - signs * SIGN
   const take = (dp: number) => {
     const fits = dp > 0 && left - dp >= NAME
     if (fits) left -= dp
@@ -56,4 +59,11 @@ const pickerRoom = () => {
   return view() === 'timeline' && subject() === '' ? SPAN : 0
 }
 
-export const header = createRoot(() => createMemo(() => headerOf(isWide(), room(), pickerRoom())))
+/** Where this machine has a team's board next to its own: which one it is, is a button. */
+export const isTwo = () => !!remote() || which() === 'team'
+/** What of the inbox nobody read yet: a button while there is any. */
+export const unread = () => inbox()?.unread ?? 0
+
+export const header = createRoot(() =>
+  createMemo(() => headerOf(isWide(), room(), pickerRoom(), Number(isTwo()) + Number(unread() > 0))),
+)

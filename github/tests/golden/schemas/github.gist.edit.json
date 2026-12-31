@@ -1,0 +1,174 @@
+{
+  "description": "Change a gist's description or files. In files, each current filename maps to { content } to add or replace the file, { filename } to rename it (both to do both), or null to delete it; files not named are kept. Contents are JSON text, so a binary file cannot be sent. GitHub's API cannot change a gist's visibility: a secret gist can be made public on the web, never the reverse. Returns the gist's metadata.",
+  "function_id": "github::gist::edit",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileEdit": {
+        "additionalProperties": false,
+        "description": "One file's change in `github::gist::edit`.",
+        "properties": {
+          "content": {
+            "description": "The file's new content.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "description": "The file's new name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "description": {
+        "description": "New description.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "files": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FileEdit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": "Files to change, by current filename: { content } adds or replaces the file, { filename } renames it, null deletes it. Files not named are kept.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Gist id (hex).",
+        "pattern": "^[0-9a-fA-F]{1,64}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "EditRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Gist": {
+        "description": "A gist's metadata and its files, without their contents.",
+        "properties": {
+          "comments": {
+            "description": "Number of comments.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "When the gist was created (ISO 8601).",
+            "type": "string"
+          },
+          "description": {
+            "description": "Description; null when the gist has none (GitHub sends null or \"\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "The gist's files, by name.",
+            "items": {
+              "$ref": "#/definitions/GistFile"
+            },
+            "type": "array"
+          },
+          "html_url": {
+            "description": "The gist's page.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Gist id.",
+            "type": "string"
+          },
+          "public": {
+            "description": "True for a public gist, false for a secret one.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "When the gist last changed (ISO 8601).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comments",
+          "created_at",
+          "files",
+          "html_url",
+          "id",
+          "public",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "GistFile": {
+        "description": "A gist's file, without its content.",
+        "properties": {
+          "language": {
+            "description": "Language GitHub detected; null when it detected none, and for the files past about the first 900 KB of a gist, in lists too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Filename.",
+            "type": "string"
+          },
+          "raw_url": {
+            "description": "URL of the file's whole raw content.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "raw_url",
+          "size"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::edit` response.",
+    "properties": {
+      "value": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Gist"
+          }
+        ],
+        "description": "The gist after the change."
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "EditResponse",
+    "type": "object"
+  }
+}

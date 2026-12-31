@@ -21,6 +21,7 @@ import type {
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { whenConnected } from '@/lib/when-connected'
+import { parentSessionIdOf } from './parent'
 import type {
   SessionKind,
   SessionMeta,
@@ -39,13 +40,18 @@ const MESSAGES_PAGE_LIMIT = 500
 export const TRANSCRIPT_TAIL_PAGE_LIMIT = 15
 /** Blocks per page when scrolling up into earlier history. */
 export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
-/** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
+/** Sessions per `session::list` read, and conversations per sidebar page. */
 const LIST_PAGE_LIMIT = 200
 
 /**
- * The last `session::list` page had a `next_cursor`: older sessions aren't
- * listed here, so counts made from the list are lower bounds ("12+").
+ * Where the next page of conversations starts (`null`: every one is listed),
+ * and how many are, so a refresh reads as far as Load more went.
  */
+let listCursor: string | null = null
+let listLoaded = LIST_PAGE_LIMIT
+
+/** While older conversations are left, counts made from the list are lower
+ * bounds ("12+"). */
 let listHasMore = false
 const listHasMoreListeners = new Set<() => void>()
 
@@ -53,6 +59,12 @@ function setListHasMore(next: boolean): void {
   if (next === listHasMore) return
   listHasMore = next
   for (const listener of listHasMoreListeners) listener()
+}
+
+function setListPosition(cursor: string | null, loaded: number): void {
+  listCursor = cursor
+  listLoaded = Math.max(loaded, LIST_PAGE_LIMIT)
+  setListHasMore(cursor !== null)
 }
 
 export function sessionListHasMore(): boolean {
@@ -71,27 +83,101 @@ export function setSessionListHasMoreForTests(next: boolean): void {
   setListHasMore(next)
 }
 
-/**
- * The sidebar's page. Archived conversations (a root's `metadata.archived_at`,
- * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
- * which a session-manager that predates `session::archive` ignores (it has no
- * archived conversations to hide). A row the page leaves out may be archived,
- * deleted or just past its end, and an archived root is never on it, so after
- * a reconnect `useConversations` reads what it left out, 50 a time and a
- * different 50 each time, rather than dropping or keeping it unread.
- */
-export async function listSessions(): Promise<SessionMeta[]> {
+async function readSessionPage(
+  filter: { roots?: true; side_chats?: false; cursor?: string } = {},
+): Promise<{ sessions: SessionMeta[]; next: string | null }> {
   const client = await getIiiClient()
   const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
+    {
+      limit: LIST_PAGE_LIMIT,
+      order: 'updated_desc',
+      archived: 'exclude',
+      ...filter,
+    },
     { timeoutMs: 10_000 },
   )
-  setListHasMore(Boolean(resp?.next_cursor))
-  return resp?.sessions ?? []
+  return { sessions: resp?.sessions ?? [], next: resp?.next_cursor || null }
+}
+
+/** A top-level conversation: not a sub-agent and not a side chat. */
+function isConversation(meta: SessionMeta): boolean {
+  return (
+    meta.metadata?.spawned_by === undefined &&
+    parentSessionIdOf(meta.metadata) === undefined
+  )
+}
+
+/**
+ * Conversations from `cursor` on, read until `enough` of them came or none are
+ * left. `roots` leaves out only the sub-agents marked `spawned_by`. The ones a
+ * workflow runs name a parent without that mark, and one run can fill whole
+ * pages, so they are dropped here and the next page makes up for them.
+ */
+async function readConversations(
+  cursor: string | null,
+  enough: () => number,
+): Promise<{ sessions: SessionMeta[]; next: string | null }> {
+  const sessions: SessionMeta[] = []
+  let next = cursor
+  do {
+    const page = await readSessionPage({
+      roots: true,
+      side_chats: false,
+      ...(next ? { cursor: next } : {}),
+    })
+    sessions.push(...page.sessions.filter(isConversation))
+    next = page.next
+  } while (next && sessions.length < enough())
+  return { sessions, next }
+}
+
+/**
+ * The sidebar's list, newest first: the latest sessions of every sort, which
+ * bring the recent sub-agents and side chats, then as many conversations as
+ * were loaded so far (one page, until Load more). Two reads because sub-agents
+ * share the store with chats: a run of 200 of them would fill a page on its
+ * own.
+ *
+ * Archived conversations (a root's `metadata.archived_at`,
+ * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
+ * which a session-manager that predates `session::archive` ignores (it has no
+ * archived conversations to hide). A row the list leaves out may be archived,
+ * deleted or just past its end, and an archived root is never on it, so after
+ * a reconnect `useConversations` reads what it left out, 50 a time and a
+ * different 50 each time, rather than dropping or keeping it unread.
+ */
+export async function listSessions(
+  options: {
+    /** The caller shows only some of the rows: Load more goes on from where it
+     * was, or it would skip the others. */
+    keepPosition?: boolean
+  } = {},
+): Promise<SessionMeta[]> {
+  const place = options.keepPosition ? () => {} : setListPosition
+  const recent = await readSessionPage()
+  // The whole store fits on one page: there is nothing else to read.
+  if (!recent.next) {
+    place(null, 0)
+    return recent.sessions
+  }
+  // `listLoaded` is read each time: Load more may finish during this.
+  const conversations = await readConversations(null, () => listLoaded)
+  place(conversations.next, conversations.sessions.length)
+  const byId = new Map(recent.sessions.map((meta) => [meta.session_id, meta]))
+  for (const meta of conversations.sessions) byId.set(meta.session_id, meta)
+  return [...byId.values()]
+}
+
+/** The next page of older conversations, for the sidebar's Load more. */
+export async function loadMoreSessions(): Promise<SessionMeta[]> {
+  if (!listCursor) return []
+  const page = await readConversations(listCursor, () => LIST_PAGE_LIMIT)
+  setListPosition(page.next, listLoaded + page.sessions.length)
+  return page.sessions
 }
 
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
@@ -102,7 +188,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content'
+  matched_in: 'title' | 'content' | 'pull_request' | 'branch'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
@@ -111,11 +197,28 @@ export interface SessionSearchHit {
     text: string
     ranges: TextRange[]
   }
+  /** The conversation this session was spawned in or is a side chat of. */
+  parent_session_id?: string | null
+  /** The conversation at the top of its tree; its own id for a root. */
+  root_session_id?: string
+  /** Absent without `spawned_by` and `side_chat_of` metadata. */
+  relation?: 'subagent' | 'side_chat'
+  /** The pull request the query named, when the chat has it. */
+  pull_request?: {
+    /** `owner/name`. */
+    repo: string
+    number: number
+    url: string
+    source: 'created' | 'mentioned'
+  }
+  /** The chat's branch, when the query found it by that. */
+  branch?: string
 }
 
 /**
  * Find chats by what was said in them: fuzzy (word starts and typos match)
- * over titles and message text, best first. A session-manager that predates
+ * over titles and message text, best first, whatever their age. Archived
+ * conversations stay out, as they do in the sidebar. A session-manager that predates
  * `session::search` answers with an empty list rather than an error, so the
  * palette falls back to its title match.
  */
@@ -127,7 +230,7 @@ export async function searchSessions(
   try {
     const resp = await client.call<{ results?: SessionSearchHit[] }>(
       'session::search',
-      { query, limit: options.limit ?? 20 },
+      { query, limit: options.limit ?? 20, archived: 'exclude' },
       { timeoutMs: options.timeoutMs ?? 5_000 },
     )
     return resp?.results ?? []
