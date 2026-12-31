@@ -45,7 +45,13 @@ vi.mock('@iii-dev/console-ui', () => {
   }
 })
 
-const kind = (id: string, label: string, running = true) => ({ id, label, worker: 'llm-router', running, defaults: null })
+const kind = (id: string, label: string, running = true) => ({
+  id,
+  label,
+  worker: 'llm-router',
+  running,
+  defaults: null,
+})
 const KINDS = [
   { ...kind('commit', 'Commit message'), worker: 'ide' },
   kind('email', 'Email'),
