@@ -114,7 +114,7 @@ Use the shared contracts for repeated Console interactions:
   `--motion-duration-*` and `--motion-ease-*` vocabulary. Shared motion
   recipes honor reduced motion; high-frequency streaming updates should be
   immediate.
-- Every shared part says what it is with `data-iii-part` (`button`, `menu.item`,
+- A shared part says what it is with `data-iii-part` (`button`, `menu.item`,
   `dialog.backdrop`, `settings.row`), so a style can change it without knowing
   how it is built. `@iii-dev/console-ui/part-names` has the list; names are only
   added, never renamed. What a page draws itself with `uiClasses` gets the same

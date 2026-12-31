@@ -636,7 +636,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   return (
     <form
       className="harness-ui-ask"
-      data-iii-must-show="question"
+      data-iii-must-show={interactive ? 'question' : undefined}
       aria-label="Questions from the agent"
       aria-busy={sending || undefined}
       noValidate

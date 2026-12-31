@@ -147,13 +147,14 @@ The chosen one is marked by more than its fill:
 | `--selected-tick` (`hidden` takes it away) | unset | menus, selects |
 
 The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
-Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
+Not everything follows: the filled tabs and the joined segmented control keep their raised fill,
+and the tabs' own grey for the others. Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.
 
 ### Names of parts
 
-Every shared part writes what it is as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
+The shared parts write what they are as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
 `status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
 uses them, never a class, a tag or where something is nested; `chosenSelector` beside the list
 finds the chosen one of any part. `data-iii-must-show` (`approval`,
