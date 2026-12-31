@@ -167,14 +167,15 @@ describe('files', () => {
   })
 })
 
-test('an app that can not choose files does not offer it', async () => {
+// 10 is the messages of the Chat: an app that has those and no files yet.
+test.each([9, 10])('an app that can not choose files does not offer it: it draws %i', async (draws) => {
   const offered: string[][] = []
   const actionMenu = (menu: { actions: { label: string }[] }) => {
     offered.push(menu.actions.map((a) => a.label))
     return -1
   }
   const w = world()
-  const { host } = await open(w, { actionMenu }, {}, {}, 9)
+  const { host } = await open(w, { actionMenu }, {}, {}, draws)
   await host.itemPress('conversations', 'general')
   await host.tick(20)
   await tap(host, 'plus')

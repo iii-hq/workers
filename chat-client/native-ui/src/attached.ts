@@ -33,7 +33,7 @@ const change = (key: string, id: number, to: Partial<Attached>) =>
   )
 
 /** An older app has no way to choose one. */
-export const canAttach = () => iii.env.catalog >= 10
+export const canAttach = () => iii.env.catalog >= 11
 
 const WHY = {
   too_many: `A message has at most ${MOST} files.`,
