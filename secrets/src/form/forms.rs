@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 use super::book::{Book, FORMS_FILE, FormRecord, Values, keep_options};
 use super::marks::{CUT, Found, Marks};
@@ -32,15 +33,58 @@ const BOUND_TIMEOUT_MS: u64 = 5_000;
 const MAX_WAITING: usize = 20;
 /// Deleted conversations this process remembers.
 const MAX_DELETED: usize = 1_000;
+/// What an answer has of text before it is a long one.
+const LONG: usize = 64 * 1024;
+/// The harness does not wait longer for an answer to be cut.
+const PLACE_WITHIN: Duration = Duration::from_secs(10);
 
 pub struct Forms {
     store: Arc<Store>,
     caller: Arc<dyn Caller>,
     state: Mutex<State>,
     /// Read without the lock, by every answer that is scrubbed.
-    marks: RwLock<Marks>,
+    marks: RwLock<Arc<Marks>>,
+    places: Places,
     /// Forms whose values are being tried.
     busy: std::sync::Mutex<HashSet<String>>,
+}
+
+/// How many answers are cut at a time. That takes a processor for as long as
+/// it lasts, thirteen seconds for the worst 15 MB, and an agent chooses what
+/// its workers answer. So it never runs on the threads that answer calls, and
+/// the long ones leave room for the others.
+struct Places {
+    long: Arc<Semaphore>,
+    short: Arc<Semaphore>,
+}
+
+impl Places {
+    fn of(threads: usize) -> Self {
+        let long = (threads / 2).max(1);
+        Self {
+            long: Arc::new(Semaphore::new(long)),
+            short: Arc::new(Semaphore::new(threads.saturating_sub(long).max(1))),
+        }
+    }
+}
+
+/// Whether `value` has more than `left` bytes of text, or as many things.
+fn longer_than(value: &Value, left: &mut usize) -> bool {
+    let size = match value {
+        Value::String(text) => text.len(),
+        Value::Object(fields) => fields.keys().map(String::len).sum(),
+        _ => 0,
+    };
+    // A number of a list costs as much as a short text.
+    match left.checked_sub(size + 4) {
+        Some(rest) => *left = rest,
+        None => return true,
+    }
+    match value {
+        Value::Array(items) => items.iter().any(|item| longer_than(item, left)),
+        Value::Object(fields) => fields.values().any(|item| longer_than(item, left)),
+        _ => false,
+    }
 }
 
 #[derive(Default)]
@@ -146,6 +190,7 @@ impl Forms {
             caller,
             state: Mutex::default(),
             marks: RwLock::default(),
+            places: Places::of(std::thread::available_parallelism().map_or(1, usize::from)),
             busy: std::sync::Mutex::default(),
         }
     }
@@ -205,6 +250,8 @@ impl Forms {
 
     fn recognise(&self, form: &FormRecord, values: &Values) {
         let mut marks = self.marks.write().unwrap_or_else(|p| p.into_inner());
+        // An answer that is being cut keeps the marks it began with.
+        let marks = Arc::make_mut(&mut marks);
         for field in &form.fields {
             if let Some(value) = values.get(&field.id) {
                 marks.add(field, value);
@@ -993,15 +1040,38 @@ impl Forms {
     }
 
     /// `value` without anything a person typed in a form. An error means
-    /// that nobody can tell.
+    /// that nobody can tell. `null` asks whether anything is stored, and is
+    /// answered however many answers are being cut: who asks waits two
+    /// seconds, and then holds back every answer of every conversation.
     pub async fn scrub(&self, value: Value) -> Result<(Value, Found, bool), SecretsError> {
         {
             let mut state = self.state.lock().await;
             self.mark_all(&mut state).await?;
         }
-        let marks = self.marks.read().unwrap_or_else(|p| p.into_inner());
+        let marks = {
+            let marks = self.marks.read().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&marks)
+        };
         let any = !marks.is_empty();
-        let (value, found) = marks.scrub(value);
+        if !any || value.is_null() {
+            return Ok((value, Found::default(), any));
+        }
+        let places = match longer_than(&value, &mut { LONG }) {
+            true => &self.places.long,
+            false => &self.places.short,
+        };
+        let place = tokio::time::timeout(PLACE_WITHIN, places.clone().acquire_owned())
+            .await
+            .map_err(|_| SecretsError::vault("too many long answers are being checked"))?;
+        // The place is taken for as long as the cut runs, also when nobody
+        // waits for it any more.
+        let cut = tokio::task::spawn_blocking(move || {
+            let _place = place;
+            marks.scrub(value)
+        });
+        let (value, found) = cut
+            .await
+            .map_err(|_| SecretsError::vault("the answer could not be checked"))?;
         Ok((value, found, any))
     }
 }

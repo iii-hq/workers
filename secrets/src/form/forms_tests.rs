@@ -1142,3 +1142,61 @@ async fn the_agents_reason_cannot_leave_its_quotation() {
         "to test'. It is erased right after. 'Nobody' can 'read' it"
     );
 }
+
+/// The harness waits two seconds to hear that this worker is there, and else
+/// holds back every answer of every conversation. An agent chooses how long
+/// its answers are, so cutting them must not keep that from being said, nor a
+/// short answer from being cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn it_says_that_it_is_there_while_it_cuts_long_answers() {
+    // One thread answers calls: a cut on it, however few there are at a time,
+    // would answer nobody else.
+    let mut fx = Fixture::new();
+    fx.filled(json!({}), json!({ "key": KEY })).await;
+    fx.forms.places = Places::of(2);
+    let forms = Arc::new(fx.forms);
+    let long = json!("%2541%25u,\n 65,65,65,65 41 41 41 41 ".repeat(2_000));
+    let cutting: Vec<_> = (0..4)
+        .map(|_| {
+            let (forms, long) = (forms.clone(), long.clone());
+            tokio::spawn(async move { forms.scrub(long).await.unwrap().2 })
+        })
+        .collect();
+    // Not tokio's clock, which waits for a free thread too.
+    std::thread::sleep(Duration::from_millis(50));
+    // With every place taken, it is said all the same.
+    let taken = forms.places.short.clone().try_acquire_owned().unwrap();
+    let asks = forms.clone();
+    let there = tokio::spawn(async move { asks.scrub(Value::Null).await.unwrap().2 });
+    assert!(there.await.unwrap());
+    drop(taken);
+    let still = |cutting: &[tokio::task::JoinHandle<bool>]| {
+        cutting.iter().filter(|one| !one.is_finished()).count()
+    };
+    assert_eq!(
+        still(&cutting),
+        4,
+        "it was said only after an answer was cut"
+    );
+    let asks = forms.clone();
+    let short = tokio::spawn(async move { asks.scrub(json!({ "key": KEY })).await.unwrap().0 });
+    assert_eq!(short.await.unwrap(), json!({ "key": CUT }));
+    assert!(
+        still(&cutting) >= 3,
+        "a short answer waited for the long ones"
+    );
+    for one in cutting {
+        assert!(one.await.unwrap());
+    }
+}
+
+#[test]
+fn an_answer_is_long_by_what_is_in_it() {
+    let long = |value: Value| longer_than(&value, &mut { LONG });
+    assert!(!long(json!({ "log": "x".repeat(LONG / 2) })));
+    assert!(long(json!({ "log": "x".repeat(LONG) })));
+    assert!(long(
+        json!(["x".repeat(LONG / 2), { "x".repeat(LONG / 2): 1 }])
+    ));
+    assert!(long(json!(vec![65; LONG / 4])));
+}

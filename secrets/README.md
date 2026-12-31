@@ -377,16 +377,17 @@ has the metadata (`reads()`, `checks(&["conversation"])`, `binds()`) and
   list of its bytes, broken by a new line). One that was cut in pieces, turned
   around, compressed or encrypted is not recognised, and neither is one under
   4 characters or a common word (`postgres`, `password`).
-- What is cut is missing, and an agent that guesses can see that. An answer
-  where one key stands among ten like it, or one number among a hundred, comes
-  back marked `many`, and the harness holds the whole of it back. An answer that
-  is held back says something too, so such a list is marked `list` with the key
-  in it or without, and after the first one held back a conversation gets none.
-  What is left is patience. Every list before that one says that the value is
-  not in it, and nine guesses at a time are no list: a number of four digits
-  takes 67 calls at worst, one of six about 670, one word of five thousand about
-  50. A long random key is not found this way. So a short number protects
-  little, and a name or a street can be guessed.
+- **A short number or a word is not protected from an agent that sets out to
+  find it.** What is cut is missing, and an agent that has its guesses repeated
+  can see that. An answer where one key stands among ten like it, or one number
+  among a hundred, comes back marked `many`, and the harness holds the whole of
+  it back. An answer that is held back says something too, so such a list is
+  marked `list` with the key in it or without, and after the first one held back
+  a conversation gets none. That is for the agent that comes upon a list. One
+  that tries spreads its guesses over answers that are no lists, or has a worker
+  keep them for it, and counting does not stop that. A long random key is safe
+  from it: nobody comes upon one by guessing. So the form says when what is
+  typed is short, and nothing here is a reason to choose a short password.
 - The marks of erased values are in memory and go when this worker restarts;
   those of kept ones come back.
 - A person who types a key in the conversation itself has put it there.

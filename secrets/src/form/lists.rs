@@ -39,7 +39,7 @@ const SIGNS: &[u8] = b"!#$%&*+-./=?@^_|~";
 /// Which characters may stand at one place.
 type Set = [u64; 4];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Lists {
     kinds: Vec<Kind>,
     looks: Vec<Look>,
@@ -49,6 +49,7 @@ pub struct Lists {
     last: Vec<u64>,
 }
 
+#[derive(Clone)]
 struct Kind {
     /// `0` a digit, `a` a letter, `m` either in a value that has both, `P` a
     /// sign, `B` a character of base64, and others as they are.
@@ -60,6 +61,7 @@ struct Kind {
 }
 
 /// One way to write the values of a kind.
+#[derive(Clone)]
 struct Look {
     kind: usize,
     len: usize,

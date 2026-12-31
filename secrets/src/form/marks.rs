@@ -106,7 +106,7 @@ const COMMON: [&str; 51] = [
     "type",
 ];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Mark {
     len: usize,
     mac: [u8; 32],
@@ -147,6 +147,7 @@ struct Finds {
 }
 
 /// Everything this process recognises.
+#[derive(Clone)]
 pub struct Marks {
     key: [u8; 32],
     hasher: RandomState,
@@ -1234,37 +1235,6 @@ mod tests {
             }
             assert!(with > 0, "{value} is in no list");
         }
-    }
-
-    /// What an agent that has guesses repeated still finds out, in calls. Each
-    /// list that goes through says that the value is not in it, the first one
-    /// that is held back closes the conversation to lists, and then nine at a
-    /// time say the rest. The README and the contract have this number.
-    #[test]
-    fn a_pin_takes_sixty_seven_calls_at_worst() {
-        let all: Vec<String> = (0..10_000).map(|n| format!("{n:04}")).collect();
-        let calls = |pin: &str| -> usize {
-            let marks = marks(FieldKind::Secret, pin);
-            let mut calls = 0;
-            // 300 is the best there is: 3 times the root of ten thousand.
-            let held = all.chunks(300).find(|list| {
-                calls += 1;
-                let (_, found) = marks.scrub(json!(list));
-                assert!(found.list, "any such list is held back after the first");
-                found.many
-            });
-            for nine in held.unwrap().chunks(9) {
-                calls += 1;
-                let (_, found) = marks.scrub(json!(nine));
-                assert!(!found.list && !found.many);
-                if found.cut > 0 {
-                    break;
-                }
-            }
-            calls
-        };
-        assert_eq!(calls("9899"), 67);
-        assert_eq!(calls("4831"), 21);
     }
 
     /// Nine different ones at a time, however they are written, and the tenth
