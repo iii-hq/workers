@@ -105,6 +105,10 @@ async function boot() {
   await act(async () => root?.render(<Probe />))
 }
 
+/** All that is due within `ms`, by the test's clock and not the machine's. */
+const wait = (ms: number) =>
+  act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+
 const newChat = () => {
   const draft = api.conversations.find((c) => c.draft)
   if (!draft) throw new Error('no new chat')
@@ -112,6 +116,15 @@ const newChat = () => {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: [
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'Date',
+    ],
+  })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -137,6 +150,9 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount())
   root = null
+  // The tests share chat ids: nothing of one is due in the next.
+  vi.clearAllTimers()
+  vi.useRealTimers()
   Object.assign(reading, { wait: undefined, page: undefined, fails: false })
 })
 
@@ -279,7 +295,7 @@ describe('unsent chats', () => {
           newValue: chat ? JSON.stringify(chat) : null,
         }),
       )
-      await new Promise((resolve) => setTimeout(resolve, 300))
+      await vi.advanceTimersByTimeAsync(300)
     })
   }
 
@@ -414,7 +430,7 @@ describe('unsent chats', () => {
         created_at: 1,
       } as never)
     })
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 1_600)))
+    await wait(1_600)
     expect(vi.mocked(setSessionDraft).mock.calls[0]?.slice(0, 2)).toEqual([
       id,
       'the answer was lost',
@@ -435,8 +451,7 @@ describe('unsent chats', () => {
         created_at: 1,
       } as never)
     })
-  const settle = () =>
-    act(async () => new Promise((resolve) => setTimeout(resolve, 1_600)))
+  const settle = () => wait(1_600)
   const chipOf = (id: string) => {
     const file = new File([id], `${id}.txt`, { type: 'text/plain' })
     return { id, name: file.name, size: 1, type: file.type, file }
@@ -549,7 +564,7 @@ describe('unsent chats', () => {
       api.setDraftText(id, 'second')
     })
     await created(id)
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    await wait(20)
     expect(vi.mocked(setSessionDraft).mock.calls[0]?.slice(0, 2)).toEqual([
       id,
       'second',
@@ -578,7 +593,7 @@ describe('unsent chats', () => {
     })
     reading.wait = undefined
     await act(async () => done())
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    await wait(20)
     expect(api.getDraftText(id)).toBe('the next words')
     expect(api.getDraftAttachments(id)?.map((a) => a.id)).toEqual([
       'stays',
@@ -598,7 +613,7 @@ describe('unsent chats', () => {
       api.setDraftText(id, 'the next')
     })
     await created(id)
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    await wait(20)
     expect(record(id)).toMatchObject({ text: 'the next' })
     await act(async () => api.setDraftText(id, 'the next words'))
     // What a reload would offer.
@@ -619,7 +634,7 @@ describe('unsent chats', () => {
       api.setDraftText(id, 'the next')
     })
     await created(id)
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    await wait(20)
     expect(record(id)).toMatchObject({ files: [{ id: 'goes-too' }] })
     // Sent: the composer clears the words, then the files.
     await act(async () => {
@@ -640,22 +655,15 @@ describe('unsent chats', () => {
       api.beginFirstSend?.(id)
       api.setDraftText(id, 'the next')
     })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const later = (ms: number) =>
-      act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
-    try {
-      await created(id)
-      await later(20)
-      localStorage.removeItem(KEY + id)
-      await act(async () => api.setDraftText(id, 'the next words'))
-      vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
-      // Tried again, with whatever changes next.
-      await later(31_000)
-      await act(async () => api.rename(id, 'y'))
-      await later(2_000)
-    } finally {
-      vi.useRealTimers()
-    }
+    await created(id)
+    await wait(20)
+    localStorage.removeItem(KEY + id)
+    await act(async () => api.setDraftText(id, 'the next words'))
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    // Tried again, with whatever changes next.
+    await wait(31_000)
+    await act(async () => api.rename(id, 'y'))
+    await wait(2_000)
     expect(api.getDraftText(id)).toBe('the next words')
     expect(api.getDraftAttachments(id)).toMatchObject([{ id: 'stays-here' }])
     const saved = vi.mocked(setSessionDraft).mock.calls.map((call) => call[1])
@@ -942,6 +950,98 @@ describe('unsent chats', () => {
     expect(files.get(id)?.size).toBe(1)
   })
 
+  /** One file is on its way to the session when another tab attaches a second;
+   *  that tab's news has yet to come. The first is stored with `stored`. */
+  const attachedElsewhere = async () => {
+    const [first, second] = ['first', 'second'].map(chipOf)
+    const named = [first, second].map(({ file: _file, ...chip }) => chip)
+    files.set('console-listed', new Map([['first', first.file]]))
+    let resolve = (_: never) => {}
+    vi.mocked(putAttachment).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done as typeof resolve
+        }),
+    )
+    const id = await listed({ files: named.slice(0, 1) })
+    await settle()
+    expect(putAttachment).toHaveBeenCalledTimes(1)
+    files.get(id)?.set('second', second.file)
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ id, text: 'my words', createdAt: 5, files: named }),
+    )
+    const block = { attachment_id: 'at-1', name: first.name }
+    return { id, stored: () => act(async () => resolve({ block } as never)) }
+  }
+  const both = [
+    { id: 'first', attachmentId: 'at-1' },
+    { id: 'second', attachmentId: 'at-second.txt' },
+  ]
+
+  it('hands over what another tab attaches while the files go to the session too', async () => {
+    const { id, stored } = await attachedElsewhere()
+    await stored()
+    await wait(100)
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual([
+      'at-1',
+      'at-second.txt',
+    ])
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
+    expect(api.getDraftText(id)).toBe('my words')
+    expect(record(id)).toBeNull()
+    expect(files.has(id)).toBe(false)
+  })
+
+  it('keeps the words written here when that file is stored only later', async () => {
+    const { id, stored } = await attachedElsewhere()
+    vi.mocked(putAttachment).mockRejectedValueOnce(new Error('offline'))
+    await stored()
+    await wait(100)
+    expect(files.get(id)?.has('second')).toBe(true)
+    await act(async () => api.setDraftText(id, 'my newer words'))
+    // Tried again, with whatever changes next.
+    await wait(31_000)
+    await act(async () => api.rename(id, 'y'))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('my newer words')
+    expect(api.getDraftAttachments(id)).toMatchObject(both)
+    expect(vi.mocked(setSessionDraft).mock.lastCall).toEqual([
+      id,
+      'my newer words',
+      ['at-1', 'at-second.txt'],
+    ])
+    expect(record(id)).toBeNull()
+  })
+
+  it('leaves the composer alone when the other tab hands that file over itself', async () => {
+    const { id, stored } = await attachedElsewhere()
+    vi.mocked(putAttachment).mockRejectedValueOnce(new Error('offline'))
+    await stored()
+    await wait(100)
+    // The other tab is through with it.
+    localStorage.removeItem(KEY + id)
+    files.delete(id)
+    await wait(31_000)
+    await act(async () => api.rename(id, 'y'))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('my words')
+    expect(record(id)).toBeNull()
+  })
+
+  it('does not bring back a file removed here before the hand-over', async () => {
+    const [gone] = [chipOf('gone')]
+    const { file, ...named } = gone
+    files.set('console-listed', new Map([['gone', file]]))
+    // Words nobody typed: the record goes on naming the file.
+    const id = await listed({ placedDraft: true, files: [named] })
+    await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
+    await settle()
+    expect(putAttachment).not.toHaveBeenCalled()
+    expect(api.getDraftAttachments(id) ?? []).toEqual([])
+    expect(record(id)).toBeNull()
+  })
+
   it('keeps record and files while the browser cannot read them', async () => {
     const chip = chipOf('unreadable')
     const { file, ...named } = chip
@@ -1031,7 +1131,7 @@ describe('unsent chats', () => {
     sendDraftWhenReady(id, 'later')
     await act(async () => {
       leave()
-      await new Promise((resolve) => setTimeout(resolve, 5))
+      await vi.advanceTimersByTimeAsync(5)
     })
     expect(claimDraftSend(id)).toBeUndefined()
   })
@@ -1070,7 +1170,7 @@ describe('unsent text in a started chat', () => {
           previous_status: 'done',
           timestamp: 2,
         } as never)
-      await new Promise((resolve) => setTimeout(resolve, 1_600))
+      await vi.advanceTimersByTimeAsync(1_600)
     })
   }
 
@@ -1090,7 +1190,7 @@ describe('unsent text in a started chat', () => {
     await boot()
     // That one was open since before this draft, and emptied it with its own.
     await sentElsewhere('and by twelve')
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     expect(api.getDraftText('s_1')).toBe('and by two')
     expect(setSessionDraft).toHaveBeenCalledWith('s_1', 'and by two', [])
   })
@@ -1128,10 +1228,10 @@ describe('unsent text in a started chat', () => {
       if (text) api.setDraftText('s_1', text)
       api.setDraftAttachments('s_1', [chip('pears')])
     })
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     vi.mocked(setSessionDraft).mockClear()
     await sentElsewhere('plums')
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     const now = [text || null, ['pears']]
     expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', ...now)
     expect(api.getDraftText('s_1') ?? '').toBe(text)
@@ -1147,7 +1247,7 @@ describe('unsent text in a started chat', () => {
       close = api.watchConversation('s_1')
     })
     await sentElsewhere('and by two, please')
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     expect(api.getDraftText('s_1')).toBe('and by two')
     expect(setSessionDraft).not.toHaveBeenCalled()
     await act(async () => close())
@@ -1177,7 +1277,7 @@ describe('unsent text in a started chat', () => {
             description: '',
             timestamp: Date.now(),
           } as never)
-        await new Promise((resolve) => setTimeout(resolve, 400))
+        await vi.advanceTimersByTimeAsync(400)
       })
       expect(api.getDraftText('s_1')).toBe(text)
       expect(place()).toEqual(['make '.length])
@@ -1193,7 +1293,7 @@ describe('unsent text in a started chat', () => {
     await act(async () =>
       api.setDraftAttachments('s_1', [chip('old'), chip('new')]),
     )
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     await sentElsewhere('go on', old)
     expect(fileIds()).toEqual(['old', 'new'])
   })
@@ -1206,7 +1306,7 @@ describe('unsent text in a started chat', () => {
     await act(async () =>
       api.setDraftAttachments('s_1', [], { reason: 'submit' }),
     )
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    await wait(600)
     // Something else about the chat changes, and it is read again.
     vi.mocked(getSession).mockResolvedValue(old)
     await act(async () => {
@@ -1218,7 +1318,7 @@ describe('unsent text in a started chat', () => {
           description: '',
           timestamp: 2,
         } as never)
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      await vi.advanceTimersByTimeAsync(400)
     })
     expect(getSession).toHaveBeenCalled()
     expect(fileIds()).toBeUndefined()
@@ -1240,7 +1340,7 @@ describe('unsent text in a started chat', () => {
           previous_status: 'done',
           timestamp: 2,
         } as never)
-      await new Promise((resolve) => setTimeout(resolve, 1_600))
+      await vi.advanceTimersByTimeAsync(1_600)
     })
     expect(api.getDraftText('s_1')).toBeUndefined()
   })
@@ -1375,7 +1475,7 @@ describe('the new chat across a browser restart', () => {
       vi.mocked(getSession).mockResolvedValue(meta)
       await act(async () => api.ensureSession(id, 'hi'))
       // Let the hydration read-back land before the switch.
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+      await wait(0)
       const chat = () => api.conversations.find((c) => c.id === id)
       expect(chat()).toMatchObject({
         model: 'alpha/one',
@@ -1407,7 +1507,7 @@ describe('the new chat across a browser restart', () => {
       await act(async () => {
         api.setHarness(id, 'gamma')
         api.setThinkingLevel(id, 'low')
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        await vi.advanceTimersByTimeAsync(0)
       })
       const written = JSON.stringify(vi.mocked(setSessionMeta).mock.calls)
       expect(written).toContain('"thinking_level":"low"')
