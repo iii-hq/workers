@@ -475,6 +475,25 @@ describe('a menu that was closed', () => {
     expect(rows()).toEqual([])
   })
 
+  // The Tab folds the shown marks first then, in an edit of its own.
+  it('stays closed when Tab moves its line behind an opened-up style', async () => {
+    await render(undefined, undefined, { initialText: '- a\n- **b** /rv' })
+    await behind('/r')
+    await type('e')
+    await press('Escape')
+    await behind('a')
+    await type('x')
+    await history()
+    await behind('b')
+    expect(markdownSourceKey.getState(editor().state)?.revealed).toHaveLength(1)
+    const before = editor().state.doc
+    await press('Tab')
+    expect(editor().state.doc.eq(before)).toBe(false)
+    await behind('/re')
+    await settle()
+    expect(rows()).toEqual([])
+  })
+
   it('stays closed when a page adds a line below', async () => {
     await open('see /rev')
     await press('Escape')

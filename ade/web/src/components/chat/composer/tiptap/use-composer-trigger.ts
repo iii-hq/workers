@@ -75,7 +75,9 @@ export function useComposerTrigger(
         dismissed.current = []
         closedIn.current = []
       }
-      for (const tr of all) {
+      // `placesAfter` counts from the draft before all of them.
+      const rebuilt = all.findIndex((tr) => placesAfter(tr) !== undefined)
+      for (const tr of all.slice(Math.max(0, rebuilt))) {
         const places = placesAfter(tr)
         dismissed.current = dismissed.current.flatMap((from) => {
           if (places) return places(from)
