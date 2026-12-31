@@ -9,6 +9,7 @@ fn draft(session_id: &str, code: &str) -> Draft {
         text: "Orders of this week".to_string(),
         source: format!("// {code}"),
         code: code.to_string(),
+        catalog: 10,
         calls: vec!["orders::by-day".to_string()],
         places: vec![Place::Message],
         ..Draft::default()
@@ -348,4 +349,22 @@ fn nobody_else_on_the_machine_reads_them() {
         let mode = fs::metadata(folder).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
+}
+
+/// What a widget needs of an app is of its version: an update of this worker
+/// changes nothing for one that was written before it.
+#[test]
+fn each_version_keeps_the_catalogue_it_was_written_with() {
+    let (folder, shelf) = shelf();
+    let widget = shelf.write(draft("s_1", "one()")).ok().unwrap().widget;
+    let newer = Draft {
+        catalog: 11,
+        ..again(&widget, "two()")
+    };
+    let widget = shelf.write(newer).ok().unwrap().widget;
+    assert_eq!(widget.now().catalog, 11);
+    let shelf = Shelf::open(folder.path().join("widgets")).ok().unwrap();
+    let widget = shelf.get(&widget.id).ok().unwrap();
+    let each: Vec<_> = widget.versions.iter().map(|one| one.catalog).collect();
+    assert_eq!(each, [10, 11]);
 }

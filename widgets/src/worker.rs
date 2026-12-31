@@ -17,7 +17,6 @@ use crate::error::{Res, bad, codes, not_found, refuse};
 use crate::events::Changed;
 use crate::lists::{is_an_id, never, not_told, only_reads};
 use crate::others::{Called, Decision, Harness, Others};
-use crate::sdk::TABLE;
 use crate::shelf::{Draft, Place, Shelf, Widget, Wrote, now_ms};
 
 /// What an agent may write in one file.
@@ -154,16 +153,16 @@ yours: update it (`iii call compose::update worker=harness`)"
         self.apps().remove(observer);
     }
 
-    /// An app that draws what is written now is on the engine.
-    pub fn is_seen(&self) -> bool {
-        self.apps().values().any(|draws| *draws >= TABLE.catalog)
+    /// An app that draws a widget of `catalog` is on the engine.
+    pub fn is_seen(&self, catalog: u32) -> bool {
+        self.apps().values().any(|draws| *draws >= catalog)
     }
 
     /// What an agent is told when the apps that are here can't draw what it wrote.
     /// With none here it is told nothing: it would say so to the person, who reads
     /// that in the app, with the widget drawn above it.
-    fn too_new(&self) -> Option<String> {
-        (!self.apps().is_empty() && !self.is_seen()).then(|| {
+    fn too_new(&self, catalog: u32) -> Option<String> {
+        (!self.apps().is_empty() && !self.is_seen(catalog)).then(|| {
             "the iii app that is connected is too old to draw this widget, and shows its `text`: say in your answer \
 what the person needs to know."
                 .to_string()
@@ -213,15 +212,23 @@ what the person needs to know."
             modules: false,
         };
         let built = self.compiler.compile(&draft.source, &options).await;
-        let Built { code, warnings } = built.map_err(|broken| match broken {
+        let Built {
+            code,
+            catalog,
+            warnings,
+        } = built.map_err(|broken| match broken {
             Broken::Source(wrong) => refuse(codes::WONT_COMPILE, say_all(&wrong, &draft.source)),
             Broken::Compiler(why) => refuse(codes::OFFLINE, why),
         })?;
         let warnings = warnings.iter().take(MISTAKES);
         let mut warnings: Vec<String> = warnings.map(|one| one.say(&draft.source)).collect();
         warnings.extend(self.heard(&draft).await?);
-        warnings.extend(self.too_new());
-        let draft = Draft { code, ..draft };
+        warnings.extend(self.too_new(catalog));
+        let draft = Draft {
+            code,
+            catalog,
+            ..draft
+        };
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
         let Wrote { widget, gone } = wrote;
         self.went(&gone);
@@ -499,6 +506,7 @@ fn draft(writing: Writing, before: Option<&Widget>) -> Res<Draft> {
         text,
         source: writing.source,
         code: String::new(),
+        catalog: 0,
         calls: list("calls", calls, CALLS)?,
         observes: list("observes", observes, OBSERVES)?,
         places,

@@ -296,8 +296,10 @@ card, two VMs) is for the tests of each host.
 - `widget::native-ui { path }` gives `{ content, hash, size }`. Keep scripts by
   their hash, as those of the workers. The SDK is in the script: about 96 KB of
   it, the same in each.
-- `catalog` higher than the app's: draw `text`, and say that a newer app shows
-  the widget.
+- `catalog` is what the pieces that the widget uses need, 10 or more, and not
+  what this worker's SDK has: the compiler reads it from the source, and it stays
+  with the version. The script says the same in its `ready`. Higher than the
+  app's: draw `text`, and say that a newer app shows the widget.
 - In a conversation, mount the message `main` where `widgets::write` was called,
   as a worker's own message is (catalogue 10): the root is a `Message`, with the
   widget's `text`. It is about one call that says nothing: `params: { calls: [{
@@ -312,6 +314,8 @@ card, two VMs) is for the tests of each host.
 
 `widget::native-ui` has `"native_ui": { "v": 1, "catalog": …, "bundles": "many" }`
 in its metadata and lists no screen: it isn't a worker with an app of its own.
+Its `catalog` is the least that any widget needs. Of each one it is
+`widgets::open` that says.
 
 ### A call
 

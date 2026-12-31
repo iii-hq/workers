@@ -3,10 +3,17 @@
 mod support;
 
 use std::collections::HashMap;
+use std::fs;
+use std::sync::Arc;
 
+use iii_sdk::{InitOptions, register_worker};
 use iii_widgets::error::{Refusal, codes};
+use iii_widgets::functions;
 use iii_widgets::others::Decision;
+use iii_widgets::sdk::TABLE;
 use iii_widgets::worker::{Can, Does, Writing};
+use serde_json::{Value, json};
+use support::mini::Mini;
 use support::{Bench, PHONE, TALK, bench, ids, source, writing};
 
 async fn refusal(bench: &Bench, writing: Writing) -> Refusal {
@@ -355,4 +362,37 @@ async fn the_person_is_taken_for_one_only_while_the_harness_keeps_agents_out() {
         codes::OFFLINE,
         "the last was older"
     );
+}
+
+/// What the version was kept with, and not what the worker of today has.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_is_told_the_catalogue_that_the_version_needs() {
+    let bench = bench();
+    let written = bench.worker.write(writing(&[])).await;
+    let id = written
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .widget
+        .id;
+    let about = bench.about(&id);
+    let mut kept: Value = serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
+    let version = &mut kept["versions"][0];
+    assert_eq!(version["catalog"], TABLE.since.least);
+    version["catalog"] = json!(12);
+    fs::write(&about, kept.to_string()).unwrap();
+
+    let mini = Mini::start().await;
+    let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
+    functions::register(&iii, &bench.again());
+    let is_open =
+        |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == "widgets::open";
+    mini.wait("widgets::open", is_open).await;
+    mini.say(
+        json!({ "type": "invokefunction", "function_id": "widgets::open",
+        "invocation_id": "00000000-0000-4000-8000-000000000001", "data": { "widget_id": id } }),
+    );
+    let is_answer = |frame: &Value| {
+        frame["type"] == "invocationresult" && frame["function_id"] == "widgets::open"
+    };
+    let answer = mini.wait("the answer", is_answer).await;
+    assert_eq!(answer["result"]["catalog"], 12, "{answer:#}");
 }

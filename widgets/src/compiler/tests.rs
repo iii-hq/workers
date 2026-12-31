@@ -50,7 +50,7 @@ fn a_widget_becomes_a_script_that_takes_the_sdk_from_the_global() {
         "(function($sdk){\"use strict\";const { createComponent: _$createComponent } = \
          $sdk[\"@iii-dev/native-ui/renderer\"];\nconst { Text } = \
          $sdk[\"@iii-dev/native-ui\"];\nfunction Orders() {\n\treturn _$createComponent(Text, { \
-         children: \"hi\" });\n}\n\n$sdk.show(Orders, {\"text\":\"\",\"title\":\"Orders\"});})($sdk);\n"
+         children: \"hi\" });\n}\n\n$sdk.show(Orders, {\"catalog\":10,\"text\":\"\",\"title\":\"Orders\"});})($sdk);\n"
     );
     assert!(built.warnings.is_empty());
 }
@@ -274,4 +274,65 @@ fn a_place_is_a_line_and_a_column_of_characters() {
     assert_eq!(place(source, 0), (1, 1));
     assert_eq!(place(source, source.find('b').unwrap() as u32), (2, 2));
     assert_eq!(place(source, 999), (2, 3));
+}
+
+/// Of an SDK of catalogue 12: `Band` and `Chart.marks` came with 11, `Text.selectable` with 12.
+fn newer() -> Since {
+    let later = [("Band", 11), ("Chart.marks", 11), ("Text.selectable", 12)];
+    Since {
+        least: 10,
+        later: later.map(|(name, since)| (name.to_string(), since)).into(),
+    }
+}
+
+fn by_newer(source: &str) -> Built {
+    let source = source.to_string();
+    let compiler = std::thread::Builder::new().stack_size(256 << 20);
+    let compiler = compiler.spawn(move || compile_by(&newer(), &source, &with(&[], &[])));
+    compiler.unwrap().join().unwrap().unwrap()
+}
+
+#[test]
+fn a_widget_needs_the_catalogue_of_what_it_uses_and_no_later_one() {
+    for (names, body, needs) in [
+        ("Text", "<Text>hi</Text>", 10),
+        ("Text, Chart", "<Chart kind=\"bar\" series={[]} />", 10),
+        ("Band, Text", "<Band><Text>hi</Text></Band>", 11),
+        ("Text", "<Text selectable>hi</Text>", 12),
+        ("Chart", "<Chart kind=\"bar\" series={[]} marks={[]} />", 11),
+        // What isn't seen counts as the newest it can be.
+        ("Text", "<Text {...props}>hi</Text>", 12),
+        ("Column", "<Column {...props} />", 10),
+        ("Text as T", "<T {...props}>hi</T>", 12),
+        (
+            "Text, Column",
+            "<Column>{(() => { const T = Text; return <T>hi</T> })()}</Column>",
+            12,
+        ),
+        (
+            "Column",
+            "<Column>{(() => { const C = Column; return <C /> })()}</Column>",
+            10,
+        ),
+        (
+            "type BandProps, Text",
+            "<Text>{(props as BandProps).testTag}</Text>",
+            10,
+        ),
+    ] {
+        let source = format!(
+            "import {{ {names} }} from '@iii-dev/native-ui'\nexport default (props) => {body}\n"
+        );
+        let built = by_newer(&source);
+        assert_eq!(built.catalog, needs, "{body}");
+        // The script says so itself: the app asks it too.
+        assert!(
+            built.code.contains(&format!("{{\"catalog\":{needs},")),
+            "{}",
+            built.code
+        );
+    }
+    let whole = "import * as ui from '@iii-dev/native-ui'\nexport default () => <ui.Column />\n";
+    let built = by_newer(whole);
+    assert_eq!(built.catalog, 12);
 }

@@ -5,7 +5,6 @@
  * and the Context and a page mount the page `root` with `{ place, width? }`.
  */
 import {
-  CATALOG_VERSION,
   defineApp,
   defineMessage,
   defineWidget,
@@ -34,13 +33,15 @@ export interface About {
   title: string
   /** The widget in words, for who can't see it. */
   text?: string
+  /** The catalogue that its pieces need, by the compiler: an app of an older one doesn't run it. */
+  catalog: number
 }
 
 export function show(main: unknown, about: About): void {
   if (typeof main !== 'function') throw new Error('The default export of a widget is its component, a function.')
   const draw = main as (props: MainProps) => JSX.Element
   defineApp({
-    catalog: CATALOG_VERSION,
+    catalog: about.catalog,
     pages: {
       root: ({ params }) => {
         const place = PLACES.find((known) => known === params.place) ?? 'page'

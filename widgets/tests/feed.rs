@@ -319,7 +319,7 @@ async fn an_agent_is_told_of_no_widget_and_is_no_app() {
         let is_ack = |frame: &Value| frame["type"] == "observerack" && frame["id"] == target;
         let ack = mini.wait("an answer", is_ack).await;
         assert_eq!(ack["error"]["code"], code, "{target}");
-        assert_eq!(worker.is_seen(), code.is_null(), "{target}");
+        assert_eq!(worker.is_seen(10), code.is_null(), "{target}");
     }
 }
 

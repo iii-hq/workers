@@ -167,7 +167,7 @@
         "type": "array"
       },
       "catalog": {
-        "description": "The catalogue of the SDK it was written against.",
+        "description": "The catalogue that the app needs to draw it: that of the newest of the SDK's pieces that it uses.",
         "format": "uint32",
         "minimum": 0.0,
         "type": "integer"

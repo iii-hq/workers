@@ -95,7 +95,9 @@ test('it observes the feed, and gets the event out of it', async () => {
 
 test('in a conversation it is a message: its words, and how wide it is', async () => {
   await shown()
-  expect(host.ready?.messages).toEqual([{ id: 'main', of: ['widget::call'], when: 'done', catalog: 10, reads: ['widget::call'] }])
+  expect(host.ready?.messages).toEqual([
+    { id: 'main', of: ['widget::call'], when: 'done', catalog: 10, reads: ['widget::call'] },
+  ])
   expect(host.messageShows(message)).toEqual({ shows: 'view', text: 'What was ordered', left: [] })
   expect(text('place')).toMatch(/message.*340/)
   await host.resizeMessage(message, 612)

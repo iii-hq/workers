@@ -90,7 +90,9 @@ pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
             .metadata(json!({
                 "title": ABOUT.title,
                 "internal": true,
-                "native_ui": { "v": 1, "catalog": TABLE.catalog, "bundles": "many" },
+                // The least that any of the bundles needs. What each needs is
+                // said with it, in widgets::open.
+                "native_ui": { "v": 1, "catalog": TABLE.since.least, "bundles": "many" },
             }))
             .request_format(json!(spec.request_schema))
             .response_format(json!(spec.response_schema)),

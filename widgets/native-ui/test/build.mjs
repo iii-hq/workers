@@ -3,6 +3,7 @@
 import { fileURLToPath } from 'node:url'
 import { nativeUiPlugin } from '@iii-dev/native-ui/build'
 import esbuild from 'esbuild'
+import { LEAST } from '../src/since.mjs'
 
 const src = fileURLToPath(new URL('../src/', import.meta.url))
 const project = fileURLToPath(new URL('../', import.meta.url))
@@ -12,7 +13,7 @@ export async function build(file, title = 'A widget', text = 'A widget in words'
   const contents = `
 import Main from ${JSON.stringify(file)}
 import { show } from ${JSON.stringify(`${src}show.ts`)}
-show(Main, ${JSON.stringify({ title, text })})`
+show(Main, ${JSON.stringify({ title, text, catalog: LEAST })})`
   /** What a widget imports is this project's SDK; what that one imports is the SDK's own. */
   const widgets = {
     name: 'widgets',

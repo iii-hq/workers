@@ -2,20 +2,36 @@
 // knows of it: its names and icons, each component's props with the values they take, and their words for the guide.
 // src/sdk.rs embeds both (build.rs runs this when the sources are newer than dist/).
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nativeUiPlugin } from '@iii-dev/native-ui/build'
 import catalog from '@iii-dev/native-ui/catalog.json' with { type: 'json' }
 import esbuild from 'esbuild'
 import ts from 'typescript'
 import { LEFT_OUT, PROPS_LEFT_OUT, WORDS_LEFT_OUT } from './src/left-out.mjs'
+import { LEAST, laterOf } from './src/since.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const INDEX = `${here}src/index.ts`
 /** The name the bundles run under: agents' code, as the hosts and the engine know it. */
 const NS = 'widget'
 
+/** The SDK's record of what each catalogue added: only its sources have it. */
+async function readSince() {
+  const index = fileURLToPath(import.meta.resolve('@iii-dev/native-ui'))
+  const { outputFiles } = await esbuild.build({
+    entryPoints: [join(dirname(index), 'generated/catalog.ts')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    logLevel: 'error',
+  })
+  const { SINCE } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`)
+  return SINCE
+}
+
 /** What the SDK's components take, read from its own types. */
-function readTypes() {
+function readTypes(SINCE) {
   const program = ts.createProgram([INDEX], {
     target: ts.ScriptTarget.ES2020,
     lib: ['lib.es2020.d.ts'],
@@ -68,10 +84,9 @@ function readTypes() {
     return source.replace(/^Prop<(.*)>$/, '$1')
   }
 
-  const isOwn = (declared) => {
-    const file = declared?.getSourceFile().fileName ?? ''
-    return file.includes('/packages/native-ui/src/') || file.startsWith(`${here}src/`)
-  }
+  const fileOf = (declared) => declared?.getSourceFile().fileName ?? ''
+  const isOfSdk = (declared) => fileOf(declared).includes('/packages/native-ui/src/')
+  const isOwn = (declared) => isOfSdk(declared) || fileOf(declared).startsWith(`${here}src/`)
 
   /** A function or a value of the SDK, without what is inside it. */
   const signed = (name, symbol) => {
@@ -83,6 +98,8 @@ function readTypes() {
 
   const names = { values: [], types: [] }
   const components = {}
+  /** What the SDK itself exports besides them. */
+  const others = []
   /** The SDK's own types that a prop names, as its source writes them. */
   const shapes = {}
   const index = checker.getSymbolAtLocation(program.getSourceFile(INDEX))
@@ -104,13 +121,18 @@ function readTypes() {
       continue
     }
     names.values.push(name)
+    const [declared] = symbol.declarations ?? []
     if (!/^[A-Z][A-Za-z]*[a-z]/.test(name)) {
-      if (isOwn(symbol.declarations?.[0])) shapes[name] = signed(name, symbol)
+      if (isOfSdk(declared)) others.push(name)
+      if (isOwn(declared)) shapes[name] = signed(name, symbol)
       continue
     }
     const [signature] = checker.getSignaturesOfType(checker.getTypeOfSymbol(symbol), ts.SignatureKind.Call)
     const taken = signature?.getParameters()[0]
-    if (!taken) continue
+    if (!taken) {
+      if (isOfSdk(declared)) others.push(name)
+      continue
+    }
     const type = checker.getTypeOfSymbol(taken)
     const props = {}
     for (const prop of type.getProperties()) {
@@ -126,7 +148,7 @@ function readTypes() {
     components[name] = { about, props }
   }
   return {
-    catalog: catalog.catalogVersion,
+    since: { least: LEAST, later: laterOf({ SINCE, version: catalog.catalogVersion, components, others }) },
     values: names.values.sort(),
     types: names.types.sort(),
     left_out: LEFT_OUT,
@@ -169,7 +191,7 @@ globalThis.$sdk = {
   return outputFiles[0].text
 }
 
-const known = readTypes()
+const known = readTypes(await readSince())
 const sdk = await bundle(known.values)
 mkdirSync(`${here}dist`, { recursive: true })
 writeFileSync(`${here}dist/sdk.js`, sdk)

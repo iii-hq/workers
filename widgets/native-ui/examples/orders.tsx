@@ -19,7 +19,10 @@ export default function Main(props: { width(): number }) {
   return (
     <Column gap={16}>
       <Segmented options={['Week', 'Month', 'Quarter']} selected={span()} onSelect={setSpan} />
-      <Show when={data()} fallback={<Text tone="muted">{data.error ? data.error.message : 'Reading the orders…'}</Text>}>
+      <Show
+        when={data()}
+        fallback={<Text tone="muted">{data.error ? data.error.message : 'Reading the orders…'}</Text>}
+      >
         {(now) => (
           <Column gap={16}>
             <Stat label="Orders" value={grouped(total())} />
