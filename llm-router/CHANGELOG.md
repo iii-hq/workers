@@ -4,6 +4,27 @@
 
 ### Added
 
+- **`router::title`, `router::draft` and `router::kinds` write short texts.** A
+  small model writes a title for any text, or a draft such as a commit message
+  in the person's style, without a conversation. A worker adds a kind of text
+  with `writing_kind` in the metadata of a function it registers anyway, and
+  `router::kinds` lists them. The new block `writing` of the router's entry has
+  the model, the style and the rules, per kind and per scope. When a model
+  fails, the next one of `small_models` writes. New codes: `router/no_model`,
+  `router/bad_answer` and `router/unknown_kind`.
+- **The model `small` in `router::complete`.** Without a `provider` it is the
+  first usable model of the new setting `small_models` (with `local_only`, the
+  first on this machine), or `router/no_model`. Without the setting a built-in
+  order counts, from GPT-6 Luna and Claude Haiku 5.5 down to every provider's
+  default model. A model whose id is exactly `small` now needs its `provider`.
+- **Strict settings for who gets a text.** `configuration::set` refuses an
+  invalid `small_models` or `writing`, and an invalid edit of the YAML file
+  leaves the last valid value. When the router starts with one, chats work, but
+  titles and drafts, and with an invalid `small_models` the model `small`, fail
+  with `router/no_model` and the name of the field, instead of going to a
+  provider you left out. Remove both settings, with `configuration::set` or in
+  the entry's YAML file, before you go back to an older router: it doesn't start
+  while one of them is saved.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
