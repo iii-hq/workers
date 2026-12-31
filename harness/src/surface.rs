@@ -113,6 +113,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
             linked_items::LINKED_CHATS_ID,
         ),
+        spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
+            crate::chat_key::REGISTER_ID,
+        ),
+        spec::<crate::chat_key::RevokeRequest, crate::chat_key::RevokeResponse>(
+            crate::chat_key::REVOKE_ID,
+        ),
+        spec::<crate::chat_key::CheckRequest, crate::chat_key::CheckResponse>(
+            crate::chat_key::CHECK_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),

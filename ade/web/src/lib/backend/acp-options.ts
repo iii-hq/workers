@@ -28,8 +28,12 @@ export interface AgentOptionsView {
   chosen: boolean
   /** acp-client shows each permission request of the chat. */
   asks: boolean
-  /** What acp-client allows in the chat on its own: every request, reads and file changes in its folder, or nothing. */
-  autoAllow: boolean | 'edits'
+  /**
+   * What acp-client allows in the chat on its own: every request, reads and
+   * file changes in its folder, nothing, or what the chat's permission mode
+   * says (`chat`: every request on Full, else nothing).
+   */
+  autoAllow: boolean | 'edits' | 'chat'
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -93,6 +97,23 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
     chosen: r.chosen === true,
     asks: r.asks === true,
     // An older acp-client sends no level: its boolean is the whole of it.
-    autoAllow: r.auto_allow_level === 'edits' ? 'edits' : r.auto_allow === true,
+    autoAllow:
+      r.auto_allow_level === 'edits' || r.auto_allow_level === 'chat'
+        ? r.auto_allow_level
+        : r.auto_allow === true,
   }
+}
+
+/**
+ * What decides the chat's permission requests instead of its permission mode:
+ * a mode picked in the agent's list, or acp-client's settings. Null where the
+ * permission mode decides. The composer shows this or the permission mode,
+ * never both, since only one of them counts.
+ */
+export function requestsRule(
+  view: AgentOptionsView,
+): 'Shows requests' | 'Allows edits' | 'Allows all' | null {
+  if (view.asks || view.autoAllow === false) return 'Shows requests'
+  if (view.autoAllow === 'edits') return 'Allows edits'
+  return view.autoAllow === true ? 'Allows all' : null
 }
