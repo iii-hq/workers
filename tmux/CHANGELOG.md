@@ -63,6 +63,9 @@
 - The worker's sentences for people say "default account" where they said "global account", as
   the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+- `tmux::accounts::login_start` answers `not_installed` on a computer without Claude Code; it
+  was `failed`, like a sign-in that went wrong. What the worker and its page say there gives
+  the native installer's command, no longer npm's, and says the ADE can install it.
 
 ### Fixed
 

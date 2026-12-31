@@ -1295,6 +1295,14 @@ fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Other workers know an agent's observer by this id (browser, computer,
+    /// ios-simulator, state, cron, code-runner, iii-directory): a rename has
+    /// to reach them.
+    #[test]
+    fn the_delivery_function_keeps_the_id_other_workers_match() {
+        assert_eq!(DELIVER_ID, "harness::observer::deliver");
+    }
+
     // Prevents: a worker added unasked, by an observer's scaffold, in a
     // conversation that would have the person asked about compose::add.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
