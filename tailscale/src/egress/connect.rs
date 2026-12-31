@@ -28,7 +28,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use super::lock::Only;
+use super::confine::Only;
 
 /// How long the first connection goes unanswered before the second starts: usually longer than an
 /// exit node far away takes, and early enough for the second to stand before the first gives up.

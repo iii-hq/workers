@@ -202,10 +202,10 @@ async fn store(
 }
 
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
-    // Whoever asks for a locked route here must not get an open one without a word.
+    // Whoever asks for a confined route here must not get an open one without a word.
     if let Some(other) = input.others.keys().find(|name| !name.starts_with('_')) {
         return Err(format!(
-            "invalid_request: `{other}` is not a field of this function (`locked` and `ports` are set in the worker's settings); nothing was changed"
+            "invalid_request: `{other}` is not a field of this function (`confined` and `ports` are set in the worker's settings); nothing was changed"
         ));
     }
     let name = input.route.trim().to_string();

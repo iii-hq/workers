@@ -21,14 +21,14 @@ use crate::egress::config::EgressConfig;
 /// Set to `required` (any other text counts as that too), the worker never runs unguarded.
 pub const REQUIRED_ENV: &str = "III_TAILSCALE_NODE_GUARD";
 
-/// The ports, separated by commas, that every egress route is locked to, whatever its settings say.
+/// The ports, separated by commas, that every egress route is confined to, whatever its settings say.
 /// Those do not change, so a worker started without this has them as before.
-pub const LOCK_ENV: &str = "III_TAILSCALE_LOCK_ROUTES";
+pub const CONFINE_ENV: &str = "III_TAILSCALE_CONFINE_ROUTES";
 
-/// The ports [`LOCK_ENV`] names; `None` when it is not set. Read before anything starts: a list that
-/// cannot be read locks nothing, so the worker must not start on it.
-pub fn locked_ports() -> Result<Option<Vec<u16>>, String> {
-    let Some(value) = std::env::var_os(LOCK_ENV) else {
+/// The ports [`CONFINE_ENV`] names; `None` when it is not set. Read before anything starts: a list that
+/// cannot be read confines nothing, so the worker must not start on it.
+pub fn confined_ports() -> Result<Option<Vec<u16>>, String> {
+    let Some(value) = std::env::var_os(CONFINE_ENV) else {
         return Ok(None);
     };
     let ports = value.to_string_lossy();
@@ -36,18 +36,18 @@ pub fn locked_ports() -> Result<Option<Vec<u16>>, String> {
     match ports.collect::<Result<Vec<u16>, _>>() {
         Ok(ports) if !ports.contains(&0) => Ok(Some(ports)),
         _ => Err(format!(
-            "{LOCK_ENV} must be ports from 1 to 65535, separated by commas"
+            "{CONFINE_ENV} must be ports from 1 to 65535, separated by commas"
         )),
     }
 }
 
-/// `config` with every egress route locked to the ports of [`LOCK_ENV`], if it is set.
-fn lock_routes(mut config: WorkerConfig) -> WorkerConfig {
-    if let Ok(Some(ports)) = locked_ports() {
+/// `config` with every egress route confined to the ports of [`CONFINE_ENV`], if it is set.
+fn confine_routes(mut config: WorkerConfig) -> WorkerConfig {
+    if let Ok(Some(ports)) = confined_ports() {
         for route in config.egress.routes.values_mut() {
-            route.locked = true;
+            route.confined = true;
             route.ports.clone_from(&ports);
-            // A locked route has none.
+            // A confined route has none.
             route.http_port = 0;
         }
     }
@@ -132,9 +132,9 @@ pub fn required() -> bool {
 }
 
 /// The configuration the worker starts with: a required guard that is missing allows nothing, and
-/// [`LOCK_ENV`] locks every egress route.
+/// [`CONFINE_ENV`] confines every egress route.
 pub fn at_start(config: WorkerConfig) -> WorkerConfig {
-    settle(lock_routes(config), required())
+    settle(confine_routes(config), required())
 }
 
 fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
@@ -150,26 +150,26 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
 /// A configuration read later. A required guard stays as the worker started with it, and so do
 /// the settings that could undo it: the programs the worker runs (`tailscale_binary`,
 /// `egress.tailscaled_binary`), the folder its routes write in (`egress.state_dir`),
-/// `allow_funnel` and `default_https_port`. What locks an egress route in `current`, the settings
-/// in force, stays too ([`keeps_locks`]).
+/// `allow_funnel` and `default_https_port`. What confines an egress route in `current`, the settings
+/// in force, stays too ([`keeps_confined`]).
 pub fn on_reload(
     started: &WorkerConfig,
     current: &WorkerConfig,
     next: WorkerConfig,
 ) -> WorkerConfig {
-    hold(started, current, lock_routes(next), required())
+    hold(started, current, confine_routes(next), required())
 }
 
-/// Whether every route that is locked in `current` is there in `next` as well, on the port its
-/// callers know, locked to the same ports, and checked as often and against the same page. A route
+/// Whether every route that is confined in `current` is there in `next` as well, on the port its
+/// callers know, confined to the same ports, and checked as often and against the same page. A route
 /// that had no `ports` may get some, which only narrows it.
-fn keeps_locks(current: &EgressConfig, next: &EgressConfig) -> bool {
-    let mut locked = current.routes.iter().filter(|(_, route)| route.locked);
-    locked.all(|(name, before)| {
+fn keeps_confined(current: &EgressConfig, next: &EgressConfig) -> bool {
+    let mut confined = current.routes.iter().filter(|(_, route)| route.confined);
+    confined.all(|(name, before)| {
         next.check_url == current.check_url
             && next.check_seconds == current.check_seconds
             && next.routes.get(name).is_some_and(|after| {
-                after.locked
+                after.confined
                     && (after.ports == before.ports || before.ports.is_empty())
                     && after.socks5_port == before.socks5_port
             })
@@ -186,7 +186,7 @@ fn hold(
         return next;
     }
     // All of them or none: a route put back beside the new ones could want a port one of those has.
-    let egress = if keeps_locks(&current.egress, &next.egress) {
+    let egress = if keeps_confined(&current.egress, &next.egress) {
         next.egress.clone()
     } else {
         current.egress.clone()
@@ -205,7 +205,7 @@ fn hold(
     };
     if held != next {
         tracing::warn!(
-            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts, and all of egress does when a change would unlock, move or remove a locked route"
+            "node_guard, tailscale_binary, allow_funnel, default_https_port, egress.tailscaled_binary and egress.state_dir stay as they were until the worker restarts, and all of egress does when a change would open, move or remove a confined route"
         );
     }
     held

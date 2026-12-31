@@ -1,5 +1,5 @@
-//! The one way out a locked daemon has over TCP: an HTTP proxy on loopback that takes `CONNECT` to
-//! Tailscale's control server and to the relays that server names, and nothing else.
+//! The one way out a confined daemon has over TCP: an HTTP proxy on loopback that takes `CONNECT`
+//! to Tailscale's control server and to the relays that server names, and nothing else.
 //!
 //! The daemon uses it for what it needs itself. What a caller asks it for never comes this way.
 //! Which relays there are is asked of the daemon, by its own socket, each time it wants one, so a
@@ -136,7 +136,7 @@ async fn serve(
             }
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(%error, "a locked route's proxy could not accept a connection");
+                tracing::warn!(%error, "a confined route's proxy could not accept a connection");
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
@@ -158,7 +158,11 @@ async fn one(mut client: TcpStream, https: u16, socket: &Path, login: &str) -> i
         None
     };
     let Some(way) = way else {
-        tracing::debug!(host, port, "a locked route's node asked for another place");
+        tracing::debug!(
+            host,
+            port,
+            "a confined route's node asked for another place"
+        );
         return answer(&mut client, "403 Forbidden").await;
     };
     let addresses = match way {
@@ -172,7 +176,7 @@ async fn one(mut client: TcpStream, https: u16, socket: &Path, login: &str) -> i
         tracing::warn!(
             host,
             port,
-            "a locked route's node cannot reach Tailscale here"
+            "a confined route's node cannot reach Tailscale here"
         );
         return answer(&mut client, "502 Bad Gateway").await;
     };
@@ -323,7 +327,7 @@ mod tests {
 
     /// A daemon's socket that answers every question with `relays`.
     fn daemon(name: &str, relays: Value) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("ts-lock-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ts-confine-{}-{name}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         tokio::spawn(async move {
@@ -395,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_daemon_that_does_not_answer_has_no_relays() {
-        let nowhere = std::env::temp_dir().join("ts-lock-nowhere.sock");
+        let nowhere = std::env::temp_dir().join("ts-confine-nowhere.sock");
         let proxy = Proxy::start(nowhere, &[], Gate::new()).await.unwrap();
         let login = format!("route:{}", proxy.password);
         let (status, _) = ask(&proxy, "relay.example:443", Some(&login)).await;

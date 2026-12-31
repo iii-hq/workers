@@ -303,16 +303,16 @@ async fn dialled(route: u16, to: u16) -> Option<u8> {
     answered.await.expect("an end").ok().map(|_| reply[1])
 }
 
-/// Whether this machine can lock a route: says why where it cannot, as the route does.
+/// Whether this machine can confine a route: says why where it cannot, as the route does.
 #[cfg(target_os = "linux")]
-async fn can_lock() -> bool {
-    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+async fn can_confine() -> bool {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.confined = true).await;
     let state = first_pass(&rig).await;
     let reason = state.reason.unwrap_or_default();
     // No Landlock here, a proxy it would need, or a name server of its own. Anything else that keeps
     // the route down is ours.
     let cannot = [
-        "a locked route needs Linux",
+        "a confined route needs Linux",
         "through no other proxy",
         "listens on this machine, on",
         "leads to a name server",
@@ -327,40 +327,43 @@ async fn can_lock() -> bool {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_locked_routes_daemon_cannot_dial_from_this_machine() {
-    if !can_lock().await {
+async fn a_confined_routes_daemon_cannot_dial_from_this_machine() {
+    if !can_confine().await {
         return;
     }
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let to = server.local_addr().unwrap().port();
-    for (locked, answer) in [(false, Some(0)), (true, None)] {
-        let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = locked).await;
+    for (confined, answer) in [(false, Some(0)), (true, None)] {
+        let rig = rig_with(OnDown::FailClosed, &["home"], |route| {
+            route.confined = confined
+        })
+        .await;
         let args = start(&rig).await;
-        assert_eq!(args.contains("--no-logs-no-support"), locked, "{args}");
+        assert_eq!(args.contains("--no-logs-no-support"), confined, "{args}");
         report(&rig, &[("home", true, true)]).await;
         let state = status(&rig);
-        assert!(state.up && state.locked == locked, "{state:?}");
-        assert_eq!(dialled(rig.port, to).await, answer, "locked: {locked}");
+        assert!(state.up && state.confined == confined, "{state:?}");
+        assert_eq!(dialled(rig.port, to).await, answer, "confined: {confined}");
     }
     let refused = std::time::Duration::from_millis(200);
-    server.accept().await.expect("the one without the lock");
+    server.accept().await.expect("the one that is not confined");
     assert!(
         tokio::time::timeout(refused, server.accept())
             .await
             .is_err(),
-        "nothing from the locked one"
+        "nothing from the confined one"
     );
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_locked_route_takes_its_lock_on_again_with_each_daemon() {
-    if !can_lock().await {
+async fn a_confined_route_is_confined_again_with_each_daemon() {
+    if !can_confine().await {
         return;
     }
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let to = server.local_addr().unwrap().port();
-    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.confined = true).await;
     start(&rig).await;
     report(&rig, &[("home", true, true)]).await;
     let pid = std::fs::read_to_string(rig.dir.join("tailscaled.pid")).unwrap();
@@ -376,11 +379,11 @@ async fn a_locked_route_takes_its_lock_on_again_with_each_daemon() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_locked_route_says_when_the_tailnet_requires_logs_and_comes_back_after() {
-    if !can_lock().await {
+async fn a_confined_route_says_when_the_tailnet_requires_logs_and_comes_back_after() {
+    if !can_confine().await {
         return;
     }
-    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.locked = true).await;
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| route.confined = true).await;
     start(&rig).await;
     report(&rig, &[("home", true, true)]).await;
     let running = std::fs::read_to_string(rig.dir.join("status.json")).unwrap();
@@ -435,7 +438,7 @@ async fn a_daemons_log_is_moved_aside_when_it_has_grown_long() {
 }
 
 #[test]
-fn a_locked_route_has_no_http_proxy_and_its_ports_hold_the_check_pages() {
+fn a_confined_route_has_no_http_proxy_and_its_ports_hold_the_check_pages() {
     let refused = |change: fn(&mut RouteConfig)| {
         let mut config = WorkerConfig::default();
         let mut route = RouteConfig {
@@ -447,12 +450,12 @@ fn a_locked_route_has_no_http_proxy_and_its_ports_hold_the_check_pages() {
         config.egress.routes.insert("home".into(), route);
         config.validate().err()
     };
-    assert_eq!(refused(|route| route.locked = true), None);
+    assert_eq!(refused(|route| route.confined = true), None);
     assert_eq!(refused(|route| route.ports = vec![443, 8443]), None);
     type Change = fn(&mut RouteConfig);
     let cases: [(Change, &str); 4] = [
         (
-            |route| (route.locked, route.http_port) = (true, 1056),
+            |route| (route.confined, route.http_port) = (true, 1056),
             "http_port must be 0",
         ),
         (

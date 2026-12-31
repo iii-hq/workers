@@ -81,14 +81,14 @@ pub struct RouteConfig {
     /// the kernel lets it open TCP connections to Tailscale's control server and relays only.
     /// Needs Linux 6.7 or newer with Landlock; elsewhere the route stays down. Its callers may
     /// ask for TCP only, and it has no HTTP proxy.
-    pub locked: bool,
+    pub confined: bool,
     /// Destination ports the route's callers may ask for, over TCP only. Empty: any.
     pub ports: Vec<u16>,
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
     /// Whatever else the settings name here. It keeps the route down ([`Self::unknown`]): a
-    /// misspelled `locked` or `ports` would leave it open without a word.
+    /// misspelled `confined` or `ports` would leave it open without a word.
     #[serde(flatten)]
     #[schemars(skip)]
     pub others: BTreeMap<String, serde_json::Value>,
@@ -107,7 +107,7 @@ impl Default for RouteConfig {
             probe_failures: 2,
             auth_key: String::new(),
             hostname: String::new(),
-            locked: false,
+            confined: false,
             ports: Vec::new(),
             expect_addresses: Vec::new(),
             others: BTreeMap::new(),
@@ -203,9 +203,9 @@ impl EgressConfig {
                 return Err(format!("{at}.http_port is used by another port of a route"));
             }
             // What an HTTP proxy is asked for is not read, so nothing could be refused there.
-            if route.http_port != 0 && (route.locked || !route.ports.is_empty()) {
+            if route.http_port != 0 && (route.confined || !route.ports.is_empty()) {
                 return Err(format!(
-                    "{at}.http_port must be 0 on a route that is locked or names its ports"
+                    "{at}.http_port must be 0 on a route that is confined or names its ports"
                 ));
             }
             if route.ports.contains(&0) {

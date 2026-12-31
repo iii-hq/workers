@@ -23,9 +23,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::confine::Only;
 use super::connect;
 use super::listeners::Kind;
-use super::lock::Only;
 
 /// `ipn.Running`.
 const RUNNING: i64 = 6;
@@ -329,7 +329,7 @@ async fn forward(client: TcpStream, kind: Kind, inner_port: u16, only: Only, adm
     let carried = async move {
         match kind {
             Kind::Socks5 => {
-                // A locked route's daemon is asked nothing once its lock no longer holds.
+                // A confined route's daemon is asked nothing once its confinement no longer holds.
                 let open = || still.holds() && only.stands();
                 connect::carry(client, inner_port, connect::SECOND_AFTER, &only, open).await
             }

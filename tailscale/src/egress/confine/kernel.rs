@@ -1,12 +1,12 @@
-//! The kernel's half of a lock: Landlock, which a program without any rights can take on, and
-//! which it, and whatever it starts, keeps for good.
+//! The kernel's half of a confinement: Landlock, which a program without any rights can take on,
+//! and which it, and whatever it starts, keeps for good.
 
 #[cfg(target_os = "linux")]
 pub use linux::{Rules, Witness};
 #[cfg(not(target_os = "linux"))]
 pub use other::{Rules, Witness};
 
-/// What a look at a lock finds.
+/// What a look at a confinement finds.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Look {
@@ -14,12 +14,12 @@ pub enum Look {
     Holds,
     /// It can, for this reason.
     Gone(String),
-    /// It could not be told, for this reason, which may have nothing to do with the lock.
+    /// It could not be told, for this reason, which may have nothing to do with the confinement.
     Unsure(String),
 }
 
-/// Why a locked route's daemon is not started.
-const NEEDS: &str = "a locked route needs Linux 6.7 or newer with Landlock switched on";
+/// Why a confined route's daemon is not started.
+const NEEDS: &str = "a confined route needs Linux 6.7 or newer with Landlock switched on";
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -94,7 +94,7 @@ mod linux {
             let (ask, asked) = channel::<SyncSender<Look>>();
             let (ready, started) = sync_channel(1);
             std::thread::Builder::new()
-                .name("egress-lock".to_string())
+                .name("egress-confine".to_string())
                 .spawn(move || {
                     // SAFETY: two system calls on a descriptor this thread owns. Both change this
                     // thread alone.
@@ -104,7 +104,7 @@ mod linux {
                     if failed {
                         return;
                     }
-                    // Ends when the lock is dropped.
+                    // Ends when the confinement is dropped.
                     while let Ok(first) = asked.recv() {
                         // Whoever asked meanwhile is answered by this look too, which starts now.
                         let all: Vec<_> = std::iter::once(first).chain(asked.try_iter()).collect();
@@ -126,10 +126,10 @@ mod linux {
             match answered.recv_timeout(PATIENCE) {
                 Ok(look) => look,
                 Err(RecvTimeoutError::Timeout) => {
-                    Look::Unsure("the lock's own thread does not answer".to_string())
+                    Look::Unsure("the confinement's own thread does not answer".to_string())
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    Look::Gone("the lock's own thread has ended".to_string())
+                    Look::Gone("the confinement's own thread has ended".to_string())
                 }
             }
         }
@@ -269,7 +269,7 @@ mod linux {
                 let witness = Witness::start(&rules, NAME_SERVERS.into())?;
                 Ok::<_, io::Error>((rules, witness))
             };
-            made().map_err(|error| format!("the route's lock: {error}"))
+            made().map_err(|error| format!("the route's confinement: {error}"))
         }
 
         /// Nothing may be read and no TCP connection opened, but for what is added.

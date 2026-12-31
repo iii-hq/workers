@@ -31,11 +31,11 @@ fn the_environment_requires_a_guard_and_holds_it() {
         assert_eq!(held.node_guard, started.node_guard);
     }
 
-    // What a change would do to a route that is locked, and whether it is taken.
-    let route = |locked, socks5_port, exit_node: &str| RouteConfig {
+    // What a change would do to a route that is confined, and whether it is taken.
+    let route = |confined, socks5_port, exit_node: &str| RouteConfig {
         exit_nodes: vec![exit_node.into()],
         socks5_port,
-        locked,
+        confined,
         ports: vec![443],
         ..RouteConfig::default()
     };
@@ -47,7 +47,7 @@ fn the_environment_requires_a_guard_and_holds_it() {
         }
         config
     };
-    let locked = with(&[("home", route(true, 1055, "home"))]);
+    let confined = with(&[("home", route(true, 1055, "home"))]);
     let other_ports = RouteConfig {
         ports: vec![443, 8443],
         ..route(true, 1055, "home")
@@ -75,23 +75,23 @@ fn the_environment_requires_a_guard_and_holds_it() {
         ),
     ] {
         let next = with(&change);
-        // Locked since the worker started, or later.
-        for started in [&locked, &guarded(None)] {
+        // Confined since the worker started, or later.
+        for started in [&confined, &guarded(None)] {
             let started = guard::at_start(started.clone());
-            let held = guard::on_reload(&started, &locked, next.clone());
-            let expected = if taken { &next } else { &locked };
+            let held = guard::on_reload(&started, &confined, next.clone());
+            let expected = if taken { &next } else { &confined };
             assert_eq!(held.egress, expected.egress, "{change:?}");
         }
     }
-    let mut other_page = locked.clone();
+    let mut other_page = confined.clone();
     other_page.egress.check_url = "https://example.com".into();
-    let mut seldom = locked.clone();
+    let mut seldom = confined.clone();
     seldom.egress.check_seconds = 3600;
     for next in [other_page, seldom] {
-        let held = guard::on_reload(&locked, &locked, next);
-        assert_eq!(held.egress, locked.egress);
+        let held = guard::on_reload(&confined, &confined, next);
+        assert_eq!(held.egress, confined.egress);
     }
-    // Ports where there were none only narrow a locked route, as when `port` is put right. They
+    // Ports where there were none only narrow a confined route, as when `port` is put right. They
     // cannot be taken off again.
     let any_port = with(&[(
         "home",
@@ -100,18 +100,18 @@ fn the_environment_requires_a_guard_and_holds_it() {
             ..route(true, 1055, "home")
         },
     )]);
-    let held = guard::on_reload(&any_port, &any_port, locked.clone());
-    assert_eq!(held.egress, locked.egress);
-    let held = guard::on_reload(&locked, &locked, any_port);
-    assert_eq!(held.egress, locked.egress);
-    // A route that is not locked can change in any way, and be locked.
+    let held = guard::on_reload(&any_port, &any_port, confined.clone());
+    assert_eq!(held.egress, confined.egress);
+    let held = guard::on_reload(&confined, &confined, any_port);
+    assert_eq!(held.egress, confined.egress);
+    // A route that is not confined can change in any way, and be confined.
     let open = with(&[("home", route(false, 1055, "home"))]);
-    let held = guard::on_reload(&open, &open, locked.clone());
-    assert_eq!(held.egress, locked.egress);
+    let held = guard::on_reload(&open, &open, confined.clone());
+    assert_eq!(held.egress, confined.egress);
 
-    // The environment locks every route, whatever the settings say, and nothing takes that off.
+    // The environment confines every route, whatever the settings say, and nothing takes that off.
     // SAFETY: as above.
-    unsafe { std::env::set_var("III_TAILSCALE_LOCK_ROUTES", "443, 8443") };
+    unsafe { std::env::set_var("III_TAILSCALE_CONFINE_ROUTES", "443, 8443") };
     let all = RouteConfig {
         ports: vec![443, 8443],
         ..route(true, 1055, "home")
@@ -126,10 +126,10 @@ fn the_environment_requires_a_guard_and_holds_it() {
     let more = [("home", all.clone()), ("office", route(false, 1056, "hub"))];
     let held = guard::on_reload(&started, &started, with(&more));
     assert_eq!(held.egress.routes["office"].ports, all.ports);
-    assert!(held.egress.routes["office"].locked);
+    assert!(held.egress.routes["office"].confined);
     for wrong in ["", "0", "443,", "https"] {
         // SAFETY: as above.
-        unsafe { std::env::set_var("III_TAILSCALE_LOCK_ROUTES", wrong) };
-        assert!(guard::locked_ports().is_err(), "`{wrong}` starts nothing");
+        unsafe { std::env::set_var("III_TAILSCALE_CONFINE_ROUTES", wrong) };
+        assert!(guard::confined_ports().is_err(), "`{wrong}` starts nothing");
     }
 }

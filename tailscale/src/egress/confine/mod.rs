@@ -1,10 +1,10 @@
-//! A locked route: its daemon cannot open a TCP connection past its exit node, whatever state its
+//! A confined route: its daemon cannot open a TCP connection past its exit node, whatever state its
 //! node is in.
 //!
 //! A userspace `tailscaled` dials straight from this machine when no peer has a route for an
 //! address: while its exit node is gone, expired or no longer approved, while its node is signed
 //! out, and before it knows its peers. The [gate](super::gate) closes on the daemon's report of
-//! that, which can come after the first such connection. The lock needs no report:
+//! that, which can come after the first such connection. The confinement needs no report:
 //!
 //! - The kernel ([`kernel`], Linux's Landlock) lets the daemon, and whatever it starts, open TCP
 //!   connections to one port only, and keeps this machine's list of name servers from it.
@@ -14,8 +14,8 @@
 //!   kernel's rule names a port and no address, and leaves UDP, which the exit nodes are reached
 //!   by, alone.
 //!
-//! The lock is on before the daemon's first instruction and cannot be taken off. Where the kernel
-//! cannot do it, the route's daemon is not started.
+//! The confinement is on before the daemon's first instruction and cannot be taken off. Where the
+//! kernel cannot do it, the route's daemon is not started.
 //!
 //! What it does not do: choose the exit node, which the route's settings name, or guard the
 //! daemon's own SOCKS5 port. That has no password, as the route's has none. A program on this
@@ -37,9 +37,9 @@ use super::config::RouteConfig;
 use super::gate::Gate;
 
 /// How a proxy is named to a program. Where one is set, the daemon needs it to reach Tailscale, and
-/// the lock's proxy goes through no other.
+/// the confinement's proxy goes through no other.
 const PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
-/// What would lead the daemon around the lock's proxy.
+/// What would lead the daemon around the confinement's proxy.
 const AROUND: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
 /// What the callers of a route may ask its daemon for.
@@ -47,14 +47,14 @@ const AROUND: [&str; 2] = ["NO_PROXY", "no_proxy"];
 pub struct Only {
     /// TCP alone, to these ports. Empty: any. `None`: the route takes whatever comes.
     ports: Option<Arc<[u16]>>,
-    /// What a locked route's lock adds.
-    lock: Option<Held>,
+    /// What confinement adds.
+    confinement: Option<Held>,
 }
 
-/// What has to stand for a locked daemon to be asked for anything.
+/// What has to stand for a confined daemon to be asked for anything.
 #[derive(Clone)]
 struct Held {
-    /// The port of the lock's proxy, which nobody may ask for.
+    /// The port of the confinement's proxy, which nobody may ask for.
     proxy: u16,
     witness: Arc<Witness>,
     /// Why the daemon could look names up from this machine, once that was seen. It may remember
@@ -65,7 +65,7 @@ struct Held {
     wake: Arc<Notify>,
 }
 
-/// What a pass finds wrong with a lock.
+/// What a pass finds wrong with a confinement.
 pub enum Trouble {
     /// Its daemon has to go.
     Broken(String),
@@ -78,11 +78,11 @@ pub enum Trouble {
 const NAMES: u16 = 53;
 
 impl Only {
-    /// What `route`'s settings allow, and its `lock` once it has one.
-    pub fn of(route: &RouteConfig, lock: Option<&Lock>) -> Self {
+    /// What `route`'s settings allow, and its `confinement` once it has one.
+    pub fn of(route: &RouteConfig, confinement: Option<&Confinement>) -> Self {
         Self {
-            ports: (route.locked || !route.ports.is_empty()).then(|| route.ports.clone().into()),
-            lock: lock.map(|lock| lock.held.clone()),
+            ports: (route.confined || !route.ports.is_empty()).then(|| route.ports.clone().into()),
+            confinement: confinement.map(|confinement| confinement.held.clone()),
         }
     }
 
@@ -93,8 +93,8 @@ impl Only {
 
     /// Whether a connection to `port` may be asked for.
     pub fn allows(&self, port: u16) -> bool {
-        let locked_out = |held: &Held| port == held.proxy || port == NAMES;
-        !self.lock.as_ref().is_some_and(locked_out)
+        let shut_out = |held: &Held| port == held.proxy || port == NAMES;
+        !self.confinement.as_ref().is_some_and(shut_out)
             && self
                 .ports
                 .as_ref()
@@ -107,7 +107,7 @@ impl Only {
     /// reason, and a pass starts another daemon at once. Where that cannot be told, only this request
     /// is refused.
     pub fn stands(&self) -> bool {
-        let Some(held) = &self.lock else {
+        let Some(held) = &self.confinement else {
             return true;
         };
         match held.witness.look() {
@@ -120,7 +120,7 @@ impl Only {
                 false
             }
             Look::Unsure(reason) => {
-                tracing::warn!(%reason, "a locked route refused a request");
+                tracing::warn!(%reason, "a confined route refused a request");
                 false
             }
         }
@@ -128,15 +128,15 @@ impl Only {
 }
 
 /// What holds one daemon: its proxy, and the kernel's rules until the daemon takes them on.
-pub struct Lock {
+pub struct Confinement {
     proxy: proxy::Proxy,
     rules: Option<kernel::Rules>,
     held: Held,
 }
 
-impl Lock {
-    /// Prepares a lock for the daemon that keeps its state and its socket in `dir`. `taken` are
-    /// ports the route's callers may ask for, which the proxy stays off. `gate` closes when the
+impl Confinement {
+    /// Prepares a confinement for the daemon that keeps its state and its socket in `dir`. `taken`
+    /// are ports the route's callers may ask for, which the proxy stays off. `gate` closes when the
     /// proxy ends.
     pub async fn prepare(
         dir: PathBuf,
@@ -149,12 +149,12 @@ impl Lock {
             .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
         {
             return Err(format!(
-                "a locked route reaches Tailscale through no other proxy: {name} is set in the worker's environment"
+                "a confined route reaches Tailscale through no other proxy: {name} is set in the worker's environment"
             ));
         }
         let proxy = proxy::Proxy::start(dir.join("tailscaled.sock"), &taken, gate.clone())
             .await
-            .map_err(|error| format!("the route's lock has no proxy: {error}"))?;
+            .map_err(|error| format!("the route's confinement has no proxy: {error}"))?;
         let port = proxy.port();
         let (rules, witness, look) = super::blocking(move || {
             let (rules, witness) = kernel::Rules::new(port, &dir)?;
@@ -178,9 +178,12 @@ impl Lock {
         })
     }
 
-    /// Has the daemon that `command` starts take the lock on before it runs.
+    /// Has the daemon that `command` starts take the confinement on before it runs.
     pub fn apply(&mut self, command: &mut Command) -> Result<(), String> {
-        let rules = self.rules.take().ok_or("the route's lock is used up")?;
+        let rules = self
+            .rules
+            .take()
+            .ok_or("the route's confinement is used up")?;
         for name in PROXY_VARIABLES.into_iter().chain(AROUND) {
             command.env_remove(name);
         }
@@ -193,10 +196,10 @@ impl Lock {
         Ok(())
     }
 
-    /// What is wrong with the lock now; `None`: nothing.
+    /// What is wrong with the confinement now; `None`: nothing.
     pub async fn trouble(&self) -> Option<Trouble> {
         if !self.proxy.alive() {
-            let reason = "the proxy of the route's lock stopped".to_string();
+            let reason = "the proxy of the route's confinement stopped".to_string();
             return Some(Trouble::Broken(reason));
         }
         if let Some(reason) = self.held.gone.get() {
@@ -213,16 +216,16 @@ impl Lock {
 }
 
 fn must_not(reason: &str) -> String {
-    format!("a locked route's node must not look names up from this machine: {reason}")
+    format!("a confined route's node must not look names up from this machine: {reason}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn route(locked: bool, ports: &[u16]) -> RouteConfig {
+    fn route(confined: bool, ports: &[u16]) -> RouteConfig {
         RouteConfig {
-            locked,
+            confined,
             ports: ports.to_vec(),
             ..RouteConfig::default()
         }
@@ -230,33 +233,37 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn a_locked_route_never_asks_for_the_proxys_port_or_for_names() {
+    async fn a_confined_route_never_asks_for_the_proxys_port_or_for_names() {
         let dir = std::env::temp_dir();
-        let lock = match Lock::prepare(dir, vec![443], Gate::new(), Arc::default()).await {
-            Ok(lock) => lock,
-            Err(reason) => {
-                let machines = [
-                    "needs Linux",
-                    "through no other proxy",
-                    "listens on this machine, on",
-                    "leads to a name server",
-                ];
-                assert!(machines.iter().any(|why| reason.contains(why)), "{reason}");
-                return eprintln!("skipped: {reason}");
-            }
-        };
-        let proxy = lock.held.proxy;
-        let any = Only::of(&route(true, &[]), Some(&lock));
+        let confinement =
+            match Confinement::prepare(dir, vec![443], Gate::new(), Arc::default()).await {
+                Ok(confinement) => confinement,
+                Err(reason) => {
+                    let machines = [
+                        "needs Linux",
+                        "through no other proxy",
+                        "listens on this machine, on",
+                        "leads to a name server",
+                    ];
+                    assert!(machines.iter().any(|why| reason.contains(why)), "{reason}");
+                    return eprintln!("skipped: {reason}");
+                }
+            };
+        let proxy = confinement.held.proxy;
+        let any = Only::of(&route(true, &[]), Some(&confinement));
         assert!(any.strict() && any.stands());
         assert!(any.allows(443) && any.allows(8443));
         assert!(!any.allows(proxy) && !any.allows(53));
-        let one = Only::of(&route(true, &[443, 53, proxy]), Some(&lock));
+        let one = Only::of(&route(true, &[443, 53, proxy]), Some(&confinement));
         assert!(one.allows(443));
         assert!(!one.allows(80) && !one.allows(proxy) && !one.allows(53));
         // Seen gone once, it stays so for this daemon, and a pass replaces it.
-        lock.held.gone.set("a test says so".into()).unwrap();
+        confinement.held.gone.set("a test says so".into()).unwrap();
         assert!(!one.stands());
-        assert!(matches!(lock.trouble().await, Some(Trouble::Broken(_))));
+        assert!(matches!(
+            confinement.trouble().await,
+            Some(Trouble::Broken(_))
+        ));
     }
 
     #[test]
