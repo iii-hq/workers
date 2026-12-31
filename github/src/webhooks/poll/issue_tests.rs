@@ -28,8 +28,8 @@ async fn watch(fake: &Fake, stop_on: &str) -> Result<IssueWatchResponse> {
     let untold = fake.s.start(request.validate()?).await?;
     Ok(fake.s.issue_status("i1")?.naming(untold))
 }
-/// An issue that somebody observes and that is watched already.
-async fn started(stop_on: &str) -> Fake {
+/// An issue that somebody observes.
+async fn observed() -> Fake {
     let fake = Fake::new().await;
     fake.edit(|state| state["nodes"]["owner/repo#7"] = issue());
     let filter = EventFilter {
@@ -42,6 +42,11 @@ async fn started(stop_on: &str) -> Fake {
         d.subscribers
             .insert(id.clone(), Subscriber { id, topic, filter });
     });
+    fake
+}
+/// And that is watched already.
+async fn started(stop_on: &str) -> Fake {
+    let fake = observed().await;
     watch(&fake, stop_on).await.unwrap();
     assert_eq!(fake.kinds(), ["snapshot"]);
     fake
@@ -207,6 +212,31 @@ async fn a_digest_leaves_out_the_own_doing_and_goes_to_the_issues_function() {
     let mut kinds: Vec<_> = payload.items.iter().map(|i| i.kind.as_str()).collect();
     kinds.sort();
     assert_eq!(kinds, ["issue_comment:created", "issues:reopened"]);
+}
+
+#[tokio::test]
+async fn a_new_watch_of_a_closed_issue_says_so_in_its_answer_alone() {
+    let fake = observed().await;
+    set(&fake, |issue| issue["state"] = json!("CLOSED"));
+    let answer = watch(&fake, "closed").await.unwrap();
+    assert_eq!(answer.status, WatchState::Completed);
+    assert_eq!(answer.stopped_because, Some(StoppedBecause::Done));
+    assert_eq!(answer.snapshot.state, "closed");
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(fake.kinds(), NONE);
+    // Opened again: what was written since is news.
+    set(&fake, |issue| {
+        issue["state"] = json!("OPEN");
+        issue["updatedAt"] = json!("2026-01-01T02:00:00Z");
+        issue["comments"]["nodes"] = json!([comment(1, "2026-01-01T01:00:00Z", "still broken")]);
+    });
+    let answer = watch(&fake, "closed").await.unwrap();
+    assert_eq!(answer.status, WatchState::Active);
+    let news = fake.kinds();
+    assert!(
+        news.contains(&"issue_comment:created".to_string()),
+        "{news:?}"
+    );
 }
 
 #[tokio::test]

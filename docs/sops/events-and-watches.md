@@ -77,6 +77,10 @@ answers for all watches at once. An observer may filter on more, such as
 | Has ended, and the thing itself is done | Starts nothing. The answer is `completed` with `stopped_because: "done"`, and no event follows |
 | Is for another thing | Refuses |
 
+The same goes for a new `watch_id`: when the thing is done already, the answer
+is `completed` and no event follows for the observers of that `watch_id`. Who
+called has read it there, and an event would start one more turn to say it again.
+
 Keep an ended watch for a while (a week is a good number), so that
 `watch-status` can still say why it ended. For a `watch_id` that it does not
 know, `watch-status` fails with the code `watch_not_found`, and with that code
@@ -154,7 +158,8 @@ with one last event that says why, when:
 | `no_progress` | Several events in a row led to nothing but more comments (10 is a good number). It is the way out when two bots answer each other |
 
 Only `no_observer` and `unwatched` end without the last event: nobody is there
-to get it, or they asked for the end. Any other end waits for an observer like
+to get it, or they asked for the end. So does a watch whose thing was done when
+`watch` was called, since the answer says it. Any other end waits for an observer like
 other news does. A service that is down or asks for time is not `unreadable`:
 wait as long as it asks.
 

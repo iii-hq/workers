@@ -74,7 +74,7 @@ async fn service(dir: &Path) -> Service {
     s.bus = Some(MockBus::default());
     s
 }
-fn subscriber(s: &Service) {
+pub(super) fn subscriber(s: &Service) {
     s.store()
         .unwrap()
         .change(|d| {
@@ -264,7 +264,9 @@ async fn merged_fallback_publishes_and_cleans_up_even_without_queue() {
     subscriber(&s);
     std::fs::write(
         dir.path().join("mock.json"),
-        json!({"pr":{"head":{"sha":"current"},"state":"closed","merged":true}}).to_string(),
+        // Only the second look can read it: what the first one sees the answer says.
+        json!({"pr":{"head":{"sha":"current"},"state":"closed","merged":true},"fail_pr":1})
+            .to_string(),
     )
     .unwrap();
     let bus = s.bus.as_ref().unwrap();

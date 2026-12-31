@@ -165,7 +165,9 @@ public address and no admin rights on the repository.
 1. Observe `github::pr::on-event` with args `{ watch_id }`, an id you choose.
 2. Call `github::pr::watch { watch_id, pr_url, expires_at }`, or `repo` and
    `number` instead of `pr_url`. It returns the state now; what was there
-   before is not told as news.
+   before is not told as news. Of a pull request that is merged already the
+   answer is `completed` with `stopped_because: "done"`, and no event follows;
+   the same goes for a closed one with `stop_on: closed`.
 3. `github::pr::watch-status { watch_id }` reads the stored state and never
    asks GitHub. `github::pr::unwatch { watch_id }` ends the watch.
 
@@ -292,11 +294,13 @@ stand in for the observer of a chat.
 
 `stopped_because` says why, in the answers and on the last event. There is one
 last event for each reason but two, where nobody is left to hear it. A merge of
-your own has none either when you name this watch in it.
+your own has none either when you name this watch in it, nor has what was over
+when you called `watch`: the answer says so. Who observes every watch beside you
+is told both.
 
 | `stopped_because` | `status` | When | Last event |
 |---|---|---|---|
-| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed`; none when you merged it with this `watch_id` |
+| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed`; none when you merged it with this `watch_id`, or when it was over before the watch began |
 | `expired` | `expired` | `expires_at` has passed | `expired` |
 | `unreadable` | `stopped` | Eight looks in a row failed, as when the login lost access. Of several within a minute one counts. What passes by itself does not count: a lost connection, a rate limit, trouble at GitHub, a secrets worker that is down or a `gh` that did not start. Only without webhooks | `unreadable` |
 | `no_progress` | `stopped` | Ten digests in a row had nothing but comments and reviews, as when two bots answer each other. A push starts the count over, and so does a digest with anything else in it: a failed check, a run that waits for an approval, a conflict or a needed rebase. Checks that pass do not, unless `notify_all_passed` tells them | `no_progress`, with the tenth |

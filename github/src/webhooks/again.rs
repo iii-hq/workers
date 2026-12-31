@@ -40,13 +40,19 @@ impl Untold {
     /// Nobody waits for it any more: it is named in an answer, or the watch was
     /// stopped. What an automation waits for besides stays.
     pub(crate) fn withdraw(&self, d: &mut Data, id: &str) {
-        let Some(w) = d.watches.get(id) else {
-            return;
-        };
-        let there = d.subscribers.values().filter(|s| counts(d, s, id, w));
-        let there: Vec<String> = there.map(|s| s.id.clone()).collect();
-        held::withdraw(d, id, &self.ids, |target| there.contains(&target.id));
+        answered(d, id, &self.ids);
     }
+}
+
+/// An answer names these events: nobody the watch is for hears them again. An
+/// automation beside them that hears of every watch had no answer, and does.
+pub(super) fn answered(d: &mut Data, id: &str, events: &BTreeSet<String>) {
+    let Some(w) = d.watches.get(id) else {
+        return;
+    };
+    let there = d.subscribers.values().filter(|s| counts(d, s, id, w));
+    let there: Vec<String> = there.map(|s| s.id.clone()).collect();
+    held::withdraw(d, id, events, |target| there.contains(&target.id));
 }
 
 /// The ended watch `w` goes on with the values of `spec`, and its last event is

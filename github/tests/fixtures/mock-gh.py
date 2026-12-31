@@ -191,6 +191,8 @@ elif '/hooks/42' in path and method == 'DELETE':
 elif method == 'DELETE' and '/hooks/' in path:
     failed = s.get('fail_delete', False)
 elif '/pulls/' in path:
+    failed = s.get('fail_pr', 0) > 0
+    s['fail_pr'] = max(s.get('fail_pr', 0) - 1, 0)
     answer = s['pr']
 elif '/check-runs?' in endpoint:
     answer = {'total_count': len(s.get('checks', [])), 'check_runs': s.get('checks', [])}

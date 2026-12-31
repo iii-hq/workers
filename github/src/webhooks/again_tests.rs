@@ -1,6 +1,6 @@
 //! `watch` with the id of a watch that has ended, with webhooks.
 use super::ends::StoppedBecause;
-use super::lifecycle_tests::MockBus;
+use super::lifecycle_tests::{MockBus, subscriber};
 use super::*;
 
 /// `w1` has ended and has a comment that nobody was told.
@@ -194,5 +194,53 @@ async fn on_a_merged_pull_request_no_hook_and_no_lease_is_taken() {
     let data = s.store().unwrap().read().unwrap();
     assert!(data.repos.is_empty() && data.jobs.is_empty());
     assert_eq!(held(&s), 0);
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn a_new_watch_of_a_merged_pull_request_takes_no_hook_and_tells_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = tests::service(dir.path()).await;
+    s.bus = Some(MockBus::default());
+    subscriber(&s);
+    github_says(dir.path(), "current", "closed", true);
+    let answer = again(&s).await.unwrap();
+    assert_eq!(answer.status, WatchState::Completed);
+    assert_eq!(answer.stopped_because, Some(StoppedBecause::Done));
+    assert!(answer.snapshot.merged);
+    assert!(s.bus.as_ref().unwrap().calls().is_empty());
+    let data = s.store().unwrap().read().unwrap();
+    assert!(data.repos.is_empty() && data.jobs.is_empty());
+    s.iii.shutdown_async().await;
+}
+
+// Prevents: the merge told twice, or a lease that stays, when the first call could
+// not read the pull request.
+#[tokio::test]
+async fn a_new_watch_of_a_merged_one_says_it_once_also_after_a_failed_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = tests::service(dir.path()).await;
+    s.bus = Some(MockBus::default());
+    subscriber(&s);
+    let pr = json!({ "head": { "sha": "current" }, "state": "closed", "merged": true });
+    let github = json!({ "pr": pr, "fail_pr": 2 }).to_string();
+    std::fs::write(dir.path().join("mock.json"), github).unwrap();
+    let bus = s.bus.as_ref().unwrap();
+    bus.reply("tunnel::acquire", Ok(json!({ "lease_id": "lease-1" })));
+    bus.reply("tunnel::status", Err(Failure::NotFound));
+    assert!(again(&s).await.is_err());
+    let stored = || s.store().unwrap().read().unwrap();
+    assert_eq!(stored().watches["w1"].lease_id.as_deref(), Some("lease-1"));
+
+    bus.reply("tunnel::release", Ok(json!({ "released": true })));
+    let answer = again(&s).await.unwrap();
+    assert_eq!(answer.status, WatchState::Completed);
+    assert_eq!(answer.stopped_because, Some(StoppedBecause::Done));
+    let last = bus.calls().pop().unwrap();
+    assert_eq!(last.function, "tunnel::release");
+    assert_eq!(last.payload["lease_id"], "lease-1");
+    let data = stored();
+    assert!(data.jobs.is_empty() && data.repos.is_empty());
+    assert_eq!(data.watches["w1"].lease_id, None);
     s.iii.shutdown_async().await;
 }

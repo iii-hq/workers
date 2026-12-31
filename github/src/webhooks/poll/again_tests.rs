@@ -155,6 +155,112 @@ async fn on_a_pull_request_that_is_done_nothing_starts() {
     }
 }
 
+/// Who is told what: the observer, and the kinds of what it hears.
+fn heard(fake: &Fake) -> Vec<(String, String)> {
+    let jobs = data(fake).jobs;
+    let heard = jobs.values().flat_map(|job| match job {
+        Job::Notify { event, target } => vec![(target.id.clone(), event.kind.clone())],
+        Job::ReviewNotify {
+            payload, target, ..
+        } => {
+            let kinds = payload.items.iter().map(|i| i.kind.clone());
+            kinds.map(|kind| (target.id.clone(), kind)).collect()
+        }
+        Job::Inbox(_) => vec![],
+    });
+    heard.collect()
+}
+fn hears_every_watch(fake: &Fake) {
+    fake.change(|d| {
+        let every = Subscriber {
+            id: "log".into(),
+            topic: Default::default(),
+            filter: EventFilter::default(),
+        };
+        d.subscribers.insert("log".into(), every);
+    });
+}
+fn becomes(fake: &Fake, state: &str) {
+    fake.pr(|pr| {
+        pr["state"] = json!(state);
+        pr["merged"] = json!(state == "MERGED");
+        pr["updatedAt"] = json!("2026-01-02T00:00:00Z");
+    });
+}
+
+// Prevents: an event, and with it a turn, that says once more what the answer to
+// the same call has just said. An automation had no answer.
+#[tokio::test]
+async fn a_new_watch_of_one_that_is_done_says_so_in_its_answer_alone() {
+    for (state, stop_on, end) in [
+        ("MERGED", "merged", Some("merged")),
+        ("MERGED", "closed", Some("merged")),
+        ("CLOSED", "closed", Some("closed")),
+        ("CLOSED", "merged", None),
+    ] {
+        let fake = Fake::new().await;
+        hears_every_watch(&fake);
+        becomes(&fake, state);
+        let answer = again(&fake, json!({ "stop_on": stop_on })).await.unwrap();
+        assert_eq!(answer.snapshot.state.as_deref(), Some("closed"));
+        assert!(answer.untold.is_empty());
+        fake.s.maintain().await.unwrap();
+        fake.s.poll(true).await.unwrap();
+        let heard = heard(&fake);
+        let Some(end) = end else {
+            assert_eq!(answer.status, WatchState::Active);
+            assert!(heard.iter().all(|(_, kind)| kind == "snapshot"));
+            continue;
+        };
+        assert_eq!(answer.status, WatchState::Completed, "{state} {stop_on}");
+        assert_eq!(answer.stopped_because, Some(StoppedBecause::Done));
+        assert_eq!(heard, [("log".to_string(), end.to_string())]);
+        assert!(data(&fake).watches["w1"].held.is_empty());
+    }
+}
+
+// Prevents: a merge that nobody hears of, because the worker stopped before it
+// could answer the call that started the watch.
+#[tokio::test]
+async fn a_merge_that_no_answer_named_is_told() {
+    for asks_again in [false, true] {
+        let fake = Fake::new().await;
+        becomes(&fake, "MERGED");
+        fake.stopped_while_asking(fake.watch("w1", 1)).await;
+        fake.restart().await;
+        if asks_again {
+            // Before the worker looked by itself: the answer names it after all.
+            let answer = again(&fake, json!({})).await.unwrap();
+            assert_eq!(answer.status, WatchState::Completed);
+            assert!(heard(&fake).is_empty());
+        } else {
+            fake.s.poll(true).await.unwrap();
+            let end = ("observer-of-w1".to_string(), "merged".to_string());
+            assert_eq!(heard(&fake), [end]);
+        }
+    }
+}
+
+// Prevents: a comment written after such an answer that counts as an old one.
+#[tokio::test]
+async fn what_comes_after_an_answer_that_it_is_done_is_news() {
+    let fake = Fake::new().await;
+    becomes(&fake, "CLOSED");
+    let call = json!({ "stop_on": "closed" });
+    let answer = again(&fake, call.clone()).await.unwrap();
+    assert_eq!(answer.status, WatchState::Completed);
+    becomes(&fake, "OPEN");
+    let found = comment(1, "2026-01-03T00:00:00Z", WORDS);
+    fake.pr(|pr| {
+        pr["comments"]["nodes"] = json!([found]);
+        pr["updatedAt"] = json!("2026-01-03T00:00:00Z");
+    });
+    let answer = again(&fake, call).await.unwrap();
+    assert_eq!(answer.status, WatchState::Active);
+    let news = ("observer-of-w1".into(), "issue_comment:created".into());
+    assert!(heard(&fake).contains(&news), "{:?}", heard(&fake));
+}
+
 #[tokio::test]
 async fn on_a_closed_one_it_starts_again_to_wait_for_the_merge() {
     let fake = expired(false).await;

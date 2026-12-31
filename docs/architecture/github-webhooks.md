@@ -128,6 +128,11 @@ nothing but comments and reviews. For an issue only the digests count in which
 every comment is by a bot. The end and its last event are committed together, so
 a restart neither repeats nor loses it.
 
+A new watch of what is done already ends with its first look. The answer says so,
+so its last event is taken out of the outbox again for the observers the watch is
+for, in the same commit. With webhooks that look comes before the hook and the
+lease are taken.
+
 `watch` with the id of an ended watch (`again.rs`) looks at the pull request
 first, unless it is known to be merged. Is it done by the `stop_on` of the call,
 nothing starts. Otherwise the watch goes on from its last look. Either way what

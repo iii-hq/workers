@@ -490,6 +490,7 @@ impl Service {
                     let Some(w) = d.watches.get_mut(&id) else {
                         continue;
                     };
+                    let starts = asked == Some(id.as_str()) && w.progress.remarks_through.is_none();
                     let (events, standing) = match look {
                         Ok(Found::PullRequest(look)) => take_in(w, look, wanted)?,
                         Ok(Found::Issue(look)) => look.take_in(w),
@@ -513,6 +514,10 @@ impl Service {
                         brought.push(id);
                     }
                     normalize::persist_standing(d, standing, &policy);
+                    if starts && d.watches.get(&id).is_some_and(|w| !w.live()) {
+                        // It was over before it began, and the answer says so.
+                        again::answered(d, &id, &brought.iter().cloned().collect());
+                    }
                     if whole && look.is_ok() {
                         // What an earlier look brought, and this one found unchanged.
                         let now = Utc::now().timestamp_millis();

@@ -98,29 +98,21 @@ impl Service {
                 return self.already_done(w.clone(), now).await;
             }
         }
+        // One that nobody could read yet counts as new.
+        let is_new = before
+            .as_ref()
+            .is_none_or(|w| w.live() && w.snapshot.head_sha.is_none());
+        if !polls && is_new && self.is_done_already(&spec).await? {
+            return Ok(Untold::default());
+        }
         self.store()?.change(|d| {
-            if !polls && (ended || before.is_none()) {
+            let has_none = !d.repos.contains_key(&spec.repo);
+            if !polls && (ended || before.is_none() || has_none) {
                 ensure_repo(d, &spec.repo);
             }
             match &before {
                 None => {
-                    let new = Watch {
-                        spec: spec.clone(),
-                        status: WatchState::Preparing,
-                        snapshot: Snapshot::default(),
-                        issue: None,
-                        lease_id: None,
-                        error: None,
-                        seen: Default::default(),
-                        orphaned_at: None,
-                        progress: Default::default(),
-                        standing: Default::default(),
-                        stopped_because: None,
-                        limits: Default::default(),
-                        held: Vec::new(),
-                        named: false,
-                    };
-                    d.watches.insert(id.to_owned(), new);
+                    d.watches.insert(id.to_owned(), Watch::new(spec.clone()));
                 }
                 // Until a look has succeeded an ended one stays as it is.
                 Some(_) if ended && polls => {}
@@ -164,6 +156,39 @@ impl Service {
             Ok(())
         })?;
         Ok(untold)
+    }
+    /// With webhooks: whether what a new watch is for is done, before it takes a
+    /// hook and a lease. The answer says so then. When that can't be read, the
+    /// look after them says why.
+    async fn is_done_already(&self, spec: &WatchSpec) -> Result<bool> {
+        let id = spec.watch_id.as_str();
+        // First, so that a worker that stops here goes on with it.
+        let new = self.store()?.change(|d| {
+            let w = d.watches.entry(id.to_owned());
+            let w = w.or_insert_with(|| Watch::new(spec.clone()));
+            w.spec = spec.clone();
+            Ok(w.clone())
+        })?;
+        let Ok(Some(now)) = self.done_by_now(&new, spec.stop_on).await else {
+            return Ok(false);
+        };
+        let policy = self.policy(&self.store()?.read()?).await;
+        self.store()?.change(|d| {
+            let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
+            w.snapshot = now;
+            let end = normalize::state_event(w);
+            let end = normalize::persist_event_with_policy(d, end, "initial", &policy);
+            again::answered(d, id, &[end].into());
+            Ok(())
+        })?;
+        let _ = self.publish_pending().await;
+        // One from an earlier call that could not read it. Maintenance tries again.
+        if new.lease_id.is_some()
+            && let Err(e) = self.cleanup().await
+        {
+            let _ = self.watch_error(id, &e);
+        }
+        Ok(true)
     }
     pub(super) fn watch_error(&self, id: &str, e: &Failure) -> Result<()> {
         self.store()?.change(|d| {

@@ -12,7 +12,7 @@ use super::normalize::{make_event, persist_event_with_policy};
 use super::notifications::{
     CompactEvent, DigestItem, NotificationPolicy, NotificationProfile, effective,
 };
-use super::types::{Category, Data, Topic, Watch, WatchState};
+use super::types::{Category, Data, Topic, Watch, WatchSpec, WatchState};
 
 /// Failed looks in a row.
 const FAILED_READS: u32 = 8;
@@ -114,6 +114,25 @@ impl Limits {
 }
 
 impl Watch {
+    /// One that nothing is known of yet.
+    pub(crate) fn new(spec: WatchSpec) -> Self {
+        Self {
+            spec,
+            status: WatchState::Preparing,
+            snapshot: Default::default(),
+            issue: None,
+            lease_id: None,
+            error: None,
+            seen: Default::default(),
+            orphaned_at: None,
+            progress: Default::default(),
+            standing: Default::default(),
+            stopped_because: None,
+            limits: Default::default(),
+            held: Vec::new(),
+            named: false,
+        }
+    }
     pub(crate) fn end(&mut self, because: StoppedBecause) {
         self.status = because.state();
         self.stopped_because = Some(because);
