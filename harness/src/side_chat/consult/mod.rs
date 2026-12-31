@@ -38,7 +38,9 @@ use crate::functions::harnesses::ForeignTarget;
 use crate::functions::send::{ReasoningPreset, SendOptions, SendRequest};
 use crate::locks::SessionLocks;
 use crate::prompt::SystemPromptStrategy;
-use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, FunctionPolicy, TurnRecord};
+use crate::types::turn::{
+    FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, FunctionPolicy, TurnOptions, TurnRecord,
+};
 use crate::window::Window;
 
 use super::{
@@ -192,6 +194,27 @@ pub async fn of_turn(
 pub fn consults(turn: &TurnRecord) -> bool {
     let metadata = turn.options.metadata.as_ref();
     metadata.is_some_and(|metadata| metadata.get(SIDE_CHAT_CONSULTS).is_some())
+}
+
+/// A new turn of `session_id`, after `prior`, says so too, whatever started it:
+/// [`of_turn`] and [`mask::result`] go by it.
+pub(crate) async fn keep_mark(
+    deps: &Deps,
+    session_id: &str,
+    prior: Option<&TurnRecord>,
+    options: &mut TurnOptions,
+) -> Result<(), HarnessError> {
+    if prior.is_some_and(consults) || record(deps, session_id).await?.is_some() {
+        mark(options.metadata.get_or_insert_with(|| json!({})));
+    }
+    Ok(())
+}
+
+fn mark(metadata: &mut Value) {
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    metadata[SIDE_CHAT_CONSULTS] = json!(true);
 }
 
 /// What a side chat may do is written nowhere any more.
@@ -624,14 +647,9 @@ pub(super) async fn prepare_send(
         options.functions = Some(policy(&record.harness));
     }
     let metadata = options.metadata.get_or_insert_with(|| json!({}));
-    if !metadata.is_object() {
-        *metadata = json!({});
-    }
-    if let Some(map) = metadata.as_object_mut() {
-        map.insert(SIDE_CHAT_CONSULTS.into(), json!(true));
-        if let Some(root) = folder {
-            map.insert(FS_SCOPE_KEY.into(), json!({ FS_SCOPE_ROOT_KEY: root }));
-        }
+    mark(metadata);
+    if let Some(root) = folder {
+        metadata[FS_SCOPE_KEY] = json!({ FS_SCOPE_ROOT_KEY: root });
     }
     req.model = Some(chosen.model);
     req.provider = Some(chosen.provider);
