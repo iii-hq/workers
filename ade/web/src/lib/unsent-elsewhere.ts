@@ -7,7 +7,7 @@ export interface DraftContent {
   files: readonly string[]
 }
 
-const isLetter = (char: string | undefined) =>
+export const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
