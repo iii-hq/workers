@@ -167,9 +167,10 @@ export function MentionsPlugin({
     loading: filesLoading,
   })
   const openRef = useRef(false)
+  const shownRef = useRef(false)
   const typedAt = useClosedSign(
     atTriggerFn,
-    openRef,
+    shownRef,
     () => at.trigger?.leadOffset,
   )
   const triggerFn = useCallback(
@@ -241,6 +242,11 @@ export function MentionsPlugin({
       menuOpenRef.current = options.length > 0 || scoped !== null
     }
   }, [options, scoped, menuOpenRef])
+
+  useEffect(() => {
+    shownRef.current =
+      openRef.current && (options.length > 0 || scoped !== null)
+  })
 
   const release = () => {
     at.drop()

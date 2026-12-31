@@ -6,8 +6,10 @@ import {
   $getRoot,
   $getSelection,
   $isTextNode,
+  INSERT_PARAGRAPH_COMMAND,
   type LexicalEditor,
   type TextNode,
+  UNDO_COMMAND,
 } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -45,6 +47,7 @@ beforeEach(() => {
     },
   )
   onSubmit.mockReset()
+  found = [file]
   call.mockReset()
   call.mockImplementation(async (fn: string) =>
     fn === 'directory::skills::list'
@@ -67,6 +70,7 @@ const settle = () =>
     await new Promise<void>((resolve) => setTimeout(resolve, 250))
   })
 const file: FileHit = { path: 'src/review.ts', kind: 'file' }
+let found: FileHit[] = []
 
 async function open(text: string) {
   await act(async () => {
@@ -75,7 +79,7 @@ async function open(text: string) {
         clearToken={0}
         onChange={() => {}}
         onSubmit={onSubmit}
-        searchFiles={async () => [file]}
+        searchFiles={async () => found}
         initialContent={(instance) => {
           editor = instance
           const line = $createParagraphNode().append($createTextNode(text))
@@ -149,6 +153,76 @@ it('is still closed when the caret comes back, or words came before it', async (
   await type('Please ')
   await select('Please ask @re'.length)
   expect(words()).toBe('Please ask @re')
+  expect(isOpen()).toBe(false)
+})
+
+it.each([
+  ['a line is made of it', (at: number) => select(at), '\n'],
+  ['a sign is typed in front of it', (at: number) => select(at), '#x '],
+])('is still closed when %s', async (_, place, before) => {
+  await open('ask @re')
+  await press('Escape')
+  await place('ask '.length)
+  if (before === '\n') {
+    await edit(() => {
+      editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined)
+    })
+  } else {
+    await type(before)
+  }
+  await edit(() => $getRoot().selectEnd())
+  await type('v')
+  expect(words()).toMatch(/@rev$/)
+  expect(isOpen()).toBe(false)
+})
+
+it('opens for a new sign right in front of the closed one', async () => {
+  await open('@re')
+  await press('Escape')
+  await select(0)
+  await type('@re')
+  expect(words()).toBe('@re@re')
+  expect(isOpen()).toBe(true)
+  await edit(() => $getRoot().selectEnd())
+  await edit(() => $getSelection()?.insertText(' '))
+  await select('@re'.length)
+  await type(' ')
+  await edit(() => void $line().select('@re @re'.length, '@re @re'.length))
+  expect(words()).toBe('@re @re ')
+  expect(isOpen()).toBe(false)
+})
+
+it('stays the closed one when an equal sign before it is deleted', async () => {
+  await open('@re @re')
+  await press('Escape')
+  await select(0, '@re '.length)
+  await edit(() => $getSelection()?.insertText(''))
+  await edit(() => $getRoot().selectEnd())
+  expect(words()).toBe('@re')
+  expect(isOpen()).toBe(false)
+})
+
+// Prevents: an Escape that was for the running answer, and a menu that never
+// opens for the sign after it.
+it('closes only a menu that is on screen', async () => {
+  found = []
+  await open('thanks @re')
+  expect(isOpen()).toBe(false)
+  await press('Escape')
+  found = [file]
+  await type('v')
+  expect(isOpen()).toBe(true)
+})
+
+it('is closed again when an undo brings it back', async () => {
+  await open('ask @re')
+  await press('Escape')
+  await select('ask '.length, 'ask @re'.length)
+  await edit(() => $getSelection()?.insertText(''))
+  expect(words()).toBe('ask ')
+  await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined))
+  await edit(() => $getRoot().selectEnd())
+  expect(words()).toBe('ask @re')
   expect(isOpen()).toBe(false)
 })
 

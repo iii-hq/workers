@@ -1,27 +1,21 @@
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import {
-  $getNodeByKey,
+  $getRoot,
   $getSelection,
+  $isElementNode,
   $isRangeSelection,
   $isTextNode,
   COMMAND_PRIORITY_HIGH,
   KEY_ESCAPE_COMMAND,
   type LexicalEditor,
-  type NodeKey,
-  type TextNode,
+  type LexicalNode,
+  type PointType,
+  REDO_COMMAND,
+  UNDO_COMMAND,
 } from 'lexical'
 import { type RefObject, useCallback, useEffect, useRef } from 'react'
 
 type Trigger<Match> = (text: string, editor: LexicalEditor) => Match | null
-
-/** A sign whose menu was closed, and the text it stands in. */
-interface ClosedSign {
-  key: NodeKey
-  at: number
-  text: string
-  /** The selection has it: what changes the text next takes it out. */
-  selected: boolean
-}
 
 /**
  * A menu's `trigger` that leaves out the signs its menu was closed on with
@@ -31,107 +25,182 @@ interface ClosedSign {
  */
 export function useClosedSign<Match extends { leadOffset: number }>(
   trigger: Trigger<Match>,
-  openRef: RefObject<boolean>,
+  /** True while the menu is on screen. */
+  shownRef: RefObject<boolean>,
   /** Where the open menu's sign is, when `trigger` alone doesn't find it. */
   openAt?: () => number | undefined,
 ): Trigger<Match> {
   const [editor] = useLexicalComposerContext()
-  const closed = useRef<ClosedSign[]>([])
+  const signs = useRef(new ClosedSigns())
   const openAtRef = useRef(openAt)
   useEffect(() => {
     openAtRef.current = openAt
   })
 
   useEffect(() => {
-    const follow = () => {
-      if (closed.current.length > 0) closed.current = $follow(closed.current)
+    const goesBack = () => {
+      signs.current.goesBack = true
+      return false
     }
-    const offUpdate = editor.registerUpdateListener(({ editorState }) =>
-      editorState.read(follow),
-    )
-    // Before the menu's own, which closes it.
-    const offEscape = editor.registerCommand(
-      KEY_ESCAPE_COMMAND,
-      () => {
-        const selection = $getSelection()
-        if (!openRef.current || !$isRangeSelection(selection)) return false
-        const { offset } = selection.anchor
-        const node = selection.anchor.getNode()
-        if (!$isTextNode(node)) return false
-        const text = node.getTextContent()
-        const at =
-          openAtRef.current?.() ??
-          trigger(text.slice(0, offset), editor)?.leadOffset
-        if (at !== undefined) {
-          follow()
-          const key = node.getKey()
-          closed.current.push({ key, at, text, selected: false })
-        }
-        return false
-      },
-      COMMAND_PRIORITY_HIGH,
-    )
+    const off = [
+      editor.registerUpdateListener(({ editorState }) =>
+        editorState.read(() => signs.current.$follow()),
+      ),
+      editor.registerCommand(UNDO_COMMAND, goesBack, COMMAND_PRIORITY_HIGH),
+      editor.registerCommand(REDO_COMMAND, goesBack, COMMAND_PRIORITY_HIGH),
+      // Before the menu's own, which closes it.
+      editor.registerCommand(
+        KEY_ESCAPE_COMMAND,
+        () => {
+          const selection = $getSelection()
+          if (!shownRef.current || !$isRangeSelection(selection)) return false
+          const node = selection.anchor.getNode()
+          if (!$isTextNode(node)) return false
+          const before = node.getTextContent().slice(0, selection.anchor.offset)
+          const at =
+            openAtRef.current?.() ?? trigger(before, editor)?.leadOffset
+          if (at !== undefined) signs.current.$close($placeOf(node) + at)
+          return false
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+    ]
     return () => {
-      offUpdate()
-      offEscape()
+      for (const stop of off) stop()
     }
-  }, [editor, openRef, trigger])
+  }, [editor, shownRef, trigger])
 
   return useCallback(
     (text, instance) => {
       const match = trigger(text, instance)
-      if (!match || closed.current.length === 0) return match
-      // The menu's listener can come before the one above.
-      closed.current = $follow(closed.current)
       const selection = $getSelection()
-      const key = $isRangeSelection(selection) && selection.anchor.key
-      return closed.current.some(
-        (sign) => sign.key === key && sign.at === match.leadOffset,
-      )
-        ? null
-        : match
+      if (!match || !$isRangeSelection(selection)) return match
+      // The menu's listener can come before the one above.
+      signs.current.$follow()
+      const at = $placeOf(selection.anchor.getNode()) + match.leadOffset
+      return signs.current.has(at) ? null : match
     },
     [trigger],
   )
 }
 
-function $follow(signs: readonly ClosedSign[]): ClosedSign[] {
-  return signs.flatMap((sign) => {
-    const node = $getNodeByKey(sign.key)
-    if (!$isTextNode(node)) return []
-    const text = node.getTextContent()
-    const at = text === sign.text ? sign.at : movedTo(sign, text)
-    if (at === null) return []
-    return { key: sign.key, at, text, selected: $isSelected(node, at) }
-  })
-}
+/** Where the closed signs stand in the draft's text, through its edits. */
+class ClosedSigns {
+  /** An undo or redo comes next: it can bring a closed sign back. */
+  goesBack = false
+  private places: number[] = []
+  private text = ''
+  /** What was selected in `text`: an edit replaces it. */
+  private selected: readonly [number, number] | null = null
+  /** The latest drafts with a closed sign. */
+  private drafts: Array<{ text: string; places: number[] }> = []
 
-/** Where the sign is in the changed text; null when it was taken out. */
-function movedTo({ at, text: old, selected }: ClosedSign, text: string) {
-  if (selected) return null
-  const shorter = Math.min(old.length, text.length)
-  let front = 0
-  while (front < shorter && old[front] === text[front]) front += 1
-  if (at < front) return at
-  let back = 0
-  while (
-    back < shorter - front &&
-    old[old.length - 1 - back] === text[text.length - 1 - back]
-  ) {
-    back += 1
+  has(at: number): boolean {
+    return this.places.includes(at)
   }
-  return at >= old.length - back ? at + text.length - old.length : null
+
+  $close(at: number): void {
+    this.$follow()
+    this.text = $getRoot().getTextContent()
+    if (!this.has(at)) this.places.push(at)
+    this.remember()
+  }
+
+  $follow(): void {
+    if (this.drafts.length === 0) return
+    const text = $getRoot().getTextContent()
+    if (text !== this.text) {
+      const { from, to } = this.$replaced(text)
+      const shift = text.length - this.text.length
+      this.places = this.places.flatMap((at) =>
+        at < from ? at : at >= to ? at + shift : [],
+      )
+      this.text = text
+      if (this.goesBack) {
+        const known = this.drafts.find((draft) => draft.text === text)
+        for (const at of known?.places ?? []) {
+          if (!this.has(at)) this.places.push(at)
+        }
+      }
+      this.goesBack = false
+      this.remember()
+    }
+    const selection = $getSelection()
+    this.selected =
+      $isRangeSelection(selection) && !selection.isCollapsed()
+        ? $ends(selection.anchor, selection.focus)
+        : null
+  }
+
+  /** The part of the old text that the edit took the place of. */
+  private $replaced(text: string): { from: number; to: number } {
+    const old = this.text
+    if (this.selected) {
+      const [from, to] = this.selected
+      if (text.startsWith(old.slice(0, from)) && text.endsWith(old.slice(to))) {
+        return { from, to }
+      }
+    }
+    // What stands behind the caret has not changed, unless something was
+    // written elsewhere. The texts alone can't tell which of two equal signs
+    // side by side is the new one.
+    const selection = $getSelection()
+    const caret =
+      $isRangeSelection(selection) && selection.isCollapsed()
+        ? $positionOf(selection.anchor)
+        : null
+    const behind = caret === null ? null : text.length - caret
+    if (caret !== null && behind !== null && old.endsWith(text.slice(caret))) {
+      const to = old.length - behind
+      return { from: sameFront(old, text, Math.min(caret, to)), to }
+    }
+    const from = sameFront(old, text, Math.min(old.length, text.length))
+    let to = old.length
+    let end = text.length
+    while (to > from && end > from && old[to - 1] === text[end - 1]) {
+      to -= 1
+      end -= 1
+    }
+    return { from, to }
+  }
+
+  private remember(): void {
+    // The same words typed anew are a question of their own.
+    const { text, places } = this
+    const others = this.drafts.filter((draft) => draft.text !== text)
+    this.drafts =
+      places.length > 0
+        ? [...others.slice(-99), { text, places: [...places] }]
+        : others
+  }
 }
 
-function $isSelected(node: TextNode, at: number): boolean {
-  const selection = $getSelection()
-  if (!$isRangeSelection(selection) || selection.isCollapsed()) return false
-  if (!selection.getNodes().some((each) => each.is(node))) return false
-  const { anchor, focus } = selection
-  const [start, end] = selection.isBackward()
-    ? [focus, anchor]
-    : [anchor, focus]
-  const from = start.key === node.getKey() ? start.offset : 0
-  const to = end.key === node.getKey() ? end.offset : Number.POSITIVE_INFINITY
-  return from <= at && at < to
+function sameFront(a: string, b: string, limit: number): number {
+  let at = 0
+  while (at < limit && a[at] === b[at]) at += 1
+  return at
+}
+
+function $ends(a: PointType, b: PointType): [number, number] {
+  const [from, to] = [$positionOf(a), $positionOf(b)]
+  return from < to ? [from, to] : [to, from]
+}
+
+function $positionOf(point: PointType): number {
+  const node = point.getNode()
+  if (!$isElementNode(node)) return $placeOf(node) + point.offset
+  const child = node.getChildAtIndex(point.offset)
+  return child ? $placeOf(child) : $placeOf(node) + node.getTextContentSize()
+}
+
+/** Where a node starts in the root's text, which has two breaks between blocks. */
+function $placeOf(node: LexicalNode): number {
+  let at = 0
+  for (let each: LexicalNode | null = node; each; each = each.getParent()) {
+    for (const before of each.getPreviousSiblings()) {
+      const isBlock = $isElementNode(before) && !before.isInline()
+      at += before.getTextContentSize() + (isBlock ? 2 : 0)
+    }
+  }
+  return at
 }
