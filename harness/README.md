@@ -1729,9 +1729,11 @@ payload names: the steps of `fp::pipe` and `fp::batch`, the `target` of
 what a command of `shell::exec` or `shell::exec_bg` does with the `iii` command line. The card
 names them ("Call fp::pipe, which uses slack::chat::post"), its "always" never stands for
 one, and a step that can't be read asks. What a program, a saved schedule, a workflow or a
-queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runner::*`,
-`tmux::*`, `workflow::start`, `cron::schedules::run`, `queue::publish` and the like belong in
-`ask_each`.
+queue's topic calls is not in the payload, nor are the workers that a kit or an edit of the
+stack adds or takes away: `code-runner::*`, `sandbox-code-runner::*`, `tmux::*`,
+`workflow::start`, `cron::schedules::run`, `queue::publish`, `directory::download-kit`,
+`directory::kits::apply`, `directory::kits::remove`, `ade::compose::edit` and the like belong
+in `ask_each`.
 
 **What a call puts in a queue** is held to what the agent may call itself, in every
 conversation of iii's own agent, with `ask` lists or without. `engine::queue::enqueue` is
