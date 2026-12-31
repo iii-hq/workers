@@ -530,8 +530,8 @@ too.
   stay, and the next time the router registers its entry they replace the edit
   in the file.
 - **When the engine starts with it in the file**, the router starts and chats
-  work. `router::title` and `router::draft` fail with `router/no_model` and name
-  the field, `router::kinds` does when `writing` is the invalid one, and so does
+  work. `router::title`, `router::draft` and `router::goal-check` fail with
+  `router/no_model` and name the field, `router::kinds` does when `writing` is the invalid one, and so does
   the model `small` when `small_models` is. Until the value is corrected, no
   other change of the entry reaches the router either, such as a new provider
   key. A valid entry applies at once, without a restart.
