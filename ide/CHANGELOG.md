@@ -43,7 +43,7 @@
   the text from them, with Shorter, Try again and Undo. The kinds `branch` and
   `stash` are new in the `writing` settings of `llm-router`, brought by
   `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
-  `llm-router` that has `router::draft`.
+  `llm-router` that has `router::draft`. The row names the model that wrote the text.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -231,11 +231,13 @@
   `commit_messages.instructions` still win, and a model you set still writes
   alone. `commit_messages.thinking` no longer counts where the router's small
   model writes. With an `llm-router` too old for that, the chat's model writes, as
-  before. After a message was written, Shorter and Try again change it, and
-  Undo steps back through the versions to what you had typed.
+  before, and Thinking in Generate's options says that it is for that one. After a
+  message was written, the box names the model that wrote it, Shorter and Try again
+  change it, and Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
   The `writing` settings for the checkout's chat project or for its
-  repository count: the page names both, in the new field `scope`.
+  repository count: the page names both, in the new field `scope`, the
+  repository in small letters (`repo:ada/app`).
 - **Generate only names protected files.** It leaves out the content of files
   the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
   reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes

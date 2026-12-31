@@ -32,7 +32,8 @@ vi.mock('../git-log', () => ({
   gitHeadMessage: async () => null,
   gitRecentMessages: async () => [],
 }))
-vi.mock('../describe-changes', () => ({ describeChanges: async () => 'DIFF' }))
+const describeChanges = vi.hoisted(() => vi.fn(async (..._: unknown[]) => 'DIFF'))
+vi.mock('../describe-changes', () => ({ describeChanges }))
 const scope = vi.hoisted(() => vi.fn())
 vi.mock('../writing-scope', () => ({ writingScope: scope }))
 vi.stubGlobal('navigator', { platform: 'MacIntel' })
@@ -61,6 +62,8 @@ let calls: Record<string, unknown>[]
 /** The model set for commit messages. */
 let model: string | null
 let answer: { resolve(value: unknown): void; reject(error: unknown): void }
+/** The router's answer about drafts; an older one has none. */
+let kinds: () => Promise<unknown>
 const focus = vi.fn()
 
 const host = {
@@ -70,6 +73,7 @@ const host = {
       if (id === 'shell::scm::commit-message-config') {
         return Promise.resolve({ model, thinking: 'low', instructions: '' })
       }
+      if (id === 'router::kinds') return kinds()
       calls.push(payload)
       return new Promise((resolve, reject) => {
         answer = { resolve, reject }
@@ -119,6 +123,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve))
 beforeEach(() => {
   calls = []
   model = null
+  kinds = async () => ({ kinds: [] })
   scope.mockReset().mockResolvedValue(['repo:ada/app'])
   focus.mockClear()
 })
@@ -131,6 +136,33 @@ describe('a written commit message', () => {
     expect(calls).toEqual([])
     expect(box.message()).toBe('')
     expect(box.button('Retry')).toBeDefined()
+  })
+
+  it('goes on without them when the router cannot draft, so that the chat writes', async () => {
+    scope.mockRejectedValue(new Error("this folder's project can't be read"))
+    kinds = () => Promise.reject({ code: 'function_not_found', message: 'gone' })
+    const box = open()
+    await box.press('Generate')
+    expect(calls).toMatchObject([{ changes: 'DIFF', scope: undefined, fallback_model: 'chat::model' }])
+  })
+
+  it('stops when it cannot be said whether the router can draft', async () => {
+    scope.mockRejectedValue(new Error("this folder's project can't be read"))
+    kinds = () => Promise.reject({ code: 'timeout', message: 'slow' })
+    const box = open()
+    await box.press('Generate')
+    expect(calls).toEqual([])
+  })
+
+  it('describes the ticked files by the shared rules, and names the model that got them', async () => {
+    const box = open()
+    await box.press('Generate')
+    expect(describeChanges).toHaveBeenLastCalledWith(host, '/repo', scm.included)
+    await box.write('Fix the login')
+    const writer = () => textOf(box.result as ReactNode).includes('Written by small::one')
+    expect(writer()).toBe(true)
+    box.type('Mine')
+    expect(writer()).toBe(false)
   })
 
   it('goes on without them when a model is set for it, asked at that moment', async () => {
