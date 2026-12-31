@@ -91,23 +91,16 @@ pub fn answers(ask: &Ask, given: Vec<(String, String)>) -> (Vec<Answer>, Vec<(St
     (answers, others)
 }
 
-/// Who was asked and has not answered: whoever the message names, or everybody else of a direct message. Nobody when it
-/// asks nobody in particular.
-pub fn waiting(
-    core: &Core,
-    conversation: &Conversation,
-    message: (&str, &[String]),
-    answers: &[Answer],
-) -> Vec<String> {
+/// Who was asked: whoever the message names, or everybody else of a direct message. Nobody when it asks nobody in
+/// particular.
+pub fn asked(core: &Core, conversation: &Conversation, message: (&str, &[String])) -> Vec<String> {
     let (author, mentions) = message;
     let mut asked: Vec<String> = mentions.iter().filter(|m| *m != "*").cloned().collect();
     if asked.is_empty() && conversation.kind == Kind::Direct {
         asked = conversation.members.iter().cloned().collect();
     }
     let left = |name: &str| core.team.iter().any(|m| m.name == name && !m.active);
-    asked.retain(|name| {
-        name != author && !left(name) && !answers.iter().any(|answer| answer.person == *name)
-    });
+    asked.retain(|name| name != author && !left(name));
     asked
 }
 

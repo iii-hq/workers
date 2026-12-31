@@ -144,6 +144,8 @@ pub struct QuestionView {
     /// Who was asked and has not answered: whoever the message names, or everybody else of a direct message or a
     /// group. Empty when nobody in particular was asked.
     pub waiting: Vec<PersonRef>,
+    /// How many were asked, with those who answered. 0 when nobody in particular was.
+    pub asked: u64,
     /// How many people answered.
     pub answered: u64,
 }
@@ -705,7 +707,8 @@ fn question(
     };
     let refs = |names: Vec<String>| names.iter().map(|n| person_ref(core, n)).collect();
     let talk = core.store.talk(conversation)?.and_then(|t| t.conversation);
-    let waiting = talk.map(|c| parts::waiting(core, &c, message, answers));
+    let mut waiting = talk.map_or_else(Vec::new, |c| parts::asked(core, &c, message));
+    let asked = waiting.len() as u64;
     let options = ask.options.iter().enumerate().map(|(at, text)| {
         let of = || answers.iter().filter(move |answer| answer.option == at);
         let mine = of().find(|answer| answer.person == core.me);
@@ -718,12 +721,14 @@ fn question(
         }
     });
     let people: BTreeSet<&str> = answers.iter().map(|a| a.person.as_str()).collect();
+    waiting.retain(|name| !people.contains(name.as_str()));
     Ok(Some(QuestionView {
         question: ask.question.clone(),
         several: ask.several,
         count: ask.count,
         options: options.collect(),
-        waiting: refs(waiting.unwrap_or_default()),
+        waiting: refs(waiting),
+        asked,
         answered: people.len() as u64,
     }))
 }

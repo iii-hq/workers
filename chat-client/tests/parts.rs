@@ -131,6 +131,7 @@ async fn a_question_is_answered_by_pressing_and_the_last_answer_counts() {
             // In a group everybody else is asked; in a channel nobody in particular.
             let asked: &[&str] = if at == 2 { &["bia", "caio"] } else { &[] };
             assert_eq!(waiting(&question), asked);
+            assert_eq!(question.asked, asked.len() as u64);
         }
 
         answer(bia, &id, 0, true, None).await;
@@ -148,6 +149,8 @@ async fn a_question_is_answered_by_pressing_and_the_last_answer_counts() {
         let there = question(ana, place, &id);
         assert_eq!(chosen(&there), ["bia", "caio", ""]);
         assert_eq!((there.answered, waiting(&there).len()), (2, 0));
+        // Who answered is still one of those asked: it waits for nobody, and that is not the same as asking nobody.
+        assert_eq!(there.asked, if at == 2 { 2 } else { 0 });
 
         // Bia changes her mind: the first answer is taken back, on every machine.
         answer(bia, &id, 1, true, None).await;

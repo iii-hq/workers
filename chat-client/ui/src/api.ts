@@ -129,7 +129,9 @@ export interface Question {
    * asks nobody in particular.
    */
   waiting: PersonRef[]
-  /** How many people did. */
+  /** How many were asked, with those who answered. 0 when nobody in particular was. */
+  asked: number
+  /** How many people answered. */
   answered: number
 }
 
