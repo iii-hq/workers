@@ -411,8 +411,20 @@ fn hook_inputs_validate_against_their_published_formats() {
 
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
-    let cases: [(HookPoint, Value); 6] = [
-        (HookPoint::PreTurn, json!({})),
+    let task = json!({ "label": "ship", "status": "completed" });
+    let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
+    let cases: [(HookPoint, Value); 14] = [
+        (HookPoint::PreModelSwitch, json!({ "switch": switch })),
+        (HookPoint::PostModelSwitch, json!({ "switch": switch })),
+        (
+            HookPoint::PreTurn,
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
+                "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
+        (
+            HookPoint::PostSessionStart,
+            json!({ "session": { "model": "m", "working_directory": "/work/p" } }),
+        ),
         (
             HookPoint::PreGenerate,
             json!({ "generate": {
@@ -445,7 +457,28 @@ fn hook_inputs_validate_against_their_published_formats() {
                 "details": null,
             } }),
         ),
+        (
+            HookPoint::PostCallBatch,
+            json!({ "calls": [{ "id": "c_1", "function_id": "shell::run", "namespace": "default",
+                "arguments": {}, "is_error": false, "content": [] }] }),
+        ),
+        (
+            HookPoint::PreSubagent,
+            json!({ "subagent": { "task": "Fix it", "harness": "iii" } }),
+        ),
+        (
+            HookPoint::PreTaskCreate,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
+        (
+            HookPoint::PreTaskComplete,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
         (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+        (
+            HookPoint::PreCompact,
+            json!({ "compact": { "compaction_id": "cmp_1", "trigger": "auto", "model": "m" } }),
+        ),
     ];
     for (point, extra) in cases {
         let mut input = json!({

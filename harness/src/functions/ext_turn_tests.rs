@@ -11,6 +11,8 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(crate) struct Data {
+    /// What the observer of [`Stack::with_hook`] answers; [`NO_REPLY`]: nothing.
+    pub(crate) hook_answer: Value,
     pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) messages: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -78,7 +80,7 @@ pub(crate) struct Data {
     /// registered.
     pub(crate) verdict: Value,
     /// A stop that comes during a call: answering the function named here
-    /// fires the cancel of the turn named here first.
+    /// first stops the turn or the session named here.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
@@ -96,10 +98,11 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
-        if let Some((during, cancels, turn)) = &self.stop_during
+        if let Some((during, cancels, stopped)) = &self.stop_during
             && during == function
         {
-            cancels.fire(turn);
+            cancels.fire(stopped);
+            cancels.note_stop(stopped, cancels.tick(None));
         }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
@@ -285,6 +288,8 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            "test::hook" if self.hook_answer == NO_REPLY => Err(NO_REPLY.into()),
+            "test::hook" => Ok(self.hook_answer.clone()),
             "engine::workers::info" => {
                 let name = p["name"].as_str().unwrap_or_default();
                 let (id, functions) = self.workers.get(name).ok_or("not_found")?;
@@ -371,12 +376,13 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(None).await
     }
     /// A stack whose engine runs approval-gate: `approval::gate` observes
     /// the pre-call hook (nothing invokes it here).
     pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+        let gate = crate::hooks::HookPoint::PreCall;
+        let stack = Self::observed(Some((gate, crate::hooks::APPROVAL_GATE_ID))).await;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !stack.deps.hooks.approval_gate_bound() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -386,7 +392,21 @@ impl Stack {
         .expect("the approval gate observes the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    /// A stack whose engine has one observer of `point`, which answers
+    /// [`Data::hook_answer`].
+    pub(crate) async fn with_hook(point: crate::hooks::HookPoint, answer: Value) -> Self {
+        let stack = Self::observed(Some((point, "test::hook"))).await;
+        stack.data.lock().unwrap().hook_answer = answer;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !stack.deps.iii.is_observed(point.function_id()) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the hook is observed");
+        stack
+    }
+    async fn observed(hook: Option<(crate::hooks::HookPoint, &'static str)>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -410,12 +430,11 @@ impl Stack {
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
+                    let hook = hook.filter(|(point, _)| request["id"] == point.function_id());
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
-                    } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
+                    } else if let Some((_, target)) = hook {
+                        json!([{"id":"hook","target":target}])
                     } else {
                         json!([])
                     };
@@ -1554,6 +1573,40 @@ fn stopped_notices(stack: &Stack, turn: &str) -> usize {
         .iter()
         .filter(|e| e["entry_id"] == id.as_str())
         .count()
+}
+
+// Prevents: a direct spawn that names a stopped session of another harness as
+// its parent starting a sub-agent once its hook has answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_in_another_harness_is_noted_for_the_session() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    start(&stack, "hello").await;
+    let cancels = &stack.deps.cancels;
+    let before = cancels.tick(None);
+    let stop = |turn| crate::functions::stop::handle(&stack.deps, stop_req(turn));
+
+    assert!(!stop(Some("another-turn")).await.unwrap().stopping);
+    assert_eq!(cancels.stopped_since("s1", Some(before)), None);
+    // A turn that starts holds the lock: the stop counts while it waits, and
+    // one for another turn, which would not, doesn't wait.
+    let lock = stack.deps.locks.guard("s1").await;
+    let other = tokio::time::timeout(Duration::from_secs(5), stop(Some("another-turn"))).await;
+    assert!(!other.expect("it waits for nothing").unwrap().stopping);
+    let stopping = tokio::spawn({
+        let deps = stack.deps.clone();
+        async move { crate::functions::stop::handle(&deps, stop_req(None)).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while cancels.stopped_since("s1", Some(before)).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("noted before it has the lock");
+    drop(lock);
+    assert!(stopping.await.unwrap().unwrap().stopping);
+    assert!(cancels.stopped_since("s1", Some(before)).is_some());
 }
 
 // Prevents: a Stop that hangs while the agent or its worker ignores the cancel.

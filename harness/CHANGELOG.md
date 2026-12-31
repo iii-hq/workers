@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **A `hold` no hook point can keep is a failed hook.** Only `on-pre-call` and
+  `on-post-call` can hold. Anywhere else the answer was read as `continue`; now
+  it follows the observer's `on_error`, which denies at the points that gate
+  something, `on-pre-turn`, `on-pre-generate` and `on-post-turn` included.
+
 ### Added
 
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
@@ -14,7 +21,38 @@
   cannot call these, nor the shell worker's `shell::background::*` behind them.
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
-
+- **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
+  may refuse a send, or another task by `harness::spawn`, that would give an iii
+  conversation another model (`model_switch_refused`), and
+  `on-post-model-switch` hears of every new turn that took another one.
+  When the conversation moved on before the hook could judge the switch, it
+  keeps its model, and the answer names it in `model_kept`.
+- **A hook at a session's start.** `harness::hook::on-post-session-start` runs
+  before the model is asked for the first time and may tell it something that
+  stays in the conversation: the open tickets, the state of the build.
+- **A hook before a sub-agent starts, and one that knows whose it is at the
+  end.** `harness::hook::on-pre-subagent` may refuse a sub-agent or add to its
+  task. `on-post-turn` now names the parent (`parent` if a turn spawned the
+  sub-agent, `parent_session_id` if a direct spawn named one), so a validator
+  can select iii's sub-agents and send one back to work.
+- **A hook after a batch of calls.** `harness::hook::on-post-call-batch` runs
+  once when every call of a model reply is done, before the model reads the
+  results: lint once, not after each edit. It may tell the model something or
+  end the turn, and `functions` globs select the batches.
+- **A hook before a compaction.** `harness::hook::on-pre-compact` runs before
+  `/compact`, `harness::compact` and autocompact at the end of a turn. It may
+  stop the compaction (outcome `refused`, with the hook's reason) or say what
+  the summary keeps. A compaction inside a turn does not ask it.
+- **Two hooks for the agent's tasks.** `harness::hook::on-pre-task-create` and
+  `on-pre-task-complete` run before `harness::todo` saves a list that adds or
+  completes tasks, and may refuse it: run the tests before a task closes, say
+  (with a `timeout_ms` that lets them finish). The agent reads the reason and
+  the turn goes on, unless the same step submits its result or asks the person.
+- **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
+  the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
+  can decide by what was written and which files came with it. They are read only when an observer judges the session.
+  A refused message stays in the transcript, so the next turn's hook is asked
+  about it again, until a turn answers it or a compaction summarises it.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

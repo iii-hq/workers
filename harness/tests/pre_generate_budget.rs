@@ -107,6 +107,16 @@ impl Store {
                 let prompt = data["generate"]["system_prompt"].as_str().unwrap();
                 Ok(json!({"mutations": {"system_prompt": format!("{prompt}\n\n{DYNAMIC}")}}))
             }
+            "test::session-start" => Ok(json!({"mutations": {"append_messages": [
+                {"role": "user", "content": [{"type": "text", "text": ""}]},
+                {"role": "user", "content": [{"type": "text", "text": "The build is red."}]}
+            ]}})),
+            "test::refuse" => Ok(match data["prompt"][0]["text"].as_str() {
+                Some(text) if text.contains("release") => {
+                    json!({"decision": "deny", "reason": "No releases on Friday."})
+                }
+                _ => json!({"decision": "continue"}),
+            }),
             // The step's boundary, the stream channel the provider call opens:
             // everything this test checks is decided and persisted before it.
             "engine::channels::create" => {
@@ -226,11 +236,22 @@ impl Stack {
     /// [`Stack::bind`] with the observer's filters.
     async fn bind_filtered(&self, id: &str, target: &str, args: Value, filters: Value) {
         let point = harness::hooks::HookPoint::PreGenerate;
+        self.bind_point(point, id, target, args, filters).await;
+    }
+
+    async fn bind_point(
+        &self,
+        point: harness::hooks::HookPoint,
+        id: &str,
+        target: &str,
+        args: Value,
+        filters: Value,
+    ) {
         let before = self.deps.hooks.bindings(point).len();
         self.push
             .send(host::observer_added(
                 id,
-                harness::hooks::ON_PRE_GENERATE_FN,
+                point.function_id(),
                 target,
                 args,
                 filters,
@@ -253,17 +274,7 @@ impl Stack {
     /// Run the turn's current step up to the provider boundary and return
     /// what it sent to `context::assemble` and the final request it counted.
     async fn step(&self) -> (Value, Value) {
-        let turn = self.turn();
-        let payload = serde_json::from_value(json!({"session_id": "s",
-            "turn_id": turn["turn_id"], "step": turn["step"], "depth": 0}))
-        .unwrap();
-        let mark = self.store.lock().unwrap().calls.len();
-        let _ = tokio::time::timeout(
-            Duration::from_secs(10),
-            harness::turn_loop::run_step(&self.deps, payload),
-        )
-        .await
-        .expect("the step reaches the provider boundary");
+        let mark = self.run_step().await;
         let store = self.store.lock().unwrap();
         let sent = |function: &str| {
             store.calls[mark..]
@@ -274,6 +285,22 @@ impl Stack {
                 .clone()
         };
         (sent("context::assemble"), sent("context::count-tokens"))
+    }
+
+    /// Run the turn's current step; returns where its calls start.
+    async fn run_step(&self) -> usize {
+        let turn = self.turn();
+        let payload = serde_json::from_value(json!({"session_id": "s",
+            "turn_id": turn["turn_id"], "step": turn["step"], "depth": 0}))
+        .unwrap();
+        let mark = self.store.lock().unwrap().calls.len();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            harness::turn_loop::run_step(&self.deps, payload),
+        )
+        .await
+        .expect("the step ends or reaches the provider boundary");
+        mark
     }
 
     async fn send(&self, text: &str) {
@@ -364,4 +391,110 @@ async fn static_hook_text_is_assembled_and_dynamic_hook_text_sizes_the_next_rese
         DYNAMIC_TOKENS - 256,
         "a new turn's first step reserves the measured hook text, not the flat 256"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pre_turn_hook_reads_every_message_nothing_answered_yet() {
+    let stack = Stack::new().await;
+    let point = harness::hooks::HookPoint::PreTurn;
+    stack
+        .bind_point(point, "refuse", "test::refuse", json!({}), json!({}))
+        .await;
+
+    // Sends `text`; returns what the hook was asked about, by text.
+    let stack = &stack;
+    let refused_turn = |text: &'static str| async move {
+        stack.send(text).await;
+        let mark = stack.run_step().await;
+        assert_eq!(stack.turn()["status"], "failed");
+        let store = stack.store.lock().unwrap();
+        let calls = &store.calls[mark..];
+        assert!(
+            calls
+                .iter()
+                .all(|(function, _)| function != "context::assemble"),
+            "a refused turn assembles nothing"
+        );
+        let (_, input) = calls
+            .iter()
+            .find(|(function, _)| function == "test::refuse")
+            .expect("the hook is asked");
+        let prompt = input["prompt"].as_array().unwrap();
+        prompt
+            .iter()
+            .map(|message| message["text"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refused_turn("release it now").await, ["release it now"]);
+    // The model would read the first message too, so the hook does.
+    assert_eq!(
+        refused_turn("go on").await,
+        ["release it now", "go on"],
+        "a refused message cannot slip in behind the next one"
+    );
+    let store = stack.store.lock().unwrap();
+    let error = store
+        .messages
+        .iter()
+        .find(|entry| entry["custom"]["custom_type"] == "error")
+        .expect("the refused turn leaves its error entry");
+    assert_eq!(error["custom"]["data"]["code"], "harness.pre_turn_denied");
+    let detail = error["custom"]["data"]["detail"].as_str().unwrap();
+    assert!(detail.contains("No releases on Friday."), "{detail}");
+}
+
+/// The hook for a session's start is asked once: not by a step delivered
+/// again, not by the next turn. What it says is sent and stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_once_and_the_model_reads_what_its_hook_says() {
+    let stack = Stack::new().await;
+    let point = harness::hooks::HookPoint::PostSessionStart;
+    stack
+        .bind_point(point, "start", "test::session-start", json!({}), json!({}))
+        .await;
+    let asked = || {
+        let store = stack.store.lock().unwrap();
+        let inputs = store
+            .calls
+            .iter()
+            .filter(|(f, _)| f == "test::session-start");
+        inputs.map(|(_, input)| input.clone()).collect::<Vec<_>>()
+    };
+    let told = || {
+        let store = stack.store.lock().unwrap();
+        let notices = store.messages.iter().filter(|entry| {
+            entry["custom"]["data"]["kind"] == harness::window::SESSION_START_NOTICE_KIND
+        });
+        notices
+            .map(|n| n["custom"]["data"]["text"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    stack.send("first").await;
+    let (_, counted) = stack.step().await;
+    let sent = counted["messages"].to_string();
+    assert!(sent.contains("The build is red."), "{sent}");
+    let inputs = asked();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["point"], "post_session_start");
+    assert_eq!(inputs[0]["session"]["model"], "fake", "{}", inputs[0]);
+    let note = "NOTE from a hook at the session's start, not from the person:\nThe build is red.";
+    assert_eq!(told(), [note]);
+
+    stack.run_step().await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        let key = ("harness_turn".to_string(), "s".to_string());
+        store.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    }
+    stack.send("second").await;
+    let mark = stack.run_step().await;
+    assert!(
+        stack.store.lock().unwrap().calls[mark..]
+            .iter()
+            .any(|(function, _)| function == "context::assemble"),
+        "the second turn gets past the hook's place"
+    );
+    assert_eq!(asked().len(), 1, "a session starts once");
+    assert_eq!(told(), [note]);
 }

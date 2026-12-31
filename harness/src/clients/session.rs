@@ -1127,6 +1127,54 @@ impl SessionClient {
         Ok(out)
     }
 
+    /// The model and provider that wrote the newest reply on the active path,
+    /// read backwards from its end. Replies of `but_turn` are passed over, and
+    /// so are those that name no model or provider: they failed before one was
+    /// picked.
+    pub async fn last_reply_model(
+        &self,
+        session_id: &str,
+        but_turn: Option<&str>,
+    ) -> Result<Option<crate::hooks::ModelRef>, HarnessError> {
+        let own = but_turn.map(|turn| format!("e_{turn}_"));
+        let mut before = Value::Null;
+        loop {
+            let mut payload = json!({
+                "session_id": session_id,
+                "include_custom": false,
+                "include_image_data": false,
+                "limit": 20,
+            });
+            if !before.is_null() {
+                payload["before_entry_id"] = before.clone();
+            }
+            let page = self.call("session::messages-tail", payload).await?;
+            let entries = page["messages"].as_array().ok_or_else(|| {
+                HarnessError::Dependency(format!(
+                    "session::messages-tail returned no messages array for {session_id}"
+                ))
+            })?;
+            for entry in entries.iter().rev() {
+                let id = entry["entry_id"].as_str().unwrap_or_default();
+                let reply = &entry["message"];
+                if reply["role"] != "assistant"
+                    || own.as_ref().is_some_and(|own| id.starts_with(own))
+                {
+                    continue;
+                }
+                let named = |field: &str| reply[field].as_str().filter(|name| !name.is_empty());
+                if let (Some(model), Some(provider)) = (named("model"), named("provider")) {
+                    return Ok(Some(crate::hooks::ModelRef::named(model, Some(provider))));
+                }
+            }
+            let oldest = &page["oldest_entry_id"];
+            if page["has_more"] != true || oldest.is_null() || *oldest == before {
+                return Ok(None);
+            }
+            before = oldest.clone();
+        }
+    }
+
     /// Load only the entries strictly after `after_entry_id` on the active
     /// path — the incremental form of [`Self::messages`] for callers holding
     /// a watermark. `Ok(None)` means the watermark left the active path

@@ -11,16 +11,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput, PreGenerateInput, PreTurnInput,
+    ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput,
+    PostTurnInput, PreCallInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput,
+    PreTurnInput,
 };
 use crate::surface::schema_value;
 
+pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
+pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
+pub const ON_POST_SESSION_START_FN: &str = "harness::hook::on-post-session-start";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
+pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
+pub const ON_PRE_SUBAGENT_FN: &str = "harness::hook::on-pre-subagent";
+pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
+pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
+pub const ON_PRE_COMPACT_FN: &str = "harness::hook::on-pre-compact";
 
 /// What an observer of a hook point may answer besides `continue`. A point
 /// with none is watched only.
@@ -69,13 +79,37 @@ macro_rules! hook_points {
 }
 
 hook_points! {
+    PreModelSwitch => HookSpec {
+        function_id: ON_PRE_MODEL_SWITCH_FN,
+        name: "pre_model_switch",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before a harness::send, or a harness::spawn that names an existing session, gives an iii conversation between turns another model than its last turn had. May deny, which refuses the call with model_switch_refused and starts nothing. A message that joins a running turn keeps that turn's model and does not ask. The first turn of a copied conversation asks too, compared with the model of the copy's last reply. A compaction names its own model, so a rule about models observes on-pre-compact (`compact.model`) too. Each matching observer's target is called with the hook input, the turn being the conversation's last one (for a copy, that of the conversation it was copied from; `turn_id` is empty when no turn of that one is left), plus `switch` { from, to }, each { model, provider? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<ModelSwitchInput>,
+    },
+    PostModelSwitch => HookSpec {
+        function_id: ON_POST_MODEL_SWITCH_FN,
+        name: "post_model_switch",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after an iii conversation's new turn took another model than its last one had, or a copied conversation's first turn another than wrote the copy's last reply, whatever started it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input of the new turn plus `switch` { from, to }, each { model, provider? }.",
+        input_format: schema_value::<ModelSwitchInput>,
+    },
     PreTurn => HookSpec {
         function_id: ON_PRE_TURN_FN,
         name: "pre_turn",
         answers: &[HookAnswer::Deny],
         fail_closed: true,
-        description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
+        description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } plus `prompt`, the messages the turn opens with [{ entry_id, text, attachments?: [{ id?, name?, mime }], origin? }], and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
+    },
+    PostSessionStart => HookSpec {
+        function_id: ON_POST_SESSION_START_FN,
+        name: "post_session_start",
+        answers: &[HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook: at a session's start, before the model is asked for the first time, after on-pre-turn let the turn begin; a sub-agent's session starts too. Must be safe to repeat: a turn that ended before the model was asked, or a step delivered again, may ask it once more. May tell the model something with mutations.append_messages: its text, at most 10,000 characters from all hooks together, stays in the conversation, marked as a hook's. A deny is ignored; on-pre-turn can stop the turn. Not called for a copy of a conversation that contains a reply, nor for a session in another harness. Each matching observer's target is called with the hook input plus `session` { model, provider?, working_directory? }, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, append_messages? }.",
+        input_format: schema_value::<PostSessionStartInput>,
     },
     PreGenerate => HookSpec {
         function_id: ON_PRE_GENERATE_FN,
@@ -109,6 +143,38 @@ hook_points! {
         description: "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error, or withhold the result with `deny`. New content without details drops the old details. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.",
         input_format: schema_value::<PostCallInput>,
     },
+    PostCallBatch => HookSpec {
+        function_id: ON_POST_CALL_BATCH_FN,
+        name: "post_call_batch",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook: once after every call of a model reply is done, held ones included, before the model reads the results; run a linter once instead of after each edit. Not called when the turn ends there, nor when the reply only kept the description or the execution list. May deny, which ends the turn, or tell the model something with mutations.append_messages. Args `functions` globs select the replies with at least one matching call. Each matching observer's target is called with the hook input plus `calls` [{ id, function_id, namespace, arguments, is_error, content }], the arguments as the model wrote them and the content as the model reads it; the harness gets back the merged outcome { decision, reason?, append_messages?, annotations? }.",
+        input_format: schema_value::<PostCallBatchInput>,
+    },
+    PreSubagent => HookSpec {
+        function_id: ON_PRE_SUBAGENT_FN,
+        name: "pre_subagent",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: true,
+        description: "Synchronous hook: before harness::spawn starts a sub-agent or gives one another task, from a turn or by a direct call, in iii or in another harness; a message sent to a sub-agent with harness::send does not ask it. May deny, which starts nothing and tells the caller why, or add to the task with mutations.append_task. Each matching observer's target is called with { point, session_id?, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? } of the parent, absent where a direct spawn has none, plus `subagent` { task, harness, agent?, model?, provider?, session_id?, function_call_id? }, the task as the previous target left it; the harness gets back the merged outcome { decision, reason?, append_task? }. The end of an iii sub-agent is on-post-turn, whose input names the parent.",
+        input_format: schema_value::<PreSubagentInput>,
+    },
+    PreTaskCreate => HookSpec {
+        function_id: ON_PRE_TASK_CREATE_FN,
+        name: "pre_task_create",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before the agent's execution list (harness::todo) takes new tasks. May deny, which saves nothing of that call and tells the agent why. Each matching observer's target is called with the hook input plus `tasks`, the tasks the call adds, and `items`, the whole list it wants to save, each { label, status, group?, detail? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<PreTaskInput>,
+    },
+    PreTaskComplete => HookSpec {
+        function_id: ON_PRE_TASK_COMPLETE_FN,
+        name: "pre_task_complete",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before the agent marks tasks of its execution list (harness::todo) completed, so the work can be checked first. May deny, which saves nothing of that call, tells the agent why and keeps the turn going, unless the same step submits the turn's structured result or asks the person. Each matching observer's target is called with the hook input plus `tasks`, the tasks the call completes, and `items`, the whole list it wants to save, each { label, status, group?, detail? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<PreTaskInput>,
+    },
     /// Fail-closed despite the name: it GATES completion the way `pre_*`
     /// hooks gate spend. An erroring validator must nudge the bounded retry
     /// budget, never silently pass a result.
@@ -117,8 +183,16 @@ hook_points! {
         name: "post_turn",
         answers: &[HookAnswer::Deny],
         fail_closed: true,
-        description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
+        description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result`, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
         input_format: schema_value::<PostTurnInput>,
+    },
+    PreCompact => HookSpec {
+        function_id: ON_PRE_COMPACT_FN,
+        name: "pre_compact",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: true,
+        description: "Synchronous hook: before a conversation is compacted by /compact, harness::compact or autocompact at the end of a turn; a compaction inside a turn, at autocompact's higher budget there or at the model's limit, does not ask it. May deny, or say what the summary keeps with mutations.instructions, which replaces the instructions. Each matching observer's target is called with { point, session_id, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? }, the turn being the conversation's latest, plus `compact` { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }, the instructions as the previous target left them; the harness gets back the merged outcome { decision, reason?, instructions? }.",
+        input_format: schema_value::<PreCompactInput>,
     },
 }
 

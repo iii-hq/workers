@@ -22,8 +22,9 @@ use serde_json::Value;
 pub(crate) mod gate;
 mod point;
 pub use point::{
-    HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
-    ON_PRE_GENERATE_FN, ON_PRE_TURN_FN,
+    HookAnswer, HookPoint, ON_POST_CALL_BATCH_FN, ON_POST_CALL_FN, ON_POST_GENERATE_FN,
+    ON_POST_TURN_FN, ON_PRE_CALL_FN, ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN, ON_PRE_SUBAGENT_FN,
+    ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN, ON_PRE_TURN_FN,
 };
 
 /// The fields every hook input carries.
@@ -53,6 +54,240 @@ pub struct HookTurn {
 pub struct PreTurnInput {
     #[serde(flatten)]
     pub turn: HookTurn,
+    /// The messages the turn opens with, oldest first: every one nothing has
+    /// answered yet, one an earlier turn was refused included until a
+    /// compaction summarises it. Empty when a turn continues without a new
+    /// one. A message a running turn takes in opens none, so this point does
+    /// not see it before the model does.
+    #[serde(default)]
+    pub prompt: Vec<PromptMessage>,
+}
+
+/// One message a turn opens with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptMessage {
+    /// Its transcript entry; `session::get-message` reads it in full.
+    pub entry_id: String,
+    /// Its words, without its files and pictures.
+    pub text: String,
+    /// The files and pictures that came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
+    /// Who wrote it, as its writer says: absent on a person's message,
+    /// `notification: true` on an observer's. A note, not proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+/// A file or picture of a message, without its bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PromptAttachment {
+    /// What `session::get-attachment` reads it by; absent on a picture that is
+    /// only in the message (`session::get-message`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The file's name; a picture without a stored file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime: String,
+}
+
+/// The files and pictures of a message. A stored picture is there as its file
+/// and inline: it counts once, as the file.
+fn prompt_attachments(content: &[crate::types::content::ContentBlock]) -> Vec<PromptAttachment> {
+    use crate::types::content::ContentBlock::{File, Image};
+    let stored = |id: &str| {
+        let mut blocks = content.iter();
+        blocks.any(|block| matches!(block, File { attachment_id, .. } if attachment_id == id))
+    };
+    content
+        .iter()
+        .filter_map(|block| match block {
+            File {
+                attachment_id,
+                name,
+                mime,
+                ..
+            } => Some(PromptAttachment {
+                id: Some(attachment_id.clone()),
+                name: Some(name.clone()),
+                mime: mime.clone(),
+            }),
+            Image {
+                mime,
+                attachment_id,
+                ..
+            } if !attachment_id.as_deref().is_some_and(stored) => Some(PromptAttachment {
+                id: attachment_id.clone(),
+                name: None,
+                mime: mime.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The messages turn `turn_id` opens with among `entries`, oldest first: the
+/// user messages after the last reply or call result. `window` is what the model
+/// is shown of them, in its order and from the last compaction on. Nothing is
+/// left out by its `origin`, which its writer chose; only what `turn_id` wrote
+/// itself is, also a half reply of its own that a redelivered first step finds.
+/// A reply that failed, was stopped or was never finished answered nothing,
+/// although the model is shown what there is of it; nor did one it is not shown.
+pub(crate) fn opening_prompt(
+    entries: &[crate::clients::session::LoadedEntry],
+    window: &crate::window::Window,
+    turn_id: &str,
+) -> Vec<PromptMessage> {
+    use crate::types::event::StopReason::{Aborted, Error};
+    use crate::types::message::AgentMessage;
+    let own = format!("e_{turn_id}_");
+    // The window's messages have their files rewritten for the model.
+    let written: std::collections::HashMap<&str, _> = entries
+        .iter()
+        .map(|entry| (entry.entry_id.as_str(), entry))
+        .collect();
+    let mut prompt = Vec::new();
+    for (id, _) in &window.candidate {
+        let Some(entry) = written.get(id.as_str()).filter(|_| !id.starts_with(&own)) else {
+            continue;
+        };
+        match &entry.message {
+            Some(AgentMessage::User(user)) => {
+                prompt.push(PromptMessage {
+                    entry_id: entry.entry_id.clone(),
+                    text: crate::types::attachment_names::words(&user.content),
+                    attachments: prompt_attachments(&user.content),
+                    origin: entry.origin.clone(),
+                });
+            }
+            Some(AgentMessage::Assistant(reply)) => {
+                // One that a crash cut off is still marked as streaming.
+                if !reply.streaming && !matches!(reply.stop_reason, Aborted | Error) {
+                    prompt.clear();
+                }
+            }
+            Some(AgentMessage::FunctionResult(_)) => prompt.clear(),
+            _ => {}
+        }
+    }
+    prompt
+}
+
+/// A model as a turn's options name it. Without a `provider` the router picks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelRef {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+impl ModelRef {
+    pub(crate) fn of(options: &crate::types::turn::TurnOptions) -> Self {
+        Self::named(&options.model, options.provider.as_deref())
+    }
+
+    /// A caller may name both in the model (`provider::model`), with or without
+    /// the provider beside it.
+    pub(crate) fn named(model: &str, provider: Option<&str>) -> Self {
+        let (bare, keyed) = crate::agents::split_catalog_key(model);
+        match provider {
+            Some(named) if keyed.as_deref() != Some(named) => Self {
+                model: model.to_string(),
+                provider: Some(named.to_string()),
+            },
+            _ => Self {
+                model: bare,
+                provider: keyed,
+            },
+        }
+    }
+
+    /// The switch from this model to the one `to` names, if it is another. The
+    /// same model with a provider named on one side only is one: the router
+    /// may have picked another provider.
+    pub(crate) fn switch_to(self, to: &crate::types::turn::TurnOptions) -> Option<ModelSwitch> {
+        let to = Self::of(to);
+        (self != to).then_some(ModelSwitch { from: self, to })
+    }
+}
+
+/// The model a conversation leaves and the one it takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSwitch {
+    pub from: ModelRef,
+    pub to: ModelRef,
+}
+
+impl ModelSwitch {
+    /// The switch from one turn's options to the next one's, if there is one.
+    pub(crate) fn between(
+        from: &crate::types::turn::TurnOptions,
+        to: &crate::types::turn::TurnOptions,
+    ) -> Option<Self> {
+        ModelRef::of(from).switch_to(to)
+    }
+}
+
+/// What a delivery's `pre_model_switch` hook looked at.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum SwitchCheck<'a> {
+    /// Any model goes: no observer judges this conversation, or it is new.
+    #[default]
+    Unwatched,
+    /// The one switch it allowed, `None` when the delivery made none.
+    Allowed(Option<&'a ModelSwitch>),
+}
+
+impl SwitchCheck<'_> {
+    /// Whether a seed over a turn with `from` may take the model of `to`. The
+    /// conversation can move on between the check and the seed.
+    pub(crate) fn covers(
+        &self,
+        from: &crate::types::turn::TurnOptions,
+        to: &crate::types::turn::TurnOptions,
+    ) -> bool {
+        match self {
+            Self::Unwatched => true,
+            Self::Allowed(allowed) => {
+                let switch = ModelSwitch::between(from, to);
+                switch.is_none() || switch.as_ref() == *allowed
+            }
+        }
+    }
+}
+
+/// `harness::hook::on-pre-model-switch` and `on-post-model-switch` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSwitchInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub switch: ModelSwitch,
+}
+
+/// The session that starts.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionInput {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The folder the session works in, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+}
+
+/// `harness::hook::on-post-session-start` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PostSessionStartInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub session: SessionInput,
+    /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::turn::ParentLink>,
+    /// The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// What generation is about to send.
@@ -148,6 +383,39 @@ pub struct PostCallInput {
     pub result: CallResultInput,
 }
 
+/// One finished call of a model reply.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BatchCall {
+    pub id: String,
+    pub function_id: String,
+    /// The engine namespace the call ran in.
+    pub namespace: String,
+    /// The arguments as the model wrote them.
+    pub arguments: Value,
+    pub is_error: bool,
+    /// The result as the model reads it.
+    pub content: Vec<Value>,
+}
+
+/// `harness::hook::on-post-call-batch` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PostCallBatchInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub calls: Vec<BatchCall>,
+}
+
+/// `harness::hook::on-pre-task-create` and `on-pre-task-complete` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreTaskInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    /// The tasks the call adds, or completes.
+    pub tasks: Vec<crate::todo::TodoItem>,
+    /// The whole list the call wants to save.
+    pub items: Vec<crate::todo::TodoItem>,
+}
+
 /// `harness::hook::on-post-turn` input.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PostTurnInput {
@@ -155,13 +423,116 @@ pub struct PostTurnInput {
     pub turn: HookTurn,
     /// The turn's result, validated by its output contract.
     pub result: Value,
+    /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::turn::ParentLink>,
+    /// The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+/// The sub-agent about to start.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentInput {
+    /// Its task, as text.
+    pub task: String,
+    /// The harness that runs it (`iii`, `claude-code`, …).
+    pub harness: String,
+    /// The agent profile the caller asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The model the caller asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The session the caller named for it, maybe one that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The parent's call; absent on a direct spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_call_id: Option<String>,
+}
+
+/// `harness::hook::on-pre-subagent` input. The session and the turn are the
+/// parent's; a direct spawn names at most the session.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreSubagentInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the parent runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub subagent: SubagentInput,
+}
+
+/// The compaction about to run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompactInput {
+    pub compaction_id: String,
+    /// `command` (`/compact`, `harness::compact`) or `auto`.
+    pub trigger: crate::compaction::Trigger,
+    /// The model that writes the summary.
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// What the summary was asked to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// The threshold an automatic compaction crossed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    /// The whole context's tokens now, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<u64>,
+}
+
+/// `harness::hook::on-pre-compact` input. A compaction belongs to a
+/// conversation, not to a turn: the turn's fields are its latest turn's, and
+/// absent when it never had one (a fork).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreCompactInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the session runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub compact: CompactInput,
 }
 
 /// The args of an observer of a `harness::hook::on-<point>` function.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookArgs {
-    /// on-pre-call / on-post-call only: called function id globs to consult on.
+    /// on-pre-call, on-post-call and on-post-call-batch only: called function
+    /// id globs to consult on; a batch matches when one of its calls does.
     /// A `<namespace>/<pattern>` entry matches one engine namespace; a bare
     /// pattern matches every namespace. A harness older than this one matches
     /// no call for a `<namespace>/<pattern>` entry and skips the hook; register
@@ -382,6 +753,8 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// How long all hooks of one point may take together.
+    pub(crate) chain_timeout: std::time::Duration,
     /// What is known of the project's approval gate while it is away.
     pub(crate) gate: Arc<gate::Gate>,
     /// The turns' stop signals ([`crate::deps::Deps::cancels`]): a stopped
@@ -435,6 +808,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            chain_timeout: runner::CHAIN_TIMEOUT,
             gate: Arc::new(gate::Gate::new()),
             cancels: crate::locks::TurnCancels::new(),
         }
@@ -450,6 +824,36 @@ impl HookRegistry {
                 .filter_map(|obs| HookBinding::from_observer(point, obs).ok())
                 .collect(),
         )
+    }
+
+    /// Whether an observer of `point` judges this session, by its `sessions`
+    /// globs. Its filters need the input, so they count as matching.
+    pub fn judges(&self, point: HookPoint, session_id: &str) -> bool {
+        self.bindings(point)
+            .iter()
+            .any(|binding| runner::sessions_match(binding, session_id))
+    }
+
+    /// Whether an observer that judges this session ([`Self::judges`]) denies
+    /// when it cannot be asked.
+    pub(crate) fn fails_closed(&self, point: HookPoint, session_id: &str) -> bool {
+        self.bindings(point)
+            .iter()
+            .any(|binding| binding.fail_closed && runner::sessions_match(binding, session_id))
+    }
+
+    /// What a delivery to `session_id` may do to its model, after its
+    /// `pre_model_switch` hook allowed `allowed`.
+    pub(crate) fn switch_check<'a>(
+        &self,
+        session_id: &str,
+        allowed: Option<&'a ModelSwitch>,
+    ) -> SwitchCheck<'a> {
+        if self.judges(HookPoint::PreModelSwitch, session_id) {
+            SwitchCheck::Allowed(allowed)
+        } else {
+            SwitchCheck::Unwatched
+        }
     }
 
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
@@ -615,6 +1019,34 @@ pub mod runner;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_provider_named_in_the_model_or_beside_it_is_the_same_model() {
+        let options = |model: &str, provider: Option<&str>| {
+            let mut options = crate::types::turn::tests::record().options;
+            options.model = model.into();
+            options.provider = provider.map(str::to_string);
+            options
+        };
+        let forms = [
+            options("p::m", None),
+            options("p::m", Some("p")),
+            options("m", Some("p")),
+        ];
+        for from in &forms {
+            for to in &forms {
+                assert_eq!(ModelSwitch::between(from, to), None);
+            }
+            for other in [
+                options("m", None),
+                options("m", Some("q")),
+                options("n", Some("p")),
+                options("p::m", Some("q")),
+            ] {
+                assert!(ModelSwitch::between(from, &other).is_some(), "{other:?}");
+            }
+        }
+    }
 
     fn binding(point: HookPoint, id: &str, target: &str, args: Value) -> HookBinding {
         HookBinding::parse(point, id, target, &args).unwrap()
@@ -817,6 +1249,144 @@ mod tests {
         assert!(binding(HookPoint::PreCall, "a", "h", json!({})).fail_closed);
         assert!(!binding(HookPoint::PostCall, "a", "h", json!({})).fail_closed);
         assert!(binding(HookPoint::PostTurn, "a", "h", json!({})).fail_closed);
+    }
+
+    fn opens_with(
+        entries: &[crate::clients::session::LoadedEntry],
+        window_start: usize,
+        turn_id: &str,
+    ) -> Value {
+        let window =
+            crate::window::build("s", entries, window_start, &Default::default(), None, None);
+        serde_json::to_value(opening_prompt(entries, &window, turn_id)).unwrap()
+    }
+
+    // Prevents: a hook that judges other messages than the model will read.
+    #[test]
+    fn a_turn_opens_with_what_the_model_is_shown() {
+        let entry = |value: Value| -> crate::clients::session::LoadedEntry {
+            serde_json::from_value(value).unwrap()
+        };
+        let user = |id: &str| {
+            entry(
+                json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": id }] } }),
+            )
+        };
+        let reply = |id: &str, stop: crate::types::event::StopReason, streaming: bool| {
+            let mut reply = crate::types::message::empty_assistant("p", "m");
+            reply.streaming = streaming;
+            reply.content = vec![crate::types::content::ContentBlock::text("half or whole")];
+            reply.stop_reason = stop;
+            let message = crate::types::message::AgentMessage::Assistant(reply);
+            entry(json!({ "entry_id": id, "message": message }))
+        };
+        let ids = |prompt: Value| -> Vec<String> {
+            let prompt = prompt.as_array().unwrap().iter();
+            prompt
+                .map(|m| m["entry_id"].as_str().unwrap().into())
+                .collect()
+        };
+        use crate::types::event::StopReason::{Aborted, End, Error};
+
+        // e_2 came while the reply was written, which never saw it.
+        let order = json!({ "entry_id": "e_o", "custom": { "custom_type": crate::window::MESSAGE_ORDER,
+            "data": { "after": "e_a", "moved": ["e_2"] } } });
+        let late = [
+            user("e_1"),
+            user("e_2"),
+            reply("e_a", End, false),
+            entry(order),
+            user("e_3"),
+        ];
+        assert_eq!(ids(opens_with(&late, 0, "t")), ["e_2", "e_3"]);
+
+        for (stop, streaming, opens) in [
+            (End, false, vec!["e_2"]),
+            (End, true, vec!["e_1", "e_2"]),
+            (Aborted, false, vec!["e_1", "e_2"]),
+            (Error, false, vec!["e_1", "e_2"]),
+        ] {
+            let entries = [user("e_1"), reply("e_a", stop, streaming), user("e_2")];
+            assert_eq!(
+                ids(opens_with(&entries, 0, "t")),
+                opens,
+                "{stop:?} {streaming}"
+            );
+        }
+
+        // A compaction summarised e_1; the whole transcript was read.
+        assert_eq!(
+            ids(opens_with(&[user("e_1"), user("e_2")], 1, "t")),
+            ["e_2"]
+        );
+    }
+
+    #[test]
+    fn a_turn_opens_with_the_messages_nothing_answered_yet() {
+        let entry = |value: Value| -> crate::clients::session::LoadedEntry {
+            serde_json::from_value(value).unwrap()
+        };
+        let user = |id: &str, text: &str, origin: Value| {
+            entry(json!({ "entry_id": id, "origin": origin, "message": {
+                "role": "user", "timestamp": 1, "content": [{ "type": "text", "text": text }] } }))
+        };
+        let blank = crate::types::message::empty_assistant("p", "m");
+        let mut reply = blank.clone();
+        reply.content = vec![crate::types::content::ContentBlock::text("done")];
+        let blank = crate::types::message::AgentMessage::Assistant(blank);
+        let reply = crate::types::message::AgentMessage::Assistant(reply);
+        let entries = [
+            user("e_1", "answered", Value::Null),
+            entry(json!({ "entry_id": "e_t_0_0_assistant", "message": reply })),
+            user("e_2", "refused before", Value::Null),
+            // A generation that failed before it wrote anything.
+            entry(json!({ "entry_id": "e_t_1_0_assistant", "message": blank })),
+            user(
+                "e_t_1_skills",
+                "skills changed",
+                json!({ "turn_id": "t_1" }),
+            ),
+            entry(
+                json!({ "entry_id": "e_t_1_error", "custom": { "custom_type": "error", "data": {} } }),
+            ),
+            user("e_3", "a timer fired", json!({ "notification": true })),
+            user("e_t_2_skills", "the turn's own", Value::Null),
+            // The half reply of a first step that is delivered again.
+            entry(json!({ "entry_id": "e_t_2_0_assistant", "message": reply })),
+        ];
+        assert_eq!(
+            opens_with(&entries, 0, "t_2"),
+            json!([
+                { "entry_id": "e_2", "text": "refused before" },
+                { "entry_id": "e_t_1_skills", "text": "skills changed", "origin": { "turn_id": "t_1" } },
+                { "entry_id": "e_3", "text": "a timer fired", "origin": { "notification": true } },
+            ])
+        );
+        assert_eq!(opens_with(&entries[..2], 0, "t_2"), json!([]));
+    }
+
+    #[test]
+    fn a_prompt_names_its_files_and_pictures_once_each() {
+        let entry = json!({ "entry_id": "e_1", "message": {
+            "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "Summarise @attachment(id=\"a_1\")" },
+                { "type": "file", "attachment_id": "a_1", "name": "report.pdf",
+                  "mime": "application/pdf", "size": 9 },
+                { "type": "file", "attachment_id": "a_2", "name": "gate.png",
+                  "mime": "image/png", "size": 9 },
+                { "type": "image", "mime": "image/png", "data": "QQ==", "attachment_id": "a_2" },
+                { "type": "image", "mime": "image/jpeg", "data": "QQ==" },
+            ] } });
+        let entries = [serde_json::from_value(entry).unwrap()];
+        assert_eq!(
+            opens_with(&entries, 0, "t_1"),
+            json!([{ "entry_id": "e_1", "text": "Summarise report.pdf", "attachments": [
+                { "id": "a_1", "name": "report.pdf", "mime": "application/pdf" },
+                { "id": "a_2", "name": "gate.png", "mime": "image/png" },
+                { "mime": "image/jpeg" },
+            ] }])
+        );
     }
 
     #[test]
