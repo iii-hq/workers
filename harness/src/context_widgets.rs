@@ -181,12 +181,7 @@ fn declared_in(list: &Value, namespace: &str) -> Vec<Declared> {
             else {
                 continue;
             };
-            let of_this = found.entry(ns).or_default();
-            if of_this.len() == EACH {
-                tracing::debug!(ns, "only its first {EACH} widgets for the Context count");
-                break;
-            }
-            of_this.push(Declared {
+            found.entry(ns).or_default().push(Declared {
                 ns: ns.to_string(),
                 widget: name.to_string(),
                 of,
@@ -194,7 +189,7 @@ fn declared_in(list: &Value, namespace: &str) -> Vec<Declared> {
             });
         }
     }
-    // Room for one of each worker first, then for a second.
+    // Room for one of each worker first, then for a second. There is no fourth.
     let mut room = MOST;
     let mut places: BTreeMap<&str, usize> = BTreeMap::new();
     for round in 0..EACH {
