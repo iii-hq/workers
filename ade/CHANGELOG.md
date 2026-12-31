@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
+  It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
+  are not available inside a story; one that uses them without a guard shows an error or stays
+  empty. A picture, sound, video or font of a type the stories worker does not know (`.bmp`, `.wav`,
+  `.ogg`, `.mov`, `.eot` and the like) no longer loads inside a story. If you opened
+  stories before, clear the browser's cache once after the update: files it kept can leave a preview
+  empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
+  and clearing the cache does not help there.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
