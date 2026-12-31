@@ -165,12 +165,7 @@ async function readFacts(
   return { entry, facts: { known, registered } satisfies Facts }
 }
 
-const FLOOR = [
-  'never',
-  'always_ask',
-  'always_judge',
-  'needs_no_human',
-] as const
+const FLOOR = ['never', 'always_ask', 'always_judge', 'needs_no_human'] as const
 
 /** While it has one, the gate denies agents every configuration write. */
 const hasFloor = (entry: GateEntry) =>
@@ -330,18 +325,15 @@ export async function undoMark(
     return next
   }
   let opens = false
-  const { notSaved, known, notice } = await updateApprovalGateEntry(
-    undone,
-    {
-      refuse: (entry) => {
-        opens = false
-        if (!holds(entry, after) && !holds(entry, before))
-          return "These settings were changed since, so nothing is put back. Look under rules and always_ask in the approval gate's configuration."
-        opens = !mayOpen && hasFloor(entry) && !hasFloor(undone(entry))
-        return opens ? "It's the last entry on your lists." : null
-      },
+  const { notSaved, known, notice } = await updateApprovalGateEntry(undone, {
+    refuse: (entry) => {
+      opens = false
+      if (!holds(entry, after) && !holds(entry, before))
+        return "These settings were changed since, so nothing is put back. Look under rules and always_ask in the approval gate's configuration."
+      opens = !mayOpen && hasFloor(entry) && !hasFloor(undone(entry))
+      return opens ? "It's the last entry on your lists." : null
     },
-  )
+  })
   return {
     notSaved,
     known,

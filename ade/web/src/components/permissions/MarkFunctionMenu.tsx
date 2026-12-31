@@ -78,9 +78,7 @@ function effects(effect: MarkEffect): string[] {
       `Your earlier "Doesn't need me" goes (${answersOff.join(', ')}).`,
     )
   if (configurationDenied)
-    texts.push(
-      `Agents can then no longer call ${WRITES}.`,
-    )
+    texts.push(`Agents can then no longer call ${WRITES}.`)
   return texts
 }
 

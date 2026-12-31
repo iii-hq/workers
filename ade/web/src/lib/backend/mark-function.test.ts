@@ -514,7 +514,7 @@ describe('undo', () => {
   it('of the first "always ask" leaves the lists as empty as before', async () => {
     const before = { rules: ['!approval::*'] }
     store(before)
-    await undoMark(await made(LIST, 'always_ask'))
+    await undoMark(await made(LIST, 'always_ask'), true)
     expect(engine.stored).toEqual(before)
   })
 
