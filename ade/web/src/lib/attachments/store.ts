@@ -212,8 +212,9 @@ export async function uploadAttachments(
         session_id: sessionId,
         name: nameToAsk(attachment, beside),
         // A file dragged out of an archive often arrives with no type at all;
-        // the store requires one, and the generic binary type is the honest
-        // answer rather than a guess from the extension.
+        // the store requires one. Pictures and recordings got theirs from the
+        // name when they were attached; for the rest the generic binary type is
+        // the honest answer.
         mime: attachment.type || 'application/octet-stream',
         data,
       }

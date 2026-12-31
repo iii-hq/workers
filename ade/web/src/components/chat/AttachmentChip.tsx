@@ -4,6 +4,8 @@ import {
   File,
   Image as ImageIcon,
   Loader2,
+  Pause,
+  Play,
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
@@ -24,6 +26,7 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
+import { audioType, isRecording } from '@/lib/attachments/recording'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
@@ -271,6 +274,12 @@ export function AttachmentChip({
             }
           />
         </>
+      ) : sessionId && attachment.attachmentId && isRecording(attachment) ? (
+        <PlayButton
+          sessionId={sessionId}
+          attachmentId={attachment.attachmentId}
+          name={attachment.name}
+        />
       ) : (
         <Icon size={16} aria-hidden className="text-ink-faint shrink-0" />
       )}
@@ -395,6 +404,113 @@ function DownloadButton({
         }
       />
       <TooltipContent side="top">{`Download ${name}`}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** The recording that was played last, of all chips. */
+let heard: HTMLAudioElement | null = null
+
+type PlayState =
+  | { phase: 'idle' | 'busy' | 'playing' }
+  | { phase: 'failed'; reason: string }
+
+/**
+ * Plays the recording a person sent, from the store as `DownloadButton` does.
+ * Nothing is fetched before the first press. A press while it plays pauses, the
+ * next one goes on from there, and a chip that leaves the screen falls silent.
+ */
+function PlayButton({
+  sessionId,
+  attachmentId,
+  name,
+}: {
+  sessionId: string
+  attachmentId: string
+  name: string
+}) {
+  const [state, setState] = useState<PlayState>({ phase: 'idle' })
+  const audio = useRef<HTMLAudioElement | null>(null)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      if (!audio.current) return
+      audio.current.pause()
+      URL.revokeObjectURL(audio.current.src)
+      if (heard === audio.current) heard = null
+      audio.current = null
+    }
+  }, [])
+
+  const press = async () => {
+    if (state.phase === 'busy') return
+    if (state.phase === 'playing') {
+      audio.current?.pause()
+      return
+    }
+    try {
+      if (!audio.current) {
+        setState({ phase: 'busy' })
+        const stored = await loadAttachment(sessionId, attachmentId)
+        if (gone.current) return
+        // One stored before its type was known has it in its name.
+        const type = audioType({ name, type: stored.attachment.mime })
+        const blob = base64ToBlob(stored.data, type)
+        const player = new Audio(URL.createObjectURL(blob))
+        player.onplay = () => {
+          // One recording at a time.
+          if (heard !== player) heard?.pause()
+          heard = player
+          setState({ phase: 'playing' })
+        }
+        player.onpause = () => setState({ phase: 'idle' })
+        player.onended = () => setState({ phase: 'idle' })
+        player.onerror = () => {
+          setState({
+            phase: 'failed',
+            reason: player.error?.message || 'the browser cannot read it',
+          })
+        }
+        audio.current = player
+      }
+      await audio.current.play()
+    } catch (err) {
+      // Paused again before it began.
+      if (gone.current || (err as Error | null)?.name === 'AbortError') return
+      const reason = err instanceof Error ? err.message : String(err)
+      setState({ phase: 'failed', reason })
+    }
+  }
+
+  const label =
+    state.phase === 'failed'
+      ? `Could not play ${name}: ${state.reason}. Click to try again`
+      : `${state.phase === 'playing' ? 'Pause' : 'Play'} ${name}`
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Pressable
+            onClick={() => void press()}
+            disabled={state.phase === 'busy'}
+            className="text-ink-faint hover:text-accent-ink transition-colors shrink-0"
+            aria-label={label}
+          >
+            {state.phase === 'busy' ? (
+              <Loader2 size={16} aria-hidden className="animate-spin" />
+            ) : state.phase === 'playing' ? (
+              <Pause size={16} aria-hidden />
+            ) : state.phase === 'failed' ? (
+              <TriangleAlert size={16} aria-hidden className="text-warn" />
+            ) : (
+              <Play size={16} aria-hidden />
+            )}
+          </Pressable>
+        }
+      />
+      <TooltipContent side="top">{label}</TooltipContent>
     </Tooltip>
   )
 }
