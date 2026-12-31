@@ -1759,9 +1759,12 @@ says `start: false`. In another namespace it never starts one, as when the agent
 
 **A shell command that is plainly one `iii call`** is refused when `deny` names the function
 that it calls, with `ask` lists or without. Without them, what an allow list only doesn't name
-is not refused there, and no command is refused for not being read in full. The rule reads a
-direct `iii call` and nothing that a script does: a conversation that must not reach a function
-should not have a shell.
+is not refused there, and no command is refused for not being read in full. A plain `iii call`
+counts as a call of this engine, also from the folder of a project that has an engine of its
+own, so name that one with `--engine`: a call with `--engine`, or `III_URL=` in front, is
+refused only when the address is this engine's own. The rule reads a direct `iii call` and
+nothing that a script does: a conversation that must not reach a function should not have a
+shell.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
@@ -1874,8 +1877,9 @@ quotes, is that function and is judged as one, the calls its payload names inclu
 a shell they carry none of these limits, and `harness::link-card` is denied, since only an
 agent's own call has its own chat written into it. A call written any other way (a pipe, `&&`, a
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
-how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
-`III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
+how to write it. Another subcommand or another engine (`iii compose …`, `--engine` or
+`III_URL=…` with an address that isn't this engine's own) asks, and so does a command whose name
+is known only when it runs (`$TOOL x`,
 `timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii.
 
 What a text says of iii counts by who gets it. Programs that only read or write text

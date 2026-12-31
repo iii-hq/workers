@@ -103,7 +103,8 @@ pub(super) fn itself(
 pub(super) fn denied_in_a_command(id: &str) -> String {
     format!(
         "The command was not run: {id} is denied in this conversation, also when the iii command \
-         line calls it. Tell the person if you need it; do not look for another way."
+         line calls it. A project's own engine is named with `--engine`. Tell the person if you \
+         need it; do not look for another way."
     )
 }
 

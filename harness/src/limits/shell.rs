@@ -9,7 +9,11 @@
 //! program with an SDK calls is not seen here: it is the agent's own
 //! permission rules that such a command meets.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::OnceLock;
+
 use serde_json::{Map, Value};
+use url::{Host, Url};
 
 use super::judged::CARRIERS;
 
@@ -44,7 +48,46 @@ const SUBCOMMANDS: [&str; 16] = [
     "serve",
 ];
 /// What points the command line at another engine.
-const ENGINE_VARIABLES: [&str; 3] = ["III_URL", "III_ENGINE", "III_CALL_DEFAULTS"];
+const ENGINE_VARIABLES: [&str; 3] = [ENGINE_URL, "III_ENGINE", "III_CALL_DEFAULTS"];
+/// The one that it reads for that, where `--engine` doesn't say.
+const ENGINE_URL: &str = "III_URL";
+
+/// The address of this harness's engine.
+static HERE: OnceLock<String> = OnceLock::new();
+
+/// This harness speaks to the engine at `address`: a command that names it by
+/// that calls this engine, like one that names none. Said once, at start.
+pub fn speaks_to(address: &str) {
+    let _ = HERE.set(address.to_string());
+}
+
+fn is_this_engine(address: &str) -> bool {
+    let here = HERE
+        .get()
+        .map_or(iii_sdk::DEFAULT_ENGINE_URL, String::as_str);
+    same_engine(address, here)
+}
+
+/// Whether two addresses are the same port of the same host. Every way to write
+/// this computer's own is one host.
+fn same_engine(one: &str, other: &str) -> bool {
+    let place = |address: &str| {
+        let url = Url::parse(address).ok()?;
+        let v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+        let v6 = |ip: Ipv6Addr| ip.is_loopback() || ip.is_unspecified();
+        let own = match url.host()? {
+            Host::Domain(name) => {
+                let name = name.trim_end_matches('.');
+                name == "localhost" || name.ends_with(".localhost")
+            }
+            Host::Ipv4(ip) => v4(ip),
+            Host::Ipv6(ip) => v6(ip) || ip.to_ipv4_mapped().is_some_and(v4),
+        };
+        let host = (!own).then(|| url.host_str().map(str::to_string));
+        Some((host, url.port_or_known_default()?))
+    };
+    place(one).is_some_and(|one| place(other) == Some(one))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reading {
@@ -112,8 +155,17 @@ impl Call {
 }
 
 pub fn read(command: &str) -> Reading {
-    match alone(command.trim_matches([' ', '\t', '\n'])) {
-        Some(words) if words[0] == "iii" => alone_with_iii(&words[1..]),
+    let words = alone(command.trim_matches([' ', '\t', '\n'])).unwrap_or_default();
+    let said = |word: &String| {
+        Some(
+            word.strip_prefix(ENGINE_URL)?
+                .strip_prefix('=')?
+                .to_string(),
+        )
+    };
+    let engines: Vec<String> = words.iter().map_while(said).collect();
+    match &words[engines.len()..] {
+        [iii, args @ ..] if iii == "iii" => alone_with_iii(args, engines.last()),
         _ => within(command),
     }
 }
@@ -141,7 +193,7 @@ pub fn calls(command: &str) -> Vec<Call> {
 /// What stands after `iii call`, read for a function and what it is given even
 /// where [`call`] can't tell what each word is. Each id in it may be the one.
 fn loosely(args: &[&str]) -> Vec<Call> {
-    match call(args) {
+    match call(args, None) {
         Reading::Call(call) => return vec![call],
         Reading::Help => return Vec::new(),
         _ => {}
@@ -167,18 +219,24 @@ fn loosely(args: &[&str]) -> Vec<Call> {
     .collect()
 }
 
-fn alone_with_iii(args: &[String]) -> Reading {
+/// `engine`: the address that its environment says.
+fn alone_with_iii(args: &[String], engine: Option<&String>) -> Reading {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["-h" | "--help" | "-v" | "--version"] | ["help", ..] => Reading::Help,
-        [subcommand, rest @ ..] if CALLS.contains(subcommand) => call(rest),
+        [subcommand, rest @ ..] if CALLS.contains(subcommand) => {
+            call(rest, engine.map(String::as_str))
+        }
         _ => Reading::Other,
     }
 }
 
-fn call(args: &[&str]) -> Reading {
+fn call(args: &[&str], engine: Option<&str>) -> Reading {
+    let mut engine = engine.map(str::to_string);
     let (mut function_id, mut namespace) = (None, None);
     let (mut json, mut pairs) = (None, Vec::new());
+    // The older spelling of `--engine`.
+    let (mut address, mut port) = (None, None);
     let mut said = Vec::new();
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
@@ -201,7 +259,11 @@ fn call(args: &[&str]) -> Reading {
         match (option, value) {
             ("-h" | "--help", None) => return Reading::Help,
             ("--no-follow" | "--print-result", None) => {}
-            ("--json" | "--timeout-ms" | "-n" | "--namespace", value) => {
+            (
+                "--json" | "--timeout-ms" | "-n" | "--namespace" | "--engine" | "--address"
+                | "--port",
+                value,
+            ) => {
                 // Clap takes no value that looks like an option after a space.
                 let next = || args.next().filter(|next| !next.starts_with('-'));
                 let Some(value) = value.or_else(next) else {
@@ -210,6 +272,9 @@ fn call(args: &[&str]) -> Reading {
                 match option {
                     "--json" => json = Some(value.to_string()),
                     "--timeout-ms" => {}
+                    "--engine" => engine = Some(value.to_string()),
+                    "--address" => address = Some(value),
+                    "--port" => port = Some(value),
                     _ if !plain(value) => return Reading::Other,
                     _ => namespace = Some(value.to_string()),
                 }
@@ -220,7 +285,17 @@ fn call(args: &[&str]) -> Reading {
             _ => return Reading::Other,
         }
     }
+    match (&engine, address, port) {
+        (None, address, Some(port)) => {
+            engine = Some(format!("ws://{}:{port}", address.unwrap_or("127.0.0.1")));
+        }
+        (_, None, None) => {}
+        // Which one of them says is not read.
+        _ => return Reading::Other,
+    }
     match function_id {
+        // Another engine's functions are not this conversation's.
+        _ if engine.is_some_and(|engine| !is_this_engine(&engine)) => Reading::Other,
         Some(function_id) => Reading::Call(Call {
             function_id,
             namespace,

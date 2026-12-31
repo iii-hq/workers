@@ -1818,6 +1818,8 @@ async fn a_command_that_calls_what_the_policy_denies_is_refused() {
     assert!(!turn.options.functions.as_ref().unwrap().asks());
     let line = |line: &str| json!({ "command": line });
     let words = json!({ "command": "iii", "args": ["call", REFUND, "id=1"] });
+    // Whose folder it is isn't guessed: a plain call is one of this engine.
+    let in_a_project = json!({ "command": "iii call shop::refund", "cwd": "/home/ana/shop" });
     let piped = pipe(&[step(REFUND, json!({}))]);
     for (args, denies) in [
         (line("iii call shop::refund id=1"), Some(REFUND)),
@@ -1828,6 +1830,24 @@ async fn a_command_that_calls_what_the_policy_denies_is_refused() {
             Some(REFUND),
         ),
         (line("iii call shop::ship -n laptop"), Some(SHIP)),
+        (in_a_project, Some(REFUND)),
+        // This engine by its own address, and another one.
+        (
+            line("iii call shop::refund --engine ws://localhost:49134"),
+            Some(REFUND),
+        ),
+        (
+            line("III_URL=ws://127.0.0.1:49134 iii call shop::refund"),
+            Some(REFUND),
+        ),
+        (
+            line("iii call shop::refund --engine ws://127.0.0.1:49200"),
+            None,
+        ),
+        (
+            line("III_URL=ws://127.0.0.1:49200 iii call shop::refund"),
+            None,
+        ),
         (line("iii call shop::ship"), None),
         (line("iii compose ps | cat"), None),
         (line("$TOOL --version"), None),
@@ -1858,6 +1878,7 @@ async fn a_command_that_calls_what_the_policy_denies_is_refused() {
                         reason.contains("is denied in this conversation"),
                         "{reason}"
                     );
+                    assert!(reason.contains("`--engine`"), "{reason}");
                 }
                 _ => assert_eq!(runs(&outcome), denies.is_none(), "{args}: {outcome:?}"),
             }

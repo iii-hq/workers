@@ -131,6 +131,8 @@ async fn a_command_that_calls_what_the_policy_denies_never_reaches_it() {
         TurnEvents::register(&iii),
         harness::hooks::HookRegistry::register(&iii),
     ));
+    // As `main` does.
+    harness::limits::shell::speaks_to(iii.address());
     harness::functions::register_all(&iii, &deps);
     let registered = iii.wait_until_registered(Duration::from_secs(10)).await;
     registered.expect("the harness registered");
@@ -150,6 +152,13 @@ async fn a_command_that_calls_what_the_policy_denies_never_reaches_it() {
         for command in [
             format!("iii call {called} order=7"),
             format!(r#"iii trigger {called} --json '{{"order": 7}}'"#),
+            // This engine by its own address.
+            format!("iii call {called} order=7 --engine {}", engine.url),
+            format!("III_URL={} iii call {called} order=7", engine.url),
+            format!(
+                "iii call {called} order=7 --engine {}",
+                engine.url.replace("127.0.0.1", "localhost")
+            ),
         ] {
             seen.lock().unwrap().clear();
             let answer = stand_ins

@@ -139,9 +139,13 @@
   calls goes by the policy it was set up with.
 - **What a policy denies by name is denied to a plain `iii call` too.** A command of
   `shell::exec` or `shell::exec_bg` that is one `iii call` of a function that `deny` names is
-  refused, and the refusal says which. An allow list alone changes nothing there. The rule reads
-  a direct `iii call` and nothing that a script does, so a conversation that must not reach a
-  function should not have a shell.
+  refused, and the refusal says which. An allow list alone changes nothing there. A plain call
+  counts as one of this engine wherever it is typed: name a project's own engine with `--engine`.
+  The rule reads a direct `iii call` and nothing that a script does, so a conversation that must
+  not reach a function should not have a shell.
+- **`--engine` with this engine's own address is this engine.** Such an `iii call`, or one with
+  `III_URL=` in front, is read like a plain one, in every rule that reads the agent's commands.
+  With another address it is a call elsewhere, as before.
 - **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
   refuses it as a step too.
 - **An agent's validator and the conditions of its observers say whose conversation they
