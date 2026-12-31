@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * vectors/words.json, vectors/region.json, vectors/chat.json and
- * vectors/surface.json: what the hosts' own code for these rules of
- * catalog.json must find, worked out by the reference implementations here
- * (region's and surface's are in src/surface.mjs).
+ * vectors/words.json, vectors/region.json, vectors/chat.json,
+ * vectors/surface.json, vectors/parts.json and vectors/screen.json: what the
+ * hosts' own code for these rules of catalog.json must find, worked out by
+ * the reference implementations here (region's and surface's are in
+ * src/surface.mjs, those of parts in src/parts.mjs and its cases in
+ * parts-vectors.mjs, those of a screen in screen-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -85,6 +87,101 @@
  *     w, h], or null.
  *   handles: [{name, page, scale, out, resize, end}], a handle let go `out`
  *     dp further out than it was taken: end is the page's new {w, h?}.
+ * parts.json, `parts` (Ring, Road, Timeline with spans, Tiles): an object, a
+ *   list of cases for each rule. Lengths in dp, from the start side; angles
+ *   in turns, 0 at 12 o'clock and clockwise; times in epoch ms, with the
+ *   zone that says their days; now, where a case has it, is the clock.
+ *   Doubles compare within 1e-6. A key that isn't there is what the prop's
+ *   own absence is; null in a place: it isn't drawn.
+ *   stretches: [{name, length, parts, total?, least, done, review, doing,
+ *     todo | one}], parts.stretch: how long each state is, or the one state
+ *     all of it is drawn in. The counts themselves are parts.states.
+ *   rings: [{name, size, parts, total?, arcs?, numbers?, selected?, place,
+ *     taps?}], parts.ring and parts.chips. place: {z, w, v, c, p, R, r, h,
+ *     chip (how wide one is, 0: none)}, then inside and each of outside
+ *     (null: there is none; [] the dotted circle) with what is drawn over
+ *     its todo: {state, from, to, ends: [round, round]}, round ends lying
+ *     inside from..to. An arc that is a dot has `dot`, its state; one in a
+ *     tone has `tone`. chips: {id, n, at}, in the order they were placed.
+ *     taps: [{at: [x, y] from the ring's middle, y down, arc}], parts.press.
+ *   middles: [{name, size, h, words: {text, unit?, detail?}, text, detail}],
+ *     parts.middle: how wide the text and the unit would be at a size of
+ *     1 dp, and [w, h] of the detail as it is; the text's size (0: not
+ *     drawn) and whether the detail is.
+ *   roads: [{name, w, zone, from?, due?, lands?, now, place: {start, end,
+ *     now, due, lands, hue, dash, how}}], parts.road: the axis in ms, the
+ *     middle of each mark, how far the line is in the hue, from where to
+ *     where it is dashed, and how it lands: late, early (on the day too),
+ *     plain with no due day, or null.
+ *   lanes: [{name, zone, spans, lines, at}], parts.lines: how many lines,
+ *     and which is each span's, null for one that is skipped.
+ *   words: [{name, ends, now?, faces?, label, detail?, place}], parts.words:
+ *     ends, from where to where the capsule is in view; now, the middle of
+ *     its line; faces, from where to where they are together; label and
+ *     detail, how wide each is whole. place: {x, label, detail}: where they
+ *     begin, how wide the label is drawn, whether the detail is; null for
+ *     none.
+ *   written: [{name, spans, at, words, written}], parts.words: at, each
+ *     span's line; words, where its label and detail would stand by
+ *     themselves, [from, to], null for none; written, whether it has them,
+ *     beside the others of its line.
+ *   tall: [{name, lines, form, words?, small?, given?, place: {h, step, one,
+ *     height, middles}}], parts.lines: form wide, narrow (the words over the
+ *     lane not counted) or dense; words, how tall the track's own are;
+ *     small, that role's line height (16); given, the height the lane gets.
+ *     place: a capsule's height, from one line to the next, a lane with one
+ *     line, this one, and the middle of each line.
+ *   spans: [{name, from, to, w, h, now, zone, dense?, span, place}],
+ *     parts.span and parts.items: a strip w wide that shows from..to, with
+ *     capsules h tall. place: null when nothing of it is drawn; whole, its
+ *     capsule as if nothing cut it, [x, w]; box, what is in view; cut,
+ *     whether the axis cuts its start and its end; blocks, null when it is
+ *     drawn as a capsule; parts, from the whole capsule's start; due and
+ *     lands, the marks' middles, null out of the axis; way, what is dashed
+ *     up to where it lands; open, an open one's dotted line with no face
+ *     and no word; end, where the last thing drawn ends: a note begins 8 dp
+ *     after it. Of these box and open alone are cut at the axis's ends:
+ *     whole, blocks, parts, way and end are the numbers before it, and can
+ *     be under 0 or over w.
+ *   tiles: [{name, width, height?, gap?, ids, hidden?, layouts?, natural,
+ *     place: {layout, height, tiles: [{id, x, y, w, h}]}}], parts.tiles and
+ *     parts.heights: natural, how tall each child is by itself at any width;
+ *     hidden, the ids of children with visible false; height, the node's
+ *     own. place: which layout holds, how tall its rows are together, and
+ *     the tiles in its order, before they are rounded to pixels.
+ * screen.json, `remoteScreen` (foot, drag, sight) and `media.mark`: an
+ *   object, a list of cases for each rule. Lengths in dp, times in ms,
+ *   rectangles [x, y, w, h], colours #rrggbb. A key that isn't there: the
+ *   case has none. Doubles compare within 1e-6, colours within 2 of each of
+ *   r, g and b.
+ *   drags: [{name, slop, hold?, path: [[ms, [x, y] of each finger that is
+ *     down...]], says: [[ms, "up" | "down"]]}], remoteScreen.drag. No finger
+ *     at a time: the last is off, and what follows is another gesture. hold:
+ *     how long a finger rests to be a long press, for a script that listens
+ *     to it. says: at which of those times the event comes. A host whose
+ *     slop is its platform's gives its own code this one.
+ *   feet: [{name, foot, height, is}], the prop as it came, the node's height
+ *     and how high the foot is.
+ *   rows: [{name, box: [w, h], picture: [w, h], region, place}], the row the
+ *     foot goes on from: box is the page's, picture in px, region what is in
+ *     view (placed as region.json has it; null: the whole picture). place:
+ *     {row, pixels: [first, last], at: [from, to]}, its number and pixels in
+ *     the picture, from 0, and where it is across the box; null: the ground
+ *     is the app's. A host that works in whole px of its own may be 1 off.
+ *   inks: [{name, pixels, colours, drawn: [[at, colour]]}], a row's eight
+ *     colours, and what is seen of them at a place across it (0: its left, 1:
+ *     its right).
+ *   reads: [{name, news, reads}]: news, when there is another picture or
+ *     another row; reads, when the row is read. A reading takes no time here.
+ *   marks: [{name, box, picture, region, mark, part, line?, open?}],
+ *     media.mark: the prop as it came, the part that is left of it, or null;
+ *     line, the inner edge of the outline in the box; open: the box's end
+ *     cuts it, so it has no line there.
+ *   sights: [{name, steps: [{t, box, within, near}], runs: [[ms, runs]]}],
+ *     remoteScreen.sight: where the node is from t on, all of its ports, the
+ *     window first and then what scrolls it, in one place's dp; near: in
+ *     all of them, or as near as 120 dp to each, on each side by itself;
+ *     runs: when the view starts and stops, the last step staying as it is.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -95,6 +192,8 @@ import * as surface from '../src/surface.mjs'
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
 import { formatJson } from './gen-conformance.mjs'
+import { partsVectors } from './parts-vectors.mjs'
+import { screenVectors } from './screen-vectors.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { limits } = JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8'))
@@ -1384,6 +1483,8 @@ export function generateVectors() {
     ['vectors/region.json', `${formatJson(regions)}\n`],
     ['vectors/chat.json', `${formatJson(chats).replace(UNSEEN, escaped)}\n`],
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
+    ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
+    ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
   ]
 }
 

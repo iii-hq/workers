@@ -56,15 +56,24 @@ export function pendingApprovalRevision(record: PendingApprovalRecord): string {
   ])
 }
 
-/** Record a pending revision; false means this exact event was already seen. */
+/**
+ * Record a pending revision; false means this exact event was already seen,
+ * or a later hold of the slot: a slow list-pending reply can bring the one
+ * before it.
+ */
 export function acceptPendingApprovalRevision(
-  seen: Map<string, string>,
+  seen: Map<string, PendingApprovalRecord>,
   record: PendingApprovalRecord,
 ): boolean {
   const key = pendingApprovalKey(record)
-  const revision = pendingApprovalRevision(record)
-  if (seen.get(key) === revision) return false
-  seen.set(key, revision)
+  const last = seen.get(key)
+  if (
+    last &&
+    (last.pending_at > record.pending_at ||
+      pendingApprovalRevision(last) === pendingApprovalRevision(record))
+  )
+    return false
+  seen.set(key, record)
   return true
 }
 
