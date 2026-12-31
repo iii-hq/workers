@@ -4204,6 +4204,7 @@ mod tests {
                     .as_object()
                     .cloned(),
                 unset: None,
+                set_new: None,
                 touch: None,
             })
             .await
@@ -4227,6 +4228,7 @@ mod tests {
                 description: None,
                 set: on_branch("fix/till").as_object().cloned(),
                 unset: None,
+                set_new: None,
                 touch: Some(false),
             })
             .await
