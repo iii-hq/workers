@@ -130,11 +130,16 @@ async fn callers_observers_and_traces() {
         return;
     };
     let probe = engine.client("control", None).await;
+    // The engine has a span only for a call of its own functions, made while another one runs.
+    let asking = probe.clone();
     probe.register_function(
-        "control::echo",
-        RegisterFunction::new(|payload: Value| Ok::<Value, Error>(payload)),
+        "control::last",
+        RegisterFunction::new_async(move |_: Value| {
+            let asking = asking.clone();
+            async move { call(&asking, "engine::functions::list", json!({})).await }
+        }),
     );
-    wait_for(&probe, "control::echo").await;
+    wait_for(&probe, "control::last").await;
     let page = engine.client("browser:0a1b2c3d", None).await;
 
     let provider = StandIn::start().await;
@@ -303,7 +308,7 @@ async fn callers_observers_and_traces() {
 
     // Everything above is in the traces, and none of them holds a value.
     let last = traces::now();
-    call(&page, "control::echo", json!({})).await.unwrap();
+    call(&page, "control::last", json!({})).await.unwrap();
     let all = traces::after(&probe, last, &["iii", "on_an_engine"]).await;
     assert!(all.contains(ids::GET_TOKEN), "its calls left no trace");
     let verifier = &provider.asked()[0]["code_verifier"];
