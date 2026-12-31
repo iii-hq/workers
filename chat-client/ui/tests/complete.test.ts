@@ -78,6 +78,13 @@ describe('what is offered', () => {
     expect(offered('#acao')).toEqual(['#ação'])
   })
 
+  it('no private channel where everybody reads', () => {
+    const hiring = { ...launch, id: 'h', kind: 'private', title: 'hiring' } as Conversation
+    const conversations = [launch, hiring]
+    expect(offered('#', { conversations })).toEqual(['#launch'])
+    expect(offered('#', { conversations, conversation: hiring })).toEqual(['#launch', '#hiring'])
+  })
+
   it('the emoji of the team first', () => {
     const [first, ...rest] = choicesFor(around, ':ship', 5)
     expect(first).toMatchObject({ insert: ':ship_day: ', label: ':ship_day:', hint: 'Team' })

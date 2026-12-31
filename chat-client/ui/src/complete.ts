@@ -111,6 +111,8 @@ export function choicesFor(around: Around, text: string, caret: number): Choice[
     return (
       around.conversations
         .filter((c) => c.kind !== 'direct' && !c.archived && bare(c.title).startsWith(bare(query)))
+        // Who reads an open channel may not be in a private one: its name is not for everybody.
+        .filter((c) => c.kind === 'open' || around.conversation.kind !== 'open')
         .slice(0, MOST)
         .map((c) => ({ key: c.id, insert: `#${c.title} `, label: `#${c.title}`, hint: c.topic }))
     )
