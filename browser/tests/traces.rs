@@ -1,7 +1,8 @@
-//! What is typed in a page, what a page shows and its pictures go to who
-//! asked, and nowhere else. The real binary runs against an engine in this
-//! process that keeps what it sends as telemetry. No page is needed: a call's
-//! input is recorded before the call looks for its tab.
+//! What is typed in a page, what a page shows, its pictures and what a fetch
+//! takes go to who asked, and nowhere else. The real binary runs against an
+//! engine in this process that keeps what it sends as telemetry. No page is
+//! needed: a call's input is recorded before the call looks for its tab or for
+//! the address to fetch.
 #![cfg(unix)]
 
 use std::process::{Command, Stdio};
@@ -131,6 +132,14 @@ async fn typed_text_and_pictures_stay_out_of_the_traces() {
         "frame",
         "on-frame-event",
         "on-picked",
+        "fetch",
+        "stealthy-fetch",
+        "dynamic-fetch",
+        "auto-fetch",
+        "screenshot-url",
+        "session-open",
+        "session-fetch",
+        "crawl",
         "styles::read",
     ];
     let marker = |name: &str| format!("made-up-Passw0rd-in-{name}.");

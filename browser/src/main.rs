@@ -137,6 +137,7 @@ async fn main() -> Result<()> {
         .context("loading browser configuration")?;
     // The engine answered, so the SDK's tracer provider is in place.
     iii_quiet_traces::install(&UNTRACED);
+    iii_quiet_traces::install(&scrapling::UNOBSERVED);
     let scrapling_startup = cfg.scrapling.startup_snapshot();
     scrapling::adaptive::configure(&scrapling_startup.adaptive_storage_path)
         .map_err(anyhow::Error::msg)
