@@ -230,7 +230,9 @@ it('reads nothing more for a search typed past', async () => {
     entries: [],
     unread: 0,
   })
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  // The settings among the results ask for things of their own.
+  const reads = mocks.call.mock.calls.filter(([id]) => id === 'session::get')
+  expect(reads).toEqual([])
 })
 
 it('shows what it knows at once, and reads a chat once while it is open', async () => {

@@ -46,6 +46,13 @@
           "$ref": "#/definitions/Asked"
         }
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "download": {
         "description": "Set when the url was a file: Chromium downloaded it instead of loading a page, and the tab stays on the page it was on. The file is listed by `browser::downloads::list`; read it with `browser::download` and this guid once it completes.",
         "anyOf": [
@@ -64,9 +71,23 @@
           "null"
         ]
       },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "description": "False when the tab shows Chromium's error page instead of the site; see `error`.",
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "timed_out": {
         "description": "True when the load event did not fire inside the timeout; the page may still be usable; snapshot to check.",
