@@ -25,6 +25,8 @@ pub const MAX_BOOKMARKS: usize = 20;
 pub const MAX_BOOKMARK_TITLE: usize = 100;
 pub const MAX_EMOJI_NAME: usize = 32;
 pub const MAX_EMOJI_IMAGE: u64 = 256 * 1024;
+/// How many emoji a team has.
+pub const MAX_EMOJI: usize = 500;
 pub const MAX_PERSONAL_KEY: usize = 200;
 /// Bytes of the JSON of what a person keeps under one key: a draft of [`MAX_TEXT`] fits, whatever it is written in.
 pub const MAX_PERSONAL: usize = 64 * 1024;

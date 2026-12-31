@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
 use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
 use iii_chat_protocol::conversation::{EpochKey, KeyBatch, Kind, Op, channel_id, direct_id};
-use iii_chat_protocol::entry::{Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, Text};
+use iii_chat_protocol::entry::{
+    Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, FileRef, Text,
+};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{Signed, codes, hash};
 use iii_chat_server::service::{Caller, Push, Service};
@@ -1208,4 +1210,77 @@ fn the_new_kinds_stand_where_they_belong() {
         .unwrap();
     world.append("ana", delete, vec![]).unwrap();
     assert!(world.entries("ana", &side)[2].signed.is_none());
+}
+
+#[test]
+fn an_emoji_is_of_who_added_it_and_an_admin_may_take_it_away() {
+    let world = World::new();
+    let admin = |name: &str| Member {
+        admin: name == "caio",
+        ..member(name)
+    };
+    let team = ["ana", "bia", "caio", "dani"].map(admin).to_vec();
+    world.service.set_team(team).unwrap();
+    let change = Op::Create {
+        kind: Kind::Open,
+        name: "general".into(),
+        topic: String::new(),
+        members: ["ana", "bia", "caio"].map(str::to_owned).to_vec(),
+        main: true,
+        salt: "0123456789abcdef".into(),
+    };
+    let main = channel_id("ana", &change).unwrap();
+    world.change("ana", &main, change, vec![]).unwrap();
+    let picture = |name: &str| {
+        let file = id();
+        let put =
+            json!({ "conversation": main, "id": file, "index": 0, "total": 1, "data": "aGk" });
+        world.call(name, api::FILE_PUT, put).unwrap();
+        file
+    };
+    let is_there = |file: &str| {
+        let get = json!({ "conversation": main, "id": file, "index": 0 });
+        world.call("bia", api::FILE_GET, get).is_ok()
+    };
+    let set = |name: &str, file: Option<&String>| {
+        let file = file.map(|id| FileRef {
+            id: id.clone(),
+            name: "shipit.png".into(),
+            mime: "image/png".into(),
+            size: 2,
+            sha256: String::new(),
+            key: None,
+            width: Some(128),
+            height: Some(128),
+        });
+        let content = Content::Emoji {
+            name: "shipit".into(),
+            file,
+        };
+        let entry = world
+            .author(name, &main, &id())
+            .sign(Body::Open { content })
+            .unwrap();
+        world.append(name, entry, vec![]).map(drop)
+    };
+    let (first, second) = (picture("ana"), picture("bia"));
+    set("ana", Some(&first)).unwrap();
+    assert_eq!(set("bia", Some(&second)).unwrap_err(), "NAME_TAKEN");
+    assert_eq!(set("bia", None).unwrap_err(), "NOT_ALLOWED");
+    assert!(is_there(&first));
+
+    // Who added it gives it another picture; nobody needs the one before.
+    let better = picture("ana");
+    set("ana", Some(&better)).unwrap();
+    assert!(!is_there(&first) && is_there(&better));
+
+    set("caio", None).unwrap();
+    assert!(!is_there(&better));
+    // The name is free again, also after a restart.
+    let folder = world.folder;
+    drop(world.service);
+    let service = Service::open(folder.path(), 1024 * 1024).unwrap();
+    let store = iii_chat_server::store::Store::open(folder.path()).unwrap();
+    assert_eq!(store.emoji("shipit").unwrap(), None);
+    drop(service);
 }
