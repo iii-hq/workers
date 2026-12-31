@@ -35,6 +35,13 @@ export interface SkillEntry {
   description: string
   modified_at: string
   disable_model_invocation: boolean
+  /** Where it comes from: `kit` and `worker` name their owner, `local` is this
+   *  project, `global` the person's own folder. Absent on older Directory workers. */
+  source?: {
+    kind: string
+    kit?: string | null
+    worker?: string | null
+  } | null
 }
 
 export interface SkillBody {
