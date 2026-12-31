@@ -46,12 +46,13 @@ export function htmlPreviewLimits(contents: string): string | null {
 
 /** An HTML file as the preview's frame gets it: the page shows what is in the
     file and loads nothing. The policy does not cover what `<link>` and frames
-    open, so those tags become `<basefont>`, which does nothing, holds nothing
-    and may stand in `<head>`: the rest of the page keeps its structure. A byte
-    order mark at the file's start is dropped: after the prefix it would be
+    open. `<link>` and `<frame>` become `<basefont>`, which does nothing, holds
+    nothing and may stand in `<head>`; `<iframe>` becomes `<noembed>`, whose
+    content is not drawn either: the rest of the page keeps its structure. A
+    byte order mark at the file's start is dropped: after the prefix it would be
     page text and end the head early. */
 export function quietPage(contents: string): string {
-  return `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">${contents.replace(/^\uFEFF/, '').replace(/<(?:link|i?frame)(?=[\s/>])/gi, '<basefont')}`
+  return `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">${contents.replace(/^\uFEFF/, '').replace(/<(\/?)iframe(?=[\s/>])/gi, '<$1noembed').replace(/<(?:link|frame)(?=[\s/>])/gi, '<basefont')}`
 }
 
 export function richPreviewNode(path: string, contents: string): React.ReactNode | null {

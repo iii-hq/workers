@@ -538,6 +538,14 @@ describe('quietPage', () => {
     expect(page.body.textContent).toBe('Hi')
   })
 
+  it("does not draw what an embedded page's tags hold", () => {
+    const page = parse(
+      '<h1>Hi</h1><IFrame src="a.html">Loading <b>this</b><style>p{color:red}</style></iframe ><p>After</p>',
+    )
+    expect(page.querySelector('b, style')).toBeNull()
+    expect(page.querySelector('body > p')?.textContent).toBe('After')
+  })
+
   it('leaves names that only start the same', () => {
     const file =
       '<linkage>a</linkage><link-list>b</link-list><framed>c</framed>'
