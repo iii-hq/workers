@@ -29,6 +29,7 @@ export const EVENT = {
   handoffRequested: 'browser::on-handoff-requested',
   handoffResolved: 'browser::on-handoff-resolved',
   installProgress: 'browser::on-chromium-install-progress',
+  step: 'browser::on-step',
 } as const
 
 /** The tab list re-reads on these: opened, closed, slept/woke/retitled, navigated. */
@@ -91,6 +92,7 @@ export const WIRE = {
   resize: {
     fn: 'browser::resize',
     args: {
+      by: 'person',
       session_id: '$session',
       width: '$w',
       height: '$h',
@@ -107,28 +109,29 @@ export const WIRE = {
     edit: {
       fn: 'browser::field::edit',
       // By this name the engine's traces keep nothing of what is written.
-      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
     },
     step: {
       fn: 'browser::field::step',
-      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
     },
   },
   ask: {
     events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
-    read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { by: 'person', session_id: '$session' } },
     answer: {
       fn: 'browser::ask::answer',
-      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
     },
     file: {
       fn: 'browser::ask::file',
-      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_file: '$file' },
     },
   },
   input: {
     fn: 'browser::act',
     tap: {
+      by: 'person',
       session_id: '$session',
       action: 'click',
       x: '$x',
@@ -138,6 +141,7 @@ export const WIRE = {
       ghost_cursor: false,
     },
     scroll: {
+      by: 'person',
       session_id: '$session',
       action: 'scroll',
       x: '$x',
@@ -146,12 +150,75 @@ export const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
-    key: { session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
+    type: { by: 'person', session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { by: 'person', session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 } as const satisfies JsonObject
 
+/**
+ * A tab as a small picture that moves, once a second: it wakes no tab, it is
+ * nobody who watches, and nothing of it goes back to the page. The host stops
+ * it out of sight.
+ */
+export const PREVIEW_WIRE = {
+  frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000, preview: true },
+    window: 1,
+  },
+  start: {
+    fn: 'browser::screencast::start',
+    args: {
+      session_id: '$session',
+      viewer_id: '$viewer',
+      lease_ms: 20000,
+      preview: true,
+      max_width: 340,
+      every_ms: 1000,
+    },
+    renewMs: 6000,
+  },
+  stop: { fn: 'browser::screencast::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+} as const satisfies JsonObject
+
 // ── Payloads ────────────────────────────────────────────────────────────────
+
+/** One step of an agent in a tab, in the worker's own words. */
+export interface Step {
+  /** Rises from step to step. */
+  id: number
+  /** Rises with each change: of two with one `id` the higher is so, also after its end. */
+  rev: number
+  text: string
+  /** In ms. */
+  began: number
+  /** Null: it is under way. */
+  ended: number | null
+  ok: boolean | null
+}
+
+/** One of the Chat, which may have no name yet. */
+export interface Conversation {
+  id: string
+  name?: string
+}
+
+/**
+ * Who has a tab's page: an agent that acts there, nobody but the person it
+ * asked (`asked`), or a person who took it for themselves.
+ */
+export interface Holder {
+  kind: 'agent' | 'asked' | 'person'
+  /** Whose agent it is. */
+  conversation?: Conversation
+  /** In ms. */
+  since?: number
+  /** What the agent asked, while nobody did it. */
+  request?: WaitingHandoff
+  /** The newest step of an agent that has the page. */
+  step?: Step
+}
 
 /** `SessionInfo` (browser/src/functions/sessions.rs). */
 export interface SessionInfo {
@@ -171,6 +238,14 @@ export interface SessionInfo {
   opener?: string
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
+  /** How many questions of the page's own wait for an answer (an alert, a list to choose from…). */
+  asks?: number
+  /** Whose agent opened the tab. */
+  conversation?: Conversation
+  /** Null: nobody has the page. */
+  holder?: Holder | null
+  /** Something here waits for a person: see {@link waitsFor}. */
+  waits?: boolean
 }
 
 export interface WaitingHandoff {
@@ -178,7 +253,13 @@ export interface WaitingHandoff {
   instructions?: string
   /** The words on the button that confirms. */
   confirm_label?: string
+  /** When it was asked, in ms. */
+  timestamp?: number
 }
+
+/** Whether tab `s` can't go on without a person. */
+export const waitsFor = (s: SessionInfo): boolean =>
+  s.holder?.kind === 'asked' || !!s.holder?.request || !!s.handoffs?.length || (s.asks ?? 0) > 0
 
 export interface StartResult {
   session_id: string
@@ -302,6 +383,15 @@ export interface SessionUpdated {
   active: boolean
   url: string
   title?: string
+  /** Null: nobody has the page. Absent from a worker that doesn't say. */
+  holder?: unknown
+  /** Absent from a worker that says it in its list alone. */
+  asks?: unknown
+}
+
+export interface StepEvent {
+  session_id: string
+  step?: unknown
 }
 
 export interface Navigated {
@@ -340,11 +430,14 @@ const LOAD_TIMEOUT = 45_000
  * timeout on its own too: the UI state behind a call (the list's read, New
  * tab, the history buttons, the loading bar) must recover even when the
  * host does not enforce it. A late answer is dropped.
+ *
+ * `by`: agents call the same functions, and are kept out of a page that a
+ * person took for themselves.
  */
 function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), timeoutMs)
-    iii.call<T>(`browser::${fn}`, payload, { timeoutMs }).then(
+    iii.call<T>(`browser::${fn}`, { ...payload, by: 'person' }, { timeoutMs }).then(
       (value) => {
         clearTimeout(timer)
         resolve(value)
@@ -356,6 +449,9 @@ function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): 
     )
   })
 }
+
+/** This app, where the worker asks which screen it is. */
+const VIEWER = `native-ui-${Math.random().toString(36).slice(2, 10)}`
 
 export const browser = {
   list: () => call<{ sessions?: unknown }>('sessions::list', {}).then((r) => sessionsOf(r?.sessions)),
@@ -399,6 +495,13 @@ export const browser = {
     call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
+  /** The page is the person's alone: agents look at it, and their acts are not done, until {@link browser.giveBack}. */
+  take: (session: string) =>
+    call<{ ok: boolean; holder?: unknown }>('sessions::take', { session_id: session, viewer_id: VIEWER }),
+  giveBack: (session: string) =>
+    call<{ ok: boolean; holder?: unknown }>('sessions::give_back', { session_id: session }),
+  steps: (session: string) =>
+    call<{ steps?: unknown }>('steps::read', { session_id: session }).then((r) => stepsOf(r?.steps)),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
   chromiumInstall: () => call<InstallResult>('chromium::install', {}),
 }
@@ -423,6 +526,11 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.active === 'boolean') s.active = e.active
     if (typeof e.opener === 'string') s.opener = e.opener
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
+    if (isNumber(e.last_used_ms)) s.last_used_ms = e.last_used_ms
+    s.asks = isNumber(e.asks) ? e.asks : 0
+    s.conversation = conversationOf(e.conversation)
+    s.holder = holderOf(e.holder)
+    s.waits = waitsFor(s)
     byId.delete(id)
     byId.set(id, s)
   }
@@ -431,6 +539,44 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
 
 const isWaitingHandoff = (h: unknown): h is WaitingHandoff =>
   typeof (h as WaitingHandoff | null)?.handoff_id === 'string'
+
+const isNumber = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+
+function conversationOf(raw: unknown): Conversation | undefined {
+  const c = raw as { id?: unknown; name?: unknown } | null | undefined
+  if (typeof c?.id !== 'string') return undefined
+  return typeof c.name === 'string' && c.name ? { id: c.id, name: c.name } : { id: c.id }
+}
+
+/** Who has a page, as the worker says it; null for nobody, and for what this app doesn't know. */
+export function holderOf(raw: unknown): Holder | null {
+  const h = raw as Record<string, unknown> | null
+  if (!h || typeof h !== 'object' || (h.kind !== 'agent' && h.kind !== 'asked' && h.kind !== 'person')) return null
+  const holder: Holder = { kind: h.kind }
+  const whose = conversationOf(h.conversation)
+  if (whose) holder.conversation = whose
+  if (isNumber(h.since)) holder.since = h.since
+  if (isWaitingHandoff(h.request)) holder.request = h.request
+  const step = stepOf(h.step)
+  if (step) holder.step = step
+  return holder
+}
+
+export function stepOf(raw: unknown): Step | null {
+  const s = raw as Record<string, unknown> | null
+  if (!s || typeof s !== 'object' || !isNumber(s.id) || !isNumber(s.rev) || typeof s.text !== 'string') return null
+  return {
+    id: s.id,
+    rev: s.rev,
+    text: s.text,
+    began: isNumber(s.began) ? s.began : 0,
+    ended: isNumber(s.ended) ? s.ended : null,
+    ok: typeof s.ok === 'boolean' ? s.ok : null,
+  }
+}
+
+const stepsOf = (raw: unknown): Step[] =>
+  Array.isArray(raw) ? raw.map(stepOf).filter((s): s is Step => s !== null) : []
 
 function readOpts(opts: { pattern?: string; sinceSeq?: number; limit: number }): JsonObject {
   return compact({ pattern: opts.pattern || undefined, since_seq: opts.sinceSeq || undefined, limit: opts.limit })
