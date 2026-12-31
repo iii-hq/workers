@@ -635,6 +635,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: database/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   fixture-database-harness:
     source:
@@ -2474,6 +2493,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: storage/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: storage/native-ui
         runtime:
           name: node
           version: 22.20.0

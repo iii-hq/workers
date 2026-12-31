@@ -312,6 +312,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
+        || function_id == "storage::readForMessage"
         || [
             // What waits for the person, their decision about it, how much is
             // asked at all, and the events that carry the waiting calls.

@@ -173,6 +173,38 @@ export interface DividerProps extends CommonProps {
   zone?: Prop<string>
 }
 
+/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the bright one it has on a dark ground, in a light app too: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. */
+export interface BandProps extends CommonProps {
+  gap?: Prop<number>
+  /** As Column.align. */
+  align?: Prop<CrossAlign>
+  /** As Column.justify. */
+  justify?: Prop<MainArrange>
+  children?: JSX.Element
+}
+
+/** Head (8). Catalogue 10: the first line of a message: the worker's glyph, what the message is about, what that is called, and one small control. 46 dp tall, all of it on one line, with its own padding: 14 dp at the start, and at the end 8 with children or a code that is pressed, else 14. The glyph is on the worker's tile at rest, 22 dp, and the title 9 dp after it, 13 dp in semibold, cut with …; the rest stands at the end. In a Band there is no tile: the glyph alone, 18 dp, in the ink. */
+export interface HeadProps extends CommonProps {
+  /** null: the worker's own name. */
+  title?: Prop<string>
+  /** Another glyph in the place of the worker's. */
+  icon?: Prop<IconName>
+  /** What it is called where it lives (ACME-23, #482), in code, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page. */
+  code?: Prop<string>
+  onPress?: (item?: any) => void
+  children?: JSX.Element
+}
+
+/** Places (9). Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 98 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 412 dp of its own width (a message of 440): 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 115 tall, 5 dp from the edges, 8 dp of padding. On the sheet a Text of role title is 15 dp in semibold on lines of 19, narrow 13 on 16, and one of role small is in medium. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at. */
+export interface PlacesProps extends CommonProps {
+  /** The places, in order: 2 to 5. */
+  titles?: Prop<readonly string[]>
+  /** The one it is in; any other number: none of them, and the children aren't drawn. */
+  at?: Prop<number>
+  onSelect?: (index: number) => void
+  children?: JSX.Element
+}
+
 /** Text (10). */
 export interface TextProps extends CommonProps {
   text?: Prop<string>
@@ -186,6 +218,8 @@ export interface TextProps extends CommonProps {
   overflow?: Prop<Overflow>
   /** Catalogue 6: the size of the letters, for a figure larger than the largest role: 16 to 120 (clamped), in the unit a role's size has, so it grows with the person's text size; null = the role's. The role gives the face and the weight. From 32 up a line is 1.1 times as tall and letters 0.02 em closer; under 32 the role's own line to size and its letters. It wraps, cuts and takes maxLines as any Text, and never shrinks to fit. */
   size?: Prop<number>
+  /** Catalogue 10: what its last picture says in the place of text (message.life): for words that are on screen because a person asked to see them now, and shouldn't stay there once nobody looks. null = text. */
+  still?: Prop<string>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
@@ -996,6 +1030,18 @@ export interface RoadProps extends CommonProps {
   words?: Prop<RoadWords>
 }
 
+/** Crew (91). Catalogue 10: an i for each thing, side by side on one line: the checks of a pull request, the runs of a day. An i is a body and a head as wide as it, half a width over it, with two eyes in what it stands on: the figure of iii. Where each stands and how tall it is: messages.mjs › crewOf, in dp, with vectors. It is as wide as its parent and takes no touch. */
+export interface CrewProps extends CommonProps {
+  /** Required: what a screen reader says for all of it (4 of 5 checks passed). */
+  label?: Prop<string>
+  /** [{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line 6 dp under it, cut with …; with one label or more each i stands at the start of its share of the width, else in the middle of it. */
+  items?: Prop<JsonValue>
+  /** How wide an i is, held within 4 and 40; less where they don't fit (crewOf). */
+  size?: Prop<number>
+  /** The words of the line they stand on (00:00, 12:00, 24:00): 2 dp of the ink under their feet, as wide as the node, and 6 dp under it the words in codeSmall, the first from its start, the last to its end and the others evenly between. The labels aren't drawn then. */
+  axis?: Prop<readonly string[]>
+}
+
 /** Page (40). */
 export interface PageProps extends CommonProps {
   title?: Prop<string>
@@ -1041,6 +1087,19 @@ export interface WidgetProps extends CommonProps {
   open?: Prop<string>
   /** The params of that page. */
   openParams?: Prop<JsonValue>
+  body?: JSX.Element
+  /** Slot 0 (`body`). */
+  children?: JSX.Element
+}
+
+/** Message (43). Catalogue 10: the root of a message of the Chat (the message section). The SDK makes it around what the view renders: a script doesn't. With nothing in its body the message can't be drawn (message.cant). */
+export interface MessageProps extends CommonProps {
+  /** The message in words, from its declaration's text, at most limits.maxMessageTextChars: what is found, copied, read aloud, and drawn where the body can't be. null: there is none. */
+  text?: Prop<string>
+  /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
+  left?: Prop<JsonValue>
+  /** How many of params.calls all of this is of: a host that gave it more keeps the rows of those until they are counted here (message.rows). null: every one it was given. */
+  calls?: Prop<number>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element

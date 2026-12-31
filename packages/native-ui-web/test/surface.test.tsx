@@ -835,10 +835,11 @@ describe('files that go out', () => {
 })
 
 describe('what this host does not draw', () => {
-  it('is some of what catalogue 5 added, and Video', () => {
+  it('is some of what catalogue 5 added, Video, and what the messages of the Chat are made of', () => {
     const missing = [...typesByName.keys()].filter((name) => !ALL_COMPONENTS[name])
+    const messages = ['Band', 'Crew', 'Head', 'Message', 'Places']
     expect(missing.sort()).toEqual(
-      ['DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video'].sort(),
+      [...messages, 'DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video'].sort(),
     )
   })
 

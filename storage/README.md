@@ -829,6 +829,22 @@ bucket mappings and presents only the fields relevant to Local, S3, GCS, R2,
 or another worker. Saved changes are applied live; no storage setting requires a worker
 restart.
 
+## In the Chat
+
+Where a file was put in a bucket in a conversation of the iii app (`putObject`,
+`uploadFinish`, `completeMultipartUpload`, `copyObject`, `moveObject`), by any
+agent, also one that runs `iii call storage::putObject …` in its shell, the
+Chat shows the file instead of the call: a picture, a video that plays, or its
+name, with its size and bucket, "Copy link" (its `iii://storage/…` reference)
+and "Open", which goes to it in Storage. All that one answer put is one
+message. A file sent straight to the bucket with a signed URL is no call of
+this worker's, so it has none.
+
+It is built from `native-ui/` (`@iii-dev/native-ui`, "Messages of the Chat")
+and served by `storage::native-ui`; what it draws is read through
+`storage::readForMessage`, a file or a light copy of a picture in parts, for
+the version that was put. Both are internal, and agents may call neither.
+
 ## Bucket management
 
 Bucket editors (the console, the iii app) create and change buckets through

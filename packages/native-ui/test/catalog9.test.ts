@@ -41,7 +41,7 @@ describe('what catalogue 9 adds to the schema', () => {
 })
 
 describe('iii.env.catalog', () => {
-  it.each([1, 5, 8, 9, 11])('is what the app draws: %i, once it said so', async (draws) => {
+  it.each([1, 5, 8, 9, 10, 11])('is what the app draws: %i, once it said so', async (draws) => {
     const h = await mounted('screen9', { catalog: draws })
     expect(h.prop('draws', 'text')).toBe(`1 then ${draws}`)
   })
@@ -50,8 +50,8 @@ describe('iii.env.catalog', () => {
     const h = await mounted('screen9')
     expect(log(h)).toBe('')
     await h.env({ windowClass: 'wide' })
-    expect(log(h)).toBe('windowClass on 11')
-    expect(h.prop('draws', 'text')).toBe('1 then 11')
+    expect(log(h)).toBe(`windowClass on ${catalog.catalogVersion}`)
+    expect(h.prop('draws', 'text')).toBe(`1 then ${catalog.catalogVersion}`)
   })
 })
 

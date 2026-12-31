@@ -10,6 +10,8 @@ export interface ReadyInfo {
   pages: { name: string; modal: boolean; fullScreen: boolean }[]
   /** Catalogue 4: the widget declarations (absent when the app has none). */
   widgets?: WidgetDeclaration[]
+  /** Catalogue 10: the message declarations (absent when the app has none). */
+  messages?: MessageDeclaration[]
 }
 
 /** A widget as `ready.widgets`, `native.widgets.json` and the descriptor carry it. */
@@ -24,8 +26,19 @@ export interface WidgetDeclaration {
   params: Record<string, unknown>[]
 }
 
+/** A message as `ready.messages`, `native.messages.json` and the descriptor carry it. */
+export interface MessageDeclaration {
+  id: string
+  of: string[]
+  when: 'done' | 'started'
+  catalog: number
+  reads?: string[]
+}
+
 /** `native.js` → `native.widgets.json`. */
 export declare function widgetsFileOf(outfile: string): string
+/** `native.js` → `native.messages.json`. */
+export declare function messagesFileOf(outfile: string): string
 
 export interface BuildResult {
   /** Absolute path of the bundle written. */
@@ -42,6 +55,10 @@ export interface BuildResult {
   widgets: WidgetDeclaration[]
   /** Where they were written (`widgetsFileOf(outfile)`), or null when the app has none. */
   widgetsFile: string | null
+  /** The message declarations (empty without messages or without the smoke run). */
+  messages: MessageDeclaration[]
+  /** Where they were written (`messagesFileOf(outfile)`), or null when the app has none. */
+  messagesFile: string | null
 }
 
 export interface BuildOptions {

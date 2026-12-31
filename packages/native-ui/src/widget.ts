@@ -509,6 +509,12 @@ export interface WidgetHandle<P extends Record<string, ParamSpec> = Record<strin
 
 export const WidgetContext = /* @__PURE__ */ createContext<WidgetHandle>()
 
+/** The width of the body of the widget being drawn; nothing outside one. */
+export function useWidgetSurface(): Accessor<number> | undefined {
+  const handle = useContext(WidgetContext)
+  return handle && (() => handle.box().w)
+}
+
 /** The widget being rendered: its size, box and parameters, as signals. */
 export function useWidget<W extends WidgetDefinition = WidgetDefinition>(): W extends WidgetDefinition<infer P>
   ? WidgetHandle<P>

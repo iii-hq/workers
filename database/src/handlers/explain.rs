@@ -202,6 +202,7 @@ pub async fn handle(state: &AppState, req: ExplainReq) -> Result<ExplainResp, St
             sql: prefixed,
             params: req.params,
             timeout_ms: req.timeout_ms,
+            show: None,
             record_history: false,
             max_rows: None,
         },
