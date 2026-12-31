@@ -110,7 +110,7 @@
   box-decoration-break: clone;
 }
 .nui-root .nui-msg-drawn [data-fill="code"] {
-  background: var(--nui-nav-active);
+  background: var(--nui-elevated);
 }
 .nui-root .nui-msg-drawn [data-fill="name"],
 .nui-root .nui-md-name {

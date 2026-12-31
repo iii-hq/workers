@@ -558,7 +558,7 @@ export interface CardProps extends CommonProps {
   gap?: Prop<number>
   /** Not default: the border and a faint fill in this tone (attention for a question waiting, danger for a failure, success, accent). */
   tone?: Prop<Tone>
-  /** Catalogue 13: card: as it is. quiet: something quoted, or in passing: no edge, the fill of a selected ListRow, corners of 9, and its own padding 7 dp above and below and 11 at the sides. raised: what floats over a page, as the card around a MessageField: the hairline, corners of 18, the ground a menu has, the theme's floating shadow (none in the dark theme), and no padding of its own: what is in it brings its own, and is cut by the corners. A padding given wins in all three; selected and tone colour each as they do a card. */
+  /** Catalogue 13: card: as it is. quiet: something quoted, or in passing: no edge, the fill of a selected ListRow, corners of 9, and its own padding 7 dp above and below and 11 at the sides. raised: what floats over a page, as the card around a MessageField: the hairline, corners of 18, the ground a menu has, the theme's floating shadow (none in the dark theme), and no padding of its own: what is in it brings its own, and is cut by the corners. A selected ListRow and a quiet Card anywhere in a raised one have the fill of code there, the theme's elevated: the one they have on a page is a menu's own ground in a dark theme. A padding given wins in all three; selected and tone colour each as they do a card. */
   kind?: Prop<CardKind>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void

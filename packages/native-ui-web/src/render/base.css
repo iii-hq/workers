@@ -1193,6 +1193,8 @@
   border-radius: 9px;
 }
 .nui-root .nui-card[data-kind="raised"] {
+  /* What is selected in it: the fill of a page is the ground of a menu in a dark theme. */
+  --nui-nav-active: var(--nui-elevated);
   border-radius: 18px;
   box-shadow: var(--nui-shadow-floating);
   overflow: hidden;
