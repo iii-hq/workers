@@ -5,6 +5,8 @@ use atlassian::error::codes;
 use atlassian::jira::reads::{Jira, SearchRequest, SprintState};
 use serde_json::{Value, json};
 use support::{AT_SITE, EMAIL, HOST, World, answer, person};
+use wiremock::Mock;
+use wiremock::matchers::{path, query_param};
 
 const API: &str = "/example.atlassian.net/rest/api/3";
 const AGILE: &str = "/example.atlassian.net/rest/agile/1.0";
@@ -228,12 +230,32 @@ async fn a17e_people_come_without_their_email_address() {
     world
         .at(&format!("{API}/user/assignable/search"), answer(200, all))
         .await;
-    let found = jira(&world).people("ana", None).await.unwrap();
+    let found = jira(&world).people("ana", None, 0).await.unwrap();
     let text = serde_json::to_string(&found).unwrap();
     assert_eq!(text, r#"{"items":[{"id":"5b1","name":"Ana Lima"}]}"#);
-    jira(&world).people("ana", Some("web")).await.unwrap();
+    jira(&world).people("ana", Some("web"), 0).await.unwrap();
     assert!(has(&asked(&world).await, "project", "WEB"));
-    assert!(jira(&world).people(" ", None).await.is_err());
+    assert!(jira(&world).people(" ", None, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn people_go_on_as_long_as_somebody_can_still_come() {
+    let world = world().await;
+    let (all, some) = ("user/search", "user/assignable/search");
+    let next = async |path: &str, there: usize, project: Option<&str>, from: u64| {
+        let reply = answer(200, json!(vec![ana(); there]));
+        world.at(&format!("{API}/{path}"), reply).await;
+        let page = jira(&world).people("ana", project, from).await.unwrap();
+        assert!(has(&asked(&world).await, "startAt", &from.to_string()));
+        page.next
+    };
+    assert_eq!(next(all, 50, None, 0).await, Some(50));
+    assert_eq!(next(all, 49, None, 50).await, None);
+    assert_eq!(next(all, 50, None, 950).await, None, "Jira's end");
+    // Here Jira leaves people out after it has counted.
+    assert_eq!(next(some, 0, Some("WEB"), 0).await, Some(50));
+    assert_eq!(next(some, 3, Some("WEB"), 50).await, Some(100));
+    assert_eq!(next(some, 0, Some("WEB"), 100).await, None);
 }
 
 #[tokio::test]
@@ -261,6 +283,48 @@ async fn a20_the_fields_a_new_issue_needs() {
     assert_eq!(
         failure.message,
         "this project has no such kind of issue. It has: \"Bug\", \"Aufgabe\""
+    );
+}
+
+#[tokio::test]
+async fn a_kind_and_a_field_on_a_later_page_are_found() {
+    let world = world().await;
+    let kinds_at = format!("{API}/issue/createmeta/WEB/issuetypes");
+    let fields_at = format!("{kinds_at}/2");
+    let pages = [
+        (
+            &kinds_at,
+            "0",
+            json!({ "total": 2, "issueTypes": [{ "id": "1", "name": "Bug" }] }),
+        ),
+        (
+            &kinds_at,
+            "1",
+            json!({ "total": 2, "issueTypes": [{ "id": "2", "name": "Epic" }] }),
+        ),
+        (
+            &fields_at,
+            "0",
+            json!({ "isLast": false, "values": [{ "fieldId": "summary", "name": "Summary", "required": true }] }),
+        ),
+        (
+            &fields_at,
+            "1",
+            json!({ "isLast": true, "values": [{ "fieldId": "customfield_1", "name": "Colour", "required": true }] }),
+        ),
+    ];
+    for (at, from, page) in pages {
+        Mock::given(path(at.as_str()))
+            .and(query_param("startAt", from))
+            .respond_with(answer(200, page))
+            .mount(&world.server)
+            .await;
+    }
+    let got = jira(&world).fields("WEB", "epic").await.unwrap();
+    let ids: Vec<_> = got.items.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(
+        (ids.as_slice(), got.next),
+        (["summary", "customfield_1"].as_slice(), None)
     );
 }
 

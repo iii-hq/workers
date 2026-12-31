@@ -1,12 +1,17 @@
 //! Which address a token goes to, and what happens when it isn't taken. By the numbers of the plan.
 mod support;
 
-use atlassian::connection::{Door, Get};
+use std::time::Duration;
+
+use atlassian::connection::{Atlassian, Door, Get, Places, Timing};
 use atlassian::error::{Res, codes};
 use serde_json::{Value, json};
 use support::{
     AT_GATEWAY, AT_SITE, CLOUD_ID, EMAIL, LOCKED, MARK, TENANT, World, answer, basic, no, person,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use url::Url;
 use wiremock::ResponseTemplate;
 
 const ISSUE: &str = "/example.atlassian.net/rest/api/3/issue/WEB-1";
@@ -166,6 +171,62 @@ async fn a5_a_locked_account_is_left_alone_for_a_while() {
         world.at(AT_SITE, person()).await;
         assert_eq!(check(&world).await, Ok(Door::Site));
     }
+}
+
+/// An answer that breaks off after its headers.
+async fn broken_off(header: &str) -> Url {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let start = format!("HTTP/1.1 200 OK\r\n{header}content-length: 100\r\n\r\n[");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+            let _ = socket.write_all(start.as_bytes()).await;
+        }
+    });
+    url.parse().unwrap()
+}
+
+#[tokio::test]
+async fn a5_a_lock_said_in_a_header_holds_without_the_rest() {
+    let world = World::new().await;
+    let site = world.live.site(None).unwrap();
+    let locked = "x-seraph-loginreason: AUTHENTICATION_DENIED\r\n";
+    for (header, code) in [(locked, codes::ACCOUNT_LOCKED), ("", codes::UNREACHABLE)] {
+        let timing = Timing {
+            request: Duration::from_millis(700),
+            locked: LOCKED,
+        };
+        let places = Places::standing_in(broken_off(header).await);
+        let atlassian = Atlassian::new(world.vault.clone(), places, timing);
+        assert_eq!(atlassian.check(&site).await.unwrap_err().code, code);
+    }
+}
+
+#[tokio::test]
+async fn a5_a_late_no_to_an_older_token_does_not_count() {
+    let world = World::new().await;
+    world.at(AT_SITE, person()).await;
+    assert_eq!(check(&world).await, Ok(Door::Site));
+    let late = no().set_delay(Duration::from_millis(400));
+    world.at(ISSUE, late).await;
+    world.at(AT_SITE, no()).await;
+    world.tenant().await;
+    world.at(AT_GATEWAY, no()).await;
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        world.vault.put("token-made-up-2");
+        assert_eq!(check(&world).await, Err(codes::TOKEN_REFUSED));
+        world.asked().await.len()
+    };
+    let (older, asked) = tokio::join!(issue(&world), newer);
+    assert_eq!(older.unwrap_err().code, codes::TOKEN_REFUSED);
+    assert_eq!(check(&world).await, Err(codes::TOKEN_REFUSED));
+    assert_eq!(
+        world.asked().await.len(),
+        asked,
+        "the newer one still rests"
+    );
 }
 
 #[tokio::test]

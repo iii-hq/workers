@@ -288,10 +288,14 @@ impl Atlassian {
             .ok_or_else(|| Failure::unreadable("there is no Atlassian site at this address"))
     }
 
-    /// From now on this token isn't tried any more, or not for a while.
+    /// From now on this token isn't tried any more, or not for a while. A late answer to an older token says nothing
+    /// about the one in use now.
     async fn rest(&self, site: &Site, token: &Secret, refusal: &Failure) {
-        let turn = self.turn(site);
-        *turn.lock().await = Some(self.settled(digest(site, token), Err(refusal.clone())));
+        let (turn, of) = (self.turn(site), digest(site, token));
+        let mut known = turn.lock().await;
+        if known.as_ref().is_none_or(|known| known.of == of) {
+            *known = Some(self.settled(of, Err(refusal.clone())));
+        }
     }
 
     async fn send(
@@ -343,23 +347,26 @@ impl Atlassian {
             request = request.header(AUTHORIZATION, value);
         }
         let mut response = request.send().await.map_err(lost)?;
-        let (status, headers) = (response.status(), response.headers().clone());
-        let mut body = Vec::new();
+        let mut answer = Answer {
+            status: response.status(),
+            headers: response.headers().clone(),
+            body: Vec::new(),
+            at_gateway,
+        };
+        // Said in a header alone, before anything was looked at. So it holds even if the rest doesn't arrive.
+        if answer.says_locked() {
+            return Ok(answer);
+        }
         while let Some(chunk) = response.chunk().await.map_err(lost)? {
-            if body.len() + chunk.len() > MOST_BYTES {
+            if answer.body.len() + chunk.len() > MOST_BYTES {
                 return Err(match is_change {
                     true => Failure::outcome_unknown(),
                     false => Failure::unreadable("Atlassian's answer is too large"),
                 });
             }
-            body.extend_from_slice(&chunk);
+            answer.body.extend_from_slice(&chunk);
         }
-        Ok(Answer {
-            status,
-            headers,
-            body,
-            at_gateway,
-        })
+        Ok(answer)
     }
 }
 
@@ -398,18 +405,22 @@ impl Answer {
     /// some reads as if nobody were signed in, a search with 200 and an empty list, and says so in a header alone
     /// (<https://jira.atlassian.com/browse/JRACLOUD-82932>).
     fn refuses_the_token(&self) -> Option<Failure> {
-        // "AUTHENTICATION_DENIED": rejected without a look at the token, as after a CAPTCHA was asked for
-        // (<https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/>).
-        let reason = self.header("x-seraph-loginreason");
-        if self
-            .header("x-authentication-denied-reason")
-            .contains("CAPTCHA")
-            || reason.contains("AUTHENTICATION_DENIED")
-        {
+        if self.says_locked() {
             return Some(Failure::locked());
         }
+        let reason = self.header("x-seraph-loginreason");
         let is_no = self.status == StatusCode::UNAUTHORIZED && !self.lacks_a_scope();
         (is_no || reason.contains("AUTHENTICATED_FAILED")).then(Failure::token_refused)
+    }
+
+    /// "AUTHENTICATION_DENIED": rejected without a look at the token, as after a CAPTCHA was asked for
+    /// (<https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/>).
+    fn says_locked(&self) -> bool {
+        let reason = self.header("x-authentication-denied-reason");
+        reason.contains("CAPTCHA")
+            || self
+                .header("x-seraph-loginreason")
+                .contains("AUTHENTICATION_DENIED")
     }
 
     fn header(&self, name: &str) -> &str {

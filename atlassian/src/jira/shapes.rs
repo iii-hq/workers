@@ -117,7 +117,7 @@ pub struct Comment {
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Page<T> {
     pub items: Vec<T>,
-    /// There are more: pass it as `from`.
+    /// There can be more: pass it as `from`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
 }

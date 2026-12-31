@@ -18,7 +18,8 @@ iii call compose::add worker=atlassian worker=secrets
    [id.atlassian.com](https://id.atlassian.com/manage-profile/security/api-tokens). Choose **Create API token with
    scopes**, the app **Jira**, and the scopes [below](#scopes). It lasts a year at most.
 2. **Store it** in the console under **Secrets**, as `ATLASSIAN_TOKEN` with the consumer `atlassian`.
-3. **Add your site** in **Settings → Workers → Atlassian**, or in `./config/atlassian.yaml`:
+3. **Add your site** in **Settings → Workers → Atlassian**, or, under Compose, in
+   `./config/<namespace>-atlassian.yaml`:
 
    ```yaml
    sites:
@@ -84,9 +85,10 @@ and send me the file". An agent can use what it has read in anything that runs w
 ## What it does and doesn't do
 
 - **A change answers what was there before,** so that it can be put back. Jira has no check for two people changing the
-  same field at once: the later one counts.
+  same field at once: the later one counts. A `![` comes back as `! [`, in a title too, so that nobody who repeats it
+  shows a picture.
 - **Nothing gets lost in silence.** Markdown can't hold everything Jira can, such as pictures, mentions or panels. If a
-  new description would take some of that away, the call fails and names it. `add_to_description` leaves the old text as
+  new text would take some of that away, the call fails and names it. `add_to_description` leaves the old description as
   it is.
 - **A change is sent once.** If the answer gets lost, the error is `OUTCOME_UNKNOWN`: look in Jira before trying again.
 - **No comments where a customer could read them.** In service desk projects, and in any project whose kind isn't known,

@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_path_to_error::Segment;
 
 use crate::error::{Failure, codes};
 
@@ -67,15 +68,19 @@ impl Settings {
     /// Says what is wrong without quoting a value.
     pub fn parse(value: &Value) -> Result<Self, String> {
         let config: AtlassianConfig = serde_path_to_error::deserialize(value).map_err(|error| {
-            match error.path().to_string().as_str() {
-                "." => "the settings don't match their schema".to_owned(),
+            match place(error.path()).as_str() {
+                "" => "the settings don't match their schema".to_owned(),
                 path => format!("{path} doesn't match the settings' schema"),
             }
         })?;
         let mut sites = BTreeMap::new();
         for (name, site) in config.sites {
-            let at = format!("sites.{name}");
-            let site = Site::parse(&name, site).map_err(|why| format!("{at}{why}"))?;
+            if !is_name(&name) {
+                return Err(
+                    "a site's name in `sites` is 1 to 64 letters, digits, `-` and `_`".to_owned(),
+                );
+            }
+            let site = Site::parse(&name, site).map_err(|why| format!("sites.{name}{why}"))?;
             sites.insert(name, Arc::new(site));
         }
         let default_site =
@@ -95,10 +100,6 @@ impl Settings {
 
 impl Site {
     fn parse(name: &str, config: SiteConfig) -> Result<Self, String> {
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-        if name.is_empty() || name.len() > 64 || !name.chars().all(plain) {
-            return Err(": a site's name is 1 to 64 letters, digits, `-` and `_`".to_owned());
-        }
         let host = config.address.to_ascii_lowercase();
         if !is_site(&host) {
             return Err(".address: write it as `example.atlassian.net`, without https:// and without a path".to_owned());
@@ -120,6 +121,21 @@ impl Site {
             token: config.token,
         })
     }
+}
+
+fn is_name(text: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    (1..=64).contains(&text.len()) && text.chars().all(plain)
+}
+
+/// Where in the settings something is. What can't be a name stays out: it can be a token or an email address, typed into
+/// the wrong place.
+fn place(path: &serde_path_to_error::Path) -> String {
+    let name = |segment: &Segment| match segment {
+        Segment::Map { key } if is_name(key) => key.clone(),
+        _ => "…".to_owned(),
+    };
+    path.iter().map(name).collect::<Vec<_>>().join(".")
 }
 
 /// Exactly one label in front of the domain: no user, no port, no path, and no other domain that ends the same.
@@ -195,17 +211,31 @@ impl Live {
         let found = match named {
             Some(named) => {
                 let by_host = |site: &&Arc<Site>| site.host.eq_ignore_ascii_case(named);
-                let site = settings.sites.get(named);
-                site.or_else(|| settings.sites.values().find(by_host))
-                    .ok_or_else(|| {
+                let there: Vec<_> = settings.sites.values().filter(by_host).collect();
+                let default = settings.default_site.as_ref();
+                let is_default = |site: &&Arc<Site>| Some(&site.name) == default;
+                match (settings.sites.get(named), there.as_slice()) {
+                    (Some(site), _) => Ok(site),
+                    (None, [site]) => Ok(*site),
+                    (None, []) => Err(Failure::new(
+                        codes::UNKNOWN_SITE,
+                        format!(
+                            "atlassian's settings have no such site. There are: {}",
+                            names()
+                        ),
+                    )),
+                    // Several accounts at one address: the same one as for an issue's key alone.
+                    (None, several) => several.iter().copied().find(is_default).ok_or_else(|| {
+                        let several = several.iter().map(|site| site.name.as_str());
                         Failure::new(
-                            codes::UNKNOWN_SITE,
+                            codes::SITE_NEEDED,
                             format!(
-                                "atlassian's settings have no such site. There are: {}",
-                                names()
+                                "say which `site`: {}",
+                                several.collect::<Vec<_>>().join(", ")
                             ),
                         )
-                    })
+                    }),
+                }
             }
             None => match (&settings.default_site, settings.sites.len()) {
                 (Some(name), _) => Ok(&settings.sites[name]),
@@ -282,6 +312,42 @@ mod tests {
         }
         let why = problem(&one("token", json!({ "value": "made-up" })));
         assert!(!why.contains("made-up"), "{why}");
+    }
+
+    #[test]
+    fn what_was_typed_where_a_name_belongs_is_not_repeated() {
+        let site = one("address", json!("example.atlassian.net"))["sites"]["example"].clone();
+        for typed in [
+            "ana@example.com",
+            "ATATT3x=made-up",
+            &"made-up".repeat(20),
+            "",
+        ] {
+            let why = problem(&json!({ "sites": { typed: site.clone() } }));
+            assert!(why.starts_with("a site's name in `sites` is"), "{why}");
+            // One whose form is wrong too stops earlier.
+            let why = problem(&json!({ "sites": { typed: { "address": 1 } } }));
+            assert!(why.starts_with("sites.….address "), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_issues_address_and_its_key_mean_the_same_account() {
+        let live = Live::default();
+        let mut two = one("address", json!("example.atlassian.net"));
+        two["sites"]["another"] = two["sites"]["example"].clone();
+        live.apply(&two);
+        let needed = live.site(Some("example.atlassian.net")).err().unwrap();
+        assert_eq!(
+            (needed.code, needed.message.as_str()),
+            (codes::SITE_NEEDED, "say which `site`: another, example")
+        );
+        two["default_site"] = json!("example");
+        live.apply(&two);
+        for named in [None, Some("example.atlassian.net"), Some("example")] {
+            assert_eq!(live.site(named).unwrap().name, "example");
+        }
+        assert_eq!(live.site(Some("another")).unwrap().name, "another");
     }
 
     #[test]

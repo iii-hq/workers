@@ -249,13 +249,30 @@ fn what_would_be_lost_is_named() {
         json!([{ "type": "strong" }, { "type": "link", "attrs": { "href": "https://a.example" } }]),
     );
     let simple = cell(json!([paragraph(json!([text("x")]))]));
+    let mut header = simple.clone();
+    header["type"] = json!("tableHeader");
+    let headers = "tables with their headers elsewhere than in the whole first row";
     for (content, lost) in [
+        (
+            json!([table(json!([
+                row(vec![header.clone(), header.clone()]),
+                row(vec![header.clone(), simple.clone()])
+            ]))]),
+            vec![headers],
+        ),
+        (
+            json!([table(json!([row(vec![simple.clone()])]))]),
+            vec![headers],
+        ),
         (
             json!([
                 paragraph(
                     json!([bold, code("y"), { "type": "hardBreak" }, { "type": "emoji", "attrs": { "text": "😀" } }])
                 ),
-                table(json!([row(vec![simple.clone()])]))
+                table(json!([
+                    row(vec![header.clone(), header.clone()]),
+                    row(vec![simple.clone(), simple.clone()])
+                ]))
             ]),
             vec![],
         ),
@@ -268,9 +285,10 @@ fn what_would_be_lost_is_named() {
             vec!["colours, underlines or special links", "panels"],
         ),
         (
-            json!([table(json!([row(vec![cell(json!([paragraph(json!(
-                [code("x")]
-            ))]))])]))]),
+            json!([table(json!([
+                row(vec![header]),
+                row(vec![cell(json!([paragraph(json!([code("x")]))]))])
+            ]))]),
             vec!["tables with merged cells, or with more than words in one"],
         ),
         (
@@ -361,6 +379,25 @@ fn what_stands_around_a_text_is_not_repeated_without_end() {
             "{name}: {given} bytes became {} parts in {took:?}",
             small.len()
         );
+    }
+}
+
+#[test]
+fn a_text_that_could_not_be_written_again_says_so() {
+    let of = |length: usize| json!({ "type": "doc", "content": [paragraph(json!([text(&"a".repeat(length))]))] });
+    assert!(not_in_markdown(&of(markdown::MOST)).is_empty());
+    let long = of(markdown::MOST + 1);
+    assert!(markdown::to_adf(&to_markdown(&long)).is_err());
+    let lost: Vec<_> = not_in_markdown(&long).into_iter().collect();
+    assert_eq!(lost, ["a text too long to be written again"]);
+}
+
+#[test]
+fn the_spaces_in_code_come_back() {
+    for words in [" a ", "a ", " a", " ", "  ", " `a` ", "`", "  a b  "] {
+        let there = json!({ "type": "doc", "version": 1, "content": [paragraph(json!([text("x"), code(words), text("y")]))] });
+        let back = markdown::to_adf(&to_markdown(&there)).unwrap();
+        assert_eq!(back["content"][0]["content"][1]["text"], words, "{back}");
     }
 }
 

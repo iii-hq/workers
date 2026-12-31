@@ -1,6 +1,6 @@
 //! The changes. Each reads what it replaces first and answers it, so that somebody can put it back. When that can't be
 //! read, nothing is changed. A change is sent once.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reqwest::Method;
 use schemars::JsonSchema;
@@ -57,7 +57,7 @@ pub struct UpdateRequest {
     pub description: Option<String>,
     /// Markdown that goes to the end of the description. What is there stays as it is.
     pub add_to_description: Option<String>,
-    /// With `description`: what the old one holds and Markdown can't bring back, in the words of the error WOULD_LOSE.
+    /// With `description` or `fields`: what the old text holds and Markdown can't bring back, in the words of the error WOULD_LOSE.
     /// Without it such a description isn't replaced.
     #[serde(default)]
     pub loses: Vec<String>,
@@ -99,6 +99,9 @@ pub struct TransitionRequest {
     /// The site's own fields the step asks for, by their ids, in the form Jira's API takes.
     #[serde(default)]
     pub fields: OwnFields,
+    /// With `fields`: what an old text holds and the answer can't give back, in the words of the error WOULD_LOSE.
+    #[serde(default)]
+    pub loses: Vec<String>,
     pub site: Option<String>,
 }
 
@@ -262,7 +265,7 @@ fn told(fields: &Value, names: &[&str]) -> Res<Map<String, Value>> {
             "summary" => ("title", json!(words(fields, "summary"))),
             "description" => ("description", json!(to_markdown(value))),
             "assignee" => ("assignee", json!(Person::read(value))),
-            "priority" | "status" => (*name, json!(words(value, "name"))),
+            "priority" | "status" | "resolution" => (*name, json!(words(value, "name"))),
             "duedate" => ("due", value.clone()),
             other => (other, tidy(value)),
         };
@@ -273,8 +276,8 @@ fn told(fields: &Value, names: &[&str]) -> Res<Map<String, Value>> {
 
 /// A text that takes another's place takes with it what Markdown can't bring back. The call has to name that, so that
 /// whoever is asked reads it.
-fn says_what_it_loses(old: &Value, said: &[String]) -> Res<()> {
-    let lost = not_in_markdown(old);
+fn says_what_it_loses<'a>(old: impl IntoIterator<Item = &'a Value>, said: &[String]) -> Res<()> {
+    let lost: BTreeSet<&str> = old.into_iter().flat_map(not_in_markdown).collect();
     let unsaid = lost.iter().any(|what| !said.iter().any(|one| one == what));
     if !unsaid {
         return Ok(());
@@ -287,6 +290,12 @@ fn says_what_it_loses(old: &Value, said: &[String]) -> Res<()> {
             json!(all)
         ),
     ))
+}
+
+/// What the site's own fields hold now, where that is a text of Jira's own format.
+fn own_texts<'a>(now: &'a Value, fields: &OwnFields) -> Vec<&'a Value> {
+    let old = fields.keys().map(|id| &now[id.as_str()]);
+    old.filter(|old| old["type"] == "doc").collect()
 }
 
 /// `old` with the blocks of `addition` behind its own.
@@ -312,8 +321,18 @@ fn tidy(value: &Value) -> Value {
     match value {
         Value::String(text) => json!(plain_lines(text)),
         Value::Array(all) => all.iter().map(tidy).collect(),
-        // A text of Jira's own format.
-        Value::Object(all) if all.get("type") == Some(&json!("doc")) => json!(to_markdown(value)),
+        // A text of Jira's own format, which is also what Jira takes back. Through Markdown, so that nothing is in it but
+        // what this worker knows.
+        Value::Object(all) if all.get("type") == Some(&json!("doc")) => {
+            let text = to_markdown(value);
+            match to_adf(&text) {
+                Ok(mut document) => {
+                    document["content"] = tidy(&document["content"]);
+                    document
+                }
+                Err(_) => json!(text),
+            }
+        }
         Value::Object(all) => {
             let private = ["emailAddress", "avatarUrls", "self", "iconUrl"];
             let kept = all
@@ -428,9 +447,9 @@ impl Jira<'_> {
             return Err(invalid("say what to change"));
         }
         let now = self.now(key, &names).await?;
-        if request.description.is_some() {
-            says_what_it_loses(&now["description"], &request.loses)?;
-        }
+        let mut replaced = own_texts(&now, &request.fields);
+        replaced.extend(request.description.is_some().then(|| &now["description"]));
+        says_what_it_loses(replaced, &request.loses)?;
         if let Some(addition) = addition {
             body["fields"]["description"] = with_more(&now["description"], &addition)?;
         }
@@ -477,8 +496,11 @@ impl Jira<'_> {
             body["update"] = json!({ "comment": [{ "add": { "body": text } }] });
         }
         let mut names = vec!["status"];
+        names.extend(request.resolution.is_some().then_some("resolution"));
         names.extend(request.fields.keys().map(String::as_str));
-        let before = told(&self.now(key, &names).await?, &names)?;
+        let now = self.now(key, &names).await?;
+        says_what_it_loses(own_texts(&now, &request.fields), &request.loses)?;
+        let before = told(&now, &names)?;
         self.change(Method::POST, &path, &body).await?;
         Ok(Changed {
             url: self.browse(key),
@@ -544,12 +566,18 @@ impl Jira<'_> {
         self.only_the_team_reads(key).await?;
         let path = ["rest", "api", "3", "issue", key, "comment", id];
         let now = self.read(&path, &[]).await?;
-        says_what_it_loses(&now["body"], &request.loses)?;
+        let old = &now["body"];
+        if !old.is_object() && !old.is_string() {
+            return Err(Failure::unreadable(
+                "Jira doesn't show this comment's text, so it wasn't changed",
+            ));
+        }
+        says_what_it_loses([old], &request.loses)?;
         // Who may read it goes back with the change, or everybody could.
         if let Some(visibility) = now.get("visibility") {
             body["visibility"] = same_readers(visibility)?;
         }
-        let before = Comment::read(&now, to_markdown(&now["body"]), false)
+        let before = Comment::read(&now, to_markdown(old), false)
             .ok_or_else(|| Failure::unreadable("Jira's answer has no comment in it"))?;
         self.change(Method::PUT, &path, &body).await?;
         Ok(CommentChanged {
@@ -593,10 +621,18 @@ impl Jira<'_> {
                     "Jira doesn't show which sprint {key} is in, so nothing was changed"
                 ))
             })?;
-            let was = sprint["id"].as_u64().map(|id| SprintBefore {
-                id,
-                name: words(sprint, "name").unwrap_or_default(),
-            });
+            let was = match sprint["id"].as_u64() {
+                Some(id) => Some(SprintBefore {
+                    id,
+                    name: words(sprint, "name").unwrap_or_default(),
+                }),
+                None if sprint.is_null() => None,
+                None => {
+                    return Err(Failure::unreadable(&format!(
+                        "Jira doesn't say clearly which sprint {key} is in, so nothing was changed"
+                    )));
+                }
+            };
             before.insert(key.clone(), was);
         }
         let id = request.sprint.to_string();

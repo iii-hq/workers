@@ -115,7 +115,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         About {
             id: ids::PEOPLE,
             title: "Find a person",
-            description: "People on a Jira site by a part of their name: account id and name. With `project`, only those an issue there can be given to. Two people can have the same name: ask which one is meant.",
+            description: "People on a Jira site by a part of their name: account id and name. With `project`, only those an issue there can be given to. Two people can have the same name: ask which one is meant. Jira looks at the first 1,000 only, so give more of the name.",
         },
         people,
     );
@@ -274,7 +274,8 @@ async fn comments(ctx: Arc<Ctx>, request: CommentsRequest) -> Res<Page<Comment>>
 
 async fn people(ctx: Arc<Ctx>, request: PeopleRequest) -> Res<Page<Person>> {
     let jira = ctx.jira(request.site.as_deref())?;
-    jira.people(&request.query, request.project.as_deref())
+    let from = request.from.unwrap_or(0);
+    jira.people(&request.query, request.project.as_deref(), from)
         .await
 }
 

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
+use crate::jira::markdown;
 use crate::text::clean;
 
 /// Deeper than this only the words are kept.
@@ -220,6 +221,8 @@ pub fn not_in_markdown(document: &Value) -> BTreeSet<&'static str> {
     let (mut lost, mut left) = (BTreeSet::new(), vec![document]);
     if is_too_long(document) {
         lost.insert("a part too long to be answered");
+    } else if to_markdown(document).chars().count() > markdown::MOST {
+        lost.insert("a text too long to be written again");
     }
     while let Some(node) = left.pop() {
         let what = match kind(node) {
@@ -239,6 +242,9 @@ pub fn not_in_markdown(document: &Value) -> BTreeSet<&'static str> {
             }
             "tableCell" | "tableHeader" if !is_simple_cell(node) => {
                 Some("tables with merged cells, or with more than words in one")
+            }
+            "table" if !has_its_headers_on_top(node) => {
+                Some("tables with their headers elsewhere than in the whole first row")
             }
             "text" if has_other_marks(node) => Some("colours, underlines or special links"),
             "doc" | "paragraph" | "heading" | "bulletList" | "orderedList" | "listItem"
@@ -272,6 +278,14 @@ fn is_simple_cell(cell: &Value) -> bool {
         _ => false,
     };
     is_single("colspan") && is_single("rowspan") && is_words
+}
+
+/// The only headers a table in Markdown has.
+fn has_its_headers_on_top(table: &Value) -> bool {
+    children(table).iter().enumerate().all(|(row, cells)| {
+        let mut cells = children(cells).iter();
+        cells.all(|cell| (kind(cell) == "tableHeader") == (row == 0))
+    })
 }
 
 fn has_other_marks(node: &Value) -> bool {
@@ -725,7 +739,13 @@ fn code(text: &str, at: At) -> String {
     }
     let ticks = "`".repeat(longest_run(&text, '`') + 1);
     let is_at_the_edge = text.starts_with('`') || text.ends_with('`');
-    let pad = if is_at_the_edge { " " } else { "" };
+    // A reader takes one space off each end, if there is one at both and more than spaces between them.
+    let loses_spaces = text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
+    let pad = if is_at_the_edge || loses_spaces {
+        " "
+    } else {
+        ""
+    };
     format!("{ticks}{pad}{text}{pad}{ticks}")
 }
 

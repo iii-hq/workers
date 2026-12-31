@@ -9,7 +9,7 @@ use crate::error::{Failure, Res, codes};
 use crate::text::clean;
 
 /// Jira's own limit for one text is 32,767 characters.
-const MOST: usize = 32_000;
+pub(super) const MOST: usize = 32_000;
 const MENTION: &str = "accountid:";
 
 /// A document for a description or a comment.

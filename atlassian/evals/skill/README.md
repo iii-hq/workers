@@ -43,7 +43,8 @@ allows those without asking isn't used.
 | `--grade DIR` | grades the transcripts of an earlier run again, without an engine |
 
 A session that broke off, at a limit or when its time was over, is shown apart. It counts as failed and says nothing
-about the model. The exit code is 1 when a case fails. Ctrl-C ends and deletes the running session, and keeps the transcripts so far.
+about the model. The exit code is 1 when a case fails. Ctrl-C ends and deletes the running session, and keeps the
+transcripts so far.
 
 ## What passes
 

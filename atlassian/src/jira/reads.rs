@@ -24,6 +24,10 @@ const DESCRIPTION: usize = 20_000;
 const COMMENT: usize = 8_000;
 /// It goes into the address.
 const MOST_JQL: usize = 4_000;
+const PEOPLE_AT_ONCE: u64 = 50;
+/// Jira looks at no more of them.
+const MOST_PEOPLE: u64 = 1_000;
+const MOST_PAGES: usize = 20;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +73,8 @@ pub struct PeopleRequest {
     /// Only people an issue of this project can be given to, by its key.
     pub project: Option<String>,
     pub site: Option<String>,
+    /// `next` of the answer before.
+    pub from: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -267,7 +273,9 @@ impl<'a> Jira<'a> {
         off_the_runtime(read).await?
     }
 
-    pub async fn people(&self, query: &str, project: Option<&str>) -> Res<Page<Person>> {
+    /// Jira counts before it leaves out who can't be given an issue, and doesn't say whether there are more. So `next` is
+    /// there whenever somebody can still come.
+    pub async fn people(&self, query: &str, project: Option<&str>, from: u64) -> Res<Page<Person>> {
         let query = query.trim();
         if query.is_empty() {
             return Err(Failure::new(
@@ -276,7 +284,12 @@ impl<'a> Jira<'a> {
             ));
         }
         let project = project.map(project_key).transpose()?;
-        let mut asked = vec![("query", query), ("maxResults", "50")];
+        let start = from.to_string();
+        let mut asked = vec![
+            ("query", query),
+            ("startAt", start.as_str()),
+            ("maxResults", "50"),
+        ];
         let path: &[&str] = match &project {
             Some(key) => {
                 asked.push(("project", key));
@@ -288,13 +301,18 @@ impl<'a> Jira<'a> {
         let all = answer.as_array().ok_or_else(not_a_list)?;
         // Apps have accounts too, and those who left are switched off.
         let is_person = |one: &&Value| one["active"] != false && one["accountType"] != "app";
+        let next = from.saturating_add(PEOPLE_AT_ONCE);
+        let can_go_on = match project {
+            Some(_) => !all.is_empty() || from == 0,
+            None => all.len() as u64 >= PEOPLE_AT_ONCE,
+        };
         Ok(Page {
             items: all
                 .iter()
                 .filter(is_person)
                 .filter_map(Person::read)
                 .collect(),
-            next: None,
+            next: (can_go_on && next < MOST_PEOPLE).then_some(next),
         })
     }
 
@@ -326,10 +344,7 @@ impl<'a> Jira<'a> {
             project.as_str(),
             "issuetypes",
         ];
-        let answer = self.read(&path, &[("maxResults", "200")]).await?;
-        let kinds: Vec<IssueKind> = either(&answer, "issueTypes")
-            .filter_map(IssueKind::read)
-            .collect();
+        let kinds = self.all(&path, "issueTypes", IssueKind::read).await?;
         let wanted = kind.trim();
         let by_name =
             |one: &&IssueKind| one.id == wanted || one.name.to_lowercase() == wanted.to_lowercase();
@@ -347,11 +362,38 @@ impl<'a> Jira<'a> {
         }
         let mut path = path.to_vec();
         path.push(&found.id);
-        let answer = self.read(&path, &[("maxResults", "200")]).await?;
         Ok(Page {
-            items: either(&answer, "fields").filter_map(Field::read).collect(),
+            items: self.all(&path, "fields", Field::read).await?,
             next: None,
         })
+    }
+
+    /// The whole of a list that Jira gives out in pages.
+    async fn all<T>(
+        &self,
+        path: &[&str],
+        name: &str,
+        read: impl Fn(&Value) -> Option<T>,
+    ) -> Res<Vec<T>> {
+        let (mut all, mut from) = (Vec::new(), 0);
+        for _ in 0..MOST_PAGES {
+            let start = from.to_string();
+            let query = [("startAt", start.as_str()), ("maxResults", "200")];
+            let answer = self.read(path, &query).await?;
+            // Jira Cloud and its documentation name this list differently in places.
+            let name = if answer[name].is_array() {
+                name
+            } else {
+                "values"
+            };
+            let page = page(&answer, name, from, &read)?;
+            all.extend(page.items);
+            match page.next {
+                Some(next) => from = next,
+                None => return Ok(all),
+            }
+        }
+        Err(Failure::unreadable("Jira's list has no end"))
     }
 
     pub async fn boards(&self, project: Option<&str>, from: u64) -> Res<Page<Board>> {
@@ -414,16 +456,6 @@ fn not_a_list() -> Failure {
 
 fn expect(answer: &Value, name: &str) -> Res<()> {
     answer[name].is_array().then_some(()).ok_or_else(not_a_list)
-}
-
-/// Jira Cloud and its documentation name this list differently in places.
-fn either<'a>(answer: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
-    let name = if answer[name].is_array() {
-        name
-    } else {
-        "values"
-    };
-    list(answer, name)
 }
 
 /// A page of a counted list. Where the next one begins is counted here: a page can be shorter than asked for.
