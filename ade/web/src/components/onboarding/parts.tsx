@@ -761,7 +761,7 @@ export function CommandLine({
   const [program, ...rest] = command.split(' ')
   return (
     <div className="flex min-w-0 items-center gap-3">
-      <code className="min-w-0 flex-1 truncate">
+      <code className="min-w-0 flex-1 break-words">
         <span aria-hidden className="select-none text-muted-foreground">
           ${' '}
         </span>
