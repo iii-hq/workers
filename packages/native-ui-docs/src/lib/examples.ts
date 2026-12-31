@@ -26,7 +26,7 @@ interface Generated {
 }
 
 /** The examples of catalogues 5 and 6 that use only what the web preview draws (native-ui-web's README). */
-const DRAWN = new Set(['button-hold', 'heat-grid', 'meter-select', 'scroll-snap', 'timeline'])
+const DRAWN = new Set(['button-hold', 'countdown', 'heat-grid', 'meter-select', 'scroll-snap', 'slider', 'timeline'])
 
 const built = generated as unknown as Record<string, Generated>
 

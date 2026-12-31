@@ -16,8 +16,8 @@ import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 
 /**
  * A call the approval gate holds: its row takes the function and the request
- * from the gate, and "approve always" is stored in the chat that made the
- * call.
+ * from the gate, an answer names the request it is for, and "approve always" is
+ * stored in the chat that made the call once the gate took the answer.
  */
 
 type ListProps = {
@@ -26,6 +26,21 @@ type ListProps = {
     functionCallId: string,
     functionId: string,
     namespace?: string,
+    pendingAt?: number,
+  ) => Promise<void>
+  onResolveFilesystemAccess?: (
+    sessionId: string,
+    functionCallId: string,
+    action: 'session' | 'deny',
+    namespace?: string,
+    pendingAt?: number,
+  ) => Promise<void>
+  onResolveApproval?: (
+    sessionId: string,
+    functionCallId: string,
+    decision: 'allow' | 'deny',
+    namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
 }
 const mocks = vi.hoisted(() => ({
@@ -86,6 +101,7 @@ const held = {
   pendingApproval: true,
   functionCallId: 'fc-1',
   sessionId: 's-1',
+  pendingAt: 1,
 }
 
 let root: Root
@@ -272,6 +288,22 @@ describe.each(Object.entries(paths))(
       })
     })
 
+    it('names the hold the row shows, also when the call is held again', async () => {
+      await send([row], held)
+      expect(waitingRow()?.pendingAt).toBe(1)
+      await act(async () =>
+        deliver({
+          ...held,
+          pendingAt: 2,
+          filesystemAccess: { requestedRoot: '/data' },
+        }),
+      )
+      expect(waitingRow()).toMatchObject({
+        pendingAt: 2,
+        filesystemAccess: { requestedRoot: '/data' },
+      })
+    })
+
     it('leaves the written request when it is the held one', async () => {
       const path = 'n'.repeat(300)
       await send([{ ...row, functionId: held.functionId, input: { path } }], {
@@ -327,32 +359,72 @@ describe.each(Object.entries(paths))(
           input: { path: 'a' },
           inputExcerpt: true,
           pendingApproval: true,
+          pendingAt: 1,
         }),
       )
     })
   },
 )
 
+it('answers with the pending_at it is given', async () => {
+  await open([])
+  await act(async () => {
+    await mocks.list.onResolveApproval?.('s-1', 'fc-1', 'deny', 'laptop', 7)
+    await mocks.list.onResolveFilesystemAccess?.(
+      's-1',
+      'fc-1',
+      'deny',
+      'laptop',
+      7,
+    )
+    await mocks.list.onResolveFilesystemAccess?.(
+      's-1',
+      'fc-1',
+      'session',
+      'laptop',
+      7,
+    )
+  })
+  expect(resolveApproval.mock.calls).toEqual([
+    ['s-1', 'fc-1', 'deny', { namespace: 'laptop', pendingAt: 7 }],
+    ['s-1', 'fc-1', 'deny', { pendingAt: 7 }],
+    [
+      's-1',
+      'fc-1',
+      'allow',
+      { accessDuration: 'session', namespace: 'laptop', pendingAt: 7 },
+    ],
+  ])
+})
+
 describe('approve always', () => {
   const grants = () =>
     mocks.call.mock.calls
       .filter(([id]) => id === 'approval::approve-always')
       .map(([, input]) => input)
-
-  it.each([
+  const chats = [
     ['the open chat', 's-1', ['state::list']],
     ['a sub-agent', 's-child', []],
-  ])(
-    'on a call of %s is stored in the chat that made it',
+  ] as const
+
+  it.each(chats)(
+    'on a call of %s is stored in the chat that made it, once the answer counted',
     async (_, sessionId, ownGrants) => {
       await open([])
-      let grantedFirst = false
+      let granted = -1
       resolveApproval.mockImplementationOnce(async () => {
-        grantedFirst = grants().length === 1
+        granted = grants().length
       })
       await act(async () =>
-        mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list', 'laptop'),
+        mocks.list.onAlwaysAllow?.(
+          sessionId,
+          'fc-1',
+          'state::list',
+          'laptop',
+          7,
+        ),
       )
+      expect(granted).toBe(0)
       expect(grants()).toEqual([
         {
           session_id: sessionId,
@@ -364,29 +436,54 @@ describe('approve always', () => {
         sessionId,
         'fc-1',
         'allow',
-        { namespace: 'laptop' },
+        { namespace: 'laptop', pendingAt: 7 },
       )
-      expect(grantedFirst).toBe(true)
       expect(mocks.ownGrants).toEqual(ownGrants)
     },
   )
 
-  it.each([
-    ['the open chat', 's-1'],
-    ['a sub-agent', 's-child'],
-  ])(
-    'leaves a call of %s waiting when its grant is not stored',
+  it.each(chats)(
+    'on a call of %s stores nothing when the answer decided nothing',
+    async (_, sessionId) => {
+      await open([])
+      resolveApproval.mockRejectedValueOnce(new Error('no longer waiting'))
+      await act(async () => {
+        await expect(
+          mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list'),
+        ).rejects.toThrow('no longer waiting')
+      })
+      expect(grants()).toEqual([])
+      expect(mocks.ownGrants).toEqual([])
+      expect(append).toHaveBeenCalledExactlyOnceWith(
+        's-1',
+        expect.objectContaining({
+          tone: 'warn',
+          content:
+            '“approve always” was not saved for state::list: no longer waiting',
+        }),
+      )
+    },
+  )
+
+  it.each(chats)(
+    'on a call of %s says so when the call ran and the rule was not saved',
     async (_, sessionId) => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       await open([])
       mocks.call.mockRejectedValue(new Error('the gate is away'))
-      await act(async () => {
-        await expect(
-          mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list'),
-        ).rejects.toThrow('the gate is away')
-      })
-      expect(resolveApproval).not.toHaveBeenCalled()
+      await act(async () =>
+        mocks.list.onAlwaysAllow?.(sessionId, 'fc-1', 'state::list'),
+      )
+      expect(resolveApproval).toHaveBeenCalledOnce()
       expect(mocks.ownGrants).toEqual([])
+      expect(append).toHaveBeenCalledExactlyOnceWith(
+        's-1',
+        expect.objectContaining({
+          tone: 'warn',
+          content:
+            '“approve always” was not saved for state::list: the gate is away',
+        }),
+      )
     },
   )
 })
