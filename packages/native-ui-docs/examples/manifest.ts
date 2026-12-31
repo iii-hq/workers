@@ -675,7 +675,8 @@ export const EXAMPLES: ExampleMeta[] = [
     id: 'file-face',
     title: 'FileFace',
     component: 'FileFace',
-    description: 'The files of an order: a table as bars, a palette and the first words of a page, each read by the app.',
+    description:
+      'The files of an order: a table as bars, a palette and the first words of a page, each read by the app.',
   },
   {
     id: 'mosaic',

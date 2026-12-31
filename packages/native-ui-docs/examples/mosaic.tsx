@@ -21,10 +21,12 @@ interface Shot {
 }
 const shots = createList<Shot>({
   key: 'key',
-  items: ['cart.png', 'checkout.png', 'orders.csv', 'release.md', 'paid.png', 'mug.png', 'palette.json'].map((name) => ({
-    key: name,
-    name,
-  })),
+  items: ['cart.png', 'checkout.png', 'orders.csv', 'release.md', 'paid.png', 'mug.png', 'palette.json'].map(
+    (name) => ({
+      key: name,
+      name,
+    }),
+  ),
 })
 
 const WIDE: MosaicRule = {
