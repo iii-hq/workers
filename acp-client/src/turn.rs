@@ -267,6 +267,15 @@ struct Judging {
     params: Value,
     rpc: RpcClient,
     said: tokio::task::JoinHandle<iii_hooks::Said>,
+    /// What the person already said on its card, without the hook that is gone.
+    yes: Option<Yes>,
+}
+
+/// The person's yes to a request whose hook is gone.
+struct Yes {
+    outcome: Value,
+    /// For the rest of the chat too.
+    stays: bool,
 }
 
 impl Judging {
@@ -282,10 +291,17 @@ struct Waiting {
     id: Value,
     params: Value,
     rpc: RpcClient,
+    /// The hook that had to agree to it is gone.
+    missing: bool,
 }
 
 enum Asked {
-    Permission { card: Card, reject: Option<String> },
+    Permission {
+        card: Card,
+        reject: Option<String>,
+        /// The request, where the hook that had to agree to it is gone.
+        missing: Option<Value>,
+    },
     Form(Form),
 }
 
@@ -856,7 +872,13 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
-                    calls: iii_hooks::Calls::default(),
+                    calls: iii_hooks::Calls {
+                        covers: iii_hooks::Covers {
+                            watched: self.row.needs_hook,
+                            must_agree: self.row.needs_hook,
+                        },
+                        ..Default::default()
+                    },
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -1844,7 +1866,7 @@ impl Turn {
                 Some(event) = events.recv() => match event {
                     TurnEvent::Remove(why) => break Ended::Removed(why),
                     TurnEvent::Answer(req, reply) => {
-                        let delivered = self.answer(&req).await;
+                        let delivered = self.answer(live, &req).await;
                         if delivered {
                             // The wait for the person is not the agent's silence.
                             last_inbound = Instant::now();
@@ -2288,12 +2310,28 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
+        self.judge(live, id, params, rpc, None);
+    }
+
+    /// Has iii's hooks judge the request `params`. After the person's `yes`
+    /// they are only looked for: the wait for them was before the card.
+    fn judge(
+        &mut self,
+        live: &mut Live,
+        id: Value,
+        params: Value,
+        rpc: RpcClient,
+        yes: Option<Yes>,
+    ) {
         let report = (live.calls).report(&self.req.session_id, &live.acp_session_id, &params);
         let host = self.manager.host().clone();
-        let (restart, watched) = (self.timings().hooks_restart, live.calls.watched);
+        let (restart, before) = match yes {
+            Some(_) => (Duration::ZERO, iii_hooks::Covers::default()),
+            None => (self.timings().hooks_restart, live.calls.covers),
+        };
         let asked = async move {
             let time = iii_hooks::IN_A_TURN;
-            iii_hooks::judge(host.as_ref(), report, time, restart, watched).await
+            iii_hooks::judge(host.as_ref(), report, time, restart, before).await
         };
         // In the turn's trace, as the calls it makes itself are.
         let said = tokio::spawn(asked.with_context(opentelemetry::Context::current()));
@@ -2302,7 +2340,18 @@ impl Turn {
             params,
             rpc,
             said,
+            yes,
         });
+    }
+
+    /// Keeps how the hooks cover the chat, in its row what must not be
+    /// forgotten.
+    async fn covered(&mut self, live: &mut Live, covers: iii_hooks::Covers) {
+        live.calls.covers = covers;
+        if self.row.needs_hook != covers.must_agree {
+            self.row.needs_hook = covers.must_agree;
+            self.save().await;
+        }
     }
 
     /// The hooks have answered about the first request of `judging`.
@@ -2311,6 +2360,7 @@ impl Turn {
             id,
             mut params,
             rpc,
+            yes,
             ..
         }) = self.judging.pop_front()
         else {
@@ -2318,16 +2368,27 @@ impl Turn {
         };
         let why = match said {
             iii_hooks::Said::Refused(why) => why,
-            iii_hooks::Said::GoesOn { watched } => {
-                live.calls.watched = watched;
-                let only_always = match watched {
+            said => {
+                let missing = said == iii_hooks::Said::Missing;
+                if let iii_hooks::Said::GoesOn(covers) = said {
+                    // Still gone, and the yes was for this one request.
+                    let once = yes.as_ref().is_some_and(|yes| !yes.stays);
+                    if covers.must_agree || !once {
+                        self.covered(live, covers).await;
+                    }
+                }
+                if let Some(yes) = yes {
+                    let _ = rpc.respond(id, Ok(yes.outcome));
+                    return;
+                }
+                let only_always = match live.calls.covers.watched {
                     true => iii_hooks::without_always(&mut params),
                     false => None,
                 };
                 let Some(why) = only_always else {
                     let folder = live.folder.as_ref();
                     return self
-                        .permission(&rpc, folder, &mut live.named, id, params)
+                        .permission(&rpc, folder, &mut live.named, id, params, missing)
                         .await;
                 };
                 why
@@ -2368,6 +2429,7 @@ impl Turn {
         named: &mut Named,
         mut id: Value,
         mut params: Value,
+        missing: bool,
     ) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
         if rpc.wire() != Wire::V2
@@ -2408,19 +2470,20 @@ impl Turn {
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
-        if let Some(allow) = allow {
+        if let Some(allow) = allow.filter(|_| !missing) {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
         let reject = permission::reject_option(&params);
         let name = &self.entry.name;
         let once = permission::allow_once_option(&params);
-        if let (Some(Said::Allow), Some(once)) = (&said, once) {
+        if let (Some(Said::Allow), Some(once), false) = (&said, once, missing) {
             let _ = rpc.respond(id, Ok(permission::selected(&once)));
             return;
         }
         let card = match &said {
             Some(Said::Deny(why)) => return self.refuse(rpc, id, n, &params, why).await,
+            _ if missing => iii_hooks::missing_card(&params, name),
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
@@ -2429,12 +2492,13 @@ impl Turn {
         };
         if let Some(card) = card {
             if self.question.is_some() {
-                self.wait(rpc, id, params);
+                self.wait(rpc, id, params, missing);
                 return;
             }
             let asked = Asked::Permission {
                 card,
                 reject: reject.clone(),
+                missing: missing.then(|| params.clone()),
             };
             match self.show(rpc, id, n, asked).await {
                 Ok(()) => return,
@@ -2474,15 +2538,29 @@ impl Turn {
         rule.moved(options::setting_mode(now, setting, self.row.mode_by_chat))
     }
 
-    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value, missing: bool) {
         let rpc = rpc.clone();
-        self.waiting.push_back(Waiting { id, params, rpc });
+        self.waiting.push_back(Waiting {
+            id,
+            params,
+            rpc,
+            missing,
+        });
     }
 
     /// The next request that waited, judged now: the chat's mode may have changed.
     async fn show_waiting(&mut self, live: &mut Live) {
-        if let Some(Waiting { id, params, rpc }) = self.waiting.pop_front() {
-            self.permission(&rpc, live.folder.as_ref(), &mut live.named, id, params)
+        if let Some(waiting) = self.waiting.pop_front() {
+            let Waiting {
+                id,
+                params,
+                rpc,
+                missing,
+            } = waiting;
+            // The person may have said meanwhile that the chat goes on without it.
+            let missing = missing && live.calls.covers.must_agree;
+            let folder = live.folder.as_ref();
+            self.permission(&rpc, folder, &mut live.named, id, params, missing)
                 .await;
         }
     }
@@ -2599,12 +2677,29 @@ impl Turn {
 
     /// The person's answer: `true` when it is for the open card, whose
     /// choice then goes to the agent.
-    async fn answer(&mut self, req: &AnswerRequest) -> bool {
+    async fn answer(&mut self, live: &mut Live, req: &AnswerRequest) -> bool {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
         let outcome = match &q.asked {
-            Asked::Permission { card, reject } => {
+            Asked::Permission {
+                card,
+                reject,
+                missing: Some(params),
+            } => {
+                let outcome = permission::outcome_for(card, reject.as_deref(), req);
+                let once = permission::allow_once_option(params);
+                if once.is_some_and(|once| outcome == permission::selected(&once)) {
+                    let stays = card.keeps(req).is_some();
+                    self.row.question_id = None;
+                    self.save().await;
+                    let yes = Some(Yes { outcome, stays });
+                    self.judge(live, q.id, params.clone(), q.rpc, yes);
+                    return true;
+                }
+                outcome
+            }
+            Asked::Permission { card, reject, .. } => {
                 // Before the agent has its answer, so its next command finds it.
                 if let Some(keep) = card.keeps(req) {
                     let host = self.manager.host().as_ref();

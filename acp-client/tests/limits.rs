@@ -809,6 +809,57 @@ async fn where_a_hook_watches_a_card_has_no_always() {
     }
 }
 
+// Prevents: a chat going on without the hook that had to agree with nobody told,
+// also where every request is allowed; a yes for one request taken for all; and
+// a hook that is back passed over because the person said yes meanwhile.
+#[tokio::test]
+async fn without_the_hook_that_had_to_agree_the_person_decides() {
+    const STAYS: &str = "Go on without the hook";
+    let no = "No, and tell Codex what to do differently";
+    let there = json!({"observed": true, "must_answer": true});
+    let none = json!({"observed": false, "must_answer": false});
+    let denies = json!({"observed": true, "must_answer": true, "decision": "deny"});
+    let gone = || Err("remote error (invocation_stopped): the worker is gone".to_string());
+    // What the hooks say while the card is open, the pick, whether the request
+    // runs, and whether the next one asks again.
+    for (then, pick, runs, asks) in [
+        (Ok(none.clone()), "Yes, proceed", true, true),
+        (Ok(none.clone()), STAYS, true, false),
+        (Ok(none.clone()), no, false, true),
+        (Ok(denies), STAYS, false, true),
+        (gone(), STAYS, false, true),
+    ] {
+        let calls = vec![wants("ls"), wants("git push"), wants("git status")];
+        let lab = lab(V1, calls, fast_run()).await;
+        let says = Arc::new(Mutex::new(Ok(none.clone())));
+        let (said, first, last) = (says.clone(), there.clone(), none.clone());
+        hooks_say(&lab, move |command| match command {
+            "ls" => Ok(first.clone()),
+            "git push" => said.lock().unwrap().clone(),
+            _ => Ok(last.clone()),
+        });
+        lab.s.host.answer_with("engine::functions::info", |_| {
+            Err("remote error (function_not_found): Function gone.".into())
+        });
+        lab.turn("t1", false).await;
+        assert_ne!(lab.got(1).await, "cancel");
+        // Each request counts, and each refusal.
+        let labels = lab.card(2).await;
+        assert!(labels.iter().any(|label| label == STAYS), "{labels:?}");
+        assert!(lab.transcript().contains("isn't there any more"));
+        *says.lock().unwrap() = then;
+        lab.pick(2, pick).await;
+        assert_eq!(lab.got(2).await != "cancel", runs, "{pick}");
+        if asks {
+            let next = if pick == STAYS { 4 } else { 3 };
+            lab.card(next).await;
+            lab.pick(next, no).await;
+        }
+        assert_eq!(lab.got(3).await == "cancel", asks, "{pick}");
+        assert_eq!(lab.ends("t1").await, "completed");
+    }
+}
+
 // Prevents: a request whose every yes holds for more than one call declined
 // with no word on why, or allowed past the hook.
 #[tokio::test]

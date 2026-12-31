@@ -444,14 +444,15 @@ async fn answer(
         let report = (live.calls).report(&live.session_id, &live.acp_session_id, params);
         let time = hooks_until.saturating_duration_since(Instant::now());
         let host = manager.host().as_ref();
-        match iii_hooks::judge(host, report, time, Duration::ZERO, live.calls.watched).await {
+        match iii_hooks::judge(host, report, time, Duration::ZERO, live.calls.covers).await {
             Said::Refused(why) => (allow, refused) = (None, Some(why)),
-            Said::GoesOn { watched: true } => {
+            Said::Missing => (allow, refused) = (None, Some(iii_hooks::GONE.to_string())),
+            Said::GoesOn(covers) if covers.watched => {
                 let mut params = params.clone();
                 refused = iii_hooks::without_always(&mut params);
                 allow = allow::answer(level, &params, folder, &live.named);
             }
-            Said::GoesOn { watched: false } => {}
+            Said::GoesOn(_) => {}
         }
         if refused.is_some() {
             live.calls.refused(params);

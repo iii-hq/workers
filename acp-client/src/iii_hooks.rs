@@ -14,6 +14,10 @@
 //! function of it, since the engine says "not found" of one that is stopped
 //! or starting just as well.
 //!
+//! Where a hook had to agree and none has to any more, the person is asked on
+//! the request's card, whatever would allow it, and a yes goes back to the
+//! hooks first: it may be there again. The session row keeps that it had to.
+//!
 //! A call that ended is told to the hooks too, asked about or not, while the
 //! turn says that one hears of it (`reports`).
 
@@ -27,6 +31,7 @@ use tokio::time::Instant;
 
 use crate::host::Host;
 use crate::limits;
+use crate::permission::{self, Card};
 use crate::transcript;
 use crate::wire;
 
@@ -62,8 +67,31 @@ pub(crate) struct Calls {
     hears_ended: bool,
     /// The calls that are told, or that never ran since a hook refused them.
     settled: VecDeque<Key>,
-    /// A hook covered the chat when it was last asked about a request.
+    /// What the hooks said of the chat when they were last asked about a request.
+    pub(crate) covers: Covers,
+}
+
+/// How iii's hooks cover a chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Covers {
+    /// A hook hears of its requests.
     pub(crate) watched: bool,
+    /// One has to agree to them: it refuses when it fails.
+    pub(crate) must_agree: bool,
+}
+
+impl Covers {
+    fn said(answer: &Value) -> Covers {
+        Covers {
+            watched: answer["observed"] == true,
+            must_agree: answer["must_answer"] == true,
+        }
+    }
+
+    /// Whether one that was there is missing from `now`.
+    fn lost(self, now: Covers) -> bool {
+        self.watched && !now.watched || self.must_agree && !now.must_agree
+    }
 }
 
 /// The agent's session and its id for the call.
@@ -227,8 +255,10 @@ fn text_of(ended: &Value) -> Vec<Value> {
 pub(crate) enum Said {
     /// Refused, and why: a hook refuses it, or nobody could be asked.
     Refused(String),
-    /// It goes on. `watched`: a hook covers this chat.
-    GoesOn { watched: bool },
+    /// It goes on, in a chat the hooks cover so.
+    GoesOn(Covers),
+    /// None refuses it, and one that had to agree is gone: the person decides.
+    Missing,
 }
 
 impl Said {
@@ -239,16 +269,16 @@ impl Said {
 
 /// Asks the hooks about the request `report` ([`Calls::report`]) tells of, for
 /// at most `time`. A harness that is away gets `restart` of it to come back:
-/// a refusal can end the agent's turn. `watched`: a hook covered the chat before.
+/// a refusal can end the agent's turn. `before`: how the hooks covered the chat.
 pub(crate) async fn judge(
     host: &dyn Host,
     report: Value,
     time: Duration,
     restart: Duration,
-    watched: bool,
+    before: Covers,
 ) -> Said {
     let now = Instant::now();
-    let asked = ask(host, report, now + time, now + restart.min(time), watched);
+    let asked = ask(host, report, now + time, now + restart.min(time), before);
     match tokio::time::timeout(time, asked)
         .await
         .unwrap_or_else(|_| Err("no answer in time".into()))
@@ -257,14 +287,35 @@ pub(crate) async fn judge(
             let reason = said["reason"].as_str().filter(|r| !r.trim().is_empty());
             Said::Refused(reason.unwrap_or("A hook of iii refused it.").into())
         }
-        Ok(said) => Said::GoesOn {
-            watched: said["observed"] == true,
+        Ok(said) => match Covers::said(&said) {
+            now if before.must_agree && !now.must_agree => Said::Missing,
+            now => Said::GoesOn(now),
         },
         Err(error) => {
             tracing::warn!(%error, "iii's hooks could not be asked about a request, so it is refused");
             Said::unasked()
         }
     }
+}
+
+/// Why the person is asked where the hook that had to agree is gone.
+pub(crate) const GONE: &str =
+    "A hook of iii had to agree to this chat's requests and isn't there any more.";
+const WITHOUT_IT: &str = "Go on without the hook";
+const WITHOUT_IT_PLAIN: &str = "This chat's later requests too, until a hook has to agree again";
+
+/// The card for the request `params` where that hook is gone; the harness's
+/// place for an "always" is the yes for the rest of the chat.
+pub(crate) fn missing_card(params: &Value, name: &str) -> Option<Card> {
+    let once = permission::allow_once_option(params);
+    let mut card = permission::card(params, name)?;
+    let question = &mut card.request["questions"][0]["question"];
+    let asked = question.as_str().unwrap_or_default();
+    *question = json!(format!("{GONE} Go on without it? {asked}"));
+    if let Some(once) = once {
+        card.offer_here(WITHOUT_IT, Some(WITHOUT_IT_PLAIN), once, json!({}));
+    }
+    Some(card)
 }
 
 /// Why a request with no yes for one call alone is refused where a hook covers
@@ -308,7 +359,7 @@ async fn ask(
     request: Value,
     until: Instant,
     back_by: Instant,
-    watched: bool,
+    before: Covers,
 ) -> Result<Value, String> {
     let once = || {
         let left = until.saturating_duration_since(Instant::now());
@@ -316,12 +367,13 @@ async fn ask(
         request["wait_ms"] = json!(left.saturating_sub(MARGIN).as_millis() as u64);
         host.call(REPORT_FN, request, left.as_millis() as u64)
     };
+    let lost = |said: &Value| said["decision"] != "deny" && before.lost(Covers::said(said));
     let mut hooks_by = None;
     loop {
         let error = match once().await {
             Err(error) if not_found(&error) || stopped(&error) => error,
             // It may just be back, and the hook not yet.
-            Ok(said) if watched && said["observed"] != true => {
+            Ok(said) if lost(&said) => {
                 let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
                 if Instant::now() + AGAIN >= by {
                     return Ok(said);
@@ -339,7 +391,7 @@ async fn ask(
                 Err(error) if stopped(&error) => {}
                 Err(error) if not_found(&error) && !listed(host).await => {}
                 Err(error) if not_found(&error) => return Ok(Value::Null),
-                Ok(said) if watched && said["observed"] != true => {}
+                Ok(said) if lost(&said) => {}
                 said => return said,
             }
         }

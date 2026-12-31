@@ -118,6 +118,10 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// A hook of iii's has to agree to the agent's requests, as the harness
+    /// last said (`iii_hooks.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_hook: bool,
 }
 
 impl SessionRow {
