@@ -532,6 +532,12 @@ async fn wait_for_function(iii: &IIIClient, function_id: &str, payload: Value) -
     false
 }
 
+/// Whether the engine lists `function_id` within 15 s.
+async fn wait_for_registered(iii: &IIIClient, function_id: &str) -> bool {
+    let probe = json!({ "function_id": function_id });
+    wait_for_function(iii, "engine::functions::info", probe).await
+}
+
 pub fn log_push(log: &CallLog, value: Value) {
     log.lock().unwrap_or_else(|p| p.into_inner()).push(value);
 }
@@ -735,6 +741,14 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             "harness worker did not become ready: {}",
             std::fs::read_to_string(engine.dir.join("harness.log")).unwrap_or_default()
         );
+        // `harness::status` answering does not mean the harness registered
+        // the rest: wait for each function the tests call.
+        for function_id in ["harness::function::resolve", "harness::sweep-pending"] {
+            assert!(
+                wait_for_registered(&iii, function_id).await,
+                "the harness never registered {function_id}"
+            );
+        }
         // The gate's observer of `harness::hook::on-pre-call` stays pending
         // until the harness registers its hook function.
         await_active(&gate_observer, configuration::HOOK_ON_PRE_CALL_FN).await;
