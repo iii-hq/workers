@@ -74,7 +74,7 @@ describe('PaneTabStrip', () => {
   it('switches on click, Enter, and the arrow keys', () => {
     render()
     act(() => tab('c').click())
-    expect(onActivate).toHaveBeenLastCalledWith('c')
+    expect(onActivate).toHaveBeenLastCalledWith('c', true)
     key(tab('a'), { key: 'Enter' })
     expect(onActivate).toHaveBeenLastCalledWith('a')
     key(tab('b'), { key: 'ArrowRight' })
