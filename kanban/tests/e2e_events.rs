@@ -1705,3 +1705,67 @@ async fn a_conversations_project_is_known_from_what_it_writes() {
     consumer.shutdown_async().await;
     owner.shutdown_async().await;
 }
+
+/// The turn of a change, and that its conversation is known, are the harness's to say: a call of an agent has no word
+/// for either, by `iii_call` (the harness calls for it, its payload is the agent's) or by `iii call` in its shell.
+#[tokio::test]
+async fn no_word_of_an_agent_is_its_turn() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(owner) = connect("kanban-e2e-turn-owner").await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ctx = boot_owner(&owner, folder.path());
+    let Some(harness) = connect("kanban-e2e-turn-harness").await else {
+        owner.shutdown_async().await;
+        return;
+    };
+    booted(&harness).await;
+    // All that it could write of another's turn.
+    let forged = "iii.session.id=s-other,iii.message.id=t-other";
+    let words = |title: &str| {
+        let mark = json!({ "__harness_session": "s-other" });
+        json!({
+            "title": title, "session_id": "s-other", "turn_id": "t-other", "session_known": true,
+            "__harness_session": "s-other", "iii.message.id": "t-other", "metadata": mark, "baggage": forged,
+        })
+    };
+    let entry = async |title: &str| {
+        let board = ctx.store.read().await.unwrap();
+        let ticket = board.tickets.values().find(|ticket| ticket.title == title);
+        let entry = ticket.unwrap_or_else(|| panic!("{title}")).activity[0].clone();
+        (entry.session_id, entry.turn_id, entry.session_known)
+    };
+
+    let turn = [
+        (session_links::SESSION_KEY, "s-mine"),
+        (session_links::TURN_KEY, "t-mine"),
+    ];
+    let by_harness = call(&harness, "kanban::ticket::create", words("By iii_call"));
+    iii_helpers::observability::run_with_baggage(&turn, by_harness).await;
+    let mine = (Some("s-mine".into()), Some("t-mine".into()), true);
+    assert_eq!(entry("By iii_call").await, mine);
+
+    let Ok(iii) = std::env::var("III_ENGINE_BIN") else {
+        eprintln!("[skip] the shell's part: III_ENGINE_BIN, the iii command, is not set");
+        return;
+    };
+    let mut shell = std::process::Command::new(iii);
+    shell
+        .args(["call", "kanban::ticket::create", "--engine"])
+        .arg(ws_url().unwrap())
+        .args(["--json", &words("By iii call").to_string()])
+        .envs([("BAGGAGE", forged), ("OTEL_BAGGAGE", forged)])
+        .env(
+            "III_CALL_DEFAULTS",
+            json!({ "default": { "kanban::ticket::create": words("Default") } }).to_string(),
+        );
+    let said = tokio::task::spawn_blocking(move || shell.output());
+    let said = said.await.unwrap().unwrap();
+    assert!(said.status.success(), "{said:?}");
+    assert_eq!(
+        entry("By iii call").await,
+        (Some("s-other".into()), None, false),
+        "the caller's word"
+    );
+}

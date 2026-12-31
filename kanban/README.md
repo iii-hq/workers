@@ -174,6 +174,9 @@ it: `kanban::ticket::create`, `update`, `claim`, `move`, `criterion` and `plan`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
 both are there. What a call says is the caller's word, also when what runs the
 agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
+An agent has no word for `turn_id` or `session_known`, by a call through the
+harness or by `iii call`. A program that connects to the engine by itself can
+pass for the harness, as it can for any worker.
 A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
 on the ticket while its turn runs. One that iii doesn't know (an agent in a
 terminal of its own) is only linked, and never shows as working:
@@ -208,8 +211,7 @@ did, nor its subagents, which have a session of their own. Any agent can say
 any `session_id`, so once a write of the conversation is known to be its own
 (the harness told it) only such writes count; a conversation that only ever said
 who it is has the last one. The team's board is asked only about a conversation
-that wrote there from this machine, which `team-sessions.json` in the data folder
-remembers.
+that wrote there from this machine (`team-sessions.json`, below).
 `kanban::sessions::on-project-changed { session_id }` is called when the answer
 for a conversation asked about may be another one.
 
@@ -297,13 +299,19 @@ and the ticket page.
 
 ## The board's files
 
-`data_path` holds two files:
+`data_path` holds the board, and beside it what goes with it:
 
 - **`board.json`** (version 4): projects, releases, milestones and tickets with
   their criteria, comments and activity.
 - **`plans.json`** (version 1): the plan of each ticket an agent planned. It is
   apart because a plan may change every minute and the board is a large file to
   write. It comes with the first plan.
+- **`team-sessions.json`**, on a machine with a team's board open: the ids of
+  the conversations that wrote there from this machine, under the team's name,
+  and nothing else of them. Only those are asked about on the team's board. It
+  keeps the last 2,000 and only the team that is open. The id of a conversation
+  that was deleted stays until then, as it does in the history of the tickets it
+  changed. Without the file a conversation is known again from its next write.
 
 A write goes to a file beside the old one, is put on the disk, and then takes
 its place: a crash or a power cut leaves the old file or the new one, whole.

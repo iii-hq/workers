@@ -61,7 +61,7 @@ const DAY: i64 = 24 * 3_600_000;
 const BESIDE: i64 = 12 * 3_600_000;
 /// Sessions whose last answer is known, the one asked for last at the end.
 const REMEMBERED: usize = 64;
-/// Sessions of one team's board that are remembered.
+/// Sessions of the team's board that are remembered.
 const MOST_THERE: usize = 2_000;
 /// Changes closer together than this are looked at once.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -424,8 +424,8 @@ async fn here(ctx: &Ctx, session_id: &str) -> Result<Vec<SessionProject>, Error>
     Ok(projects_of(&board, &config, session_id, chrono::Utc::now()))
 }
 
-/// The sessions this machine called each team's board for, by its server, the last one at the end. In the file as well,
-/// so that they are known after a restart.
+/// The sessions this machine called the team's board for, by its server, the last one at the end. In the file as well,
+/// so that they are known after a restart: ids alone, of the team that is open.
 type There = HashMap<String, VecDeque<String>>;
 
 fn there_file(ctx: &Ctx) -> PathBuf {
@@ -444,17 +444,26 @@ async fn read_there<'a>(ctx: &Ctx, known: &'a mut Option<There>) -> &'a mut Ther
     known.get_or_insert_default()
 }
 
-/// This machine is about to tell `server`'s board that `session_id` calls it.
-pub(crate) async fn went_there(ctx: &Ctx, server: &str, session_id: &str) {
-    let mut known = ctx.session_projects.there.lock().await;
-    let known = read_there(ctx, &mut known).await;
+/// Whether the session is a new one. Another team's go, and past [`MOST_THERE`] the oldest.
+fn note(known: &mut There, server: &str, session_id: &str) -> bool {
+    known.retain(|one, _| one == server);
     let of = known.entry(server.to_string()).or_default();
     if of.iter().any(|one| one == session_id) {
-        return;
+        return false;
     }
     of.push_back(session_id.to_string());
     if of.len() > MOST_THERE {
         of.pop_front();
+    }
+    true
+}
+
+/// This machine is about to tell `server`'s board that `session_id` calls it.
+pub(crate) async fn went_there(ctx: &Ctx, server: &str, session_id: &str) {
+    let mut known = ctx.session_projects.there.lock().await;
+    let known = read_there(ctx, &mut known).await;
+    if !note(known, server, session_id) {
+        return;
     }
     if let Err(error) = write_private(&there_file(ctx), known).await {
         tracing::warn!(%error, "that a conversation worked on the team's board could not be kept");
@@ -636,4 +645,23 @@ pub fn register_event(iii: &iii_sdk::IIIClient) {
             .response_format(format)
             .private(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_wrote_on_the_teams_board_is_kept_for_one_team_and_to_a_limit() {
+        let mut known = There::default();
+        assert!(note(&mut known, "acme", "s-0"));
+        assert!(!note(&mut known, "acme", "s-0"), "nothing new to write");
+        for n in 1..=MOST_THERE {
+            note(&mut known, "acme", &format!("s-{n}"));
+        }
+        assert_eq!(known["acme"].len(), MOST_THERE);
+        assert_eq!(known["acme"][0], "s-1", "the oldest went");
+        note(&mut known, "globex", "s-1");
+        assert_eq!(known.keys().collect::<Vec<_>>(), ["globex"]);
+    }
 }
