@@ -310,16 +310,21 @@ impl Shelf {
             trouble: None,
         });
         let version = widget.versions.last().map_or(1, |last| last.version + 1);
+        let on_disk = draft.source.len() + draft.code.len();
+        let smaller = widget
+            .versions
+            .last()
+            .is_some_and(|last| on_disk < last.on_disk);
         widget.versions.push(Version {
             version,
             hash: sha256(&[sdk::SCRIPT, &draft.code]),
             size,
-            on_disk: draft.source.len() + draft.code.len(),
+            on_disk,
             sdk: self.sdk.clone(),
             written_ms: now,
         });
         let old = widget.versions.len().saturating_sub(VERSIONS);
-        let old: Vec<Version> = widget.versions.drain(..old).collect();
+        let mut old: Vec<Version> = widget.versions.drain(..old).collect();
         widget.title = draft.title;
         widget.text = draft.text;
         widget.calls = draft.calls;
@@ -327,7 +332,16 @@ impl Shelf {
         widget.places = draft.places;
         widget.looked_ms = now;
         widget.trouble = None;
-        let go = self.room_for(&widget, &all)?;
+        let go = loop {
+            match self.room_for(&widget, &all) {
+                Ok(go) => break go,
+                Err(refusal) if !smaller => return Err(refusal),
+                // Where there is no room a widget may still be made smaller: the
+                // versions before it make way, and alone it is less than it was.
+                Err(_) if widget.versions.len() > 1 => old.push(widget.versions.remove(0)),
+                Err(_) => break Vec::new(),
+            }
+        };
 
         let folder = self.of(&widget.id);
         let failed = || disk("the widget");

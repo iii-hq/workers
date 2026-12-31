@@ -182,7 +182,7 @@ widget's catalogue, its `warnings` say so.
 | `title`, `text` | 60 and 400 characters |
 | `calls`, `observes` | 24 and 8 |
 | Widgets of a conversation | 40: one more is refused |
-| Widgets of one conversation together | 8 MB on the disk |
+| Widgets of one conversation together | 8 MB on the disk. Past it, a widget may still be written smaller than it is: its older versions go to make room |
 | All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused and none goes |
 | Versions of a widget | The last 3 |
 | A widget nobody writes or opens | 90 days, unless it is kept |

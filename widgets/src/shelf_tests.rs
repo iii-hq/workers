@@ -240,6 +240,40 @@ fn what_is_written_again_doesnt_make_its_own_room() {
     assert_eq!(last.version(), 6);
 }
 
+/// Else a conversation that is full could only remove what it has.
+#[test]
+fn where_there_is_no_room_a_widget_can_be_made_smaller() {
+    // Full, or over what may be since the limit is lower.
+    for (whole, share) in [(WHOLE, 44), (44, SHARE), (WHOLE, 1), (1, SHARE)] {
+        let (_folder, mut shelf) = shelf();
+        shelf.write(draft("s1", "one()")).unwrap();
+        let large = shelf.write(draft("s1", "one_and_more()")).unwrap().widget;
+        assert_eq!(ONE + large.on_disk(), 44);
+        (shelf.whole, shelf.share) = (whole, share);
+        for more in ["two_and_more()", "one_and_much_more()"] {
+            assert_eq!(code(shelf.write(again(&large, more))), codes::TOO_BIG);
+        }
+        let wrote = shelf.write(again(&large, "two()")).unwrap();
+        assert!(wrote.gone.is_empty());
+        assert_eq!((wrote.widget.version(), wrote.widget.on_disk()), (2, ONE));
+        assert_eq!(shelf.source(&large.id, None).unwrap(), "// two()");
+        assert_eq!(code(shelf.source(&large.id, Some(1))), codes::NOT_FOUND);
+        let files = fs::read_dir(shelf.folder().join(&large.id)).unwrap();
+        assert_eq!(files.count(), 3);
+    }
+    // The one before stays where there is room for both.
+    let (_folder, mut shelf) = shelf();
+    let mut widget = shelf.write(draft("s1", "one_and_more()")).unwrap().widget;
+    widget = shelf
+        .write(again(&widget, "two_and_more()"))
+        .unwrap()
+        .widget;
+    shelf.share = widget.on_disk();
+    widget = shelf.write(again(&widget, "six()")).unwrap().widget;
+    assert!(shelf.source(&widget.id, Some(2)).is_ok());
+    assert_eq!(code(shelf.source(&widget.id, Some(1))), codes::NOT_FOUND);
+}
+
 /// Forty full ones leave room.
 const _: () = assert!(40 * SHARE < WHOLE);
 
