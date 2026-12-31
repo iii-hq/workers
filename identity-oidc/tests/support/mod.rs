@@ -1,6 +1,8 @@
 //! A stand-in for a provider: its description, its keys, and tokens signed
-//! with them. It counts how often it was asked.
+//! with them. It counts how often it was asked. Everybody who comes to sign in
+//! is Ada, and is signed in at once.
 #![allow(dead_code)]
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,9 +11,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signer, SigningKey};
 use identity_oidc::proof;
+use reqwest::Url;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 pub const CLIENT: &str = "iii-team";
 /// The team's server.
@@ -51,6 +55,94 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// Every value of a query or a form.
+pub fn fields(encoded: &str) -> HashMap<String, String> {
+    let url = Url::parse(&format!("http://form/?{encoded}")).unwrap();
+    url.query_pairs().into_owned().collect()
+}
+
+/// The sign-ins somebody began, and every token that was given.
+#[derive(Default)]
+pub struct SignIns {
+    /// By their code: what the address to sign in at asked for.
+    begun: Mutex<HashMap<String, HashMap<String, String>>>,
+    pub given: Mutex<Vec<String>>,
+    /// How long the tokens of a sign-in count, in seconds.
+    pub lasts: AtomicU64,
+}
+
+impl SignIns {
+    /// What the token endpoint answers. `None`: the request is refused.
+    fn answer(&self, issuer: &str, asked: &HashMap<String, String>) -> Option<Value> {
+        let field = |name: &str| asked.get(name).map(String::as_str);
+        if field("client_id") != Some(CLIENT) {
+            return None;
+        }
+        let (nonce, lasts) = match field("grant_type")? {
+            "authorization_code" => {
+                let begun = self.begun.lock().unwrap().remove(field("code")?)?;
+                let challenge = b64(Sha256::digest(field("code_verifier")?));
+                if challenge != begun["code_challenge"]
+                    || field("redirect_uri") != Some(begun["redirect_uri"].as_str())
+                {
+                    return None;
+                }
+                (json!(begun["nonce"]), self.lasts.load(Ordering::SeqCst))
+            }
+            // Many providers leave the nonce out of a renewed ID token.
+            "refresh_token" => {
+                let known = self.given.lock().unwrap();
+                known.contains(asked.get("refresh_token")?).then_some(())?;
+                (Value::Null, 300)
+            }
+            _ => return None,
+        };
+        let changes = json!({
+            "iss": issuer, "nonce": nonce, "exp": now() + lasts, "preferred_username": "ada",
+        });
+        let id_token = signed(claims(issuer, changes));
+        let mut given = self.given.lock().unwrap();
+        let mut opaque = |kind: &str| {
+            let token = format!(
+                "{kind}-{}",
+                b64(Sha256::digest(format!("{kind}{}", given.len())))
+            );
+            given.push(token.clone());
+            token
+        };
+        let (access, refresh) = (opaque("access"), opaque("refresh"));
+        given.push(id_token.clone());
+        Some(json!({
+            "access_token": access, "refresh_token": refresh, "id_token": id_token,
+            "token_type": "Bearer", "expires_in": lasts,
+        }))
+    }
+}
+
+/// A request: its path, and what it sends.
+async fn request(stream: &mut TcpStream) -> (String, String) {
+    let mut bytes = Vec::new();
+    let mut part = [0u8; 8192];
+    loop {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let head = head.to_ascii_lowercase();
+            let length = head.split("content-length:").nth(1).map_or(0, |rest| {
+                let length = rest.lines().next().unwrap_or_default().trim();
+                length.parse().unwrap_or(0)
+            });
+            if body.len() >= length {
+                let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
+                return (path, body.to_owned());
+            }
+        }
+        match stream.read(&mut part).await {
+            Ok(read) if read > 0 => bytes.extend_from_slice(&part[..read]),
+            _ => return Default::default(),
+        }
+    }
+}
+
 pub struct FakeProvider {
     pub issuer: String,
     /// `(kid, seed)` of the keys it lists.
@@ -63,6 +155,7 @@ pub struct FakeProvider {
     pub certs: Arc<Mutex<String>>,
     /// The issuer its description names.
     pub says: Arc<Mutex<String>>,
+    pub sign_ins: Arc<SignIns>,
 }
 
 impl FakeProvider {
@@ -77,7 +170,9 @@ impl FakeProvider {
             slow: Arc::default(),
             certs: Arc::new(Mutex::new(format!("{issuer}/certs"))),
             says: Arc::new(Mutex::new(issuer.clone())),
+            sign_ins: Arc::default(),
         };
+        let sign_ins = provider.sign_ins.clone();
         let (slow, certs) = (provider.slow.clone(), provider.certs.clone());
         let (keys, asked, away, says) = (
             provider.keys.clone(),
@@ -87,12 +182,9 @@ impl FakeProvider {
         );
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut request = vec![0u8; 8192];
-                let read = stream.read(&mut request).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let (path, sent) = request(&mut stream).await;
                 let slow = slow.load(Ordering::SeqCst);
                 tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
-                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
                 let (status, body) = if away.load(Ordering::SeqCst) {
                     ("503 Service Unavailable", json!({}))
                 } else if path == "/realms/work/.well-known/openid-configuration" {
@@ -125,6 +217,11 @@ impl FakeProvider {
                         })
                         .collect();
                     ("200 OK", json!({ "keys": keys }))
+                } else if path == "/realms/work/token" {
+                    match sign_ins.answer(&issuer, &fields(&sent)) {
+                        Some(answer) => ("200 OK", answer),
+                        None => ("400 Bad Request", json!({ "error": "invalid_grant" })),
+                    }
                 } else {
                     ("404 Not Found", json!({}))
                 };
@@ -143,31 +240,35 @@ impl FakeProvider {
         provider
     }
 
-    /// The claims of a good token, with `changes` on top; `null` removes one.
     pub fn claims(&self, changes: Value) -> Value {
-        let mut claims = json!({
-            "iss": self.issuer, "sub": "ada-1", "aud": CLIENT,
-            "iat": now(), "exp": now() + 300,
-            "name": "Ada", "groups": ["ops", "staff"],
-            "nonce": machine().1,
-        });
-        let all = claims.as_object_mut().unwrap();
-        for (name, value) in changes.as_object().unwrap() {
-            if value.is_null() {
-                all.remove(name);
-            } else {
-                all.insert(name.clone(), value.clone());
-            }
-        }
-        claims
+        claims(&self.issuer, changes)
     }
 
     pub fn token(&self, changes: Value) -> String {
-        sign(
-            json!({"alg":"EdDSA","kid":"k1","typ":"JWT"}),
-            self.claims(changes),
-            1,
-        )
+        signed(self.claims(changes))
+    }
+
+    /// Signs Ada in at `address`, and answers where her browser goes next.
+    pub fn sign_in(&self, address: &str) -> Url {
+        let address = Url::parse(address).unwrap();
+        assert!(
+            address
+                .as_str()
+                .starts_with(&format!("{}/auth?", self.issuer))
+        );
+        let asked = fields(address.query().unwrap());
+        assert_eq!(asked["response_type"], "code");
+        assert_eq!(asked["client_id"], CLIENT);
+        assert_eq!(asked["code_challenge_method"], "S256");
+        let mut back = Url::parse(&asked["redirect_uri"]).unwrap();
+        let mut begun = self.sign_ins.begun.lock().unwrap();
+        // The nonce is for this machine's key, and the challenge for this time.
+        let code = asked["code_challenge"].clone();
+        back.query_pairs_mut()
+            .append_pair("state", &asked["state"])
+            .append_pair("code", &code);
+        begun.insert(code, asked);
+        back
     }
 
     pub fn settings(&self, changes: Value) -> Value {
@@ -180,6 +281,29 @@ impl FakeProvider {
             .extend(changes.as_object().unwrap().clone());
         settings
     }
+}
+
+/// The claims of a good token, with `changes` on top; `null` removes one.
+fn claims(issuer: &str, changes: Value) -> Value {
+    let mut claims = json!({
+        "iss": issuer, "sub": "ada-1", "aud": CLIENT,
+        "iat": now(), "exp": now() + 300,
+        "name": "Ada", "groups": ["ops", "staff"],
+        "nonce": machine().1,
+    });
+    let all = claims.as_object_mut().unwrap();
+    for (name, value) in changes.as_object().unwrap() {
+        if value.is_null() {
+            all.remove(name);
+        } else {
+            all.insert(name.clone(), value.clone());
+        }
+    }
+    claims
+}
+
+fn signed(claims: Value) -> String {
+    sign(json!({"alg":"EdDSA","kid":"k1","typ":"JWT"}), claims, 1)
 }
 
 pub fn sign(header: Value, claims: Value, seed: u8) -> String {

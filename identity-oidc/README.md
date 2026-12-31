@@ -145,6 +145,14 @@ again when a token names an unknown one, and only from the issuer's own host or 
 public address. If the provider can't be asked, the last ones count for six hours
 at most.
 
+## Tried with
+
+Keycloak and Authentik, with made-up people who join, change groups and leave.
+[`tests/providers`](https://github.com/iii-hq/workers/tree/main/identity-oidc/tests/providers)
+does it each Monday, and what it found last is in
+[its runs](https://github.com/iii-hq/workers/actions/workflows/identity-oidc-providers.yml).
+Entra ID and Okta haven't been tried.
+
 ## Limits
 
 - **Somebody you take out of the group stays until their token ends,** at most

@@ -568,9 +568,9 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
-      # identity-oidc: two teams and a member against engines the tests start
-      # themselves, with the real identity and secrets workers.
-      - name: Install pinned iii engine and build identity and secrets (identity-oidc)
+      # identity-oidc: two teams and a member's machines against engines the tests
+      # start themselves, with the real workers a sign-in goes through.
+      - name: Install pinned iii engine and build the workers next to it (identity-oidc)
         if: matrix.worker == 'identity-oidc'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -583,7 +583,7 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           iii --version
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
-          for worker in identity secrets; do
+          for worker in identity secrets oauth http; do
             cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
             built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
             [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
