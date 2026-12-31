@@ -208,6 +208,21 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - The colour and the ink are the worker's tile's, in the light and in the dark theme: text, icons and buttons in it need no tone. The tones that mean something (danger, success) are the ink too, so say it in words.
 - A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
 - A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
+- \`ground="black"\` is for words over a picture or a [FileFace](/file-face): near-black with light ink in both themes, as wide as its words with \`alignSelf="start"\`.
+`,
+  FileFace: `
+- It fills the box it is in, so give that a height: a \`Column\`, a \`Box\`, a piece of a [Mosaic](/mosaic).
+- With a \`key\` in \`file\` the app keeps what it read, and the face is there at once the next time. \`size\` saves a call for a log and a sound, and for what is too large to read at all.
+- Its colours are the kind's, the same in both themes. Words over it go on a \`Band\` with \`ground="black"\`.
+- \`pictures\` are lighter copies of a picture, or a frame of a film: without one a film shows its ending and a play sign.
+- It says nothing when it can't read: the ending and the name stand there, as they do until it has.
+`,
+  Mosaic: `
+- The rule says how large the first pieces are, one by one, and the rows after them, over and over. \`row\` is a part of the Mosaic's height on a computer, and of a column on a phone.
+- The items are a \`createList\`'s, as a [List](/list)'s: \`splice\` one in and only that one goes out.
+- A press on a piece that isn't the first is \`onSelect\`: set \`lead\` to it, and it goes to the first place. A press on the first is \`onOpen\`. Without \`onSelect\` every press opens.
+- What comes while the person is further down waits behind a small button (\`arrived\`): nothing moves away under them.
+- Few things, each in its own place, are [Tiles](/tiles); things of one size are a List.
 `,
   Head: `
 - For a [message](/message) that is about a thing with a name. The glyph and the name are the worker's when nothing is given.

@@ -56,6 +56,7 @@ export type {
   AvatarShape,
   Axis,
   BadgeVariant,
+  BandGround,
   BarStack,
   BlockState,
   BlocksSize,
@@ -143,6 +144,8 @@ export {
   List,
   type ListProps,
   type ListSource,
+  Mosaic,
+  type MosaicProps,
 } from './list'
 export {
   defineMessage,
@@ -157,6 +160,7 @@ export {
 } from './message'
 export { regionAround } from './region'
 export type {
+  ArrivedWords,
   Binding,
   Block,
   Board,
@@ -178,6 +182,7 @@ export type {
   ComparePin,
   DialMark,
   Face,
+  FaceOver,
   FlowLink,
   FlowNode,
   GridSort,
@@ -192,6 +197,7 @@ export type {
   LineMarks,
   MarkdownImage,
   MarkdownImages,
+  MosaicRule,
   NodeRef,
   Padding,
   PageResize,

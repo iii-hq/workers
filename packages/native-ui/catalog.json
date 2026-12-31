@@ -1,5 +1,5 @@
 {
-  "catalogVersion": 10,
+  "catalogVersion": 11,
   "doc": "The canonical schema of the worker native UI (the iii app's catalogue and wire protocol). Tags, codes and enum indexes are append-only: never renumber, never reuse. The ide repo keeps a byte-identical copy at native/catalog/catalog.json, checked by a unit test. Design: ide/projects/worker-native-ui/design.md sections 5 and 6.",
   "encoding": {"current": "bin-v1", "reserved": [], "text": "json-v0", "doc": "The schema: every message is one array of entries, each entry an array whose first element is its integer code. VM to host: the SDK calls __host_send(entries) with the array itself; on a device the VM encodes it in C as bin-v1 (design §5.8: a generic tagged JSON-value encoding with a per-message string table, header byte 0xB1). json-v0 is the text form of the same schema (UTF-8 JSON, no BOM, no trailing newline): the test harness, the conformance files and debugging use it. Host to VM: json-v0 text through __vm_receive(string)."},
   "features": ["ops.json.v0", "list.splice.v1", "text.handshake.v1", "remote-screen.v1", "widget.v1"],
@@ -158,14 +158,15 @@
     "blocksSize": ["line", "tile", "square"],
     "chartMark": ["due", "lands"],
     "spineMark": ["due", "done", "ask", "dot", "now"],
-    "dragWay": ["up", "down"]
+    "dragWay": ["up", "down"],
+    "bandGround": ["worker", "black"]
   },
   "events": [
     { "tag": 1, "name": "press", "args": [], "argsByType": { "Image": ["x", "y"], "Canvas": ["board", "x", "y"] }, "doc": "A tap (or click, or Enter on a focused control). Catalogue 6: an Image sends where, [x, y], fractions 0..1 of the whole picture (media.region). Catalogue 7: a Canvas sends the board's id and where on it, fractions 0..1; on none, null and the place in the world (surface.press)." },
-    { "tag": 2, "name": "longPress", "args": [], "argsByType": { "RemoteScreen": ["x", "y"], "Canvas": ["board", "x", "y"] }, "doc": "A long press, right-click or control-click. RemoteScreen sends [x, y] in page coordinates. Catalogue 7: a Canvas sends what its press does (surface.press)." },
+    { "tag": 2, "name": "longPress", "args": [], "argsByType": { "RemoteScreen": ["x", "y"], "Canvas": ["board", "x", "y"], "Mosaic": ["key"] }, "doc": "A long press, right-click or control-click. RemoteScreen sends [x, y] in page coordinates. Catalogue 7: a Canvas sends what its press does (surface.press)." },
     { "tag": 3, "name": "change", "args": ["value"], "argsByType": {"Dial": ["minute"], "Sentence": ["id", "by"]}, "doc": "Switch, Checkbox: [checked]. TextField: its edits arrive as text entries (host-to-VM code 4), not as events; subscribing to change turns them on. Slider: [value], and Dial: [minute], each time the value under the finger changes; while one waits for the VM a newer one of the node takes its place, so a slow script gets the last, not a backlog. TimePicker: [value], once the picker settles on another value. Catalogue 8: Sentence: [id, by], a slot with step and which side of it was tapped, -1 or 1: one for each tap, and none takes the place of another." },
     { "tag": 4, "name": "submit", "args": ["text"], "doc": "TextField: the IME action or Enter, with the text at that moment." },
-    { "tag": 5, "name": "select", "args": ["index"], "argsByType": { "CodeView": ["line"], "Waveform": ["fraction"], "Timeline": ["track", "mark", "item"], "Dial": ["id"], "HeatGrid": ["row", "column"], "Sentence": ["id"], "DataGrid": ["key"], "Treemap": ["id"], "Flow": ["id"], "Scroll": ["index"], "Canvas": ["id"], "Ring": ["id"], "Blocks": ["id"] }, "doc": "Segmented, Lanes: the option or lane chosen. Chart, Stat: the point the person let go on after a tap or a scrub. Steps: the step tapped. CodeView: [line], the line tapped, counted from startLine, never the number drawn there (numbers). Waveform: [fraction], 0..1, where the person let go. Catalogue 5: Meter: the segment. Timeline: [track, mark], the track's id and the mark's (null when the tap is not on a mark that has one). Dial: [id], the mark. HeatGrid: [row, column], indexes, of any cell, an empty one too. Sentence: [id], the slot. DataGrid: [key], the row. Treemap: [id], the tile. Flow: [id], the node. Catalogue 6: a Scroll with snap: [index], the child it came to rest at, when it is another one than before; where the last children all rest at the end of the content, the last of them. Only after the person's own drag, fling or arrow button, and once; never for a move at asked for. Catalogue 7: Canvas: [id], the board whose title was tapped or that an arrow key takes (surface.nearest), or the label that was tapped. Catalogue 8: Ring: [id], the arc, null in the middle (parts.press). Blocks: [id], the block. Timeline: a track with spans sends three, [track, span, item]: the id of the span (or of the mark) under the finger and that of the block in it, each null when there is none or it has no id; a track without spans sends [track, mark], as ever. Lanes: also a folded lane, side by side too." },
+    { "tag": 5, "name": "select", "args": ["index"], "argsByType": { "CodeView": ["line"], "Waveform": ["fraction"], "Timeline": ["track", "mark", "item"], "Dial": ["id"], "HeatGrid": ["row", "column"], "Sentence": ["id"], "DataGrid": ["key"], "Treemap": ["id"], "Flow": ["id"], "Scroll": ["index"], "Canvas": ["id"], "Ring": ["id"], "Blocks": ["id"], "Mosaic": ["key"] }, "doc": "Segmented, Lanes: the option or lane chosen. Chart, Stat: the point the person let go on after a tap or a scrub. Steps: the step tapped. CodeView: [line], the line tapped, counted from startLine, never the number drawn there (numbers). Waveform: [fraction], 0..1, where the person let go. Catalogue 5: Meter: the segment. Timeline: [track, mark], the track's id and the mark's (null when the tap is not on a mark that has one). Dial: [id], the mark. HeatGrid: [row, column], indexes, of any cell, an empty one too. Sentence: [id], the slot. DataGrid: [key], the row. Treemap: [id], the tile. Flow: [id], the node. Catalogue 6: a Scroll with snap: [index], the child it came to rest at, when it is another one than before; where the last children all rest at the end of the content, the last of them. Only after the person's own drag, fling or arrow button, and once; never for a move at asked for. Catalogue 7: Canvas: [id], the board whose title was tapped or that an arrow key takes (surface.nearest), or the label that was tapped. Catalogue 8: Ring: [id], the arc, null in the middle (parts.press). Blocks: [id], the block. Timeline: a track with spans sends three, [track, span, item]: the id of the span (or of the mark) under the finger and that of the block in it, each null when there is none or it has no id; a track without spans sends [track, mark], as ever. Lanes: also a folded lane, side by side too." },
     { "tag": 6, "name": "focus", "args": ["focused"], "doc": "TextField gained (true) or lost (false) the focus." },
     { "tag": 7, "name": "dismiss", "args": [], "doc": "Sheet closed by the person; ListDetail detail closed on compact (Back, the chevron, the side swipe). Catalogue 7: Canvas: Escape while a page plays (surface.playing) or in mode point (surface.keys); the script stops it, with playing null or another mode." },
     { "tag": 8, "name": "refresh", "args": [], "doc": "Pull to refresh (Scroll, List)." },
@@ -182,7 +183,7 @@
     { "tag": 19, "name": "edit", "args": ["path", "value"], "doc": "ValueView: the person gave the field at path (timeAndData.path) a new value, of the JSON type the prop's editable says." },
     { "tag": 20, "name": "sort", "args": ["column"], "doc": "DataGrid: the header of a column was tapped, with its id. The script sorts, and says so in the sort prop." },
     { "tag": 21, "name": "filter", "args": ["column", "value"], "doc": "DataGrid: a part of a column's summary was tapped: the column's id and the part's filter value. The script filters, and marks the part with the summary's selected." },
-    { "tag": 22, "name": "open", "args": ["id"], "argsByType": { "Markdown": ["href"], "Canvas": ["pin"] }, "doc": "Treemap: a tile was opened (a tap on the selected tile, a double tap, Enter; a single tap when select is not subscribed). Catalogue 6: Markdown: an image of images was tapped, its address as written. Catalogue 7: Canvas: a pin was tapped, its id." },
+    { "tag": 22, "name": "open", "args": ["id"], "argsByType": { "Markdown": ["href"], "Canvas": ["pin"], "Mosaic": ["key"] }, "doc": "Treemap: a tile was opened (a tap on the selected tile, a double tap, Enter; a single tap when select is not subscribed). Catalogue 6: Markdown: an image of images was tapped, its address as written. Catalogue 7: Canvas: a pin was tapped, its id. Catalogue 11: a Mosaic: the item to open, its key (mosaic.press)." },
     { "tag": 23, "name": "hold", "args": ["phase"], "doc": "Catalogue 6: Button, IconButton: held instead of tapped (media.hold). phase: a holdPhase name. start: held 250 ms. out: the finger went away far enough that letting go cancels. back: it came back. release: let go on the button. cancel: let go away from it, the system took the touch, or the button went (that one the SDK says by itself). Every start has one release or cancel." },
     { "tag": 24, "name": "shortcut", "args": ["id"], "doc": "Catalogue 6: Page: the keys of one of its shortcuts were pressed." },
     { "tag": 25, "name": "region", "args": ["x", "y", "w", "h"], "argsByType": { "Canvas": ["x", "y", "w", "h", "zoom"] }, "doc": "Catalogue 6: Image, RemoteScreen with zoom: the part of the picture in view (media.region) after the person moved or enlarged it, 150 ms after it came to rest; [0, 0, 1, 1] is all of it. Not sent for a region the script asked for. While one waits for the VM a newer one of the node takes its place. Catalogue 7: Canvas: [x, y, w, h, zoom], the part of the world in the free area, in units, and the zoom (surface.camera), each time the surface comes to rest somewhere else than the last one said, whoever moved it: view too, a change of the box or of the boards, and the first place of a new node." },
@@ -272,7 +273,8 @@
       "props": [
         { "tag": 16, "name": "gap", "type": "dp", "default": 0 },
         { "tag": 17, "name": "align", "type": "enum", "enum": "crossAlign", "default": 3, "doc": "As Column.align." },
-        { "tag": 18, "name": "justify", "type": "enum", "enum": "mainArrange", "default": 0, "doc": "As Column.justify." }
+        { "tag": 18, "name": "justify", "type": "enum", "enum": "mainArrange", "default": 0, "doc": "As Column.justify." },
+        { "tag": 19, "name": "ground", "type": "enum", "enum": "bandGround", "default": 0, "doc": "Catalogue 11. worker: as above. black: #0A0A0A with #FAFAFA for its ink, in both themes, for words over a picture or a FileFace: what it is called, the buttons it has. Everything else is as in any Band (message.band, with this ground and this ink); one inside it is a shade lighter. With alignSelf start it is as wide as its words." }
       ],
       "events": [],
       "slots": [{ "slot": 0, "name": "children", "many": true }]
@@ -668,6 +670,29 @@
       "slots": [{ "slot": 0, "name": "rows", "many": true, "doc": "One child for each of items." }]
     },
     {
+      "tag": 37, "name": "Mosaic", "group": "collection", "consoleUi": null,
+      "doc": "Catalogue 11: pieces of different sizes that touch, as many as a List may have, scrolling together. The script gives the items, as a List's (createList), and a rule that says how large the first, the second and every other piece is; the host places them (mosaic.rule), draws those near the screen, moves them and finds the next one an arrow takes. So one item more is one item sent, and another width sends nothing. piece fills a place (a FileFace, an Image, a Column); label stands on it at its bottom start corner: always on the piece in the first place, on another only under the pointer or with the keyboard's focus. actions stands at the bottom end corner of the first piece, on a wide Mosaic: its buttons. It takes the height it is given and scrolls inside it. Not in a List's template, and in a widget it is its first pieces, still.",
+      "props": [
+        { "tag": 16, "name": "keyField", "type": "string", "default": "key" },
+        { "tag": 17, "name": "wide", "type": "json", "default": null, "doc": "The rule on a wide Mosaic (mosaic.rule). Without one: narrow." },
+        { "tag": 18, "name": "narrow", "type": "json", "default": null, "doc": "The rule under narrowUnder. Without one: wide." },
+        { "tag": 19, "name": "narrowUnder", "type": "dp", "default": 600, "doc": "The Mosaic's own width decides, never the window's." },
+        { "tag": 20, "name": "lead", "type": "json", "default": null, "doc": "The key of the item in the first place; the ones before it move one place on. null, or a key no item has: the order they are in. Another value brings the Mosaic back to its top." },
+        { "tag": 21, "name": "arrived", "type": "json", "default": null, "doc": "{one, many}: what the button says when items wait (mosaic.waits): 1 new file, {n} new files. Without it, + and how many." },
+        { "tag": 22, "name": "refreshing", "type": "bool", "default": false }
+      ],
+      "events": ["select", "open", "longPress", "endReached", "refresh"],
+      "slots": [
+        { "slot": 0, "name": "header", "many": true },
+        { "slot": 1, "name": "piece", "many": false, "template": true },
+        { "slot": 2, "name": "label", "many": false, "template": true },
+        { "slot": 3, "name": "actions", "many": false, "template": true },
+        { "slot": 4, "name": "empty", "many": true },
+        { "slot": 5, "name": "footer", "many": true }
+      ],
+      "data": "listSplice"
+    },
+    {
       "tag": 70, "name": "Avatar", "group": "content", "consoleUi": "Avatar",
       "props": [
         { "tag": 16, "name": "name", "type": "string", "default": "", "doc": "Whose avatar: the initials (the first letter of the first and of the last word, uppercased; one letter for one word) and, with hue none, the color. Also what a screen reader says." },
@@ -1012,7 +1037,8 @@
         { "slot": 1, "name": "actions", "many": true },
         { "slot": 2, "name": "top", "many": true },
         { "slot": 3, "name": "bottom", "many": true },
-        { "slot": 4, "name": "leading", "many": true }
+        { "slot": 4, "name": "leading", "many": true },
+        { "slot": 5, "name": "titleEnd", "many": true, "doc": "Catalogue 11: right after the title and before the space: what chooses between two ways to see the page. The title stays the page's, for a screen reader, the tab and the way back." }
       ]
     },
     {
@@ -1140,6 +1166,21 @@
       ],
       "events": ["press", "longPress", "select", "open", "play", "region", "link", "dismiss", "ready", "error"],
       "slots": [{ "slot": 0, "name": "bar", "many": true, "doc": "What can be done with the selected board, in one row of small buttons that the host keeps by it (surface.bar)." }]
+    },
+    {
+      "tag": 69, "name": "FileFace", "group": "highLevel", "consoleUi": null,
+      "doc": "Catalogue 11: what a file looks like, small: a picture, the first page of a PDF, the bars of a table, the colours of a palette, the wave of a sound, its first words. The host reads it, draws it and keeps it; the script says which file it is. It is never blank and never spins: until something is read, and when nothing can be, it is the title face (face.title). It fills the box its parent gives (a Box or a Column with a height, a piece of a Mosaic), 160 dp tall where nothing says how tall; it has no corners and no border of its own, and what doesn't fit is cut. In a List's template and a Mosaic's too. A screen reader says a11yLabel, else the name and the kind (kyoto.png, picture); the words on a face are neither read out nor selected.",
+      "props": [
+        { "tag": 16, "name": "name", "type": "string", "default": "", "doc": "The file's name, without its folders. Its ending says the kind when mime doesn't (face.kinds)." },
+        { "tag": 17, "name": "mime", "type": "string", "default": null, "doc": "The type of the file, when it is known." },
+        { "tag": 18, "name": "size", "type": "int", "default": null, "doc": "In bytes. A log is read from its end and a sound at a few places, so with it a call less is made; what is larger than face.reads says isn't asked for at all." },
+        { "tag": 19, "name": "file", "type": "json", "default": null, "doc": "{fn, payload?, key?}, as media.file, and only what face.reads says is asked of it. With a key the face is there again without asking (media.cache). null: the title face." },
+        { "tag": 20, "name": "pictures", "type": "json", "default": null, "doc": "[{w, fn, payload?, key?}]: copies of a picture, w wide in px, or frames of a film; the narrowest that is wide enough for the box is fetched, as surface.pictures says. A film has no other frame than one of these." },
+        { "tag": 21, "name": "seconds", "type": "float", "default": null, "doc": "How long a sound or a film is, when the script knows. A sound's own is read where the host can (face.sound)." },
+        { "tag": 22, "name": "over", "type": "json", "default": null, "doc": "{title, detail?}: the face under #0A0A0A at 62 %, with these words on it in light ink, large and small (+48, nightly): it stands for more than itself." }
+      ],
+      "events": ["press", "longPress"],
+      "slots": []
     },
     {
       "tag": 68, "name": "Compare", "group": "highLevel", "consoleUi": null,
@@ -1355,6 +1396,102 @@
     "heights": "How tall the tiles of a Tiles are. A tile's own height is what its child takes at that width. A row of cells is as tall as its tallest cell; in a shorter one the tile that grow names (missing, or not in it = its last) takes what is left. A line of each is as tall as its tallest tile, and so are all in it. height is the least a row is tall, a line of each too: what asks for more gets it, so that large text is never cut. With a height of its own (weight, height, or a parent that stretches it) the node shares what its rows leave of it evenly among those with grow true (a row of each: evenly among its lines); when none has it the rest stays free at the bottom, and when the rows are taller than the node they scroll inside it. With no height of its own it is as tall as its rows. A child given more than its own height is laid out in all of it, as with a height of that: what has a weight inside it grows. One that has no height of its own (List, DataGrid, Canvas) counts as 0 here: give its row a height.",
     "moves": "When a Tiles goes to another layout, or its layouts or its ids change, each tile goes from where it is to its new place and size in 300 ms, all together, starting and ending slowly; its content is laid out once, at the size it goes to, and cut at the tile's edge meanwhile. A tile that comes fades in where it stands, in 220 ms, and one that goes is gone at once. When only the width or a content changes, and the layout is the same, everything is at once in its place: so a window resized by hand follows the hand, and a tablet that turns or a foldable that opens moves the tiles. A new node is drawn in its place.",
     "motion": "A change of values (parts, total, an arc's value, dates) goes to the new ones in 300 ms, slowing down; what has an id is told apart by it, what is new fades in and what left fades out, 220 ms each. A new node is whole at once: nothing fills up when a page opens. With reduced motion everything is at once in its place. When a page takes a Ring out and puts a Timeline in, or the other way round, in one commit, and arcs and spans have the same ids, a host may move each into the other in 700 ms: no prop asks for it, and nothing may depend on it."
+  },
+  "face": {
+    "doc": "Catalogue 11: what a FileFace shows. media.file, media.cache and items hold here too. conformance: vectors/face.json, worked out by src/face.mjs.",
+    "kinds": "The kind of a file: image/svg+xml is a drawing; any other image/ a picture, video/ a video and audio/ a sound; else what endings says of the name's ending, whatever case it is in; else text for text/, else other.",
+    "endings": {
+      "picture": "png jpg jpeg webp gif bmp heic heif avif",
+      "drawing": "svg",
+      "video": "mp4 m4v mov webm mkv 3gp",
+      "audio": "mp3 m4a aac wav ogg oga opus flac mid midi",
+      "document": "pdf",
+      "markdown": "md markdown mdown mkd",
+      "table": "csv tsv tab",
+      "log": "log",
+      "text": "txt rst adoc tex",
+      "code": "json jsonl ndjson yaml yml toml xml html htm css js mjs ts tsx jsx kt kts java rs go py rb sh sql ini conf env c h cpp cc hpp swift m mm cs php lua pl r scala dart vue svelte gradle properties cfg tf proto graphql diff patch bat ps1 zsh bash fish lock",
+      "archive": "zip tar gz tgz bz2 xz zst 7z rar jar apk ipa aar war"
+    },
+    "colors": {
+      "picture": {
+        "back": "#0B1F4B",
+        "ink": "#F6E7C8"
+      },
+      "drawing": {
+        "back": "#0B1F4B",
+        "ink": "#F6E7C8"
+      },
+      "video": {
+        "back": "#5B1B32",
+        "ink": "#FFE0D6"
+      },
+      "audio": {
+        "back": "#F58B1F",
+        "ink": "#0A0A0A"
+      },
+      "document": {
+        "back": "#FFFFFF",
+        "ink": "#0A0A0A"
+      },
+      "markdown": {
+        "back": "#FFFFFF",
+        "ink": "#0A0A0A"
+      },
+      "table": {
+        "back": "#0F3B2E",
+        "ink": "#DDF5E4",
+        "bar": "#46C66E"
+      },
+      "code": {
+        "back": "#1F1836",
+        "ink": "#EDE9FF"
+      },
+      "log": {
+        "back": "#0E1116",
+        "ink": "#C9D1D9"
+      },
+      "text": {
+        "back": "#F3EFE6",
+        "ink": "#0A0A0A"
+      },
+      "archive": {
+        "back": "#D9A05B",
+        "ink": "#0A0A0A"
+      },
+      "other": {
+        "back": "#B98CFF",
+        "ink": "#0A0A0A"
+      }
+    },
+    "ink": "The colours are the same in both themes, and every word of a face is read on its own ground at 4.5 to 1 or more, the small and the muted ones too: nothing on a face takes a colour of the theme's.",
+    "reads": {
+      "picture": 8388608,
+      "document": 5242880,
+      "markdown": 4096,
+      "text": 4096,
+      "code": 4096,
+      "drawing": 4096,
+      "log": 4096,
+      "table": 16384,
+      "sound": {
+        "places": 12,
+        "bytes": 16384
+      }
+    },
+    "read": "In bytes, from the start; a log's are its last ones. A picture and a document are read whole, or not at all when they are larger. A host reads what is near the screen first, at most four faces at a time and none anew while it scrolls, and nothing in a widget.",
+    "title": "The ending, with its dot, large (.fig; .file without one) and under it the name, cut in its middle; a sound and an archive are their name alone, large, and a sound its length under it.",
+    "shows": "picture: it fills the box, centred. video: the frame of pictures, else the title face; a play sign in the middle and seconds in the bottom end corner. document: its first page as wide as the box, from its top; where the host has nothing that draws a PDF, the title face. drawing: its first lines, as code: nothing in it may run or fetch. markdown: head large, then text. table: bars (a word, a bar of its share of the largest, the number) or its first rows in columns. code: strips, or its first lines in the code face, with the app's colours for the language that are read on this ground. log: its last lines. text: its first words. audio: the wave, and how long it is, large in the code face. archive, other: the title face. How many lines, bars and strips fit is the host's.",
+    "strips": "A palette: a JSON that was read whole and says three colours or more (#RGB, #RRGGBB), at least half of all it says. One strip for each, from the top, at most eight, with its value in black or white, whichever is read better on it.",
+    "sound": "A WAV of plain samples and an MP3 tell how loud they are at a few places without being read whole or decoded: reads.sound says how many, evenly from the first to the last, each two bars tall as it is loud beside the loudest. Another sound is its title face: no wave is made up."
+  },
+  "mosaic": {
+    "doc": "Catalogue 11: how a Mosaic places its pieces and when it moves them. conformance: vectors/mosaic.json, worked out by src/mosaic.mjs.",
+    "rule": "{columns, first, rows, high, row, gap?}. columns: how many share the width, 1 to 24. first: [[x, y, w, h]], the places of the first pieces in columns and rows, at most 24, with no hole and no overlap when all are there. rows: [[w]], at most 12: after them, rows high tall with pieces this wide, over and over; the last piece of a row that isn't full takes the rest of its width. row: how tall one row is, {of, min?}, that part of the Mosaic's own height and never under min dp, or {ratio}, so many times a column. gap: between pieces, in dp, none at the edges (default 4). A place's edges are rounded to whole dp. A rule that is none of this is reported once, and the Mosaic is empty.",
+    "press": "A press on the piece in the first place, a double click on any, and Enter, are open [key]; a press on another is select [key], and so is Space. On a narrow Mosaic, and without select subscribed, every press is open. A long press, a right-click and the menu keys are longPress [key], and an actionMenu with no anchor then opens at the finger, or at the piece for a key. A button of actions is its own. The Mosaic is one stop of the Tab key; an arrow takes the piece surface.nearest gives, Home and End the first and the last, and Tab goes on to the buttons of the first piece.",
+    "moves": "When the items, their order, lead or the rule in force changes, each piece goes from where it is to its new place and size in 420 ms, cubic-bezier(.22, 1, .36, 1), all together; a new one fades in and one that left fades out where it was, in 160 ms. Only those on screen before or after. When the width or the height alone changes everything is at once in its place, and with reduced motion always.",
+    "waits": "What a person looks at doesn't move away under them. While the Mosaic is scrolled, a menu of the app is open or another page is over it, items that came before the last one shown, and those that moved up, wait: the pieces stay as they are (another content of an item, one that is gone and those that come after the last are shown at once), and a small black button at the top says how many (arrived), announced politely. A press on it, or going to the top, shows them.",
+    "group": "Nothing yet: a key that keeps the pieces of one thing together, so that they can be moved apart and together again, would be a prop of its own beside keyField."
   },
   "protocol": {
     "vmToHost": [

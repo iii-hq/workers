@@ -21,8 +21,8 @@ describe('the generated catalog', () => {
     for (const op of catalog.protocol.vmToHost) expect(ts).toContain(`  ${op.name}: ${op.code},`)
     for (const r of catalog.protocol.requests) expect(ts).toContain(`  ${r.name}: ${r.method},`)
     const props = files['src/generated/props.ts']
-    // List and DataGrid have props of their own over the generated ones (list.ts).
-    const base = (name: string) => (['List', 'DataGrid'].includes(name) ? `${name}Base` : name)
+    // List, Mosaic and DataGrid have props of their own over the generated ones (list.ts).
+    const base = (name: string) => (['List', 'DataGrid', 'Mosaic'].includes(name) ? `${name}Base` : name)
     for (const type of catalog.types) expect(props).toContain(`export interface ${base(type.name)}Props `)
     expect(props).toContain('onLongPress?: (x: number, y: number) => void')
     expect(props).toContain('onChange?: (checked: boolean) => void')

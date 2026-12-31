@@ -129,7 +129,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself),
-and give the worker's descriptor the same
+`catalog: 11` for catalogue 11 (`FileFace`, `Mosaic`, `Band.ground`,
+`Page.titleEnd`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what), except for a file
@@ -1572,6 +1573,36 @@ defineApp({ messages: [report], pages: { root: Root } })
   without a second Storage beside it; one from before catalogue 10 refuses
   `v: 2` whole and stays as it was.
 
+### Catalogue 11: what files look like, and a wall of them
+
+- **`FileFace`** is what a file looks like, small: its picture, the first page of a PDF, the bars of a table, the
+  strips of a palette, the wave of a sound, its first words. The app reads the file (`file`, as in an `Image`) and
+  draws it, in colours that are the same in both themes; the script gives the `name`, the `mime` and the `size` it
+  knows. It never spins: until something is read, and when nothing can be, the ending and the name stand there. It
+  fills the box it is in, so that has a height. One node a file, and no byte of it in the script.
+  `pictures` are lighter copies of a picture or a frame of a film, `over` the words over one that stands for more.
+- **`Mosaic`** is pieces of different sizes that touch, as many as a List holds. The items are a `createList`'s, and
+  a rule says how large the first pieces are and the rows after them; the app places them, moves them and finds the
+  next one an arrow takes. One file more is one item sent, and another width sends nothing.
+
+  ```tsx
+  <Mosaic source={files} wide={WIDE} narrow={NARROW} lead={lead()}
+    arrived={{ one: '1 new file', many: '{n} new files' }}
+    onSelect={(key) => setLead(key)} onOpen={(key) => open(key)}
+    piece={(row) => <FileFace name={row.name} size={row.size} file={row.file} />}
+    label={(row) => <Band ground="black" alignSelf="start" padding={[10, 14, 10, 14]}><Text text={row.name} /></Band>}
+  />
+  ```
+
+  A press on a piece that isn't the first is `onSelect`: set `lead` to its key and it goes to the first place. Without
+  `onSelect` every press is `onOpen`. `label` stands on the first piece always, on another under the pointer or with
+  the focus; `actions` are the first one's buttons, on a wide Mosaic. What comes while the person is further down
+  waits behind a small button that says how many (`arrived`): nothing moves away under them.
+- **`Band ground="black"`** is near-black with light ink in both themes, for words over a picture; with
+  `alignSelf="start"` it is as wide as its words.
+- **`Page.titleEnd`** is a place right after the title, for what chooses between two ways to see the page. The title
+  stays the page's own, for a screen reader, the tab and the way back.
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -2173,6 +2204,17 @@ The catalogue 9 one:
 ```ts
 await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
 ```
+
+The catalogue 11 ones, a Mosaic's:
+
+```ts
+await host.select('wall', 'kyoto.png')             // a press on a piece that isn't the first: select [key]
+await host.emit('wall', 'open', ['kyoto.png'])     // on the first, or Enter on any: open [key]
+await host.itemPress('wall', 'kyoto.png', 'open')  // a button of `actions`, which only the first piece has
+```
+
+`@iii-dev/native-ui/mosaic` works out where a rule puts the pieces (`placesOf`, `wrongRule`), and
+`@iii-dev/native-ui/face` what a FileFace makes of a file (`kindOf`, `faceOf`).
 
 The catalogue 10 ones, for messages of the Chat:
 

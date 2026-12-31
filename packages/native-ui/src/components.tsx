@@ -29,6 +29,7 @@ import type {
   DiffProps,
   DividerProps,
   EmptyStateProps,
+  FileFaceProps,
   FlowProps,
   GaugeProps,
   HeadProps,
@@ -514,7 +515,7 @@ export function TimePicker(props: TimePickerProps): JSX.Element {
  */
 export const Sentence = /* @__PURE__ */ make<SentenceProps>('Sentence')
 
-// ── Collections (List and DataGrid live in list.ts) ─────────────────────────────────────
+// ── Collections (List, Mosaic and DataGrid live in list.ts) ─────────────────────────────────────
 
 export const ListRow = /* @__PURE__ */ make<ListRowProps>('ListRow')
 export const Card = /* @__PURE__ */ make<CardProps>('Card')
@@ -678,6 +679,13 @@ export const Canvas = /* @__PURE__ */ asking<CanvasProps>('Canvas', 'view')
 
 /** Before and after of one picture (catalogue 7), cut at a line the person drags, side by side, or one while it is held. */
 export const Compare = /* @__PURE__ */ make<CompareProps>('Compare')
+
+/**
+ * What a file looks like, small (catalogue 11): its picture, its first page, the bars of a table, a palette, a sound's
+ * wave, its first words, and its ending and name when there is nothing better. The app reads it and draws it, in
+ * colours that are the same in both themes; the script says which file it is. It fills the box it is in.
+ */
+export const FileFace = /* @__PURE__ */ make<FileFaceProps>('FileFace')
 
 /** A block for each thing (catalogue 7): done, being done, to come. `label` says it to a screen reader. */
 export const Blocks = /* @__PURE__ */ make<BlocksProps>('Blocks')

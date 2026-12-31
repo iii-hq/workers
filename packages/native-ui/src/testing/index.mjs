@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { inOrder } from '../mosaic.mjs'
 import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
@@ -184,6 +185,9 @@ const NOTHING_TO_RECORD_FROM =
 
 const UNTOUCHED_PAGE = 'nobody pressed, held or chose something on a page of this app in the last 60 seconds'
 
+/** Mosaic.actions. */
+const slotOfActions = 3
+
 const ARROWS = ['left', 'right', 'up', 'down']
 const isWhole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max
 const isFraction = (v) => typeof v === 'number' && v >= 0 && v <= 1
@@ -233,6 +237,11 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
   Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
+  Mosaic: ([key], prop, node) => {
+    const keys = node.items.map((it) => it[prop('keyField') || 'key'])
+    if (!keys.includes(key)) return 'is not the key of an item'
+    return inOrder(keys, prop('lead') ?? null)[0] === key ? 'is the first piece, which a press opens,' : null
+  },
   Timeline: ([track, mark, ...item], prop) => {
     const found = (prop('tracks') ?? []).find((t) => t?.id === track)
     if (!found) return 'is not a track'
@@ -1975,9 +1984,18 @@ class TestHost {
       const visible = n.props.get(propByName(n.type, 'visible').tag)
       const path = visible?.[catalog.binding.key]
       if ((path ? at(item, path.split('.')) : visible) === false) return false
-      if (list && n.parent?.id === list.id && n.parent.slot !== templateSlot(list, item)) return false
+      if (!list || n.parent?.id !== list.id) continue
+      if (typesByTag.get(list.type).name !== 'Mosaic') {
+        if (n.parent.slot !== templateSlot(list, item)) return false
+      } else if (n.parent.slot === slotOfActions && this._firstPiece(list) !== row.key) return false
     }
     return true
+  }
+
+  /** The key of the item in a Mosaic's first place, whose buttons are drawn. */
+  _firstPiece(n) {
+    const keys = n.items.map((it) => it[this.model.keyField(n)])
+    return inOrder(keys, n.props.get(propByName(n.type, 'lead').tag) ?? null)[0]
   }
 
   /** The touch is taken away: the button held is canceled. */
@@ -2412,7 +2430,7 @@ class TestHost {
   _rows(target, what) {
     const { id, type } = this.find(target)
     const n = this.model.nodes.get(id)
-    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List or a DataGrid`)
+    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List, a Mosaic or a DataGrid`)
     return n
   }
 
@@ -2487,13 +2505,15 @@ class TestHost {
   /** The List, and the node of the template of its item `key`, as that row draws it. */
   _templateNode(listTarget, key, node) {
     const list = this.model.nodes.get(this.find(listTarget).id)
-    if (list.type !== typesByName.get('List').tag) throw new Error('itemEmit: not a List')
+    const { name } = typesByTag.get(list.type)
+    if (name !== 'List' && name !== 'Mosaic') throw new Error('itemEmit: not a List nor a Mosaic')
     const item = this._itemOf(list, key)
     if (!item) throw new Error(`itemEmit: no item with key ${JSON.stringify(key)}`)
-    const slot = templateSlot(list, item)
-    const template = list.slots.get(slot)?.[0]
-    if (template === undefined) throw new Error(`itemEmit: the List has no template ${slot - 1}`)
-    const { id, type, props } = this.model.view(node === undefined ? template : this._findIn(template, node))
+    // A piece of a Mosaic has three templates: a node is looked for in all of them.
+    const slots = name === 'Mosaic' ? (node === undefined ? [1] : [1, 2, 3]) : [templateSlot(list, item)]
+    const templates = slots.flatMap((slot) => list.slots.get(slot)?.slice(0, 1) ?? [])
+    if (!templates.length) throw new Error(`itemEmit: the ${name} has no template ${slots[0] - 1}`)
+    const { id, type, props } = this.model.view(node === undefined ? templates[0] : this._findIn(templates, node))
     const read = ([name, value]) => {
       const path = value?.[catalog.binding.key]
       return [name, path ? at(item, path.split('.')) : value]
@@ -2501,8 +2521,8 @@ class TestHost {
     return { list, drawn: { id, type, props: Object.fromEntries(Object.entries(props ?? {}).map(read)) } }
   }
 
-  _findIn(root, target) {
-    const all = [...this._subtree(root)].filter((n) => this._matches(n, target))
+  _findIn(roots, target) {
+    const all = roots.flatMap((root) => [...this._subtree(root)]).filter((n) => this._matches(n, target))
     if (all.length !== 1) throw new Error(`${all.length} template nodes match ${JSON.stringify(target)}`)
     return all[0].id
   }

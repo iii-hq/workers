@@ -231,6 +231,10 @@ export const SINCE: Readonly<Record<string, number>> = {
   Head: 10,
   Message: 10,
   Places: 10,
+  'Band.ground': 11,
+  FileFace: 11,
+  Mosaic: 11,
+  'Page.titleEnd': 11,
 }
 
 export function sinceOf(key: string): number {
@@ -299,6 +303,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
   },
+  {
+    version: 11,
+    title: 'What files look like, and a wall of them',
+    added:
+      'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
+  },
 ]
 
 /** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
@@ -311,9 +321,11 @@ export const WEB_MISSING = [
   'DataGrid',
   'Dial',
   'Diff',
+  'FileFace',
   'Flow',
   'Head',
   'Message',
+  'Mosaic',
   'Places',
   'TimePicker',
   'Treemap',
@@ -345,7 +357,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Markdown',
     ],
   },
-  { id: 'media', title: 'Media', types: ['Video', 'HtmlView'] },
+  { id: 'media', title: 'Media', types: ['Video', 'HtmlView', 'FileFace'] },
   { id: 'canvas', title: 'The canvas', types: ['Canvas', 'Compare'] },
   { id: 'people', title: 'People, time and code', types: ['Avatar', 'Timestamp', 'CodeView'] },
   {
@@ -364,7 +376,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Sentence',
     ],
   },
-  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'DataGrid'] },
+  { id: 'collection', title: 'Collections', types: ['List', 'ListRow', 'Card', 'Lanes', 'Mosaic', 'DataGrid'] },
   {
     id: 'data',
     title: 'Data',
@@ -419,6 +431,10 @@ export const SUMMARY: Record<string, string> = {
   List: 'A virtualized list whose items live on the host: up to four templates bound to item fields, with paging, refresh, a bottom anchor and drag and drop.',
   ListRow: "The app's list row: an icon or a leading slot, a title, a subtitle, trailing content and a chevron.",
   Card: "The app's relief card: a column of children on a raised surface, selectable, pressable, with a tone.",
+  Mosaic:
+    'Pieces of different sizes that touch, as many as a List holds: the app places them from a rule, moves them and finds the next one an arrow takes.',
+  FileFace:
+    'What a file looks like, small: its picture, its first page, a table as bars, a palette, the wave of a sound, its first words. The app reads it.',
   Lanes:
     'Lanes side by side when they fit (a board), some of them folded to a strip, else one per page under tabs; the host decides from its width.',
   Stat: 'A metric tile: a label, a value with its unit, a delta, a detail and a sparkline, under the text or behind it.',
