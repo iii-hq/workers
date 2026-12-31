@@ -7,12 +7,16 @@
   outline: 2px solid var(--color-ink);
   outline-offset: 2px;
 }
+/* The console draws an edge on its bare buttons then, which would be a second ring. */
+[data-iii-ui="chat-client"] .tc-head button:focus-visible {
+  border-color: transparent;
+}
 /* Among words there is no edge to stand on. */
-[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-quote, .tc-message__top, .tc-section__head) :where(a, button):focus-visible {
+[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-quote, .tc-message__head, .tc-section__head) :where(a, button):focus-visible {
   border-radius: var(--radius-sm);
 }
 /* What scrolls, or is cut off at its edge, has no room around it. */
-[data-iii-ui="chat-client"] :where(.tc-menu, .tc-side, .tc-beside, .tc-hits, .tc-emoji, .tc-uploads, .tc-marks) :where(a, button, [role="tab"]):focus-visible {
+[data-iii-ui="chat-client"] :where(.tc-menu, .tc-side, .tc-beside, .tc-emoji, .tc-uploads, .tc-marks) :where(a, button, [role="tab"]):focus-visible {
   outline-offset: -2px;
 }
 /* The whole card, also where its picture is. */

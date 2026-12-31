@@ -607,21 +607,19 @@ export function Conversation({
         ) : null}
         {went}
         {canWrite ? (
-          <>
-            <Composer
-              conversation={c}
-              key={c.id}
-              lastOwn={lastOwn}
-              onSent={() => {
-                kept.current = false
-                if (talk?.moreAfter) {
-                  view.current.placed = false
-                  void model.latest(c.id)
-                } else toEnd()
-              }}
-              ref={composer}
-            />
-          </>
+          <Composer
+            conversation={c}
+            key={c.id}
+            lastOwn={lastOwn}
+            onSent={() => {
+              kept.current = false
+              if (talk?.moreAfter) {
+                view.current.placed = false
+                void model.latest(c.id)
+              } else toEnd()
+            }}
+            ref={composer}
+          />
         ) : (
           <CannotWrite conversation={c} online={status.online} onAct={act} />
         )}
@@ -923,18 +921,16 @@ export function Thread({
       <div className="tc-foot">
         {went}
         {c && canWrite ? (
-          <>
-            <Composer
-              conversation={c}
-              key={id}
-              lastOwn={() => [...replies].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted)}
-              onSent={() => {
-                view.current.stick = true
-              }}
-              ref={composer}
-              thread={id}
-            />
-          </>
+          <Composer
+            conversation={c}
+            key={id}
+            lastOwn={() => [...replies].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted)}
+            onSent={() => {
+              view.current.stick = true
+            }}
+            ref={composer}
+            thread={id}
+          />
         ) : null}
       </div>
       <DropHint over={drop.over} />
