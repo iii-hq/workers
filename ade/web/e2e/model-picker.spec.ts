@@ -967,6 +967,9 @@ for (const [name, query] of [
             [...trigger.querySelectorAll(selector)].filter(
               (el) => box(el).width > 0 && box(el).top < edge.bottom,
             )
+          const mode = row.querySelector(
+            '[data-fold="permissions"] [data-slot="select-label"]',
+          )
           const harness = drawn('[data-model-picker-trigger-icon] *')
           const model = drawn('[data-model-picker-name-logo] *')
           const name = drawn('[data-model-picker-name]')
@@ -999,6 +1002,11 @@ for (const [name, query] of [
             inRow: buttons.every(
               (one) => one.left >= box(row).left && one.right <= box(row).right,
             ),
+            // Whether the agent asks is said in a word at any width.
+            mode:
+              mode !== null &&
+              box(mode).width > 0 &&
+              mode.scrollWidth <= mode.clientWidth,
           }
         })
         const stays = query.includes('persistent')
@@ -1017,6 +1025,7 @@ for (const [name, query] of [
           inside: true,
           apart: true,
           inRow: true,
+          mode: true,
         })
       }
     }

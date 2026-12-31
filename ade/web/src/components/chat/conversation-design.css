@@ -903,13 +903,17 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is among the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent. */
+   choice stays in each trigger's accessible name. Order: memory and the ACP
+   agent's mode first, then the judge (the judge worker folds its own picker
+   at the same width, judge/ui/styles.css), then the agent.
+   The permission mode drops its chevron, then its shield and Auto's gear (the
+   allowlist stays in Settings), never its word:
+   Manual, Auto or Full decides whether the agent asks, so it reads at a
+   glance at any width. */
 @container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 
@@ -975,9 +979,8 @@
     min-width: 2rem;
   }
 
-  /* Beside a level that stays this goes before the level is cut. */
-  .composer-desktop-toolbar:has([data-model-picker-level-stays])
-  [data-auto-allowlist] {
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], .composer-fold-extra) {
     display: none;
   }
 
@@ -992,13 +995,6 @@
   .composer-fold[data-fold="agent"] .composer-agent-trigger {
     justify-content: center;
     min-width: 32px;
-  }
-}
-
-/* The way to Auto's allowlist goes next: it is in Settings. */
-@container (max-width: 26rem) {
-  .composer-desktop-toolbar [data-auto-allowlist] {
-    display: none;
   }
 }
 

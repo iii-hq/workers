@@ -32,6 +32,8 @@ export type VmFactory = (bundle: string, onMessage: (message: VmMessage) => void
 export interface VmOptions {
   /** limits.maxMessageBytes: a larger batch throws RangeError in `__host_send` (the SDK then halves it). */
   maxMessageBytes: number
+  /** How far the app's clock is from the real one, ms (WebHostOptions.now): `Date` in the VM says the app's. */
+  clockShift?: number
 }
 
 /**
@@ -107,6 +109,14 @@ export const WORKER_BOOTSTRAP = `(function (scope) {
     if (m.t === 'load' && !started) {
       started = true
       maxBytes = m.maxMessageBytes || maxBytes
+      if (m.clockShift) {
+        var RealDate = scope.Date
+        var shift = m.clockShift
+        define('Date', class Date extends RealDate {
+          constructor() { if (arguments.length) super(...arguments); else super(RealDate.now() + shift) }
+          static now() { return RealDate.now() + shift }
+        })
+      }
       try {
         load(m.url)
       } catch (err) {
@@ -158,7 +168,12 @@ export const createWorkerVm: VmFactory = (bundle, onMessage, options) => {
     event.preventDefault()
     onMessage({ t: 'exception', where: 'worker', message: event.message || 'the VM worker failed' })
   }
-  worker.postMessage({ t: 'load', url: bundleUrl, maxMessageBytes: options.maxMessageBytes })
+  worker.postMessage({
+    t: 'load',
+    url: bundleUrl,
+    maxMessageBytes: options.maxMessageBytes,
+    clockShift: options.clockShift ?? 0,
+  })
   return {
     deliver: (text) => worker.postMessage({ t: 'recv', text }),
     ping: (seq) => worker.postMessage({ t: 'ping', seq }),

@@ -22,17 +22,22 @@ this machine's keys.
 
 ## Quickstart
 
-Open **Team chat** in the ADE, or in the iii app, and paste the invite that an
-admin gave you. Save the recovery code it shows: with your machines lost, it is
-the only way back to your private messages.
+Open **Team chat** in the ADE, or in the iii app. When your team is on a
+computer of iii cloud and you are signed in on this machine with an account that
+may open it, the team is listed: press **Join**. Otherwise paste the invite that
+an admin gave you. Save the recovery code it shows: with your machines lost, it
+is the only way back to your private messages.
 
-A team may take accounts instead of invites, such as those of iii cloud (see
-[`identity`](https://github.com/iii-hq/workers/tree/main/identity)). Then there
-is one **team link** for everybody: click it on a machine that has this worker,
-and press **Join**. It opens the ADE at `http://localhost:3113`; with yours
-somewhere else, or in the iii app, paste the link where Team chat asks for an
-invite. Anybody on the team copies it under **Team**. It holds the team's address
-and no secret.
+Only computers of the iii cloud teams you accepted to be in are asked. Each says
+itself whether you are on its chat, and one that says so opens without a question.
+
+To bring others, press **+** and **Invite people** in the iii app, which hands
+over how to come in, or copy the **team link** under **Team** in the ADE. It is
+one for everybody, with the team's address and no secret, on a team that takes
+accounts (see
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity)). It opens the
+ADE at `http://localhost:3113`; with yours somewhere else, or in the iii app,
+paste it where Team chat asks for an invite.
 
 Your agents can use the chat, too:
 
@@ -50,15 +55,23 @@ machine, though, can do here what you can.
 
 ### Your other machines
 
-Under **Your machines**, in the ADE, make an invite for the other machine and
-paste it in Team chat there. The new machine shows a code; the one you are on
-shows the same code and lets it in, with your earlier private messages. You
-remove a machine in the same place, and a removed one deletes its copy the next
-time it connects. A machine that leaves the team by itself is taken off your
-list by your next machine that connects.
+Sign in with the same account on the other machine and open Team chat: it knows
+you, and your channels are there. Who came with an invite makes one for the other
+machine under **Your machines**, in the ADE, and pastes it in Team chat there.
 
-Who is on the team with an account gets no invite there: sign in with the same
-account on the other machine and open the team link.
+Until you let the new machine in, it shows the open channels, which the whole
+team can read, and how many private conversations wait. Nothing can be written
+from it. It shows a code; the one you are on shows the same code and lets it in,
+with your earlier private messages. The recovery code does that, too. A machine
+that leaves the team by itself is taken off your list by your next machine that
+connects.
+
+You remove a machine under **Your machines**. It deletes its copy the next time
+it connects, and when it comes back it reads nothing until it is let in, nor can
+it start over in your name. This goes by its place on the team: with a new sign-in
+to your account, or a new invite, it is a new machine again and reads the open
+channels. If you lost a machine, end its sign-in to your account as well. On a
+team with invites, have an admin remove you, and come back with a new invite.
 
 Your machines tell you when another one asks to come in, or came in elsewhere.
 If one that asks is not yours, press **Not mine**: it cannot ask again, nor start
