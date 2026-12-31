@@ -20,6 +20,8 @@ export interface PlacedWords {
 }
 
 export interface DraftPlace {
+  /** The chat it is in; absent on a console that doesn't say. */
+  readonly sessionId?: string
   around(): Around
   /** False when the chat is gone: nothing was written. */
   insert(text: string, dictation?: { heard: string; lost?(): void; placed?(words: PlacedWords): void }): boolean
@@ -46,10 +48,19 @@ interface Dictating {
   subscribe(listener: () => void): () => void
 }
 
+/** A dictation that begins with its end: the kept sound of one that failed. */
+export const isWrittenAgain = ({ status }: Pick<DictationState, 'status'>) => status === 'stopping'
+
 const isOver = ({ status }: Pick<DictationState, 'status'>) => status === 'idle' || status === 'error'
 
-/** Holds the place of the dictation that runs. */
-export function followDictation(controller: Dictating, chat: PlaceCapableChat | undefined) {
+/** Nobody types in a field of their own: the words are for a message box. */
+const isForChat = () => {
+  const field = editableTarget(deepActiveElement())
+  return !field || isChatComposer(field)
+}
+
+/** Holds the place of the dictation that runs; `forChat` says, as one starts, whether it needs any. */
+export function followDictation(controller: Dictating, chat: PlaceCapableChat | undefined, forChat: () => boolean = isForChat) {
   let place: DraftPlace | null = null
   let over = isOver(controller.getState())
 
@@ -65,25 +76,34 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
       // One sentence that failed says "error" too, and the text of the others
       // is still on its way: the place waits for longer than a stop can take.
       const ended = place
-      const wait = controller.lastEndDiscarded?.() ? 0 : TEXT_MAY_COME_MS
+      const discarded = controller.lastEndDiscarded?.() ?? false
       setTimeout(() => {
         if (place === ended) drop()
-      }, wait)
+      }, discarded ? 0 : TEXT_MAY_COME_MS)
       return
     }
+    // Written again: nothing is recorded, and the words go where they were meant to.
+    if (place && isWrittenAgain(controller.getState())) return
     drop()
-    const field = editableTarget(deepActiveElement())
     // In the IDE or a search box the text is typed there.
-    if (!field || isChatComposer(field)) place = chat?.holdPlace?.({ near: pressedMic }) ?? null
+    if (forChat()) place = chat?.holdPlace?.({ near: pressedMic }) ?? null
     pressedMic = null
   })
 
   return {
+    isHeld: () => place !== null,
+    /** Whether the words go into the draft of that chat; also true where nobody knows. */
+    isIn: (sessionId: string | null | undefined) => !place?.sessionId || place.sessionId === sessionId,
     /** The place, for the one who puts the text there. */
     take(): DraftPlace | null {
       const taken = place
       place = null
       return taken
+    },
+    /** The place of a dictation that is written again. */
+    put(kept: DraftPlace | null) {
+      drop()
+      place = kept
     },
     dispose() {
       off()

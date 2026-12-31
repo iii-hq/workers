@@ -15,6 +15,7 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::dictation::push",
             "voice::dictation::stop",
             "voice::dictation::list",
+            "voice::dictation::prepare",
             "voice::call::start",
             "voice::call::push",
             "voice::call::cut",

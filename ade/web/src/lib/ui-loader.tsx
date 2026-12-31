@@ -13,6 +13,7 @@
  * only recorded, and imported when a script calls `host.importModule`.
  */
 
+import { useContext } from 'react'
 import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
@@ -25,6 +26,7 @@ import {
   requestComposerFocus,
 } from '@/lib/composer-insert'
 import { holdComposerPlace } from '@/lib/composer-place'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
@@ -528,11 +530,14 @@ function makeHost(
             ...action,
             scope,
             path,
-            render: (props: ComposerActionProps) => (
-              <ScopedExtension scope={scope} path={path}>
-                <Action {...props} />
-              </ScopedExtension>
-            ),
+            render: function ComposerAction(props: ComposerActionProps) {
+              const sending = useContext(ComposerSendingContext)
+              return (
+                <ScopedExtension scope={scope} path={path}>
+                  <Action {...props} sending={sending} />
+                </ScopedExtension>
+              )
+            },
           }),
         )
       },

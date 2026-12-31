@@ -71,6 +71,7 @@ import {
   registerPlaceKeeper,
   type SavedPlace,
 } from '@/lib/composer-place'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -99,6 +100,7 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload, HeldDropReason } from './composer/host'
+import { useFinishFirst } from './composer/use-finish-first'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -918,6 +920,7 @@ export function Composer({
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
+  // The draft as it stands. A person's own send goes through `handleSend`.
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
       // A block that ends by itself, like a chat still loading: the send is
@@ -993,6 +996,14 @@ export function Composer({
     updateAttachments,
     setPending,
   ])
+
+  // A dictation in this composer: its words belong to the message that is sent.
+  const { sending, send: handleSend } = useFinishFirst(handleSubmit, sessionId)
+  const actionsWithSend = composerActions ? (
+    <ComposerSendingContext.Provider value={sending}>
+      {composerActions}
+    </ComposerSendingContext.Provider>
+  ) : null
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1473,7 +1484,7 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={handleSend}
               disabled={inputDisabled || (submitBlocked && !holdSubmit)}
               aria-busy={waits || undefined}
               aria-label={
@@ -1537,7 +1548,7 @@ export function Composer({
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
-        onSubmit={handleSubmit}
+        onSubmit={handleSend}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1717,7 +1728,7 @@ export function Composer({
                 {composerActions ? (
                   <div className="flex shrink-0 items-center">
                     <ComposerActionsSlot layout="narrow">
-                      {composerActions}
+                      {actionsWithSend}
                     </ComposerActionsSlot>
                   </div>
                 ) : null}
@@ -1823,7 +1834,7 @@ export function Composer({
               {showTray ? null : harnessPicker}
               {renderModelPicker('wide')}
               <ComposerActionsSlot layout="wide">
-                {composerActions}
+                {actionsWithSend}
               </ComposerActionsSlot>
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it

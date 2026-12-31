@@ -30,6 +30,15 @@ Three surfaces, one worker:
    on or opened another chat meanwhile. On a console that can't keep the place
    it goes to the end. `As I said it`, right above the composer, puts the words
    you said in its place, and another click puts it back.
+   In a chat, Send beside Finish stops, writes and sends in one press, and so
+   does Enter; both only in the chat you dictate in.
+   Escape throws the recording away. What could not be written is kept, also
+   while you dictate on, until you try again, throw it away or close the page.
+   Every other box where sentences are written has the mic too, in its corner,
+   while the cursor is in it: comments, commit messages, descriptions, on the
+   workers' pages as well. The words go in at the cursor, and an open
+   chat doesn't show that recording as its own. A box that turns the spelling check off, as those for code and keys do, gets none; a page can say
+   so with `data-dictation="off"`.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
@@ -50,7 +59,7 @@ Three surfaces, one worker:
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
 4. **A voice page.** The `voice` page shows the engine state, downloads the
-   model, transcribes a WAV file with per-segment timestamps, and runs a
+   model, transcribes a recording with per-segment timestamps, and runs a
    dictation test.
 
 Agents get the same through `voice::*` functions and by observing
@@ -334,6 +343,13 @@ A model is loaded when it is first used and leaves memory after
 `unload_after_minutes` without use (5; 0 keeps it), with the helper process of
 the graphics card. The next sentence waits for it to load again. A page that
 asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
+
+`voice::dictation::prepare` loads it ahead of a dictation: the console calls it
+when you point at the microphone in a box, and, in a browser you dictated in
+during the last day, when the caret is in the message box. It opens no session
+and hears and downloads nothing. With a service it loads at most the model for
+the live words. While you write there the model stays: about 1 GB with
+Parakeet on the processor.
 
 | Model | Runs on | Takes | After it left | First sentence | The next ones | The first after it left |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -842,6 +858,12 @@ iii call voice::call::stop call_id=c_… call_token=…
   of dictation. `voice_unavailable` has a `problem`: an object as those of a
   dictation, with what the person can do for the answers to be read aloud. A side
   chat has one call; a second `start` ends the first.
+- `from` in `start` (here and in `voice::talk::start`) says what the person speaks on,
+  `{ "device": { "name": "…", "form": "phone" }, "system": "Android", "app": "iii Mobile" }`,
+  each part optional. It goes along with every message of theirs as `options.from` of
+  `harness::send`, so that "here" means that device. It is only for understanding words
+  and allows nothing; a harness that doesn't know it lets it be. Send it with every
+  `start`, also with one that `continues` a talk: the device may be another by then.
 - What fails later comes in an event, and the call goes on: `error`, one
   sentence, and `problem` beside it when there is something the person can do.
   When an answer could not be read aloud, `entry_id` is its message in the side
@@ -1137,6 +1159,7 @@ the `openai` backend with an empty `api_key`.
 | Function | What it does |
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
+| `voice::dictation::prepare` | Loads the local model ahead of a dictation, so its first words don't wait. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
 | `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
@@ -1398,8 +1421,9 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   produce final transcripts in 25 European languages, including Portuguese.
   Whisper and remote backends offer additional transcription languages. Piper
   reading voices cover the languages listed in the catalog.
-- WAV is the only container decoded. Convert other formats first, for
-  example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
+- `voice::transcribe` decodes WAV only. The Voice page takes what the browser can
+  play (M4A from a phone, MP3, OGG) and sends it as WAV. Elsewhere convert it
+  first, for example `ffmpeg -i in.m4a -ac 1 -ar 16000 out.wav`.
 - Every read-aloud backend returns audio to the requesting browser; nothing
   plays on the worker machine. Local synthesis returns a complete WAV, not a stream.
 - Prebuilt binaries cover macOS (Intel and Apple silicon), Windows x64 (MSVC), and

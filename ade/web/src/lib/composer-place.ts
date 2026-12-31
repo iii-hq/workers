@@ -9,11 +9,7 @@
  * text comes.
  */
 
-import {
-  composerTarget,
-  composerUsedLast,
-  forgetComposer,
-} from './composer-insert'
+import { composerTarget, composerUsedLast } from './composer-insert'
 import { isInCode, type StoredSpot, writeInto } from './stored-draft-lines'
 
 export interface PlaceAround {
@@ -67,6 +63,7 @@ export function markFor(text: string): string {
 
 /** What `host.chat.holdPlace` answers. */
 export interface ComposerPlace {
+  readonly sessionId?: string
   around(): PlaceAround
   /** As one undo step, once. False when the chat is gone: nothing was written. */
   insert(text: string, dictation?: Dictation): boolean
@@ -216,10 +213,7 @@ export function registerPlaceKeeper(
     if (!place.here && keeper.chatId !== undefined) takeOver(place, keeper)
   }
   return () => {
-    if (keepers.get(composerId) === keeper) {
-      keepers.delete(composerId)
-      forgetComposer(composerId)
-    }
+    if (keepers.get(composerId) === keeper) keepers.delete(composerId)
     for (const place of [...held]) {
       if (place.keeper !== keeper) continue
       // A queued message in the editor is not the draft: that one is stored.
@@ -460,6 +454,7 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
   }
 
   return {
+    ...(place.chatId === undefined ? {} : { sessionId: place.chatId }),
     around() {
       if (onScreen() === 'yes') {
         // Below a queued message there is an empty draft: it opens from no other.

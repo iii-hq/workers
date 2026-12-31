@@ -1223,6 +1223,16 @@
   height: 100%;
 }
 
+[data-iii-ui='voice'] .voice-recording-silence {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-warn);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 [data-iii-ui='voice'] .voice-recording-time {
   flex: none;
   min-width: 2.25rem;
@@ -1264,6 +1274,16 @@
 [data-iii-ui='voice'] .voice-recording-done:hover {
   color: var(--color-accent-fg);
   background: var(--color-accent-hover);
+}
+
+/* beside Send, Done steps back: one action wears the blue */
+[data-iii-ui='voice'] .voice-recording-done.is-quiet {
+  color: var(--color-ink);
+  background: color-mix(in oklab, var(--color-ink) 6%, transparent);
+}
+
+[data-iii-ui='voice'] .voice-recording-done.is-quiet:hover {
+  background: var(--color-surface-hover);
 }
 
 /* finishing: a thin arc runs round the check while the text is cleaned up */
@@ -1444,6 +1464,47 @@
    IDE, a settings page): a small pill at the bottom of the window, as a
    dictation app shows it, listening and then writing. */
 
+/* ── the mic in a text box (src/field-mic) ───────────────────────────── */
+
+[data-iii-ui='voice'].voice-field-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+
+[data-iii-ui='voice'] .voice-field-mic {
+  position: fixed;
+  display: flex;
+  flex-direction: row-reverse;
+  width: 28px;
+  gap: 2px;
+  border-radius: 9999px;
+  color: var(--color-ink-faint);
+  pointer-events: auto;
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
+}
+
+[data-iii-ui='voice'] .voice-field-mic[data-typing] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-iii-ui='voice'] .voice-field-mic .voice-field-btn,
+[data-iii-ui='voice'] .voice-field-mic .voice-field-cancel {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 9999px;
+}
+
+[data-iii-ui='voice'] .voice-field-mic .voice-field-btn:not(.is-starting, .is-listening),
+[data-iii-ui='voice'] .voice-field-mic .voice-field-cancel {
+  background: var(--color-panel-raised);
+}
+
 [data-iii-ui='voice'].voice-pill-host {
   position: fixed;
   inset-inline: 0;
@@ -1467,6 +1528,12 @@
   color: var(--color-ink);
   font: 500 13px / 1 var(--font-sans);
   animation: voice-bar-in var(--motion-duration-control) var(--motion-ease-enter);
+}
+
+[data-iii-ui='voice'] .voice-pill-ends {
+  display: inline-flex;
+  margin-inline-end: -0.75rem;
+  pointer-events: auto;
 }
 
 [data-iii-ui='voice'] .voice-pill-wave {

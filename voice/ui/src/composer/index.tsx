@@ -14,35 +14,33 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { doctor } from '../lib/client'
+import { createCommandHold } from '../lib/command-hold'
 import type { DictationController } from '../lib/dictation'
 import { useDictation, useDictationLevel } from '../lib/dictation'
 import { useBarTail } from '../lib/bar-tail'
 import { useDictationKey } from '../lib/dictation-key-setting'
 import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, toggleDictation, useMicPointer } from '../lib/mic'
-import { MicHelp } from '../lib/mic-help'
+import { DictationNotice, MicHelp } from '../lib/mic-help'
 import { type DictationKeys, useFnAvailable } from '../keys'
+import type { Ready } from '../lib/ready'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
 import { RecordingBar } from './RecordingBar'
 
-/** A chord held this long before release is push-to-talk; shorter is a tap that toggles. */
-const KEY_HOLD_MS = 500
 /** Key auto-repeat re-fires the command while the chord is held; calls this close together are one press. */
 const KEY_REPEAT_MS = 700
-/** The keys whose release ends a held chord. */
-const CHORD_KEYS = new Set(['d', 'D', 'Shift', 'Control', 'Alt', 'Meta'])
 
 export function createVoiceComposerAction(
   host: Host,
   controller: DictationController,
   keys: DictationKeys,
+  ready: Ready,
 ): ComposerActionRegistration {
-  const finish = keys.finish
+  const finish = (text: string) => void keys.finish(text)
   let lastRunAt = 0
-  /** When the running dictation was started from the keyboard, else null. */
-  let keyStartedAt: number | null = null
+  const hold = createCommandHold()
 
   const onCommand = () => {
     const now = Date.now()
@@ -50,24 +48,23 @@ export function createVoiceComposerAction(
     lastRunAt = now
     if (repeat) return
     const status = controller.getState().status
-    if (status === 'idle' || status === 'error') keyStartedAt = now
-    else keyStartedAt = null
+    if (status === 'idle' || status === 'error') hold.started()
+    else hold.ended()
     keys.captureTarget()
     void toggleDictation(controller, finish)
   }
 
+  const onKeyDown = (event: KeyboardEvent) => hold.keydown(event)
   /** Releasing a chord held past the threshold stops and delivers, like lifting a finger off the mic. */
   const onKeyUp = (event: KeyboardEvent) => {
-    if (keyStartedAt === null || !CHORD_KEYS.has(event.key)) return
-    const held = Date.now() - keyStartedAt >= KEY_HOLD_MS
-    const status = controller.getState().status
-    if (!held || (status !== 'listening' && status !== 'starting')) return
-    keyStartedAt = null
+    if (!hold.keyup(event) || !controller.listening) return
     lastRunAt = Date.now()
     void toggleDictation(controller, finish)
   }
 
-  function VoiceComposerAction({ isStreaming }: ComposerActionProps) {
+  function VoiceComposerAction({ sessionId, isStreaming, sending }: ComposerActionProps) {
+    const here = useRef<HTMLSpanElement>(null)
+    const [isMine, setIsMine] = useState(false)
     const [available, setAvailable] = useState(false)
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
@@ -92,18 +89,58 @@ export function createVoiceComposerAction(
     }, [])
 
     useEffect(() => {
-      window.addEventListener('keyup', onKeyUp, true)
-      return () => window.removeEventListener('keyup', onKeyUp, true)
+      // Of its own for each message box: the first one that closes would take shared ones away from the others.
+      const down = (event: KeyboardEvent) => onKeyDown(event)
+      const up = (event: KeyboardEvent) => onKeyUp(event)
+      const reset = () => hold.reset()
+      window.addEventListener('keydown', down, true)
+      window.addEventListener('keyup', up, true)
+      window.addEventListener('blur', reset)
+      return () => {
+        window.removeEventListener('keydown', down, true)
+        window.removeEventListener('keyup', up, true)
+        window.removeEventListener('blur', reset)
+      }
     }, [])
+
+    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    // Every open chat shows the recording. Its words can go along with a message of this one,
+    // unless they are for another chat, or for a field outside, such as the IDE's editor.
+    const goHere = () => {
+      const to = keys.destination()
+      return to === null ? keys.isIn(sessionId) : here.current?.closest('[data-chat-session-id]')?.contains(to) === true
+    }
+    useEffect(() => { setIsMine(active && goHere()) }, [active])
+
+    // Sent by the button here, by Enter or by the console's own Send: the words that are still said go along.
+    useEffect(() => {
+      if (!active || !sending) return
+      return sending.finishFirst(async () => {
+        if (!goHere()) return true
+        // Finished already: whoever did puts the words into the draft.
+        if (controller.getState().status === 'stopping') return controller.bringsText()
+        const text = (await controller.stop()).trim()
+        return text !== '' && keys.finish(text, sessionId ?? undefined)
+      })
+    }, [active, sending, sessionId])
 
     if (!available) return null
 
     const className = ['voice-composer-action', isStreaming ? 'streaming' : ''].filter(Boolean).join(' ')
-    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
     // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
-    const recording = active || tail
+    const running = active || tail
+    // What is said into another box is shown there: this one doesn't listen.
+    const elsewhere = running && keys.forField()
+    const recording = running && !elsewhere
     return (
-      <span className={className} data-status={state.status} data-recording={recording || undefined}>
+      <span
+        ref={here}
+        className={className}
+        data-status={elsewhere ? 'idle' : state.status}
+        data-recording={recording || undefined}
+        onPointerEnter={ready.soon}
+        onFocus={ready.soon}
+      >
         {recording ? (
           <RecordingBar
             key={run}
@@ -111,6 +148,7 @@ export function createVoiceComposerAction(
             status={active ? state.status : 'stopping'}
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
+            onSend={sending && isMine ? sending.send : undefined}
             onCancel={() => {
               setDictationStartedByTouch(false)
               void controller.cancel()
@@ -118,8 +156,8 @@ export function createVoiceComposerAction(
           />
         ) : null}
         {/* A console without overlays has nowhere else to say it. */}
-        {host.overlays ? null : <MicHelp host={host} controller={controller} />}
-        <MicButton pointer={pointer} className="voice-composer-btn" phase={state.status} level={level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
+        {host.overlays ? null : <><MicHelp host={host} controller={controller} /><DictationNotice controller={controller} onText={finish} onInsert={keys.insertHeard} /></>}
+        <MicButton pointer={pointer} className="voice-composer-btn" disabled={elsewhere} phase={elsewhere ? 'idle' : state.status} level={elsewhere ? 0 : level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
       </span>
     )
   }

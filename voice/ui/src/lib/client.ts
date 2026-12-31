@@ -40,6 +40,11 @@ export function dictationStart(iii: ExtensionIii, req: DictationStartRequest): P
   return iii.call<DictationStartResponse>('voice::dictation::start', req)
 }
 
+/** Loads the local model of a dictation that may come. A worker of before this has no such function. */
+export function dictationPrepare(iii: ExtensionIii): Promise<{ models: string[] }> {
+  return iii.call<{ models: string[] }>('voice::dictation::prepare', {})
+}
+
 export function dictationPush(iii: ExtensionIii, req: DictationPushRequest): Promise<DictationPushResponse> {
   return iii.call<DictationPushResponse>('voice::dictation::push', req)
 }
