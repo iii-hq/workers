@@ -1146,11 +1146,15 @@ fn notified_session(binding: &Binding) -> &str {
 }
 
 /// A notification message's origin: a notification of `binding`, with the ended
-/// sub-agent's `child_report` when it is a child report (chat-ux W3.6).
+/// sub-agent's `child_report` when it is a child report (chat-ux W3.6), and `rule` when a
+/// standing rule fired. Both only say what to show.
 pub(crate) fn notification_origin(binding: &Binding, child_report: Option<Value>) -> Value {
     let mut origin = json!({ "notification": true, "binding": binding.id });
     if let Some(report) = child_report {
         origin["child_report"] = report;
+    }
+    if binding.rule().is_some() {
+        origin["rule"] = json!(true);
     }
     origin
 }
