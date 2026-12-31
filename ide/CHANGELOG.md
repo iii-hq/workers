@@ -4,6 +4,23 @@
 
 ### Added
 
+- **The person sees and stops what an agent left running** (chat-activity D8).
+  `shell::background::list|read|stop|on-changed` (internal) give the harness a
+  session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
+  any byte offset while it runs, how it ended, and a stop that ends its whole
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). What a finished
+  command left running in that group (`npm run dev &`) stays there to see and to
+  stop, and `shell::kill` and `harness::stop` end it too; the agent hears of its
+  command's end as before. `shell::exec_bg`
+  takes an optional `description` ("Dev server"). A job's record and its
+  `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
+  `agent`, `timeout`), and, when the person did, a `note` that it did not fail
+  and is not to be started again unless they ask. Agents cannot call the four.
+  A command line still never appears in `shell::list`. Whose Chat shows a job comes
+  from the harness alone (1.13.0 or later, by the call's metadata). With an older
+  one these four show nothing, and `harness::stop` ends the session's jobs as
+  before: the two workers update in any order.
+
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -21,6 +38,12 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **Generate names branches and stashes.** Where you stash changes, rename a
+  branch or start one from your changes, a commit or a stash, Generate writes
+  the text from them, with Shorter, Try again and Undo. The kinds `branch` and
+  `stash` are new in the `writing` settings of `llm-router`, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
+  `llm-router` that has `router::draft`.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -188,6 +211,35 @@
 
 ### Changed
 
+- **An agent's file calls leave the permission settings and the chat projects
+  alone.** Only a person changes them, in the console. Every `coder::*` and
+  `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
+  an agent, whatever folders its chat was granted: in `config/` the entries
+  `approval-gate`, `harness` and `harness-chat` (by file name or by the `id`
+  inside), and in `data/` the chat projects, the saved folders, `state/`,
+  `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
+  chmod of `config/`, `data/` or the whole project folder is refused as well,
+  and a recursive `sed` that would reach one of them changes nothing and asks for
+  a narrower `path` or an `include_glob`. The answer is `C220`/`S220`, opens no
+  card and tells the agent what to ask the person.
+  Other settings files, reads and what a person does in the IDE page stay as
+  they were.
+- **Generate writes commit messages in your style.** With no
+  `commit_messages.model` set, `router::draft` writes them with the router's
+  small model instead of the chat's, and the style and the settings for the
+  kind `commit` in the router's `writing` settings count.
+  `commit_messages.instructions` still win, and a model you set still writes
+  alone. `commit_messages.thinking` no longer counts where the router's small
+  model writes. With an `llm-router` too old for that, the chat's model writes, as
+  before. After a message was written, Shorter and Try again change it, and
+  Undo steps back through the versions to what you had typed.
+  `shell::scm::commit-message` takes `previous` and `change` for this.
+  The `writing` settings for the checkout's chat project or for its
+  repository count: the page names both, in the new field `scope`.
+- **Generate only names protected files.** It leaves out the content of files
+  the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
+  reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
+  across folders, and both run the same test cases.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
@@ -272,6 +324,33 @@
 
 ### Fixed
 
+- **The preview of an HTML file shows what is in the file and loads nothing
+  else.** Pictures, stylesheets, fonts, video and embedded pages the file links
+  to, on the web or beside it, are left out, and the note above the preview says
+  so. Inline styles and `data:` pictures and fonts still show; video, audio,
+  frames and a stylesheet linked as `data:` in the file itself do not.
+- **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
+  The job stayed `running` for up to 10 s after its command ended, while the kill
+  answered `killed: true` and signalled nothing. The process group is signalled
+  now, and a kill that reaches nothing says `killed: false`.
+- **A git read in a folder runs git and nothing else.** The page's status,
+  diff, log and file reads, the turn snapshots, the file watch's check of what
+  is ignored and the templates cache no longer start the file watcher, hooks,
+  filters, merge drivers, diff tools or signature programs set up in a
+  repository, and no longer fetch the objects a partial clone lacks. A turn
+  snapshot still records a repository inside the folder at its commit, and no
+  longer runs git in there. Staging, committing, checking out, merging and
+  pushing work as before. So a Git LFS file can show as changed until an
+  ordinary `git status` has run in the folder; the page sees to that itself
+  after its own checkouts, merges and rollbacks and in a new worktree, which
+  can take a second. Changes inside a submodule do not mark it, and a partial
+  clone shows git's own message for an object it does not have. A diff has a
+  file with a filter as it is on disk, so Generate gives the model only its
+  name, and Copy as patch and Create patch ask to leave it out. All three take
+  a selected name as it is, so `[id].tsx` no longer brings in an edited
+  `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
+  into the old one. The file watch goes on after ten seconds when git does not
+  say what is ignored.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
@@ -284,6 +363,9 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A generated commit message is no longer lost** when you open another view
+  while it is written, and no longer lands on a branch you switched to
+  meanwhile. A failure is read out by screen readers.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

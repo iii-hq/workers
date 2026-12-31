@@ -52,6 +52,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "effort": !efforts(cache).is_empty(),
             "profiles": false,
             "attachments": true,
+            // `@attachment(id="…")` in the words is read as the file's name (`uploads.rs`).
+            "attachment_mentions": true,
             // The command goes to the agent as typed, like any slash command.
             "compact": cache
                 .and_then(|c| c.available_commands.as_ref())
@@ -329,7 +331,7 @@ mod tests {
     fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
         assert_eq!(
             describe(&codex_through_npx(), None)["description"],
-            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.13.0`, over ACP"
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.18.0`, over ACP"
         );
         // An entry of the person's shows its command alone: its args may hold a secret.
         let mine = AgentEntry {
@@ -347,7 +349,7 @@ mod tests {
         let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
         assert_eq!(
             describe(&codex_through_npx(), Some(&failed))["detail"],
-            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.13.0` from npm; \
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.18.0` from npm; \
              a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
              and the next recheck runs it. Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
@@ -419,13 +421,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "fork": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "fork": true, "steer": false, "said": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "fork": true, "steer": false, "said": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "fork": true, "steer": false, "said": true})
         );
     }
 
