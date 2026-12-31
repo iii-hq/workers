@@ -109,34 +109,29 @@ describe('what a page hands over', () => {
     expect(state.draft).toContain('A picked element')
   })
 
-  it('that sends itself waits, or it would be taken for the answer', async () => {
-    await halfAnswered()
-    await act(async () =>
-      insertIntoComposer('Start the tour', { submit: true }),
-    )
-    await pause(600)
-    half()
-    expect(said()).not.toContain('Start the tour')
-    expect(isOpen('q1')).toBe(true)
-    await enter()
-    expect(sent()).toEqual([[{ header: 'Tree', other: 'a fi' }]])
-    await pause(600)
-    expect(said()).toContain('Start the tour')
-    expect(state.draft).toBe('half a thought')
-  })
-
-  it('that sends itself goes at once while a worker’s agent asks', async () => {
-    await show()
-    await arrives(ask({ deliverTo: 'claude-code' }))
-    await type('a fi')
-    await act(async () =>
-      insertIntoComposer('Start the tour', { submit: true }),
-    )
-    await settled()
-    half()
-    expect(said()).toContain('Start the tour')
-    expect(isOpen('q1')).toBe(true)
-  })
+  it.each([
+    ['iii’s own', {}],
+    ['a worker’s', { deliverTo: 'claude-code' }],
+  ])(
+    'that sends itself waits, or %s agent would take it for the answer',
+    async (_, by) => {
+      await show()
+      await arrives(ask(by))
+      await type('a fi')
+      await act(async () =>
+        insertIntoComposer('Start the tour', { submit: true }),
+      )
+      await pause(600)
+      half()
+      expect(said()).not.toContain('Start the tour')
+      expect(isOpen('q1')).toBe(true)
+      await enter()
+      expect(sent()).toEqual([[{ header: 'Tree', other: 'a fi' }]])
+      await pause(600)
+      expect(said()).toContain('Start the tour')
+      expect(state.draft).toBe('half a thought')
+    },
+  )
 })
 
 describe('sends that wait', () => {

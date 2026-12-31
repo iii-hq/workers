@@ -70,7 +70,7 @@
   with Option while you type) and the next question follows; the last one sends. What you type in
   the box answers the question on screen instead. The X closes a question without an answer, and the
   row folds away. A message you were writing is set aside and comes back afterwards, with anything
-  you typed as an answer and didn't send. While iii's own agent waits for an answer, no message goes
+  you typed as an answer and didn't send. While an agent waits for an answer, no message goes
   out by itself: it would be taken for one. A question that arrives while you type waits until you
   pause or press send. One that comes over a message you had begun leaves the caret out of its box
   until you click it or press Tab, so what you type on doesn't become the answer.

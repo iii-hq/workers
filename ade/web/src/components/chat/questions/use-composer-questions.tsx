@@ -196,7 +196,6 @@ export function useComposerQuestions(
         (each) =>
           each.phase === 'waiting' &&
           !each.waitsOnAgent &&
-          !each.deliverTo &&
           !each.keepWorking &&
           !isClosed(draftKey(sessionId, each.questionId)),
       ),

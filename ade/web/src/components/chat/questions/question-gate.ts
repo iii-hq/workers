@@ -1,7 +1,7 @@
 /**
- * The harness takes any message sent into a chat as the answer to the
- * question iii's own agent has open there, whatever the message says. So while
- * one is open, no message may leave this window by itself.
+ * A message sent into a chat is taken as the answer to the question open there,
+ * whatever it says: by the harness for iii's own agent, by the worker for
+ * Claude Code. So while one is open, no message may leave this window by itself.
  */
 interface OpenQuestion {
   /** A message sent now would count as its answer. */

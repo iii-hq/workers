@@ -357,14 +357,24 @@ describe('a question that arrives while the person types', () => {
     expect(state.draft).toBe('half a thought, whole now')
   })
 
-  it('lets the message go when the question is a worker’s', async () => {
+  // Prevents: Claude Code going on with an answer nobody gave.
+  it('keeps the message back when the question is a worker’s, too', async () => {
     await show()
     await strike('t')
     await arrives(ask({ deliverTo: 'claude-code' }))
     await enter()
-    expect(appended.mock.calls[0][1].content).toBe('half a thought')
-    expect(panels()).toHaveLength(1)
+    expect(appended).not.toHaveBeenCalled()
     expect(answer).not.toHaveBeenCalled()
+    expect(panels()).toHaveLength(1)
+    expect(state.draft).toBe('half a thought')
+  })
+
+  it('of an agent that works on lets the message go', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask({ deliverTo: 'claude-code', keepWorking: true }))
+    await enter()
+    expect(appended.mock.calls[0][1].content).toBe('half a thought')
   })
 
   it('keeps a page’s own message back, and leaves the box to the person', async () => {
