@@ -156,6 +156,25 @@ describe('withUnlistedChats', () => {
     }
   })
 
+  it('leaves out and counts a hit with more parents than it reads', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // p0 has none above it, p9 has nine.
+    const chain = Object.fromEntries(
+      Array.from({ length: 10 }, (_, at) => [
+        `p${at}`,
+        at === 0 ? {} : { parent_session_id: `p${at - 1}` },
+      ]),
+    )
+    const { chats, unread } = await withUnlistedChats(
+      [child('p8', 'subagent'), child('p9', 'subagent')],
+      held,
+      keptReads(reader(chain)),
+    )
+    expect([...chats.keys()]).toEqual(['new', 'p8'])
+    expect(unread).toBe(1)
+    warn.mockRestore()
+  })
+
   it('ends on parents that point at each other', async () => {
     const read = reader({
       a: { parent_session_id: 'b' },

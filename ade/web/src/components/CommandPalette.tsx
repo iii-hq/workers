@@ -645,7 +645,17 @@ export function CommandPalette({
     parsed.text.length >= LIVE_SEARCH_MIN && liveAnswer.text === parsed.text
       ? liveAnswer
       : NO_LIVE_ANSWER
-  const live = answered.entries
+  // A chat may get its name while its row is on screen: the console's own row
+  // has it, and the ranges only fit the title they were measured on.
+  const live = useMemo(() => {
+    const titles = new Map(localEntries.map(({ id, title }) => [id, title]))
+    return answered.entries.map((entry) => {
+      const title = titles.get(entry.id) ?? entry.title
+      return title === entry.title
+        ? entry
+        : { ...entry, title, titleRanges: undefined }
+    })
+  }, [answered, localEntries])
   const chatsAnswered =
     !parsed.kinds || parsed.kinds.has('chat') ? answered : NO_LIVE_ANSWER
   const liveIds = useMemo(() => new Set(live.map((entry) => entry.id)), [live])

@@ -48,7 +48,8 @@ async function belongsInSearch(
   while (typeof id === 'string' && id !== '' && !seen.has(id)) {
     if (held.shown.has(id)) return true
     if (held.ids.has(id)) return false
-    if (seen.size > MAX_PARENT_READS) return true
+    // What is above may keep it out: nobody knows, as when a read fails.
+    if (seen.size > MAX_PARENT_READS) throw new Error('too many parents')
     seen.add(id)
     const meta = await read(id, over)
     // The hit itself is gone; a missing parent only ends the walk.
@@ -63,8 +64,9 @@ async function belongsInSearch(
 
 /**
  * `held.shown` with the hits it lacks added, less the ones that are no chat
- * of their own. A hit that cannot be read in time is left out, since it may be
- * one of those, and counts as `unread`, since it may not; the others stay.
+ * of their own. A hit that cannot be read in time, or lies too deep, is left
+ * out, since it may be one of those, and counts as `unread`, since it may not;
+ * the others stay.
  * `onKnown` gets the rows that need no read, before the first one starts.
  */
 export async function withUnlistedChats(

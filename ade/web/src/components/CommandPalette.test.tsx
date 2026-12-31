@@ -172,6 +172,7 @@ describe('CommandPalette row tags', () => {
   // title, with the matched words marked.
   it('replaces a chat row with its live hit and shows the snippet', async () => {
     const asked: string[] = []
+    const noop = () => {}
     const liveSearch = async ({ text }: { text: string }) => {
       asked.push(text)
       const entries = [
@@ -179,6 +180,7 @@ describe('CommandPalette row tags', () => {
           id: 'chat:s_1',
           kind: 'chat',
           title: 'Setup notes',
+          titleRanges: [[0, 5]] as const,
           snippet: {
             text: 'we streamlined the ADE setup',
             ranges: [[3, 14]] as const,
@@ -188,33 +190,46 @@ describe('CommandPalette row tags', () => {
       ]
       return { entries, unread: 0 }
     }
-    const chats: PaletteEntry[] = [
-      ...entries,
-      { id: 'chat:s_1', kind: 'chat', title: 'Setup notes', run: () => {} },
-    ]
-    await act(async () => {
-      root.render(
-        <CommandPalette
-          open
-          onClose={() => {}}
-          localEntries={chats}
-          onOpenWorker={() => {}}
-          onOpenFunction={() => {}}
-          readInventory={readInventory}
-          liveSearch={liveSearch}
-          initialQuery="@stremlined"
-        />,
-      )
-    })
+    const open = (title: string) =>
+      act(async () => {
+        root.render(
+          <CommandPalette
+            open
+            onClose={() => {}}
+            localEntries={[
+              ...entries,
+              { id: 'chat:s_1', kind: 'chat', title, run: () => {} },
+            ]}
+            onOpenWorker={noop}
+            onOpenFunction={noop}
+            readInventory={readInventory}
+            liveSearch={liveSearch}
+            initialQuery="@stremlined"
+          />,
+        )
+      })
+    await open('Setup notes')
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
     expect(asked).toEqual(['stremlined'])
-    const rows = [...document.querySelectorAll('[data-palette-index]')]
-    expect(rows).toHaveLength(1)
-    expect(rows[0].textContent).toContain('Setup notes')
-    expect(rows[0].textContent).toContain('we streamlined the ADE setup')
-    expect(rows[0].querySelector('mark')?.textContent).toBe('streamlined')
+    const rows = () => [...document.querySelectorAll('[data-palette-index]')]
+    const marked = () =>
+      [...rows()[0].querySelectorAll('mark')].map((mark) => mark.textContent)
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('Setup notes')
+    expect(rows()[0].textContent).toContain('we streamlined the ADE setup')
+    expect(marked()).toEqual(['Setup', 'streamlined'])
+
+    // It gets another name while its row is on screen: no new search.
+    await open('How the ADE starts')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].textContent).toContain('How the ADE starts')
+    expect(marked()).toEqual(['streamlined'])
+    expect(asked).toEqual(['stremlined'])
   })
 
   it('shows the chats that are known while the rest is still read', async () => {
