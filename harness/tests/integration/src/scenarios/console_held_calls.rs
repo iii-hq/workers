@@ -175,8 +175,8 @@ mod tests {
             assert_eq!(fixture.expected_traces(), 2 * turns);
             assert_eq!(fixture.script.generations.len(), 2 * turns);
             for call in fixture.script.generations.iter().step_by(2) {
-                let response = serde_json::to_string(&call.response).unwrap();
-                assert!(response.contains(CALL_ID), "{response}");
+                let frames = serde_json::to_string(&call.frames).unwrap();
+                assert!(frames.contains(CALL_ID), "{frames}");
             }
         }
     }
