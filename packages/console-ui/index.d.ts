@@ -210,10 +210,10 @@ export interface LentTabs {
   /** The person picked one. The console brings the page to the front and keeps
       the focus where it is: leave both alone. */
   onSelect(id: string): void
-  /** The person closes one; the page may ask first. The tab goes when the page
-      lends a list without it. If that was the last one, the panel closes as by
-      its own ×. A list that gets empty in any other way closes nothing. */
-  onClose(id: string): void
+  /** The person closes one; the page may ask first. Resolves with whether it
+      is closed. If that was the last one, the panel then closes as by its own
+      ×. A list that gets empty in any other way closes nothing. */
+  onClose(id: string): Promise<boolean>
   /** Dropped before `beforeId`, or last (`null`). Without it they stay put. */
   onMove?(id: string, beforeId: string | null): void
   /** What the row's + offers for this page. */
