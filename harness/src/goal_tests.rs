@@ -530,11 +530,13 @@ async fn a_message_of_the_person_goes_first() {
     while stack.calls("router::goal-check").is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    // Its turn is seeded before the message counts as arrived.
+    // Its turn is seeded under the chat's lock, before the message counts as arrived.
     let mut theirs = first;
     theirs.turn_id = "t_person".into();
     theirs.status = TurnStatus::Running;
+    let seeding = stack.deps.locks.guard("s1").await;
     put(&stack.deps, &theirs).await;
+    drop(seeding);
     drop(arriving);
     job.await.unwrap();
     assert!(next_messages(&stack).is_empty());
