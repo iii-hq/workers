@@ -144,9 +144,12 @@ describe('whether a draft was sent', () => {
     const ids = ['plan', 'photo']
     const { prompt } = writeMarks(
       '/review these two',
-      ids.map((attachment_id) => ({ attachment_id, offset: 7 })) as Parameters<
-        typeof writeMarks
-      >[1],
+      ids.map(
+        (attachment_id) =>
+          ({ attachment_id, offset: 7 }) as Parameters<
+            typeof writeMarks
+          >[1][number],
+      ),
     )
     const { text, attachments } = readMarks(
       prompt,
