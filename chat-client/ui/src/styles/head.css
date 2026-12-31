@@ -109,8 +109,8 @@
   outline: none;
 }
 [data-iii-ui="chat-client"] .tc-head__open:focus-visible::after {
-  outline: 2px solid var(--tc-focus);
-  outline-offset: -1px;
+  outline: 2px solid var(--color-ink);
+  outline-offset: 0;
 }
 /* The links of a topic lie over that button. */
 [data-iii-ui="chat-client"] .tc-head__sub :is(a, button) {

@@ -8,7 +8,7 @@
   outline: none;
 }
 [data-iii-ui="chat-client"] .tc-message:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
+  outline: 2px solid var(--color-ink);
   outline-offset: -2px;
 }
 [data-iii-ui="chat-client"] .tc-message {

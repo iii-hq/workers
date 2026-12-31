@@ -32,6 +32,8 @@
   line-height: 1.45;
 }
 [data-iii-ui="chat-client"] .tc-dialog {
+  /* In the dark a dialog is of the grey that a list to choose from has on the page. */
+  --color-surface: var(--color-surface-hover);
   width: min(460px, calc(100vw - 32px));
 }
 [data-iii-ui="chat-client"] .tc-dialog .tc-form {
