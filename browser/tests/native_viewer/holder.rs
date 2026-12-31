@@ -34,9 +34,13 @@ impl Shop {
     }
 
     pub async fn of(page: &'static str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
+        Self::at(&serve_html(page), seed, env).await
+    }
+
+    pub async fn at(url: &str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
         let h = boot_with(seed, env).await?;
         let client = connect(&h).await;
-        let id = open(&client, &serve_html(page)).await;
+        let id = open(&client, url).await;
         Some(Self { h, client, id })
     }
 

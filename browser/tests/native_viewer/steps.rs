@@ -1,6 +1,9 @@
 //! What agents do is told step by step to the person who watches, in words that
 //! never have what was typed, chosen or sent.
 
+use std::net::TcpStream;
+use std::pin::Pin;
+
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::holder::{Agent, Shop};
@@ -504,42 +507,118 @@ async fn only_what_an_agent_does_is_a_step() {
     assert_eq!(steps(&shop).await, [Value::Null; 0]);
 }
 
-/// A whole page's picture has the page at another size, and elsewhere: what is named
-/// is what the click then was on.
+/// Serves this page. When it asks for `/held` it stands still until it gets an
+/// answer, which is for whoever has the stream to give.
+fn serve_held(page: &'static str) -> (String, UnboundedReceiver<TcpStream>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/", listener.local_addr().expect("local addr"));
+    let (hold, held) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            let hold = hold.clone();
+            // Chromium opens some ahead and sends nothing on them.
+            std::thread::spawn(move || {
+                let mut asked = [0u8; 4096];
+                let len = stream.read(&mut asked).unwrap_or_default();
+                if asked[..len].starts_with(b"GET /held") {
+                    let _ = hold.send(stream);
+                    return;
+                }
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8";
+                let len = page.len();
+                let page =
+                    format!("{head}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{page}");
+                let _ = stream.write_all(page.as_bytes());
+            });
+        }
+    });
+    (url, held)
+}
+
+/// A whole page's picture has the page at another size, where something else is at
+/// the same place: what is named is what the click then was on, or nothing.
 #[tokio::test]
 async fn what_was_clicked_is_named_right_while_a_picture_is_taken() {
-    let page = "<!doctype html><style>body{margin:0}button{display:block;width:100%;height:100px}\
-        </style><script>for (let n = 0; n < 60; n++) document.write(`<button>Row ${n}</button>`);\
-        addEventListener('click', (event) => { heard = event.target.textContent })</script>";
-    let Some(shop) = Shop::of(page, "  max_sessions: 40\n", &[]).await else {
+    // It stands still with the picture or the click under way, once.
+    let page = "<!doctype html><style>body{margin:0;height:1500px;display:flex;flex-flow:column}\
+        button{flex:none;height:100px}@media (min-height:1000px){#cancel{order:-1}}</style>\
+        <button>Place order</button><button id=cancel>Cancel order</button><script>\
+        let hold = '', heard;\
+        const stand = (event) => { if (hold !== event.type) return; hold = '';\
+            const go = new XMLHttpRequest(); go.open('GET', '/held', false); go.send() };\
+        addEventListener('resize', stand); addEventListener('mousedown', stand);\
+        addEventListener('click', ({ target }) => { heard = [target.textContent, Date.now()] })\
+        </script>";
+    let (url, mut held) = serve_held(page);
+    let Some(shop) = Shop::at(&url, "  max_sessions: 40\n", &[]).await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
+    let mut events = shop.hears("browser::on-step").await;
     let agent = Agent(&shop, "s_1");
     let person = async |expression: &str| {
         let script = json!({ "expression": expression });
         shop.person("browser::evaluate", script).await["value"].clone()
     };
-    let mut named = 0;
-    for turn in 0..24 {
-        person("heard = '', scrollTo(0, 2000)").await;
-        let picture = agent.calls("browser::screenshot", json!({ "full_page": true }));
-        let click = async {
-            sleep(Duration::from_millis(turn * 3)).await;
-            act(&agent, json!({ "action": "click", "x": 60, "y": 50 })).await
-        };
-        tokio::join!(picture, click);
-        let heard = person("heard").await;
-        let steps = steps(&shop).await;
-        let clicked = steps.iter().find(|step| step["kind"] == "click").unwrap();
-        let said = format!("Pressed “{}”", heard.as_str().unwrap());
-        // A machine that is busy may be too late with the name, never wrong.
-        if clicked["text"] != "Pressed on the page" {
-            assert_eq!(clicked["text"], said, "turn {turn}");
-            named += 1;
+    let rev = |step: &Value| step["rev"].as_u64().expect("rev");
+    for picture_first in [true, false] {
+        // A name that takes too long is not told, and a picture and a click wait for
+        // each other no longer than this (`LIMIT` in src/session/pose.rs): a turn
+        // that a busy machine makes slower shows nothing.
+        const LIMIT: i64 = 500;
+        let (mut named, mut unnamed, mut slow) = (0, 0, 0);
+        let end = Instant::now() + Duration::from_secs(60);
+        while named < 3 {
+            let turns = format!("{named} named, {unnamed} not, {slow} slow");
+            assert!(
+                Instant::now() < end,
+                "picture first: {picture_first}: {turns}"
+            );
+            let last = steps(&shop).await.iter().map(rev).max();
+            let at = if picture_first { "resize" } else { "mousedown" };
+            person(&format!("heard = null, hold = '{at}'")).await;
+            let picture = agent.calls("browser::screenshot", json!({ "full_page": true }));
+            let click = act(&agent, json!({ "action": "click", "x": 60, "y": 50 }));
+            let picture: Pin<Box<dyn Future<Output = Value>>> = Box::pin(picture);
+            let click: Pin<Box<dyn Future<Output = Value>>> = Box::pin(click);
+            let (first, second, kind) = match picture_first {
+                true => (picture, click, "click"),
+                false => (click, picture, "look"),
+            };
+            // The page goes on once the worker has the other call.
+            let meanwhile = async {
+                let page = timeout(Duration::from_secs(20), held.recv()).await;
+                let mut page = page.ok().flatten().expect("the page never stood still");
+                let goes_on = async {
+                    let begins = |event: &Value| {
+                        let step = &event["step"];
+                        step["kind"] == kind && step["ended"].is_null() && Some(rev(step)) > last
+                    };
+                    until(&mut events, |heard| heard.iter().any(begins)).await;
+                    let go = "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                    std::io::Write::write_all(&mut page, go.as_bytes()).expect("the page");
+                };
+                tokio::join!(second, goes_on);
+            };
+            tokio::join!(first, meanwhile);
+
+            let heard = person("heard").await;
+            let steps = steps(&shop).await;
+            let clicked = steps.iter().find(|step| step["kind"] == "click").unwrap();
+            let heard_at = heard[1].as_i64().expect("no click was heard");
+            if heard_at - steps[1]["began"].as_i64().unwrap() >= LIMIT {
+                slow += 1;
+            } else if clicked["text"] == "Pressed on the page" {
+                unnamed += 1;
+            } else {
+                let said = format!("Pressed “{}”", heard[0].as_str().unwrap());
+                assert_eq!(clicked["text"], said, "picture first: {picture_first}");
+                named += 1;
+            }
         }
+        eprintln!("picture first: {picture_first}: {named} named, {unnamed} not, {slow} slow");
     }
-    assert!(named > 12, "{named} of 24 were named");
 }
 
 #[tokio::test]
