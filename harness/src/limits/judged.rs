@@ -86,10 +86,7 @@ pub(super) fn itself(
         return Err(reason);
     }
     match policy.verdict(namespace, id) {
-        Verdict::Refuse => Err(format!(
-            "{id} is not allowed in this conversation. Tell the person if you need it; do not \
-             look for another way."
-        )),
+        Verdict::Refuse => Err(not_allowed(id)),
         // They reach the harness as the person's own: a sub-agent or a message
         // without this conversation's limits.
         _ if from_outside && is_harness_control(id) => Ok(asks(true, true)),
@@ -99,6 +96,13 @@ pub(super) fn itself(
         }
         Verdict::Ask { each } => Ok(asks(true, each)),
     }
+}
+
+pub(super) fn not_allowed(id: &str) -> String {
+    format!(
+        "{id} is not allowed in this conversation. Tell the person if you need it; do not look \
+         for another way."
+    )
 }
 
 fn at_depth(
@@ -215,6 +219,34 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
+/// The calls that `call`, or one its payload names, puts in a queue. A queue
+/// makes them later, where nobody judges them.
+pub(super) fn queued(call: Called) -> Vec<Inner> {
+    fn gather(call: Called, depth: usize, found: &mut Vec<Inner>) {
+        if depth == DEEPEST {
+            return;
+        }
+        let queues = bare(call.function_id) == "queue::enqueue";
+        for inner in inside(call) {
+            let Inside::Call(inner) = inner else {
+                continue;
+            };
+            let call = Called {
+                function_id: &inner.function_id,
+                namespace: &inner.namespace,
+                payload: &inner.payload,
+            };
+            gather(call, depth + 1, found);
+            if queues {
+                found.push(inner);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    gather(call, 0, &mut found);
+    found
+}
+
 /// Why `id` is refused to a call that reaches it through another program, when
 /// it links a card: the harness writes the agent's own chat only into the
 /// agent's own call.
@@ -238,10 +270,10 @@ enum Inside {
     Refused(&'static str),
 }
 
-struct Inner {
-    function_id: String,
-    namespace: String,
-    payload: Value,
+pub(super) struct Inner {
+    pub function_id: String,
+    pub namespace: String,
+    pub payload: Value,
     /// Where another step's result lands in its payload: a JSON pointer.
     landing: Option<String>,
     /// It runs on another engine.

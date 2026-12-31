@@ -782,6 +782,8 @@ pub(crate) async fn as_agents_call(
     if target == "shell::exec_bg" {
         *payload = with_job_owner(payload, session_id, None);
     }
+    let policy = now.map(|now| CompiledPolicy::from(Some(now)));
+    crate::limits::queues(deps, session_id, policy.as_ref(), target, payload).await?;
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
     approval_allows(deps, target, session_id, payload, limited, advice).await?;
@@ -806,6 +808,11 @@ async fn call_target(
         return (payload, Err(e));
     }
     if let Some(reason) = crate::limits::persons_only(target, &payload) {
+        return (payload, Err(reason));
+    }
+    // What it queues is held to that policy too.
+    let set_up_with = CompiledPolicy::from(binding.capability.as_ref());
+    if let Some(reason) = crate::limits::queues_refused(&set_up_with, target, &payload) {
         return (payload, Err(reason));
     }
     let cfg = deps.cfg().await;
@@ -1319,6 +1326,49 @@ mod tests {
             let (_, outcome) = call_target(&fake.deps, &binding, scaffold, payload).await;
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
+        }
+    }
+
+    // Prevents: a function the conversation may not call, called for it by a
+    // queue that its observer fills.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_queues_only_what_its_conversation_may_call() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const QUEUE: &str = "engine::queue::enqueue";
+        let fake = Fake::with_conversation().await;
+        // What is asked about is for the gate to say of the call to the queue:
+        // here it lets that one run.
+        let all = json!({ "allow": ["*"] });
+        let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
+        for (set_up_with, now, gate_denies, runs) in [
+            (&all, &all, None, true),
+            (&refunds_not, &all, None, false),
+            (&all, &refunds_not, None, false),
+            (&all, &all, Some("shop::refund"), false),
+        ] {
+            {
+                let mut data = fake.data.lock().unwrap();
+                data.denied = gate_denies.into_iter().map(String::from).collect();
+                data.open = [QUEUE.to_string()].into();
+            }
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(now.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": set_up_with,
+                "owner": { "session_id": MAIN }, "target": { "function_id": QUEUE },
+            }))
+            .unwrap();
+            let message = json!({ "queue": "later", "function_id": "shop::refund", "data": {} });
+            let before = fake.calls_to(QUEUE).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
+            let ran = fake.calls_to(QUEUE).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{set_up_with} {now} {gate_denies:?}: {outcome:?}"
+            );
+            let told = outcome.err().unwrap_or_default();
+            assert_eq!(told.contains("shop::refund"), !runs, "{told}");
         }
     }
 

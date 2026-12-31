@@ -1732,6 +1732,12 @@ queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runne
 `tmux::*`, `workflow::start`, `cron::schedules::run`, `queue::publish` and the like belong in
 `ask_each`.
 
+**What a call puts in a queue** is held to what the agent may call itself, in every
+conversation, with `ask` lists or without. `engine::queue::enqueue` is refused when the
+function it names is one that the policy refuses or that approval-gate denies, also as a step
+of a pipe, the target of a schedule, or what an observer or a validator of the conversation
+calls. Under an allow list, name in it what may be queued, not only the queue.
+
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
 **Deny**. Only that answer settles it: `harness::function::resolve` leaves it waiting.

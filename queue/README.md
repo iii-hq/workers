@@ -161,6 +161,24 @@ inside another). `engine::queue::enqueue`, both publish calls and
 stored deeper is still delivered or dead-lettered; where a reply could not
 carry its data, the data is left out (`null` in `engine::queue::dlq_messages`).
 
+**Who asked.** A queued call is made later, and by this worker, so the message
+keeps who asked for it. When a conversation of the harness queues it, the
+function gets what the harness put in the metadata of the call to
+`engine::queue::enqueue` (`__harness_session`, and `__harness_check` when a
+check of the conversation's queues): at each try, and wherever the message is
+kept, after a redrive or a restart too. Nothing in the request says it: in one
+of a conversation, `baggage` and `traceparent` are ignored for those of its
+call.
+What a person or a worker queues has no such metadata, nor has a message that
+an earlier version stored.
+
+- A redrive leaves it as it was. `queue::replace` for a conversation makes the
+  message that conversation's, since it wrote what the function gets; for
+  anybody else, it leaves it as it was.
+- A topic subscriber's function gets the metadata of its own observer, as
+  always, and in the baggage (`iii.session.id`) the conversation that published.
+- No function here shows it: who can read a queue is told no more than before.
+
 ### Under the worker's own name
 
 The older ids stay as they are. The same work also answers under `queue::`,

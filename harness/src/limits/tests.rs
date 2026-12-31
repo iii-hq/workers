@@ -1326,6 +1326,127 @@ async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
     }
 }
 
+/// `function` with `data`, as each way there is to put it in a queue.
+fn queued_ways(function: &str, data: Value) -> Vec<(&'static str, Value)> {
+    let message = json!({ "queue": "later", "function_id": function, "data": data });
+    let again = json!({ "queue": "later", "function_id": "engine::queue::enqueue",
+        "data": message });
+    vec![
+        ("queue::enqueue", message.clone()),
+        ("engine::queue::enqueue", message.clone()),
+        ("engine::queue::enqueue", again),
+        ("fp::pipe", pipe(&[step("queue::enqueue", message.clone())])),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "queue::enqueue", "input": message } }),
+        ),
+    ]
+}
+
+const SHIP: &str = "shop::ship";
+const REFUND: &str = "shop::refund";
+
+// Prevents: a function the conversation may not call, called for it by a queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_calls_what_the_policy_refuses() {
+    let (fake, mut turn) = limited().await;
+    let allow = [
+        "queue::*",
+        "engine::queue::*",
+        "fp::*",
+        "cron::schedules::*",
+        SHIP,
+    ];
+    for (functions, asks) in [
+        (json!({ "allow": ["*"], "deny": [REFUND] }), false),
+        (json!({ "allow": allow }), false),
+        (
+            json!({ "allow": ["*"], "deny": [REFUND], "ask": [POST] }),
+            true,
+        ),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        assert_eq!(turn.options.functions.as_ref().unwrap().asks(), asks);
+        for (function, args) in queued_ways(REFUND, json!({ "id": 1 })) {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            let PreCallOutcome::Deny(reason) = &outcome else {
+                panic!("{functions} {function} {args}: {outcome:?}");
+            };
+            assert!(reason.contains(REFUND), "{function}: {reason}");
+        }
+        for (function, args) in queued_ways(SHIP, json!({ "id": 1 })) {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(runs(&outcome), "{functions} {function} {args}: {outcome:?}");
+        }
+    }
+    // Another machine's function of that name is one the policy may allow.
+    let functions = json!({ "allow": ["queue::enqueue", "laptop/shop::*"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for (namespace, allowed) in [("laptop", true), ("default", false)] {
+        let args = json!({ "queue": "later", "function_id": REFUND, "namespace": namespace });
+        let outcome = called(&fake.deps, &turn, "queue::enqueue", args).await;
+        assert_eq!(runs(&outcome), allowed, "{namespace}: {outcome:?}");
+    }
+}
+
+// Prevents: the same, of what approval-gate denies: it is told of the call to
+// the queue alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_calls_what_approval_gate_denies() {
+    let (fake, mut turn) = limited().await;
+    let data = json!({ "id": 1 });
+    let laptop = json!({ "queue": "later", "function_id": SHIP, "namespace": "laptop" });
+    fake.data.lock().unwrap().denied = [REFUND.into(), format!("laptop/{SHIP}")].into();
+    for functions in [
+        json!({ "allow": ["*"] }),
+        json!({ "allow": ["*"], "ask": [POST] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        let denied = queued_ways(REFUND, data.clone());
+        for (function, args) in denied
+            .into_iter()
+            .chain([("queue::enqueue", laptop.clone())])
+        {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            let PreCallOutcome::Deny(reason) = &outcome else {
+                panic!("{functions} {function} {args}: {outcome:?}");
+            };
+            assert!(reason.contains("denied by a rule"), "{function}: {reason}");
+        }
+        // What it would only ask about is its own to ask, of the call itself.
+        for (function, args) in queued_ways(SHIP, data.clone()) {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(runs(&outcome), "{functions} {function} {args}: {outcome:?}");
+        }
+    }
+    let asked = fake.calls_to("approval::evaluate");
+    let refund = asked.iter().find(|asked| asked["function_id"] == REFUND);
+    assert_eq!(refund.unwrap()["arguments"], data);
+    assert_eq!(refund.unwrap()["session_id"], MAIN);
+    // A gate whose answer can't be read has not said that it may.
+    fake.data.lock().unwrap().unread_verdicts = true;
+    let (function, args) = queued_ways(SHIP, data).swap_remove(0);
+    assert!(denied(&called(&fake.deps, &turn, function, args).await));
+}
+
+// Prevents: a call that waited for the person, or that a hook changed, queueing
+// what is refused by now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_call_queues_nothing_that_is_refused_by_now() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for by in [crate::hooks::APPROVAL_GATE_ID, "test::hook"] {
+        for (function, allowed) in [(REFUND, false), (SHIP, true)] {
+            for (queue, args) in queued_ways(function, json!({ "id": 1 })) {
+                let outcome =
+                    release(&fake.deps, &turn, by, "fc_1", queue, "default", args, None).await;
+                assert_eq!(runs(&outcome), allowed, "{by} {queue}: {outcome:?}");
+            }
+        }
+    }
+}
+
 // Prevents: an agent that writes itself "always here", or approval-gate's
 // settings, through the worker of a pipe.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

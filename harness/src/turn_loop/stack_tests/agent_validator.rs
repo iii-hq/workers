@@ -333,6 +333,12 @@ async fn a_validator_that_would_be_refused_is_not_made() {
             "only a person changes",
         ),
         (
+            "queue::enqueue",
+            json!({ "queue": "later", "function_id": "shop::refund", "data": {} }),
+            "deny",
+            "doesn't call shop::refund for you either. a rule",
+        ),
+        (
             "fp::pipe",
             pipe,
             "allow",

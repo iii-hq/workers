@@ -1646,6 +1646,15 @@ async fn resolve_target(
             if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
                 return Err(HarnessError::InvalidRequest(reason));
             }
+            crate::limits::queues(
+                deps,
+                session_id,
+                Some(policy),
+                &target.function_id,
+                &arguments,
+            )
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1881,6 +1890,9 @@ async fn observe_post_turn(
         let why = e.trim_end_matches('.');
         HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
     })?;
+    crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     let limited = policy.asks();
     approval_allows(
         deps,
@@ -2099,7 +2111,7 @@ pub(crate) async fn approval_allows(
     limited: bool,
     advice: &str,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments, limited).await {
+    match approval_verdict(deps, target, None, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. {advice}"
@@ -2109,6 +2121,29 @@ pub(crate) async fn approval_allows(
             Err(format!(
                 "could not check whether `{target}` needs approval ({problem}); refusing a call \
                  that would run unattended"
+            ))
+        }
+    }
+}
+
+/// Why the approval gate refuses `target` to `session_id`'s agent, or can't say
+/// whether it does; `None` when it would let it run or ask the person.
+pub(crate) async fn approval_denies(
+    deps: &Deps,
+    target: &str,
+    namespace: &str,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+) -> Option<String> {
+    let namespace = Some(namespace);
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
+        Ok(Verdict::Withheld { verdict, reason }) if verdict == "deny" => Some(reason),
+        Ok(_) => None,
+        Err(problem) => {
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
+            Some(format!(
+                "could not check whether {target} is denied ({problem})"
             ))
         }
     }
@@ -2129,6 +2164,7 @@ enum Verdict {
 async fn approval_verdict(
     deps: &Deps,
     target: &str,
+    namespace: Option<&str>,
     session_id: &str,
     arguments: &Value,
     limited: bool,
@@ -2143,7 +2179,7 @@ async fn approval_verdict(
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments, limited),
+            payload: approval_probe_payload(session_id, target, namespace, arguments, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2190,7 +2226,7 @@ pub(crate) async fn scaffold_start_approval(
         return call::StartGate::Pass;
     }
     let (id, limited) = (COMPOSE_ADD_ID, policy.asks());
-    let verdict = approval_verdict(deps, id, session_id, &json!({}), limited).await;
+    let verdict = approval_verdict(deps, id, None, session_id, &json!({}), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2222,16 +2258,17 @@ pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 fn approval_probe_payload(
     session_id: &str,
     target: &str,
+    namespace: Option<&str>,
     arguments: &Value,
     limited: bool,
 ) -> Value {
-    let namespace = crate::clients::engine::resolve_namespace(target, None);
+    let implicit = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
         "function_id": target,
         "arguments": arguments,
-        "namespace": namespace,
-        "implicit_namespace": namespace,
+        "namespace": namespace.unwrap_or(&implicit),
+        "implicit_namespace": implicit,
         "limited": limited,
     })
 }
@@ -3863,6 +3900,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the queue would call is the conversation's to call, or it isn't queued.
+    #[tokio::test]
+    async fn a_target_that_queues_what_the_policy_refuses_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["queue::enqueue", "shop::ship"]);
+        for (id, refused) in [("shop::refund", true), ("shop::ship", false)] {
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "queue::enqueue",
+                    "payload": { "queue": "later", "function_id": id, "data": {} } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            assert_eq!(
+                reason.contains("is not allowed in"),
+                refused,
+                "{id}: {reason}"
+            );
+        }
+    }
+
     #[test]
     fn operator_only_calls_cannot_be_binding_targets_even_with_allow_all() {
         let policy = policy_allowing(&["*"]);
@@ -4443,7 +4509,7 @@ pub(crate) mod tests {
     #[test]
     fn approval_probe_carries_the_arguments_it_authorizes() {
         let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments, true);
+        let payload = approval_probe_payload("s_1", "shell::exec", None, &arguments, true);
         assert_eq!(payload["limited"], true);
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
