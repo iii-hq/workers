@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS leaves (
   PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused (
   person TEXT NOT NULL, machine TEXT NOT NULL, PRIMARY KEY (person, machine)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS doors (
+  person TEXT NOT NULL, door TEXT NOT NULL, machine TEXT NOT NULL,
+  PRIMARY KEY (person, door, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
   person TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL,
   PRIMARY KEY (person, conversation, thread)) WITHOUT ROWID;
@@ -181,7 +184,8 @@ impl Store {
         ))
     }
 
-    /// `door`: the machine as the team knows it.
+    /// `door`: the machine as the team knows it. That of the first time stays: the same request sent again from another
+    /// place, by who saw it, does not bring that place in.
     pub fn add_ask(
         &self,
         person: &str,
@@ -191,7 +195,9 @@ impl Store {
         ask: &Signed,
     ) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (person, machine) DO UPDATE
+             SET at = excluded.at, payload = excluded.payload, signature = excluded.signature",
             params![person, machine, door, at, ask.payload, ask.signature],
         )
         .map(drop)
@@ -210,6 +216,47 @@ impl Store {
     pub fn is_refused(&self, person: &str, machine: &str) -> Res<bool> {
         self.db
             .prepare_cached("SELECT 1 FROM refused WHERE person = ?1 AND machine = ?2")
+            .and_then(|mut s| s.exists([person, machine]))
+            .map_err(broken)
+    }
+
+    /// A machine of the chat came in by this place on the team.
+    pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors VALUES (?1, ?2, ?3)",
+            [person, door, machine],
+        )
+        .map(drop)
+    }
+
+    /// The same for a machine that is let in, by the place it asked from.
+    pub fn note_door_asked(&self, person: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors SELECT person, door, machine FROM asks
+             WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
+            [person, machine],
+        )
+        .map(drop)
+    }
+
+    /// The machines that came in by this place, and whether each said that it goes.
+    pub fn came_by(&self, person: &str, door: &str) -> Res<Vec<(String, bool)>> {
+        Ok(rows!(
+            self.db,
+            "SELECT machine, EXISTS (SELECT 1 FROM leaves l WHERE l.person = d.person AND l.machine = d.machine)
+             FROM doors d WHERE person = ?1 AND door = ?2",
+            [person, door],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        ))
+    }
+
+    /// Whether it is known where this machine came in, or that it went by itself.
+    pub fn is_placed(&self, person: &str, machine: &str) -> Res<bool> {
+        self.db
+            .prepare_cached(
+                "SELECT 1 FROM doors WHERE person = ?1 AND machine = ?2
+                 UNION SELECT 1 FROM leaves WHERE person = ?1 AND machine = ?2",
+            )
             .and_then(|mut s| s.exists([person, machine]))
             .map_err(broken)
     }

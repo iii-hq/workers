@@ -13,7 +13,7 @@ import {
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Conversation as ConversationInfo } from './api'
+import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
 import { Conversation, Thread } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
@@ -162,7 +162,17 @@ export function ChatPage({
   const joining = asked && !waits && status.team?.id !== hostOf(asked) ? asked : null
 
   // The conversation of before, else the one everyone is in.
-  const ready = status?.stage === 'ready' && !recovery && !joining && known !== null
+  const outside = onlyLooks(status)
+  const [lettingIn, setLettingIn] = useState(false)
+  const letIn = useCallback(() => setLettingIn(true), [])
+  // What was open beside the chat, and the ways in, are of where the machine stood before.
+  const place = `${status?.team?.id} ${outside}`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another place closes them
+  useEffect(() => {
+    setLettingIn(false)
+    setSideState(null)
+  }, [place])
+  const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
   const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
   const currentId = current?.id
   useEffect(() => {
@@ -180,11 +190,11 @@ export function ChatPage({
       thread?: string | null
       machines?: boolean
     } | null
-    if (wanted?.machines) setSide({ is: 'machines' })
+    if (wanted?.machines && !outside) setSide({ is: 'machines' })
     if (typeof wanted?.conversation !== 'string') return
     openConversation(wanted.conversation, wanted.thread ?? wanted.message)
     if (wanted.thread) openThread(wanted.thread)
-  }, [ready, panelContext, openConversation, openThread, setSide])
+  }, [ready, outside, panelContext, openConversation, openThread, setSide])
 
   const search = useCallback(() => {
     setListing(true)
@@ -222,10 +232,10 @@ export function ChatPage({
           enabled: () => ready,
         },
         { id: 'threads', title: 'Your threads', run: () => setSide({ is: 'threads' }), enabled: () => ready },
-        { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready },
-        { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready },
+        { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready && !outside },
+        { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready && !outside },
       ]),
-    [commands, ready, search, setSide, openDialog],
+    [commands, ready, outside, search, setSide, openDialog],
   )
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     // Menus and dialogs are drawn elsewhere and have keys of their own.
@@ -253,6 +263,8 @@ export function ChatPage({
         people,
         conversations,
         narrow,
+        outside,
+        letIn,
         openConversation,
         openThread,
         openPerson,
@@ -268,6 +280,8 @@ export function ChatPage({
       people,
       conversations,
       narrow,
+      outside,
+      letIn,
       openConversation,
       openThread,
       openPerson,
@@ -311,9 +325,11 @@ export function ChatPage({
               <IconButton label="Team" onClick={() => setSide({ is: 'team' })} size="sm">
                 <Users size={16} />
               </IconButton>
-              <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
-                <Laptop size={16} />
-              </IconButton>
+              {outside ? null : (
+                <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
+                  <Laptop size={16} />
+                </IconButton>
+              )}
             </>
           ) : null
         }
@@ -325,7 +341,7 @@ export function ChatPage({
       {status && !connected ? (
         <StatusPanel
           className="tc-offline"
-          detail={ready ? 'What you write waits here and goes out by itself.' : undefined}
+          detail={ready && !outside ? 'What you write waits here and goes out by itself.' : undefined}
           headline={`No connection to ${status.machine || 'your machine'}`}
           icon={<WifiOff size={16} />}
           role="status"
@@ -334,9 +350,33 @@ export function ChatPage({
       ) : ready && status && !status.online ? (
         <StatusPanel
           className="tc-offline"
-          detail="You can read and write; messages go out when the team's server is back."
+          detail={
+            outside
+              ? "You read what this machine has; it can be let in when the team's server is back."
+              : "You can read and write; messages go out when the team's server is back."
+          }
           headline="Offline"
           icon={<WifiOff size={16} />}
+          role="status"
+          variant="warn"
+        />
+      ) : ready && status && outside ? (
+        <StatusPanel
+          action={
+            <Button onClick={letIn} size="sm" variant="secondary">
+              Other ways
+            </Button>
+          }
+          className="tc-offline"
+          detail={
+            <>
+              Open Team chat on another machine of yours, see that it shows{' '}
+              <strong className="tc-pairing">{status.pairing_code}</strong>, and let this one in.
+              {status.locked ? ` ${lockedWords(status)} ${status.locked === 1 ? 'opens' : 'open'} then, too.` : ''}
+            </>
+          }
+          headline="You can read here, not write yet"
+          icon={<Laptop size={16} />}
           role="status"
           variant="warn"
         />
@@ -419,7 +459,14 @@ export function ChatPage({
           </ScreenContext.Provider>
         ) : (
           <PageMain>
-            <Setup model={model} recovery={recovery} status={status} />
+            <Setup
+              model={model}
+              onBack={outside ? () => setLettingIn(false) : undefined}
+              onSignIn={() => host.panels?.open({ pageId: 'iii-cloud' })}
+              recovery={recovery}
+              status={status}
+              visible={visible}
+            />
           </PageMain>
         )}
       </div>
