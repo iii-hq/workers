@@ -147,8 +147,8 @@ const held = new Map<string, SessionInfo>()
 const MISSING = 'missing'
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
-/** Tabs the person closed that Undo still brings back: out of sight, and not stopped yet. What stops each now. */
-const undoable = new Map<string, () => void>()
+/** Tabs the person closed that Undo still brings back, each as it is by now: out of sight, and not stopped yet. */
+const undoable = new Map<string, { info: SessionInfo; stop: () => void }>()
 let reading = false
 let readAgain = false
 let refreshTimer: number | undefined
@@ -167,8 +167,12 @@ function heard(id: string, now: Heard): void {
   heardAt.set(id, ++news)
   const s = unwrap(known)[id]
   if (s) setKnown(id, reconcile(joined(s, now)))
+  const away = undoable.get(id)
+  if (away) away.info = joined(away.info, now)
   const step = now.holder?.step
   const tab = openTabs.get(id)
+  // Whoever came there may have done something by now.
+  if (tab && now.holder) tab.anew = false
   if (step && tab) heardSteps(tab, [step])
 }
 
@@ -264,7 +268,8 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
   for (const s of fresh) held.delete(s.session_id)
   const all = [...fresh, ...held.values()].map((s) => {
     // Heard after this read began: that is newer.
-    const now = (heardAt.get(s.session_id) ?? 0) > began ? unwrap(known)[s.session_id] : undefined
+    const id = s.session_id
+    const now = (heardAt.get(id) ?? 0) > began ? (undoable.get(id)?.info ?? unwrap(known)[id]) : undefined
     return now
       ? joined(s, {
           url: now.url,
@@ -287,6 +292,8 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
   const back = gone ? sessionOf(gone.id)?.opener : undefined
   if (gone && !gone.closed()) markClosed(gone, MISSING)
   for (const s of all) {
+    const away = undoable.get(s.session_id)
+    if (away) away.info = s
     const tab = openTabs.get(s.session_id)
     if (!tab) continue
     if (tab.closed() === MISSING) tab.setClosed(null)
@@ -303,7 +310,7 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
     reloadAfterLoad.delete(id)
   }
   setSessions(all.filter((s) => !undoable.has(s.session_id)))
-  if (back && ids.has(back)) select(back)
+  if (back && ids.has(back)) show(back)
 }
 
 /** The tab whose page opened tab `id`, while that is there: where its end leads back to. */
@@ -312,8 +319,16 @@ function openerOf(id: string): string | undefined {
   return opener && sessionOf(opener) ? opener : undefined
 }
 
-/** Opens tab `id` (the detail), or closes the detail with null. */
+/** Opens tab `id` (the detail), or closes the detail with null: the person's choice, in place of a new tab's screen. */
 export function select(id: string | null): void {
+  batch(() => {
+    setDraft(null)
+    show(id)
+  })
+}
+
+/** The same where nobody picked it: a new tab's screen stays over it, with what is typed there. */
+function show(id: string | null): void {
   batch(() => {
     if (id) {
       const info = sessionOf(id)
@@ -332,7 +347,6 @@ export function select(id: string | null): void {
         tab.setTitle(info.title ?? '')
       }
     }
-    setDraft(null)
     setSelectedId(id)
   })
 }
@@ -342,8 +356,12 @@ export function tabOrder(): string[] {
   return ordered(sessions()).map((s) => s.session_id)
 }
 
+/** Counts the new tabs asked for: one that is slow to start takes the place of its own screen, not of a later one. */
+let drafts = 0
+
 /** The screen of a new tab: nothing opens in the worker before the person says where to go. */
 export function openNew(incognito = false): void {
+  drafts++
   setDraft({ incognito })
 }
 
@@ -358,6 +376,7 @@ const SIZED_MS = 1500
 export async function openAt(url: string, incognito: boolean, from?: OpenTab): Promise<boolean> {
   if (starting()) return false
   setStarting(true)
+  const asked = drafts
   try {
     const started = await browser.start(incognito)
     if (typeof started?.session_id !== 'string' || !started.session_id) {
@@ -375,8 +394,8 @@ export async function openAt(url: string, incognito: boolean, from?: OpenTab): P
     // A blank tab has nothing loaded with the old user agent.
     seen.add(info.session_id)
     // The person may have gone elsewhere meanwhile: the tab opens, and they stay there.
-    const here = from ? selected() === from.id : draft() !== null
-    if (here) select(info.session_id)
+    const here = from ? selected() === from.id : draft() !== null && drafts === asked
+    if (here) (from ? show : select)(info.session_id)
     const tab = openTab(info.session_id)
     tab.setLoading(true)
     // The page is asked for once the tab is a phone (or this wide), so that it loads once.
@@ -427,13 +446,14 @@ export async function closeTab(id: string): Promise<void> {
     const awake = [...all.slice(i + 1), ...all.slice(0, i).reverse()].find(
       (other) => sessionOf(other)?.active !== false,
     )
-    select(openerOf(id) ?? awake ?? null)
+    show(openerOf(id) ?? awake ?? null)
   }
   if (since(3) && info) {
     const at = order().indexOf(id)
-    const kept = { ...info }
+    const kept = { info: { ...info }, stop: () => {} }
     const undone = await new Promise<boolean>((resolve) => {
-      undoable.set(id, () => resolve(false))
+      kept.stop = () => resolve(false)
+      undoable.set(id, kept)
       drop(id)
       void undo(`Closed ${tabTitle(info.title, info.url)}`).then(resolve)
     })
@@ -444,8 +464,8 @@ export async function closeTab(id: string): Promise<void> {
     }
     if (undone) {
       const list = plain()
-      if (!sessionOf(id)) setSessions([...list.slice(0, at), kept, ...list.slice(at)])
-      if (wasOpen) select(id)
+      if (!sessionOf(id)) setSessions([...list.slice(0, at), kept.info, ...list.slice(at)])
+      if (wasOpen) show(id)
       refreshSoon(0)
       return
     }
@@ -466,7 +486,7 @@ export async function closeTab(id: string): Promise<void> {
 
 /** Nobody is there any more to undo anything: what was closed is stopped now. */
 export function closeNow(): void {
-  for (const stop of [...undoable.values()]) stop()
+  for (const { stop } of [...undoable.values()]) stop()
 }
 
 /** Takes the page for the person, or gives it back. */
@@ -520,7 +540,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
  */
 function started(p: SessionStarted): void {
   const from = p.opener ? sessionOf(p.opener) : undefined
-  if (!from || from.session_id !== selected() || (p.by !== 'person' && p.by !== 'agent')) return
+  if (!from || from.session_id !== selected() || draft() || (p.by !== 'person' && p.by !== 'agent')) return
   const info: SessionInfo = {
     session_id: p.session_id,
     url: typeof p.url === 'string' ? p.url : '',
@@ -559,7 +579,7 @@ function stopped(id: string, reason: string): void {
   drop(id)
   const tab = openTabs.get(id)
   if (tab && !closing.has(id) && !tab.closed()) markClosed(tab, reason)
-  if (back) select(back)
+  if (back) show(back)
 }
 
 /** The page of a tab that stopped: the reason, and no banner, panel, bar or wait left over. */
@@ -635,6 +655,8 @@ export interface OpenTab {
   /** What agents did here lately, the newest first. */
   steps: Accessor<readonly Step[]>
   setSteps: Setter<readonly Step[]>
+  /** Reads of them asked for, and the last of those whose answer is in: an earlier one that comes later is old. */
+  stepReads: { asked: number; read: number }
   /** Opened asleep: the live view wakes it. */
   waking: Accessor<boolean>
   setWaking: Setter<boolean>
@@ -721,6 +743,7 @@ export function openTab(id: string): OpenTab {
     setBusy,
     steps,
     setSteps,
+    stepReads: { asked: 0, read: 0 },
     waking,
     setWaking,
     taking,
@@ -780,7 +803,10 @@ export function heardSteps(tab: OpenTab, steps: readonly Step[]): void {
 /** Reads them: what the worker no longer has goes (it began again), and what was heard meanwhile stays. */
 export async function readSteps(tab: OpenTab): Promise<void> {
   const began = news
+  const nth = ++tab.stepReads.asked
   const read = await browser.steps(tab.id)
+  if (nth < tab.stepReads.read) return
+  tab.stepReads.read = nth
   tab.setSteps((old) =>
     mergeSteps(
       read,
@@ -958,7 +984,9 @@ export function framed(tab: OpenTab, width: number, modeChanged?: unknown): void
 /**
  * Whether an agent works in the page. To look at it from a phone takes nothing
  * from the agent, and to load it again would: what it wrote there. Its next
- * page is a phone's anyway. One that just woke has nothing to lose.
+ * page is a phone's anyway. One that just woke has nothing to lose, unless an
+ * agent has it, or asked for something there: that agent may have gone on
+ * since, and nothing here says so in time.
  */
 function agentsPage(tab: OpenTab): boolean {
   const info = sessionOf(tab.id)
@@ -973,8 +1001,10 @@ function reloadForMode(tab: OpenTab): void {
     return
   }
   // A blank page has nothing to reload: its next navigation carries the phone user agent.
-  if (isBlank(tab.url()) || agentsPage(tab)) return
+  const stays = isBlank(tab.url()) || agentsPage(tab)
+  // It has its size: from now on there is something to lose, also once that agent is gone.
   tab.anew = false
+  if (stays) return
   tab.setLoading(true)
   browser
     .history(tab.id, 'reload')
