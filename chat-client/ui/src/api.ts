@@ -24,6 +24,8 @@ export interface Person extends PersonRef {
   zone: string | null
   /** They take no notices now. */
   paused: boolean
+  /** Until when, if the worker knows. */
+  paused_until: number | null
 }
 
 export interface PersonStatus {
@@ -121,6 +123,42 @@ export interface Message {
 
 /** Of which new messages a person is told. */
 export type Level = 'all' | 'mentions' | 'nothing'
+
+export interface Quiet {
+  /** 1 is Monday, 7 is Sunday. */
+  days: number[]
+  /** `22:00`; `to` can be on the next day. */
+  from: string
+  to: string
+  zone: string
+  /** Not now: the days and hours are kept for when they are wanted again. */
+  off?: boolean
+}
+
+/** What this person set for themselves: the same on all of their machines, and read by nobody else. */
+export interface Prefs {
+  level: Level
+  keywords: string[]
+  /** Null until it was set once. */
+  quiet: Quiet | null
+  paused_until: number | null
+  /** Shown as away whatever they do. */
+  away: boolean
+  sound: boolean
+  previews: boolean
+  /** How they sort their list. */
+  sort: string | null
+  unread_only: boolean
+}
+
+/** What is said of somebody in words, where the person who looks is. */
+export interface AboutPerson {
+  /** The time where they are: "14:20". */
+  there: string | null
+  /** "15:30", "tomorrow at 9:00". */
+  status_until: string | null
+  paused_until: string | null
+}
 
 export interface Conversation {
   id: string
@@ -318,7 +356,10 @@ export type ChatEvent =
       thread: string | null
       person: PersonRef
     }
-  | { type: 'arrived'; conversation: string; title: string; message: Message }
+  /** `sound`: it is heard, too, as the person wants it. */
+  | { type: 'arrived'; conversation: string; title: string; message: Message; sound: boolean }
+  /** These are as they are here now: who is active, their statuses and titles. Nobody comes or goes by it. */
+  | { type: 'people'; people: Person[] }
 
 /** Something under one of these prefixes, such as `saved:`, may be another now. */
 export const touches = (keys: readonly string[], ...prefixes: string[]) =>

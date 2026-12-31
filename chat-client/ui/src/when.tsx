@@ -9,7 +9,7 @@ import { Field, Foot, FormDialog, useSubmit } from './form'
 import { useScreen } from './screen'
 
 /** Where the person is, and how they read the time: as they chose for the whole console, else as the browser does. */
-function usePlace() {
+export function usePlace() {
   const { clock } = useDateTimeFormat()
   const { timeZone, hour12 } = Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
@@ -59,23 +59,25 @@ export function WhenItems({
 }
 
 /** The browser's own field for a day or a time, with the set's icon. */
-function Part({
+export function Part({
   id,
   type,
   value,
   min,
   onChange,
+  onBlur,
 }: {
   id: string
   type: 'date' | 'time'
   value: string
   min?: string
   onChange: (value: string) => void
+  onBlur?: () => void
 }) {
   const Icon = type === 'date' ? Calendar : Clock
   return (
     <div className="tc-when__field">
-      <Input id={id} min={min} onChange={onChange} required type={type} value={value} />
+      <Input id={id} min={min} onBlur={onBlur} onChange={onChange} required type={type} value={value} />
       <Icon aria-hidden size={16} />
     </div>
   )

@@ -9,6 +9,7 @@ import { emojiNamed, findEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { FileGlyph } from './files'
 import { Smile } from './icons'
+import { Paused } from './paused'
 import { useScreen } from './screen'
 
 export interface ComposerHandle {
@@ -192,6 +193,7 @@ export function Composer({
 
   return (
     <div className="tc-composer">
+      <Paused conversation={conversation} />
       {open ? (
         <div className="tc-choices" id={`choices-${key}`} role="listbox">
           {choices.map((choice, i) => (

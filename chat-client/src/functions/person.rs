@@ -44,7 +44,7 @@ struct Look {
     person: PersonView,
     /// The time where they are, such as `14:20`. Null when that is not known.
     there: Option<String>,
-    /// When their status goes away, such as "tomorrow at 9:00", where who asks is.
+    /// Until when their status stands, where who asks is: "15:20", "midnight", "tomorrow at 9:00".
     status_until: Option<String>,
     /// Until when they take no notices, said the same way.
     paused_until: Option<String>,
@@ -110,8 +110,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let until = person.status.as_ref().and_then(|status| status.until);
             Ok(Look {
                 there: there.map(|clock| clock.time(clock.now)),
-                status_until: until.map(|until| here.words(until)),
-                paused_until: person.paused_until.map(|until| here.words(until)),
+                status_until: until.map(|until| here.until(until)),
+                paused_until: person.paused_until.map(|until| here.until(until)),
                 person,
             })
         },
