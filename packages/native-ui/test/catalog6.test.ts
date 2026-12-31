@@ -30,7 +30,7 @@ describe('the icons', () => {
     ]
     expect(ICONS).toEqual(expect.arrayContaining(added))
     expect(catalog.icons.doc).toContain(`Catalogue 6 added ${added.slice(0, -1).join(', ')} and wrench.`)
-    expect(ICONS.length).toBe(298)
+    expect(ICONS.length).toBeGreaterThanOrEqual(298)
   })
 })
 

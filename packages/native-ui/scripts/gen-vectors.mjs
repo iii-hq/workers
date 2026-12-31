@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
- * vectors/surface.json, vectors/parts.json, vectors/screen.json and
- * vectors/files.json: what the hosts' own code for these rules of
- * catalog.json must find, worked out by the reference implementations here
- * (region's and surface's are in src/surface.mjs, those of parts in
- * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
- * screen-vectors.mjs, those of the person's files in
- * src/testing/person-files.mjs and its cases in files-vectors.mjs).
+ * vectors/surface.json, vectors/parts.json, vectors/screen.json,
+ * vectors/files.json and vectors/field.json: what the hosts' own code for
+ * these rules of catalog.json must find, worked out by the reference
+ * implementations here (region's and surface's are in src/surface.mjs, those
+ * of parts in src/parts.mjs and its cases in parts-vectors.mjs, those of a
+ * screen in screen-vectors.mjs, those of the person's files in
+ * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of
+ * a message field in src/field.mjs and its cases in field-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -224,6 +225,46 @@
  *     how long each piece takes to be answered, of more pieces than go.
  *     begin: where each that goes begins; sent, as the answer has it; ended:
  *     it was all of the file, and the answer has the function's too.
+ * field.json, `field` (MessageField): an object, a list of cases for each
+ *   rule. A place in a text is a number of UTF-16 code units; a run is
+ *   [from, to, look], look by its name in enums.textLook. What nobody sees
+ *   is written \uXXXX; half a pair is in no text, as not every JSON reader
+ *   takes one.
+ *   places: [{name, text, at, place}], a place brought inside the text and
+ *     out of the middle of a pair.
+ *   changes: [{name, before, after, change}], change: {at, gone, come},
+ *     what makes after out of before: where it begins, how many go, what
+ *     comes; null: nothing.
+ *   moves: [{name, text, after, runs, moved}], field.moves: the runs of
+ *     text, and those the host has once the text is after.
+ *   looks: [{name, text, runs, drawn}], field.look: the runs as they came
+ *     on the wire (look by its index), and those that are drawn.
+ *   sizes: [{name, lines, maxLines?, padding?, scale?, height, scrolls}],
+ *     field.lines: lines, how many the text takes; padding, [above, below];
+ *     scale, the person's text size.
+ *   keys: [{name, key, shift?, alt?, mod?, repeat?, screen?, composing?,
+ *     field: {keys, hears, sends}, does}], field.keys. mod: Cmd or Ctrl;
+ *     repeat: it is held down; screen: of a keyboard drawn on the screen;
+ *     hears and sends: whether shortcut and submit are subscribed. does:
+ *     key (the script's), send (submit), line (a new line), none (taken,
+ *     and nothing) or system.
+ *   clips: [{name, text?, files?: [{name}], drop, takes, takesNone}],
+ *     field.files: what is pasted, or with drop let go over it, and what the
+ *     host does with it where the field takes files and where it doesn't:
+ *     files, text (it is put in) or none. A file's name is null where the
+ *     system has none.
+ *   fits: [{name, length, selected, comes, taken}], limits.maxFieldChars:
+ *     how long the text is, how much of it is selected, and what of comes
+ *     is put in its place.
+ *   stories: [{name, steps: [{<what happens>, says | lands, text, caret,
+ *     runs}]}], a field from new on (field.text, field.composing,
+ *     field.look). What happens: type, a text where the caret is; edit,
+ *     [the text after, its caret]; select, [from, to]; compose, what the
+ *     keyboard shows of a word that is composed; composed, what was chosen,
+ *     or true for what stands there; write and look, the props as they come
+ *     from the script. says: the text entry then, [count, text, caret], or
+ *     null; lands: whether the write or the look was taken. text, caret and
+ *     runs: the field after it.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -233,6 +274,7 @@ import * as surface from '../src/surface.mjs'
 
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
+import { fieldVectors } from './field-vectors.mjs'
 import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
 import { partsVectors } from './parts-vectors.mjs'
@@ -1529,6 +1571,7 @@ export function generateVectors() {
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/field.json', `${formatJson(fieldVectors({ unique })).replace(UNSEEN, escaped)}\n`],
   ]
 }
 

@@ -259,19 +259,38 @@ export class PersonFiles {
   }
 
   #chosen(reqId, args, files) {
+    const answer = this.#taken(args, files)
+    if (answer) return this.#host._respond(reqId, true, answer)
+    this.#host._error(reqId, 'quota', 'the app keeps too many files of this worker: send or drop them')
+  }
+
+  /** Files that came into a MessageField (field.files): with too many kept none is taken, and each is refused for it. */
+  _come(args, files) {
+    const all = files.map(given)
+    const answer = this.#taken(args, all)
+    if (answer) return answer
+    return { files: [], refused: this.#named(all).map(({ name }) => ({ name, why: 'too_many' })) }
+  }
+
+  /** The files as the script is told of them, each with its name and its type. */
+  #named(files) {
     const host = this.#host
     const at = moment(host.clock, host.envState.timeZone)
     const names = []
-    const seen = files.map((file) => {
+    return files.map((file) => {
       const mime = mimeOf(file.mime, TYPES[/\.(\w+)$/.exec(small(file.name ?? ''))?.[1]])
       const name = nameOf(file.name, mime, at, endingOf(mime), names)
       names.push(name)
       return { ...file, mime, name }
     })
+  }
+
+  /** Those of `files` that `args` lets through are kept: what the script is told, or null when they are too many. */
+  #taken(args, files) {
     const all = [...this.#kept.values()]
     const kept = { files: all.length, bytes: all.reduce((sum, { told }) => sum + told.size, 0) }
-    const answer = choose(args, seen, kept)
-    if (!answer) return host._error(reqId, 'quota', 'the app keeps too many files of this worker: send or drop them')
+    const answer = choose(args, this.#named(files), kept)
+    if (!answer) return null
     const told = answer.files.map(({ name, mime, size, width, height, preview, content }) => {
       const picture = mime.startsWith('image/') ? { width, height, ...(args.preview === true && { preview }) } : {}
       const there = Object.entries(picture).filter(([, v]) => v !== undefined)
@@ -279,7 +298,7 @@ export class PersonFiles {
       this.#kept.set(file.id, { told: file, content, sent: 0, changed: false, request: null })
       return file
     })
-    host._respond(reqId, true, { files: told, refused: answer.refused })
+    return { files: told, refused: answer.refused }
   }
 
   _send(reqId, { id, to, offset }) {

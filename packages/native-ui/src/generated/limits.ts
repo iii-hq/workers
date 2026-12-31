@@ -82,3 +82,6 @@ export const maxTimelineLines = 12
 export const maxChartMarks = 16
 export const maxTiles = 64
 export const maxTileLayouts = 8
+export const maxFieldChars = 40000
+export const maxFieldRuns = 500
+export const maxFieldLines = 40

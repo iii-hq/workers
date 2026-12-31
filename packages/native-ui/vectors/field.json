@@ -1,0 +1,1581 @@
+{
+  "places": [
+    {
+      "name": "where it is",
+      "text": "hello",
+      "at": 2,
+      "place": 2
+    },
+    {
+      "name": "the end",
+      "text": "hello",
+      "at": 5,
+      "place": 5
+    },
+    {
+      "name": "past the end",
+      "text": "hello",
+      "at": 9,
+      "place": 5
+    },
+    {
+      "name": "before the start",
+      "text": "hello",
+      "at": -1,
+      "place": 0
+    },
+    {
+      "name": "an empty text",
+      "text": "",
+      "at": 3,
+      "place": 0
+    },
+    {
+      "name": "before a pair",
+      "text": "a😀b",
+      "at": 1,
+      "place": 1
+    },
+    {
+      "name": "in the middle of a pair",
+      "text": "a😀b",
+      "at": 2,
+      "place": 1
+    },
+    {
+      "name": "after a pair",
+      "text": "a😀b",
+      "at": 3,
+      "place": 3
+    },
+    {
+      "name": "between the parts of a family, which are pairs of their own",
+      "text": "👩\u200d👧",
+      "at": 3,
+      "place": 3
+    }
+  ],
+  "changes": [
+    {
+      "name": "nothing",
+      "before": "same",
+      "after": "same",
+      "change": null
+    },
+    {
+      "name": "a letter at the end",
+      "before": "hell",
+      "after": "hello",
+      "change": {
+        "at": 4,
+        "gone": 0,
+        "come": "o"
+      }
+    },
+    {
+      "name": "a letter at the start",
+      "before": "ello",
+      "after": "hello",
+      "change": {
+        "at": 0,
+        "gone": 0,
+        "come": "h"
+      }
+    },
+    {
+      "name": "a letter in the middle",
+      "before": "helo",
+      "after": "hello",
+      "change": {
+        "at": 3,
+        "gone": 0,
+        "come": "l"
+      }
+    },
+    {
+      "name": "the first text",
+      "before": "",
+      "after": "hello",
+      "change": {
+        "at": 0,
+        "gone": 0,
+        "come": "hello"
+      }
+    },
+    {
+      "name": "all of it goes",
+      "before": "hello",
+      "after": "",
+      "change": {
+        "at": 0,
+        "gone": 5,
+        "come": ""
+      }
+    },
+    {
+      "name": "a letter goes",
+      "before": "hello",
+      "after": "helo",
+      "change": {
+        "at": 3,
+        "gone": 1,
+        "come": ""
+      }
+    },
+    {
+      "name": "a name in the place of what was typed of it",
+      "before": "ask @bi about it",
+      "after": "ask @Bia about it",
+      "change": {
+        "at": 5,
+        "gone": 2,
+        "come": "Bia"
+      }
+    },
+    {
+      "name": "a name that is typed right goes on",
+      "before": "ask @Bi about it",
+      "after": "ask @Bia about it",
+      "change": {
+        "at": 7,
+        "gone": 0,
+        "come": "a"
+      }
+    },
+    {
+      "name": "the same letter again: the last one is the new one",
+      "before": "aa",
+      "after": "aaa",
+      "change": {
+        "at": 2,
+        "gone": 0,
+        "come": "a"
+      }
+    },
+    {
+      "name": "one of three alike goes: the last one",
+      "before": "aaa",
+      "after": "aa",
+      "change": {
+        "at": 2,
+        "gone": 1,
+        "come": ""
+      }
+    },
+    {
+      "name": "the end is not counted twice",
+      "before": "abab",
+      "after": "ab",
+      "change": {
+        "at": 2,
+        "gone": 2,
+        "come": ""
+      }
+    },
+    {
+      "name": "a corrected word",
+      "before": "teh cat",
+      "after": "the cat",
+      "change": {
+        "at": 1,
+        "gone": 2,
+        "come": "he"
+      }
+    },
+    {
+      "name": "another text",
+      "before": "one",
+      "after": "two",
+      "change": {
+        "at": 0,
+        "gone": 3,
+        "come": "two"
+      }
+    },
+    {
+      "name": "an emoji for another with the same first half",
+      "before": "a😀b",
+      "after": "a😁b",
+      "change": {
+        "at": 1,
+        "gone": 2,
+        "come": "😁"
+      }
+    },
+    {
+      "name": "an emoji for another with the same second half",
+      "before": "😀",
+      "after": "🨀",
+      "change": {
+        "at": 0,
+        "gone": 2,
+        "come": "🨀"
+      }
+    },
+    {
+      "name": "an emoji after one alike",
+      "before": "😀",
+      "after": "😀😀",
+      "change": {
+        "at": 2,
+        "gone": 0,
+        "come": "😀"
+      }
+    },
+    {
+      "name": "an emoji goes",
+      "before": "a😀",
+      "after": "a",
+      "change": {
+        "at": 1,
+        "gone": 2,
+        "come": ""
+      }
+    },
+    {
+      "name": "a line",
+      "before": "one\ntwo",
+      "after": "one\n\ntwo",
+      "change": {
+        "at": 4,
+        "gone": 0,
+        "come": "\n"
+      }
+    }
+  ],
+  "moves": [
+    {
+      "name": "typed before",
+      "text": "ask Bia",
+      "after": "to ask Bia",
+      "runs": [[4, 7, "strong"]],
+      "moved": [[7, 10, "strong"]]
+    },
+    {
+      "name": "typed right before is not in it",
+      "text": "ask Bia",
+      "after": "ask xBia",
+      "runs": [[4, 7, "strong"]],
+      "moved": [[5, 8, "strong"]]
+    },
+    {
+      "name": "gone before",
+      "text": "ask Bia",
+      "after": "k Bia",
+      "runs": [[4, 7, "strong"]],
+      "moved": [[2, 5, "strong"]]
+    },
+    {
+      "name": "typed after",
+      "text": "a bold word",
+      "after": "a bold word!",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 6, "strong"]]
+    },
+    {
+      "name": "typed right after is in it",
+      "text": "a bold",
+      "after": "a bolder",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 8, "strong"]]
+    },
+    {
+      "name": "typed right after em is in it",
+      "text": "> all",
+      "after": "> all of it",
+      "runs": [[2, 5, "em"]],
+      "moved": [[2, 11, "em"]]
+    },
+    {
+      "name": "typed right after strike is in it",
+      "text": "> all",
+      "after": "> all of it",
+      "runs": [[2, 5, "strike"]],
+      "moved": [[2, 11, "strike"]]
+    },
+    {
+      "name": "typed right after code is in it",
+      "text": "> all",
+      "after": "> all of it",
+      "runs": [[2, 5, "code"]],
+      "moved": [[2, 11, "code"]]
+    },
+    {
+      "name": "typed right after link is in it",
+      "text": "> all",
+      "after": "> all of it",
+      "runs": [[2, 5, "link"]],
+      "moved": [[2, 11, "link"]]
+    },
+    {
+      "name": "typed right after quote is in it",
+      "text": "> all",
+      "after": "> all of it",
+      "runs": [[2, 5, "quote"]],
+      "moved": [[2, 11, "quote"]]
+    },
+    {
+      "name": "typed right after a name is not in it",
+      "text": "@Bia",
+      "after": "@Bia,",
+      "runs": [[0, 4, "name"]],
+      "moved": [[0, 4, "name"]]
+    },
+    {
+      "name": "typed right after a mark is not in it",
+      "text": "**",
+      "after": "**b",
+      "runs": [[0, 2, "mark"]],
+      "moved": [[0, 2, "mark"]]
+    },
+    {
+      "name": "typed inside a name is in it",
+      "text": "@Bia",
+      "after": "@Bixa",
+      "runs": [[0, 4, "name"]],
+      "moved": [[0, 5, "name"]]
+    },
+    {
+      "name": "typed inside",
+      "text": "a bold",
+      "after": "a boxld",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 7, "strong"]]
+    },
+    {
+      "name": "a word inside corrected",
+      "text": "a bold wrod it",
+      "after": "a bold word it",
+      "runs": [[2, 14, "strong"]],
+      "moved": [[2, 14, "strong"]]
+    },
+    {
+      "name": "a letter of its end goes",
+      "text": "a bold",
+      "after": "a bol",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 5, "strong"]]
+    },
+    {
+      "name": "a letter of its start goes",
+      "text": "a bold",
+      "after": "a old",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 5, "strong"]]
+    },
+    {
+      "name": "all of it goes",
+      "text": "a bold one",
+      "after": "a  one",
+      "runs": [[2, 6, "strong"]],
+      "moved": []
+    },
+    {
+      "name": "all of it is written over",
+      "text": "a bold one",
+      "after": "a new one",
+      "runs": [[2, 6, "strong"]],
+      "moved": [[2, 5, "strong"]]
+    },
+    {
+      "name": "its start and what is before go",
+      "text": "one bold",
+      "after": "ld",
+      "runs": [[4, 8, "strong"]],
+      "moved": [[0, 2, "strong"]]
+    },
+    {
+      "name": "its end and what is after go",
+      "text": "bold one",
+      "after": "boe",
+      "runs": [[0, 4, "strong"]],
+      "moved": [[0, 2, "strong"]]
+    },
+    {
+      "name": "its start and what is before are written over",
+      "text": "one bold",
+      "after": "XYld",
+      "runs": [[4, 8, "strong"]],
+      "moved": [[2, 4, "strong"]]
+    },
+    {
+      "name": "its end and what is after are written over",
+      "text": "bold one",
+      "after": "boXYe",
+      "runs": [[0, 4, "strong"]],
+      "moved": [[0, 2, "strong"]]
+    },
+    {
+      "name": "it and more go",
+      "text": "one bold two",
+      "after": "o",
+      "runs": [[4, 8, "strong"]],
+      "moved": []
+    },
+    {
+      "name": "it and more are written over",
+      "text": "one bold two",
+      "after": "oXYo",
+      "runs": [[4, 8, "strong"]],
+      "moved": []
+    },
+    {
+      "name": "what is right after it is written over",
+      "text": "bold one",
+      "after": "boldly",
+      "runs": [[0, 4, "strong"]],
+      "moved": [[0, 4, "strong"]]
+    },
+    {
+      "name": "everything goes",
+      "text": "bold",
+      "after": "",
+      "runs": [[0, 4, "strong"]],
+      "moved": []
+    },
+    {
+      "name": "several, over each other and side by side",
+      "text": "**a** @Bia",
+      "after": "**ab** @Bia",
+      "runs": [[0, 2, "mark"], [0, 5, "strong"], [3, 5, "mark"], [6, 10, "name"]],
+      "moved": [[0, 2, "mark"], [0, 6, "strong"], [4, 6, "mark"], [7, 11, "name"]]
+    },
+    {
+      "name": "an emoji is two",
+      "text": "@Bia",
+      "after": "😀@Bia",
+      "runs": [[0, 4, "name"]],
+      "moved": [[2, 6, "name"]]
+    }
+  ],
+  "looks": [
+    {
+      "name": "as they came",
+      "text": "**b** @Bia",
+      "runs": [[0, 2, 0], [2, 3, 1], [3, 5, 0], [6, 10, 6]],
+      "drawn": [[0, 2, "mark"], [2, 3, "strong"], [3, 5, "mark"], [6, 10, "name"]]
+    },
+    {
+      "name": "past the end is cut",
+      "text": "bold",
+      "runs": [[2, 9, 1]],
+      "drawn": [[2, 4, "strong"]]
+    },
+    {
+      "name": "all of it past the end",
+      "text": "bold",
+      "runs": [[4, 9, 1]],
+      "drawn": []
+    },
+    {
+      "name": "before the start is cut",
+      "text": "bold",
+      "runs": [[-3, 2, 1]],
+      "drawn": [[0, 2, "strong"]]
+    },
+    {
+      "name": "empty",
+      "text": "bold",
+      "runs": [[2, 2, 1]],
+      "drawn": []
+    },
+    {
+      "name": "turned around",
+      "text": "bold",
+      "runs": [[3, 1, 1]],
+      "drawn": []
+    },
+    {
+      "name": "no whole numbers",
+      "text": "bold",
+      "runs": [[0.5, 2, 1], ["0", 2, 1], [0, 2, 1]],
+      "drawn": [[0, 2, "strong"]]
+    },
+    {
+      "name": "a look nobody here knows",
+      "text": "bold",
+      "runs": [[0, 2, 8], [0, 2, -1], [2, 4, 2]],
+      "drawn": [[2, 4, "em"]]
+    },
+    {
+      "name": "from the middle of an emoji",
+      "text": "a😀b",
+      "runs": [[2, 4, 1]],
+      "drawn": [[1, 4, "strong"]]
+    },
+    {
+      "name": "up to the middle of an emoji",
+      "text": "a😀b",
+      "runs": [[0, 2, 1]],
+      "drawn": [[0, 1, "strong"]]
+    },
+    {
+      "name": "half an emoji",
+      "text": "😀",
+      "runs": [[0, 1, 1]],
+      "drawn": []
+    },
+    {
+      "name": "no list",
+      "text": "bold",
+      "runs": null,
+      "drawn": []
+    },
+    {
+      "name": "an empty text",
+      "text": "",
+      "runs": [[0, 4, 1]],
+      "drawn": []
+    }
+  ],
+  "sizes": [
+    {
+      "name": "at rest",
+      "lines": 1,
+      "padding": [14, 8],
+      "height": 46,
+      "scrolls": false
+    },
+    {
+      "name": "no text takes one line",
+      "lines": 0,
+      "padding": [14, 8],
+      "height": 46,
+      "scrolls": false
+    },
+    {
+      "name": "two",
+      "lines": 2,
+      "padding": [14, 8],
+      "height": 70,
+      "scrolls": false
+    },
+    {
+      "name": "the last that fits",
+      "lines": 8,
+      "padding": [14, 8],
+      "height": 214,
+      "scrolls": false
+    },
+    {
+      "name": "one more scrolls",
+      "lines": 9,
+      "padding": [14, 8],
+      "height": 214,
+      "scrolls": true
+    },
+    {
+      "name": "far more",
+      "lines": 400,
+      "padding": [14, 8],
+      "height": 214,
+      "scrolls": true
+    },
+    {
+      "name": "no padding",
+      "lines": 3,
+      "height": 72,
+      "scrolls": false
+    },
+    {
+      "name": "a most of its own",
+      "lines": 5,
+      "maxLines": 3,
+      "padding": [14, 8],
+      "height": 94,
+      "scrolls": true
+    },
+    {
+      "name": "one line at most",
+      "lines": 2,
+      "maxLines": 1,
+      "height": 24,
+      "scrolls": true
+    },
+    {
+      "name": "a most of nothing is one line",
+      "lines": 2,
+      "maxLines": 0,
+      "height": 24,
+      "scrolls": true
+    },
+    {
+      "name": "a most of too many",
+      "lines": 50,
+      "maxLines": 400,
+      "height": 960,
+      "scrolls": true
+    },
+    {
+      "name": "larger text",
+      "lines": 2,
+      "padding": [14, 8],
+      "scale": 1.5,
+      "height": 94,
+      "scrolls": false
+    },
+    {
+      "name": "larger text that scrolls",
+      "lines": 12,
+      "padding": [14, 8],
+      "scale": 1.5,
+      "height": 310,
+      "scrolls": true
+    }
+  ],
+  "keys": [
+    {
+      "name": "Enter",
+      "key": "enter",
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "send"
+    },
+    {
+      "name": "Enter held down",
+      "key": "enter",
+      "repeat": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "none"
+    },
+    {
+      "name": "Shift and Enter",
+      "key": "enter",
+      "shift": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Shift and Enter held down",
+      "key": "enter",
+      "shift": true,
+      "repeat": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Alt and Enter",
+      "key": "enter",
+      "alt": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Cmd or Ctrl and Enter",
+      "key": "enter",
+      "mod": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "send"
+    },
+    {
+      "name": "Enter where nothing hears submit",
+      "key": "enter",
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": false
+      },
+      "does": "line"
+    },
+    {
+      "name": "Return on the screen",
+      "key": "enter",
+      "screen": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Return on the screen with a list open",
+      "key": "enter",
+      "screen": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Enter that ends a composing",
+      "key": "enter",
+      "composing": true,
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Enter that ends a composing, a list open",
+      "key": "enter",
+      "composing": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Enter with a list open",
+      "key": "enter",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "Enter held down with a list open",
+      "key": "enter",
+      "repeat": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "none"
+    },
+    {
+      "name": "Cmd or Ctrl and Enter with a list open",
+      "key": "enter",
+      "mod": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "Shift and Enter with a list open",
+      "key": "enter",
+      "shift": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "line"
+    },
+    {
+      "name": "Enter with a list open, nothing hears submit",
+      "key": "enter",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": false
+      },
+      "does": "key"
+    },
+    {
+      "name": "Enter with keys that nobody hears",
+      "key": "enter",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": false,
+        "sends": true
+      },
+      "does": "send"
+    },
+    {
+      "name": "Enter that is none of the keys",
+      "key": "enter",
+      "field": {
+        "keys": ["arrowup"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "send"
+    },
+    {
+      "name": "an arrow",
+      "key": "arrowup",
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "an arrow with a list open",
+      "key": "arrowup",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "an arrow held down",
+      "key": "arrowdown",
+      "repeat": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "an arrow with Shift selects",
+      "key": "arrowdown",
+      "shift": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "an arrow with Cmd or Ctrl",
+      "key": "arrowdown",
+      "mod": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "an arrow with Alt",
+      "key": "arrowdown",
+      "alt": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "an arrow alone among the keys",
+      "key": "arrowup",
+      "field": {
+        "keys": ["arrowup"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "the other arrow then",
+      "key": "arrowdown",
+      "field": {
+        "keys": ["arrowup"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "an arrow while something is composed",
+      "key": "arrowdown",
+      "composing": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Tab",
+      "key": "tab",
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Tab with a list open",
+      "key": "tab",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "Shift and Tab with a list open",
+      "key": "tab",
+      "shift": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Tab held down",
+      "key": "tab",
+      "repeat": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "none"
+    },
+    {
+      "name": "Escape",
+      "key": "escape",
+      "field": {
+        "keys": [],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    },
+    {
+      "name": "Escape with a list open",
+      "key": "escape",
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "key"
+    },
+    {
+      "name": "Escape held down",
+      "key": "escape",
+      "repeat": true,
+      "field": {
+        "keys": ["arrowup", "arrowdown", "enter", "tab", "escape"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "none"
+    },
+    {
+      "name": "a name that is no key of these",
+      "key": "arrowleft",
+      "field": {
+        "keys": ["arrowleft"],
+        "hears": true,
+        "sends": true
+      },
+      "does": "system"
+    }
+  ],
+  "clips": [
+    {
+      "name": "a text",
+      "text": "hello",
+      "drop": false,
+      "takes": "text",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "none"
+    },
+    {
+      "name": "a picture that has no name",
+      "files": [
+        {
+          "name": null
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "none"
+    },
+    {
+      "name": "nothing",
+      "drop": false,
+      "takes": "none",
+      "takesNone": "none"
+    },
+    {
+      "name": "words of a document, with a picture of them",
+      "text": "Prices\t2026",
+      "files": [
+        {
+          "name": "image.png"
+        }
+      ],
+      "drop": false,
+      "takes": "text",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file with its name",
+      "text": "a.pdf",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "text"
+    },
+    {
+      "name": "two files with their names",
+      "text": "a.pdf\rb.png",
+      "files": [
+        {
+          "name": "a.pdf"
+        },
+        {
+          "name": "b.png"
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file with its path",
+      "text": "/home/ana/a.pdf\n",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file with its path on Windows",
+      "text": "C:\\ana\\a.pdf",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": false,
+      "takes": "files",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file with a word about it",
+      "text": "see a.pdf",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": false,
+      "takes": "text",
+      "takesNone": "text"
+    },
+    {
+      "name": "one name of two is another word",
+      "text": "a.pdf\nb",
+      "files": [
+        {
+          "name": "a.pdf"
+        },
+        {
+          "name": "b.png"
+        }
+      ],
+      "drop": false,
+      "takes": "text",
+      "takesNone": "text"
+    },
+    {
+      "name": "a file dropped",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": true,
+      "takes": "files",
+      "takesNone": "none"
+    },
+    {
+      "name": "a file dropped with words",
+      "text": "Prices",
+      "files": [
+        {
+          "name": "a.pdf"
+        }
+      ],
+      "drop": true,
+      "takes": "files",
+      "takesNone": "text"
+    },
+    {
+      "name": "words dropped",
+      "text": "Prices",
+      "drop": true,
+      "takes": "text",
+      "takesNone": "text"
+    }
+  ],
+  "fits": [
+    {
+      "name": "all of it",
+      "length": 0,
+      "selected": 0,
+      "comes": "hello",
+      "taken": "hello"
+    },
+    {
+      "name": "up to the last",
+      "length": 39995,
+      "selected": 0,
+      "comes": "hello",
+      "taken": "hello"
+    },
+    {
+      "name": "its beginning",
+      "length": 39997,
+      "selected": 0,
+      "comes": "hello",
+      "taken": "hel"
+    },
+    {
+      "name": "none",
+      "length": 40000,
+      "selected": 0,
+      "comes": "hello",
+      "taken": ""
+    },
+    {
+      "name": "what is selected makes room",
+      "length": 40000,
+      "selected": 2,
+      "comes": "hello",
+      "taken": "he"
+    },
+    {
+      "name": "an emoji whole or not at all",
+      "length": 39999,
+      "selected": 0,
+      "comes": "😀",
+      "taken": ""
+    },
+    {
+      "name": "up to the emoji that does not fit",
+      "length": 39998,
+      "selected": 0,
+      "comes": "a😀",
+      "taken": "a"
+    }
+  ],
+  "stories": [
+    {
+      "name": "a word is typed, sent and cleared",
+      "steps": [
+        {
+          "type": "h",
+          "says": [1, "h", [1, 1]],
+          "text": "h",
+          "caret": [1, 1],
+          "runs": []
+        },
+        {
+          "type": "i",
+          "says": [2, "hi", [2, 2]],
+          "text": "hi",
+          "caret": [2, 2],
+          "runs": []
+        },
+        {
+          "write": ["", 2],
+          "lands": true,
+          "text": "",
+          "caret": [0, 0],
+          "runs": []
+        },
+        {
+          "type": "o",
+          "says": [3, "o", [1, 1]],
+          "text": "o",
+          "caret": [1, 1],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "a write that is late is dropped",
+      "steps": [
+        {
+          "type": "a",
+          "says": [1, "a", [1, 1]],
+          "text": "a",
+          "caret": [1, 1],
+          "runs": []
+        },
+        {
+          "type": "b",
+          "says": [2, "ab", [2, 2]],
+          "text": "ab",
+          "caret": [2, 2],
+          "runs": []
+        },
+        {
+          "write": ["A", 1],
+          "lands": false,
+          "text": "ab",
+          "caret": [2, 2],
+          "runs": []
+        },
+        {
+          "write": ["AB", 2],
+          "lands": true,
+          "text": "AB",
+          "caret": [2, 2],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "a name is finished in the middle of a sentence",
+      "steps": [
+        {
+          "write": ["ask @bi about it", 0],
+          "lands": true,
+          "text": "ask @bi about it",
+          "caret": [16, 16],
+          "runs": []
+        },
+        {
+          "select": [7, 7],
+          "says": [0, "ask @bi about it", [7, 7]],
+          "text": "ask @bi about it",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "write": ["ask @Bia about it", 0, [9, 9]],
+          "lands": true,
+          "text": "ask @Bia about it",
+          "caret": [9, 9],
+          "runs": []
+        },
+        {
+          "look": [[[4, 8, 6]], 0],
+          "lands": true,
+          "text": "ask @Bia about it",
+          "caret": [9, 9],
+          "runs": [[4, 8, "name"]]
+        },
+        {
+          "type": "x",
+          "says": [1, "ask @Bia xabout it", [10, 10]],
+          "text": "ask @Bia xabout it",
+          "caret": [10, 10],
+          "runs": [[4, 8, "name"]]
+        }
+      ]
+    },
+    {
+      "name": "the runs go along until the next look",
+      "steps": [
+        {
+          "type": "ask Bia",
+          "says": [1, "ask Bia", [7, 7]],
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "look": [[[4, 7, 6]], 1],
+          "lands": true,
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": [[4, 7, "name"]]
+        },
+        {
+          "select": [0, 0],
+          "says": [1, "ask Bia", [0, 0]],
+          "text": "ask Bia",
+          "caret": [0, 0],
+          "runs": [[4, 7, "name"]]
+        },
+        {
+          "type": "to ",
+          "says": [2, "to ask Bia", [3, 3]],
+          "text": "to ask Bia",
+          "caret": [3, 3],
+          "runs": [[7, 10, "name"]]
+        },
+        {
+          "look": [[[4, 7, 6]], 1],
+          "lands": false,
+          "text": "to ask Bia",
+          "caret": [3, 3],
+          "runs": [[7, 10, "name"]]
+        },
+        {
+          "look": [[[7, 10, 6]], 2],
+          "lands": true,
+          "text": "to ask Bia",
+          "caret": [3, 3],
+          "runs": [[7, 10, "name"]]
+        },
+        {
+          "look": null,
+          "lands": true,
+          "text": "to ask Bia",
+          "caret": [3, 3],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "a write moves the runs too",
+      "steps": [
+        {
+          "write": ["ask Bia", 0],
+          "lands": true,
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "look": [[[4, 7, 6]], 0],
+          "lands": true,
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": [[4, 7, "name"]]
+        },
+        {
+          "write": ["please ask Bia", 0, [0, 6]],
+          "lands": true,
+          "text": "please ask Bia",
+          "caret": [0, 6],
+          "runs": [[11, 14, "name"]]
+        }
+      ]
+    },
+    {
+      "name": "what is selected is written over",
+      "steps": [
+        {
+          "type": "one two",
+          "says": [1, "one two", [7, 7]],
+          "text": "one two",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "select": [4, 7],
+          "says": [1, "one two", [4, 7]],
+          "text": "one two",
+          "caret": [4, 7],
+          "runs": []
+        },
+        {
+          "select": [4, 7],
+          "says": null,
+          "text": "one two",
+          "caret": [4, 7],
+          "runs": []
+        },
+        {
+          "type": "six",
+          "says": [2, "one six", [7, 7]],
+          "text": "one six",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "edit": ["one ", [4, 4]],
+          "says": [3, "one ", [4, 4]],
+          "text": "one ",
+          "caret": [4, 4],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "a word is composed, and a look comes meanwhile",
+      "steps": [
+        {
+          "compose": "に",
+          "says": [1, "に", [1, 1]],
+          "text": "に",
+          "caret": [1, 1],
+          "runs": []
+        },
+        {
+          "look": [[[0, 1, 1]], 1],
+          "lands": true,
+          "text": "に",
+          "caret": [1, 1],
+          "runs": [[0, 1, "strong"]]
+        },
+        {
+          "compose": "にほ",
+          "says": [2, "にほ", [2, 2]],
+          "text": "にほ",
+          "caret": [2, 2],
+          "runs": [[0, 2, "strong"]]
+        },
+        {
+          "composed": "日本",
+          "says": [3, "日本", [2, 2]],
+          "text": "日本",
+          "caret": [2, 2],
+          "runs": [[0, 2, "strong"]]
+        },
+        {
+          "write": ["", 3],
+          "lands": true,
+          "text": "",
+          "caret": [0, 0],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "a write while something is composed is dropped, and the host says what is there at the end",
+      "steps": [
+        {
+          "type": "ask ",
+          "says": [1, "ask ", [4, 4]],
+          "text": "ask ",
+          "caret": [4, 4],
+          "runs": []
+        },
+        {
+          "compose": "bi",
+          "says": [2, "ask bi", [6, 6]],
+          "text": "ask bi",
+          "caret": [6, 6],
+          "runs": []
+        },
+        {
+          "write": ["ask Bia", 2],
+          "lands": false,
+          "text": "ask bi",
+          "caret": [6, 6],
+          "runs": []
+        },
+        {
+          "look": [[[4, 7, 6]], 2],
+          "lands": false,
+          "text": "ask bi",
+          "caret": [6, 6],
+          "runs": []
+        },
+        {
+          "composed": true,
+          "says": [2, "ask bi", [6, 6]],
+          "text": "ask bi",
+          "caret": [6, 6],
+          "runs": []
+        },
+        {
+          "write": ["ask Bia", 2],
+          "lands": true,
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": []
+        },
+        {
+          "look": [[[4, 7, 6]], 2],
+          "lands": true,
+          "text": "ask Bia",
+          "caret": [7, 7],
+          "runs": [[4, 7, "name"]]
+        }
+      ]
+    },
+    {
+      "name": "a composing that ends with nothing dropped and nothing changed says nothing",
+      "steps": [
+        {
+          "compose": "bi",
+          "says": [1, "bi", [2, 2]],
+          "text": "bi",
+          "caret": [2, 2],
+          "runs": []
+        },
+        {
+          "composed": true,
+          "says": null,
+          "text": "bi",
+          "caret": [2, 2],
+          "runs": []
+        }
+      ]
+    },
+    {
+      "name": "an emoji is two, and the caret never stands in it",
+      "steps": [
+        {
+          "type": "😀",
+          "says": [1, "😀", [2, 2]],
+          "text": "😀",
+          "caret": [2, 2],
+          "runs": []
+        },
+        {
+          "select": [1, 1],
+          "says": [1, "😀", [0, 0]],
+          "text": "😀",
+          "caret": [0, 0],
+          "runs": []
+        },
+        {
+          "write": ["😀!", 1, [1, 1]],
+          "lands": true,
+          "text": "😀!",
+          "caret": [0, 0],
+          "runs": []
+        },
+        {
+          "write": ["😀", 1, [9, 9]],
+          "lands": true,
+          "text": "😀",
+          "caret": [2, 2],
+          "runs": []
+        }
+      ]
+    }
+  ]
+}

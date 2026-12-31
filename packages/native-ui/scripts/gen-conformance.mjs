@@ -755,6 +755,43 @@ export const FLOWS = [
       await h.press('send-4')
     },
   },
+  {
+    name: 'catalog13-field',
+    app: 'catalog13-field',
+    description:
+      'Catalogue 13, where a message is written. A MessageField (60) says each change as the text entry with the caret, [4, node, count, text, [from, to]], and a move of the caret alone with the count it had. The script answers with the look for that text, [runs, count] (19), and with the keys that are its own while a list of names is open (20): arrowdown and enter come as shortcut (24), and the name goes in as a write with its caret, [text, count, [from, to]] (16), before the look that is for it. A word is composed: its letters are told; a draft that the script writes meanwhile is dropped (host.droppedWrites) with the look that is for it (host.droppedLooks), and the host says its text again when the composing ends. Then the person types while the script is busy: the look for the count before is dropped, and the runs the host has move along. Shift and Enter is a new line, Enter submits (4) with the text, and the script empties the field. Two files are pasted: drop (15) with [files, refused], as filesPick answers. In tree, value, caret and look of the field are what the host has at the end. The page has press on its title, a Card of kind raised (19), rows that are compact (33) with a title of another weight (34), Markdown with size (20) and names (21), and Text with fontWeight (25).',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      const field = h.field('field')
+      await field.type('ask @b about **it**')
+      await field.select(6)
+      await field.key('arrowdown')
+      await field.key('enter')
+      await field.type(', and')
+      await field.key('enter', { shift: true })
+      await field.type('@')
+      await field.compose('c')
+      await field.compose('ca')
+      await h.tick(5000)
+      await field.composed()
+      await field.key('tab')
+      h.typeWhileBusy('field', `so ${field.text} and \`x\``)
+      await field.type(' 😀')
+      await h.settle()
+      await field.paste({
+        text: 'plan.pdf\nfilm.mp4',
+        files: [
+          { name: 'plan.pdf', size: 2000 },
+          { name: 'film.mp4', size: 200_000_000 },
+        ],
+      })
+      await field.key('enter')
+      await field.type('@Bia **a**')
+      await field.select(0)
+      await field.type('to ')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
@@ -807,6 +844,7 @@ export async function runFlow(flow, bundle) {
     const said = `[[23,{"sdk":${JSON.stringify(host.ready.sdk)}`
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
+    if (host.droppedLooks.length) extra.droppedLooks = host.droppedLooks
     if (host.toasts.length) extra.toasts = host.toasts
     if (host.menus.length) extra.menus = host.menus
     if (host.errors.length) extra.errors = host.errors

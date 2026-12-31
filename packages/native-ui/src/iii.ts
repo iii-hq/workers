@@ -781,13 +781,13 @@ const mic: Mic = {
   },
 }
 
-// <files> Left out of the bundle of an app that never asks for files (build.mjs).
+// <files> Left out of the bundle of an app that never asks for files, nor takes them in a MessageField (build.mjs).
 
 /** The engine was away for a moment: sending goes on after it. */
 const AWAY = /^(connection_lost|timeout|not_connected)$/
 
 /** A file as the host told of it, with what the script does with it. No name in what it says: that goes in the log. */
-function pickedFile(told: PickedFile): PickedFile {
+export function pickedFile(told: PickedFile): PickedFile {
   const { id, size } = told
   /** Where the next piece begins, as the host said last. */
   let sent = 0

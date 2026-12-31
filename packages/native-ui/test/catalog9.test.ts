@@ -50,8 +50,8 @@ describe('iii.env.catalog', () => {
     const h = await mounted('screen9')
     expect(log(h)).toBe('')
     await h.env({ windowClass: 'wide' })
-    expect(log(h)).toBe('windowClass on 11')
-    expect(h.prop('draws', 'text')).toBe('1 then 11')
+    expect(log(h)).toBe(`windowClass on ${catalog.catalogVersion}`)
+    expect(h.prop('draws', 'text')).toBe(`1 then ${catalog.catalogVersion}`)
   })
 })
 

@@ -269,8 +269,9 @@ function withoutIconNames(source) {
 
 /**
  * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
- * somewhere, in the app or in a package it uses, so a bundle without both can do without that part; one that has them
- * for something else keeps it, and so does one that doesn't build here: the build itself says why.
+ * somewhere, in the app or in a package it uses, nor takes them in a MessageField without `takesFiles`, so a bundle
+ * without those can do without that part; one that has them for something else keeps it, and so does one that doesn't
+ * build here: the build itself says why.
  */
 async function mayPickFiles(options) {
   try {
@@ -279,17 +280,19 @@ async function mayPickFiles(options) {
       ...{ plugins: [], external: [...SDK, 'solid-js'], jsx: 'preserve' },
       ...{ write: false, minify: false, legalComments: 'none', logLevel: 'silent' },
     })
-    return outputFiles.some(({ text }) => /\bfiles\b/.test(text) && /\bpick\b/.test(text))
+    return outputFiles.some(
+      ({ text }) => (/\bfiles\b/.test(text) && /\bpick\b/.test(text)) || /\btakesFiles\b/.test(text),
+    )
   } catch {
     return true
   }
 }
 
-/** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. */
+/** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. A MessageField names pickedFile. */
 function withoutFiles(source) {
   const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\n/gm
   if (source.match(parts)?.length !== 2) throw new Error('iii.ts has not the two <files> parts')
-  return source.replace(parts, '')
+  return `${source.replace(parts, '')}\nexport const pickedFile = (told) => told\n`
 }
 
 /**
