@@ -152,8 +152,8 @@ pub struct Wrong {
 }
 
 impl Wrong {
-    fn new(kind: Kind) -> Self {
-        let now = now_ms();
+    /// `at` is when it happened (`or_now`).
+    fn new(kind: Kind, at: f64) -> Self {
         Self {
             id: 0,
             kind,
@@ -166,8 +166,8 @@ impl Wrong {
             line: None,
             secret_text: None,
             times: 1,
-            first: now,
-            last: now,
+            first: at as i64,
+            last: at as i64,
             took_ms: None,
         }
     }
@@ -222,6 +222,9 @@ pub struct Detail {
 
 struct Row {
     wrong: Wrong,
+    /// When it happened last, to less than a millisecond: a script that reports
+    /// something and then throws needs no longer.
+    at: f64,
     /// The document it is of, by its loader.
     page: Option<String>,
     /// The request whose answer Chromium may still have.
@@ -233,9 +236,10 @@ struct Row {
 }
 
 impl Row {
-    fn new(wrong: Wrong, page: Option<String>) -> Self {
+    fn new(wrong: Wrong, at: f64, page: Option<String>) -> Self {
         Self {
             wrong,
+            at,
             page,
             request: None,
             url: None,
@@ -251,7 +255,10 @@ struct Asked {
     method: String,
     url: String,
     of: Of,
+    /// By the clock that its end is told by, which only counts on.
     began: f64,
+    /// The same moment by the clock of all else.
+    came: f64,
     status: Option<i64>,
 }
 
@@ -261,9 +268,16 @@ impl Asked {
         place(&self.url).1.as_deref() == Some("/favicon.ico")
     }
 
+    /// How long it took until `ended`, in ms.
+    fn took(&self, ended: f64) -> Option<f64> {
+        let took = usable(ended)? - usable(self.began)?;
+        Some((took * 1_000.0).max(0.0))
+    }
+
     fn row(self, kind: Kind, error: Option<String>, ended: f64) -> Row {
         let (host, path) = place(&self.url);
-        let took_ms = ((ended - self.began) * 1_000.0).round().max(0.0) as u64;
+        let took = self.took(ended);
+        let at = or_now(took.map(|took| self.came + took));
         let wrong = Wrong {
             method: Some(self.method),
             host,
@@ -271,12 +285,12 @@ impl Asked {
             of: Some(self.of),
             status: self.status,
             error,
-            took_ms: Some(took_ms),
-            ..Wrong::new(kind)
+            took_ms: took.map(|took| took.round() as u64),
+            ..Wrong::new(kind, at)
         };
         Row {
             url: Some(self.url),
-            ..Row::new(wrong, self.page)
+            ..Row::new(wrong, at, self.page)
         }
     }
 }
@@ -325,6 +339,11 @@ impl Pages {
         }
     }
 
+    /// Only times of the browser's are compared with each other.
+    fn heard(&mut self, at: Option<f64>) {
+        self.newest = at.map_or(self.newest, |at| self.newest.max(at));
+    }
+
     fn opens(&mut self, event: &EventFrameNavigated) {
         if event.frame.parent_id.is_some() {
             return;
@@ -337,8 +356,8 @@ impl Pages {
 
     fn asks(&mut self, event: &EventRequestWillBeSent, main_frame: &str) {
         let url = &event.request.url;
-        let at = event.wall_time.inner() * 1_000.0;
-        self.newest = self.newest.max(at);
+        let at = usable(event.wall_time.inner() * 1_000.0);
+        self.heard(at);
         let is_main_frame = event
             .frame_id
             .as_ref()
@@ -354,7 +373,7 @@ impl Pages {
         }
         let loader = event.loader_id.inner().to_string();
         if of == Of::Page {
-            self.coming = Some((loader.clone(), at));
+            self.coming = Some((loader.clone(), at.unwrap_or(self.newest)));
         }
         if !["http://", "https://", "file://"]
             .iter()
@@ -383,6 +402,7 @@ impl Pages {
             url: cut(url, MAX_DETAIL).0,
             of,
             began: *event.timestamp.inner(),
+            came: or_now(at),
             status: None,
         };
         self.asked.insert(id.to_string(), asked);
@@ -412,17 +432,17 @@ impl Pages {
             return;
         };
         let is_first = asked.status.replace(status).is_none();
-        if asked.of == Of::Page && is_first {
-            let took = (*event.timestamp.inner() - asked.began) * 1_000.0;
-            if let Some((page, at)) = &mut self.coming
-                && asked.page.as_ref() == Some(page)
-            {
-                *at += took;
-                // Each kind of event comes by its own way, that of the page may
-                // have been the faster.
-                if self.shown.as_ref() == Some(page) {
-                    self.opened = *at;
-                }
+        if asked.of == Of::Page
+            && is_first
+            && let Some(took) = asked.took(*event.timestamp.inner())
+            && let Some((page, at)) = &mut self.coming
+            && asked.page.as_ref() == Some(page)
+        {
+            *at += took;
+            // Each kind of event comes by its own way, that of the page may
+            // have been the faster.
+            if self.shown.as_ref() == Some(page) {
+                self.opened = *at;
             }
         }
         // The request that a browser sends before one to another site: Chromium
@@ -549,14 +569,17 @@ impl Pages {
     ) -> Option<u64> {
         // A page may write without end.
         let said = start(said, MAX_DETAIL + 1);
-        let is_news = stamp > self.opened;
-        self.newest = self.newest.max(stamp);
+        // Without a time nothing says that it is of the page before.
+        let came = usable(stamp);
+        let is_news = came.is_none_or(|came| came > self.opened);
+        self.heard(came);
         // Not the page's: this worker has an extension in the browser, and a
         // person who attached their own has others.
         let is_an_extensions = at.is_some_and(|(url, _)| url.starts_with("chrome-extension://"));
         if !is_news || is_an_extensions {
             return None;
         }
+        let came = or_now(came);
         let (host, path) = at.map_or((None, None), |(url, _)| place(url));
         let line = at.map(|(_, line)| line + 1);
         let wrong = Wrong {
@@ -564,51 +587,69 @@ impl Pages {
             host,
             path,
             secret_text: Some(first_line(said)),
-            ..Wrong::new(kind)
+            ..Wrong::new(kind, came)
         };
         let row = Row {
             stack: Some(cut(&with_stack(said, trace), MAX_DETAIL)),
-            ..Row::new(wrong, self.shown.clone())
+            ..Row::new(wrong, came, self.shown.clone())
         };
-        Some(self.add(row))
+        self.add(row)
     }
 
-    fn add(&mut self, mut row: Row) -> u64 {
+    /// Each kind of event comes by its own way, so one may come after another that
+    /// happened later. Returns the row's id, if it is kept.
+    fn add(&mut self, mut row: Row) -> Option<u64> {
         let again = self
             .rows
             .iter()
             .position(|old| old.page == row.page && old.wrong.is_again(&row.wrong));
         if let Some(index) = again {
             let old = &mut self.rows[index];
-            row.wrong.id = old.wrong.id;
-            row.wrong.first = old.wrong.first;
-            row.wrong.times += old.wrong.times;
-            *old = row;
-            return old.wrong.id;
+            let id = old.wrong.id;
+            let first = old.wrong.first.min(row.wrong.first);
+            let times = old.wrong.times + 1;
+            if row.at >= old.at {
+                *old = row;
+            }
+            old.wrong.id = id;
+            old.wrong.first = first;
+            old.wrong.times = times;
+            return Some(id);
         }
         // All are shown until the page is known (`of_the_page`).
         let is_known = self.shown.is_some();
         let beside = |old: &Row| !is_known || old.page == row.page;
-        if self.rows.iter().filter(|old| beside(old)).count() >= MAX_ROWS {
-            self.drop_oldest(beside);
+        let has_room = if self.rows.iter().filter(|old| beside(old)).count() >= MAX_ROWS {
+            self.make_room(&row, beside)
         } else if self.rows.len() >= MAX_KEPT {
             let shown = self.shown.clone();
-            self.drop_oldest(|old| old.page != shown);
+            self.make_room(&row, |row| row.page != shown)
+        } else {
+            true
+        };
+        if !has_room {
+            return None;
         }
         let id = next_id();
         row.wrong.id = id;
         self.rows.push(row);
-        id
+        Some(id)
     }
 
-    fn drop_oldest(&mut self, may_go: impl Fn(&Row) -> bool) {
+    /// The oldest goes. False when that is the one that comes.
+    fn make_room(&mut self, coming: &Row, may_go: impl Fn(&Row) -> bool) -> bool {
         let oldest = self.rows.iter().enumerate();
         let oldest = oldest
             .filter(|(_, row)| may_go(row))
-            .min_by_key(|(_, row)| row.wrong.last);
-        if let Some((index, _)) = oldest {
-            self.rows.remove(index);
+            .min_by(|(_, a), (_, b)| a.at.total_cmp(&b.at));
+        let Some((index, oldest)) = oldest else {
+            return true;
+        };
+        if may_go(coming) && coming.at < oldest.at {
+            return false;
         }
+        self.rows.remove(index);
+        true
     }
 
     /// Rows of the page shown; all there are until it is known.
@@ -620,9 +661,9 @@ impl Pages {
     }
 
     fn read(&self) -> Vec<Wrong> {
-        let mut rows: Vec<_> = self.of_the_page().map(|row| row.wrong.clone()).collect();
-        rows.sort_by_key(|wrong| std::cmp::Reverse((wrong.last, wrong.id)));
-        rows
+        let mut rows: Vec<_> = self.of_the_page().collect();
+        rows.sort_by(|a, b| (b.at.total_cmp(&a.at)).then(b.wrong.id.cmp(&a.wrong.id)));
+        rows.into_iter().map(|row| row.wrong.clone()).collect()
     }
 
     fn row(&self, id: u64) -> Option<&Row> {
@@ -862,6 +903,16 @@ fn start(text: &str, max: usize) -> &str {
 fn cut(text: &str, max: usize) -> (String, bool) {
     let start = start(text, max);
     (start.to_string(), start.len() < text.len())
+}
+
+/// A time that the browser says, if it is one.
+fn usable(stamp: f64) -> Option<f64> {
+    (stamp.is_finite() && stamp > 0.0).then_some(stamp)
+}
+
+/// When something happened: as the browser says, or else now.
+fn or_now(at: Option<f64>) -> f64 {
+    at.unwrap_or_else(|| now_ms() as f64)
 }
 
 /// Text that grows no longer than is shown of it, and one character that tells
@@ -1116,8 +1167,13 @@ mod tests {
         }
 
         fn calls(&mut self, kind: &str, args: Value) {
+            self.called(kind, args, 9.0);
+        }
+
+        fn called(&mut self, kind: &str, args: Value, at: f64) {
             let called = json!({
-                "type": kind, "args": args, "executionContextId": 1, "timestamp": 1_009_000.0,
+                "type": kind, "args": args, "executionContextId": 1,
+                "timestamp": 1_000_000.0 + at * 1_000.0,
                 "stackTrace": {"callFrames": [{
                     "functionName": "load", "scriptId": "1", "url": "http://a.example/a.js?v=2",
                     "lineNumber": 9, "columnNumber": 1,
@@ -1231,6 +1287,80 @@ mod tests {
         told.answers("3", "Image", 404, 5.0);
         assert_eq!(told.0.read().len(), 2, "another status is another thing");
         assert_eq!(told.0.read()[0].of, Some(Of::Picture), "the latest first");
+    }
+
+    /// All that is there at once is learned kind by kind, what was thrown before
+    /// what was reported.
+    #[test]
+    fn a_thing_has_the_time_at_which_it_happened() {
+        let mut told = Told::default();
+        let times = |wrong: &Wrong| (wrong.times, wrong.first, wrong.last);
+        let kinds = |told: &Told| told.0.read().iter().map(|w| w.kind).collect::<Vec<_>>();
+        let words = json!([{"type": "string", "value": "no total"}]);
+        told.goes("P1", 1.0);
+        told.asks("1", "P1", TAB, "Fetch", "http://a.example/api", 2.0);
+        told.answers("1", "Fetch", 500, 4.5);
+        told.throws(1, "Error: x", "http://a.example/a.js", 1, 4.0004);
+        told.called("error", words.clone(), 4.0001);
+        assert_eq!(kinds(&told), [Kind::Answered, Kind::Threw, Kind::Logged]);
+        let rows = told.0.read();
+        assert_eq!(times(&rows[0]), (1, 1_004_500, 1_004_500));
+        assert_eq!(times(&rows[1]), (1, 1_004_000, 1_004_000));
+        assert_eq!(times(&rows[2]), (1, 1_004_000, 1_004_000));
+
+        // Again, and then an older one that was slower to come.
+        told.asks("2", "P1", TAB, "Fetch", "http://a.example/api?n=2", 5.0);
+        told.asks("3", "P1", TAB, "Fetch", "http://a.example/api?n=3", 3.0);
+        told.answers("2", "Fetch", 500, 6.0);
+        told.answers("3", "Fetch", 500, 3.5);
+        let row = &told.0.read()[0];
+        assert_eq!(times(row), (3, 1_003_500, 1_006_000));
+        assert_eq!(row.took_ms, Some(1_000), "of the last one");
+        let (detail, request) = told.0.detail(row.id).unwrap();
+        assert_eq!(request.unwrap().inner(), "2");
+        assert_eq!(detail.last, Some(1_006_000));
+        told.called("error", words, 7.0);
+        assert_eq!(kinds(&told), [Kind::Logged, Kind::Answered, Kind::Threw]);
+        assert_eq!(times(&told.0.read()[0]), (2, 1_004_000, 1_007_000));
+    }
+
+    /// Then it has the worker's, which isn't compared with the browser's.
+    #[test]
+    fn a_browser_that_does_not_say_when_is_heard_as_well() {
+        let script = "http://a.example/a.js";
+        // `at` in seconds from 1,000 on, so this is 0 for the browser.
+        const NEVER: f64 = -1_000.0;
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        let newest = told.0.newest;
+        let before = now_ms();
+        told.throws(1, "Error: 0", script, 1, NEVER);
+        told.throws(2, "Error: negative", script, 1, NEVER - 5.0);
+        told.called("error", json!([{"type": "string", "value": "0"}]), NEVER);
+        told.0.says(Kind::Logged, f64::NAN, "none", None, None);
+        told.0
+            .says(Kind::Logged, f64::INFINITY, "never", None, None);
+        told.asks("1", "P1", TAB, "Fetch", "http://a.example/a", NEVER);
+        told.answers("1", "Fetch", 500, 2.0);
+        told.asks("2", "P1", TAB, "Fetch", "http://a.example/b", 2.0);
+        told.answers("2", "Fetch", 500, 0.0);
+        let rows = told.0.read();
+        assert_eq!(rows.len(), 7, "{rows:#?}");
+        for row in &rows {
+            let is_now = |at| (before..=now_ms()).contains(&at);
+            assert!(is_now(row.first) && is_now(row.last), "{row:#?}");
+            assert_eq!(row.took_ms, None);
+        }
+        assert_eq!((newest, told.0.newest), (1_001_000.0, 1_002_000.0));
+
+        // And the next page has its own.
+        told.goes("P2", NEVER);
+        told.answers("P2", "Document", 200, 5.0);
+        assert_eq!(told.0.opened, 1_002_000.0);
+        told.throws(3, "Error: old", script, 1, 1.5);
+        assert_eq!(told.0.read(), []);
+        told.throws(4, "Error: new", script, 1, 3.0);
+        assert_eq!(told.row().last, 1_003_000);
     }
 
     #[test]
@@ -1482,6 +1612,59 @@ mod tests {
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].secret_text.as_deref(), Some("Error 39"));
         assert_eq!(rows[1].path.as_deref(), Some("/39"));
+    }
+
+    #[test]
+    fn at_a_limit_the_oldest_goes_also_when_it_is_the_one_that_comes() {
+        let script = "http://a.example/a.js";
+        let has = |told: &Told, path: &str| {
+            let mut rows = told.0.rows.iter();
+            rows.any(|row| row.wrong.path.as_deref() == Some(path))
+        };
+        let oldest = |told: &Told| {
+            let times = told.0.rows.iter().map(|row| row.wrong.last);
+            times.min().unwrap()
+        };
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        told.asks("late", "P1", TAB, "Fetch", "http://a.example/late", 2.0);
+        for n in 0..50 {
+            told.throws(n, &format!("Error {n}"), script, 1, 5.0 + n as f64);
+        }
+        told.answers("late", "Fetch", 500, 4.0);
+        told.rejects(99, "Error: late", 4.5);
+        assert!(!has(&told, "/late") && told.0.rejected.is_empty());
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_005_000));
+        told.rejects(100, "Error: new", 60.0);
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_006_000));
+        assert_eq!(told.0.rejected.len(), 1);
+
+        // Those of a tab: the page shown keeps its own.
+        let mut told = Told::default();
+        for page in 0..5 {
+            let at = 100.0 * f64::from(page + 1);
+            let shown = format!("P{page}");
+            told.goes(&shown, at);
+            for late in ["a", "b"] {
+                let url = format!("http://a.example/{page}{late}");
+                told.asks(&url[17..], &shown, TAB, "Fetch", &url, 2.0);
+            }
+            for n in 0..40 {
+                told.throws(n, &format!("Error {n}"), script, 1, at + 1.0 + n as f64);
+            }
+        }
+        told.goes("P5", 600.0);
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_000));
+        told.answers("2a", "Fetch", 500, 100.0);
+        assert!(!has(&told, "/2a"));
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_000));
+        told.answers("2b", "Fetch", 500, 101.5);
+        assert!(has(&told, "/2b"));
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_500));
+        told.asks("own", "P5", TAB, "Fetch", "http://a.example/own", 2.0);
+        told.answers("own", "Fetch", 500, 3.0);
+        assert!(has(&told, "/own"));
+        assert_eq!(told.0.rows.len(), MAX_KEPT);
     }
 
     #[test]
