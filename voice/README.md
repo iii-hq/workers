@@ -345,7 +345,7 @@ the graphics card. The next sentence waits for it to load again. A page that
 asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
 
 `voice::dictation::prepare` loads it ahead of a dictation: the console calls it
-when you point at the microphone in the message box, and, in a browser you
+when you point at the microphone in the message box or in another text box, and, in a browser you
 dictated in during the last day, when the caret is in that box. It opens no
 session and hears and downloads nothing. With a service it loads at most the model
 for the live words. While you write there the model stays: about 1 GB with

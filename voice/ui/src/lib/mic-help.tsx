@@ -116,7 +116,12 @@ const NOTICE_MS = 12_000
  * service did not write. What was said is still here then, and stays until the
  * person decides.
  */
-export function DictationNotice({ controller, onText }: { controller: DictationController; onText: (text: string) => void }) {
+export function DictationNotice({ controller, onText, onInsert }: {
+  controller: DictationController
+  onText: (text: string) => void
+  /** Puts what was heard where that dictation was meant to go, and takes it off the list. */
+  onInsert?: () => void
+}) {
   const { outcome, unwritten, status } = useSyncExternalStore(controller.subscribe, controller.getState)
   useEffect(() => {
     if (!outcome) return
@@ -133,7 +138,7 @@ export function DictationNotice({ controller, onText }: { controller: DictationC
         </button>
         {unwritten.heard ? (
           <button type="button" className="voice-turn-action" title={unwritten.heard}
-            onClick={() => { controller.dismissUnwritten(); deliver(unwritten.heard) }}>
+            onClick={onInsert ?? (() => { controller.dismissUnwritten(); deliver(unwritten.heard) })}>
             Insert what was heard
           </button>
         ) : null}

@@ -21,14 +21,15 @@ import { Check, X } from '@iii-workers/icons'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
-import type { AsSaid } from '../lib/as-said'
+import type { AsSaid, Said } from '../lib/as-said'
 import { type DictationController, useDictation } from '../lib/dictation'
 import { createEscape, onlyHintOpen } from '../lib/escape'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
-import { deepActiveElement, editableTarget, isChatComposer, setDictationStartedByTouch } from '../lib/focus-target'
+import { deepActiveElement, dictationStartedByTouch, editableTarget, isChatComposer, setDictationStartedByTouch } from '../lib/focus-target'
 import { fit } from '../lib/fit'
 import { followDictation, isWrittenAgain, type PlaceCapableChat, setPressedMic } from '../lib/held-place'
+import { type Destination, KeptPlaces } from '../lib/kept-places'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
 
@@ -53,6 +54,8 @@ export interface DictationKeys {
    * it; when no place took it, it is in the clipboard and the person is told.
    */
   finish(text: string, sessionId?: string): Promise<boolean>
+  /** Put what was heard of the newest failed dictation where that one was meant to go. */
+  insertHeard(): void
   /** The remembered field of the running dictation; null when its words go to a composer. */
   destination(): HTMLElement | null
   /** Whether those words are for that chat's composer, and not for another one that is open. */
@@ -96,11 +99,34 @@ export function installDictationKeys(host: Host, controller: DictationController
     // A mic that was let go beside it is not the one that starts this.
     setPressedMic(null)
   }
-  const finish = async (text: string, sessionId?: string): Promise<boolean> => {
-    const field = target
+  /** What the running dictation has for its own, for whoever has its words. */
+  const takeOwn = (): Destination => {
+    const own = { target, place: held.take() }
     target = null
-    const said = controller.lastSaid()
-    const place = held.take()
+    return own
+  }
+  const finish = (text: string, sessionId?: string) => deliver(text, takeOwn(), controller.lastSaid(), sessionId)
+  const insertHeard = () => {
+    const { unwritten } = controller.getState()
+    if (!unwritten) return
+    const own = keptPlaces.take() ?? { target: null, place: null }
+    controller.dismissUnwritten()
+    const text = unwritten.heard.trim()
+    if (!text) {
+      own.place?.release()
+      return
+    }
+    // Another one may run: how that one was started stays known.
+    const touch = dictationStartedByTouch()
+    void deliver(text, own, null)
+    if (!isIdle()) setDictationStartedByTouch(touch)
+  }
+  const deliver = async (
+    text: string,
+    { target: field, place }: Destination,
+    said: Said | null,
+    sessionId?: string,
+  ): Promise<boolean> => {
     const tell = (copied: boolean) => {
       const why = place ? 'The text did not reach the chat you dictated in.' : 'The chat you dictated in is closed.'
       controller.tell(copied ? `${why} It is in your clipboard.` : `${why} You said: ${text}`)
@@ -236,8 +262,11 @@ export function installDictationKeys(host: Host, controller: DictationController
   document.body.appendChild(pillHost)
   const root = createRoot(pillHost)
   let over = true
+  const keptPlaces = new KeptPlaces(controller)
   const offStatus = controller.subscribe(() => {
+    keptPlaces.tidy()
     if (isIdle()) {
+      if (!over) keptPlaces.ended(takeOwn)
       fromKey = false
       // That dictation is over; a later one is not the hold's.
       heldBy = null
@@ -247,8 +276,11 @@ export function installDictationKeys(host: Host, controller: DictationController
     }
     if (over) {
       // One that is written again goes to its own place, wherever the cursor is by now.
-      if (held.isHeld() && isWrittenAgain(controller.getState())) target = null
-      else if (!captured) target = fieldInFocus()
+      const own = isWrittenAgain(controller.getState()) ? keptPlaces.take() : null
+      if (own) {
+        target = own.target
+        held.put(own.place)
+      } else if (!captured) target = fieldInFocus()
       forField = target !== null
     }
     over = false
@@ -263,6 +295,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   return {
     captureTarget,
     finish,
+    insertHeard,
     destination: () => target,
     isIn: (sessionId) => held.isIn(sessionId),
     forField: () => forField,
@@ -285,6 +318,7 @@ export function installDictationKeys(host: Host, controller: DictationController
       offHandler()
       offStatus()
       held.dispose()
+      keptPlaces.dispose()
       root.unmount()
       pillHost.remove()
     },

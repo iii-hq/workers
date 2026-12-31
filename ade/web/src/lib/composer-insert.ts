@@ -72,11 +72,6 @@ export function composerUsedLast(ids: Iterable<string>): string | null {
   return last
 }
 
-/** A composer left the screen. */
-export function forgetComposer(id: string): void {
-  caretIn.delete(id)
-}
-
 /** How many chat composers could take an insert right now. */
 export function mountedComposerCount(): number {
   return composers.size

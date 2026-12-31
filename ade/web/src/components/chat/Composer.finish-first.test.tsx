@@ -26,10 +26,11 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-async function render(onSubmit: () => void, sessionId = 'one') {
+async function render(onSubmit: () => void, sessionId = 'one', key = 'same') {
   await act(async () =>
     root?.render(
       <Composer
+        key={key}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -134,6 +135,20 @@ describe('a send while an action still has words for the draft', () => {
     await act(async () => done(true))
     await wait()
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+  it('sends nothing once the composer has left, also when its chat is open again', async () => {
+    // As the panel does it: a chat that is opened gets a composer of its own.
+    for (const next of ['two', 'one']) {
+      const onSubmit = vi.fn()
+      await render(onSubmit)
+      let done!: (value: boolean) => void
+      sending?.finishFirst(() => new Promise((resolve) => (done = resolve)))
+      await press('send message')
+      await render(onSubmit, next, `${next} again`)
+      await act(async () => done(true))
+      await wait()
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
   })
   it('sends at once when the action took its wish back', async () => {
     const onSubmit = vi.fn()

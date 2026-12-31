@@ -12,7 +12,6 @@
 import {
   composerTarget,
   composerUsedLast,
-  forgetComposer,
 } from './composer-insert'
 import { isInCode, type StoredSpot, writeInto } from './stored-draft-lines'
 
@@ -217,10 +216,7 @@ export function registerPlaceKeeper(
     if (!place.here && keeper.chatId !== undefined) takeOver(place, keeper)
   }
   return () => {
-    if (keepers.get(composerId) === keeper) {
-      keepers.delete(composerId)
-      forgetComposer(composerId)
-    }
+    if (keepers.get(composerId) === keeper) keepers.delete(composerId)
     for (const place of [...held]) {
       if (place.keeper !== keeper) continue
       // A queued message in the editor is not the draft: that one is stored.

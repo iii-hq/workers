@@ -31,8 +31,8 @@ export default function setup(host: Host) {
   // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
   const asSaid = new AsSaid()
   const keys = installDictationKeys(host, controller, asSaid)
-  const removeFieldMic = installFieldMic(host, controller, keys)
   const ready = installReady(host, controller)
+  const removeFieldMic = installFieldMic(host, controller, keys, ready)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -73,7 +73,7 @@ export default function setup(host: Host) {
     render: () => (
       <>
         <MicHelp host={host} controller={controller} />
-        <DictationNotice controller={controller} onText={(text) => void keys.finish(text)} />
+        <DictationNotice controller={controller} onText={(text) => void keys.finish(text)} onInsert={keys.insertHeard} />
         <AsSaidBar asSaid={asSaid} />
       </>
     ),

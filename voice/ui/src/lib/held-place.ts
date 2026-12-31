@@ -101,6 +101,11 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
       place = null
       return taken
     },
+    /** The place of a dictation that is written again. */
+    put(kept: DraftPlace | null) {
+      drop()
+      place = kept
+    },
     dispose() {
       off()
       drop()

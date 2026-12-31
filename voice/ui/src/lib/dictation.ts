@@ -210,6 +210,11 @@ export class DictationController {
     return last && { why: last.why, heard: last.heard, others: this.failed.length - 1 }
   }
 
+  /** What stands for the newest failed dictation, for who keeps its place. */
+  newestKept = (): object | null => this.failed.at(-1)?.sound ?? null
+
+  isKept = (one: object): boolean => this.failed.some(({ sound }) => sound === one)
+
   /** `sound` was written, or thrown away. */
   private settled(sound: KeptSound): void {
     this.failed = this.failed.filter((one) => one.sound !== sound)

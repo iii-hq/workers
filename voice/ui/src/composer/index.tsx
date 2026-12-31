@@ -156,7 +156,7 @@ export function createVoiceComposerAction(
           />
         ) : null}
         {/* A console without overlays has nowhere else to say it. */}
-        {host.overlays ? null : <><MicHelp host={host} controller={controller} /><DictationNotice controller={controller} onText={finish} /></>}
+        {host.overlays ? null : <><MicHelp host={host} controller={controller} /><DictationNotice controller={controller} onText={finish} onInsert={keys.insertHeard} /></>}
         <MicButton pointer={pointer} className="voice-composer-btn" disabled={elsewhere} phase={elsewhere ? 'idle' : state.status} level={elsewhere ? 0 : level} shortcut={dictationShortcutLabel(fnReady, dictationKey)} />
       </span>
     )

@@ -990,6 +990,13 @@ export function Composer({
   const finishingRef = useRef(false)
   const sendRef = useRef<() => void>(() => {})
   const submitRef = useRef<() => void>(() => {})
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const openSessionRef = useRef(sessionId)
   openSessionRef.current = sessionId
   const sending = useMemo<ComposerSending>(
@@ -1111,7 +1118,10 @@ export function Composer({
         // The editor takes the words in before this runs.
         setTimeout(() => {
           finishingRef.current = false
-          if (done && openSessionRef.current === session) submitRef.current()
+          // Left meanwhile: the words are in the stored draft by now, and the
+          // one this composer still has is without them.
+          if (!mountedRef.current || openSessionRef.current !== session) return
+          if (done) submitRef.current()
         }, 0),
       )
   }, [])

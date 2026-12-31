@@ -20,6 +20,7 @@ import { type DictationController, useDictation, useDictationLevel } from '../li
 import { useDictationKey } from '../lib/dictation-key-setting'
 import { deepActiveElement } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, useMicPointer } from '../lib/mic'
+import type { Ready } from '../lib/ready'
 import { FIELD_MIC, type Place, placeIn, proseField, showsField } from './place'
 
 /** While somebody types, the mic steps back for this long, so that it hides no letter. */
@@ -28,13 +29,13 @@ const TYPING_MS = 1_200
 const WRITING_KEYS = new Set(['Backspace', 'Enter', 'Unidentified', 'Process'])
 
 /** Put the mic on the page; the answer takes it away. */
-export function installFieldMic(host: Host, controller: DictationController, keys: DictationKeys): () => void {
+export function installFieldMic(host: Host, controller: DictationController, keys: DictationKeys, ready: Ready): () => void {
   const root = createRoot(document.createElement('div'))
-  root.render(<FieldMic host={host} controller={controller} keys={keys} />)
+  root.render(<FieldMic host={host} controller={controller} keys={keys} ready={ready} />)
   return () => root.unmount()
 }
 
-function FieldMic({ host, controller, keys }: { host: Host; controller: DictationController; keys: DictationKeys }) {
+function FieldMic({ host, controller, keys, ready }: { host: Host; controller: DictationController; keys: DictationKeys; ready: Ready }) {
   const { state } = useDictation(controller)
   const idle = state.status === 'idle' || state.status === 'error'
   const [field, setField] = useState<HTMLTextAreaElement | null>(null)
@@ -90,17 +91,18 @@ function FieldMic({ host, controller, keys }: { host: Host; controller: Dictatio
 
   const shown = idle ? field : own
   if (!available || !shown) return null
-  return <MicIn field={shown} controller={controller} keys={keys} running={own !== null && !idle} onPress={() => {
+  return <MicIn field={shown} controller={controller} keys={keys} ready={ready} running={own !== null && !idle} onPress={() => {
     if (!idle) return
     setOwn(shown)
     keys.captureTarget(shown)
   }} />
 }
 
-function MicIn({ field, controller, keys, running, onPress }: {
+function MicIn({ field, controller, keys, ready, running, onPress }: {
   field: HTMLTextAreaElement
   controller: DictationController
   keys: DictationKeys
+  ready: Ready
   running: boolean
   onPress: () => void
 }) {
@@ -119,6 +121,7 @@ function MicIn({ field, controller, keys, running, onPress }: {
       data-typing={(typing && !running) || undefined}
       data-running={running || undefined}
       style={place}
+      onPointerEnter={ready.soon}
       // The cursor stays in the box; a finger takes it away, so that no keyboard comes up.
       onMouseDown={(event) => event.preventDefault()}
       onPointerDownCapture={onPress}
