@@ -19,6 +19,7 @@ import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
 } from '@/lib/chat-draft-seeds'
+import { isChatStarting } from '@/lib/chat-start'
 import { claimDraftSend } from '@/lib/composer-insert'
 import { GOING_MS, isGoingElsewhere, tellGoingEnded } from '@/lib/going-chats'
 import {
@@ -580,6 +581,8 @@ export function useUnsentChats({
       const chat = isHidden ? null : hearUnsentChat(id)
       // Gone there: a reload here must not bring it back.
       if (!chat && !isHidden && isReturned(id)) releaseMessage(id)
+      // Deleted there while it starts here: the start needs what is chosen.
+      if (!chat && isChatStarting(id)) return
       if (!chat && !here) return
       if (!chat && !isOpen(id)) {
         draftTextsRef.current.delete(id)
