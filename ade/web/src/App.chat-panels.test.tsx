@@ -117,7 +117,9 @@ async function until(check: () => void) {
 const atRest = () =>
   until(() =>
     expect(
-      host.querySelectorAll('[data-motion-state]:not([data-motion-state=idle])'),
+      host.querySelectorAll(
+        '[data-motion-state]:not([data-motion-state=idle])',
+      ),
     ).toHaveLength(0),
   )
 
