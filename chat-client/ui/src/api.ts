@@ -54,8 +54,12 @@ export interface Preview {
   image: FileInfo | null
 }
 
-/** Where a message that was passed on comes from. */
+/** The message that was passed on, and where it comes from. */
 export interface Forward {
+  /** What was said when it was passed on. The `text` of the message has it, too, and the words as a quote. */
+  note: string
+  /** The words that were passed on. Empty once the message itself was deleted. */
+  text: string
   /** Empty when it is private and this person is not in it. */
   conversation: string
   message: string
@@ -65,6 +69,30 @@ export interface Forward {
   at: number
   /** The message itself is on this machine. */
   can_open: boolean
+  deleted: boolean
+}
+
+/** Where a link leads, as this person may see it. */
+export interface Linked {
+  link: string
+  conversation: string
+  /** `#general`, or the other people of a direct message. */
+  title: string
+  kind: Conversation['kind']
+  /** Null, with the three that follow, when it leads to a conversation. */
+  message: string | null
+  /** The message it answers, when only its thread has it. */
+  thread: string | null
+  person: PersonRef | null
+  at: number | null
+  /** `at` in words, where a `zone` was given. */
+  when: string | null
+}
+
+/** What `message::forward` answers. */
+export interface Forwarded {
+  sent: Message[]
+  failed: { to: string; error: string }[]
 }
 
 export interface Bookmark {
@@ -107,6 +135,8 @@ export interface Message {
   doubt: 'removed_machine' | 'changed_key' | null
   /** An answer in a thread that is shown in the conversation, too. */
   also: boolean
+  /** With `also`, the first words of what it answers. Empty when that was deleted. */
+  about?: string | null
   /** What the person does, not what they say: it stands after their name. */
   me: boolean
   previews: Preview[]
@@ -336,6 +366,14 @@ export interface Invite {
 
 /** What a moment is for: each has its usual ones. */
 export type Purpose = 'send' | 'remind' | 'pause' | 'status'
+
+/** One day where the person is, up to the first moment of the next. */
+export interface Day {
+  from: number
+  to: number
+  /** `Today`, `Thursday 14 January`. */
+  label: string
+}
 
 export interface Moment {
   at: number

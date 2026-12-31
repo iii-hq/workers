@@ -10,6 +10,7 @@ import { BrowsePage } from './pages/browse'
 import { ThreadPage } from './pages/conversation'
 import { DetailsPage } from './pages/details'
 import { PicturePage } from './pages/files'
+import { ForwardPage } from './pages/forward'
 import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage } from './pages/new'
 import { PersonPage } from './pages/person'
@@ -36,6 +37,7 @@ defineApp({
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },
+    forward: { component: ForwardPage, modal: true },
     when: { component: WhenPage, modal: true },
   },
 })

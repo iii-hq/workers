@@ -17,6 +17,8 @@ import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks }
 import { Conversation } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
+import { askLink } from './link-chip'
+import { type LinkTo, linkTo } from './links'
 import { listOptions } from './list-options'
 import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
@@ -153,7 +155,16 @@ export function ChatPage({
     },
     [model, openConversation],
   )
-  const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [setSide])
+  const openThread = useCallback((id: string, message?: string) => setSide({ is: 'thread', id, message }), [setSide])
+  const openLink = useCallback(
+    (to: LinkTo) =>
+      act(async () => {
+        const { conversation, message, thread } = await askLink(model, to)
+        openConversation(conversation, thread ?? message ?? undefined)
+        if (thread) openThread(thread, message ?? undefined)
+      }),
+    [act, model, openConversation, openThread],
+  )
   const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [setSide])
 
   // The team's link asks for a yes, once this machine's teams are known and nothing else waits for one.
@@ -185,17 +196,26 @@ export function ChatPage({
   useEffect(() => {
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
-    const wanted = panelContext.context as {
-      conversation?: string
-      message?: string
-      thread?: string | null
-      machines?: boolean
-    } | null
+    const wanted = panelContext.context as { machines?: boolean } | null
     if (wanted?.machines && !outside) setSide({ is: 'machines' })
-    if (typeof wanted?.conversation !== 'string') return
-    openConversation(wanted.conversation, wanted.thread ?? wanted.message)
-    if (wanted.thread) openThread(wanted.thread)
-  }, [ready, outside, panelContext, openConversation, openThread, setSide])
+    // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
+    const to = linkTo(wanted)
+    if (!to) return
+    const { conversation } = to
+    const known = conversations.some((c) => c.id === conversation)
+    if (conversation && known && !to.message) {
+      openConversation(conversation)
+      if (to.thread) openThread(to.thread)
+      return
+    }
+    void openLink(to).then((opened) => {
+      // What a notice was about can be deleted by now; the conversation is still the one that was asked for.
+      if (opened || !conversation || !known) return
+      setSelected(conversation)
+      setListing(false)
+      void model.open(conversation)
+    })
+  }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
   const search = useCallback(() => {
     setListing(true)
@@ -276,6 +296,7 @@ export function ChatPage({
         letIn,
         openConversation,
         openThread,
+        openLink,
         openPerson,
         openDirect,
         show: setSide,
@@ -294,6 +315,7 @@ export function ChatPage({
       letIn,
       openConversation,
       openThread,
+      openLink,
       openPerson,
       openDirect,
       setSide,

@@ -7,7 +7,9 @@ import type {
   Channel,
   ChatEvent,
   Conversation,
+  Day,
   Found,
+  Linked,
   Machine,
   Message,
   Person,
@@ -189,6 +191,12 @@ export function world() {
     found: { teams: [], opened: 0, sign_in: false } as Found,
     /** The team's link, on a team that takes accounts. */
     link: 'http://localhost:3113/#/team' as string | null,
+    /** The days as the worker names them, for the lines between messages. Without any there are none. */
+    days: [] as Day[],
+    /** Where links lead, by the id in them. Any other is not in the chat. */
+    links: {} as Record<string, Partial<Linked>>,
+    /** Where a message that is passed on does not get to. */
+    unsent: [] as { to: string; error: string }[],
     /** Functions that fail, with what they say. */
     failing: {} as Record<string, string>,
     code_of_failing: 'SOME_CODE',
@@ -196,6 +204,10 @@ export function world() {
 }
 
 export type World = ReturnType<typeof world>
+
+/** A link to a message, as `message::link` makes it. */
+export const linkOf = (message: string) =>
+  `http://localhost:3113/#/worker/chat-client/chat-client?context=${encodeURIComponent(JSON.stringify({ message }))}`
 
 export async function open(w: World, ui: Record<string, unknown> = {}, storage: Record<string, unknown> = {}) {
   const does = (name: string, answer: (p: any) => unknown = () => ({ ok: true })) =>
@@ -231,15 +243,14 @@ export async function open(w: World, ui: Record<string, unknown> = {}, storage: 
       reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
       reads('thread::list', () => ({ threads: w.threads })),
       reads('recovery::pending', () => ({ recovery_code: w.code })),
-      reads('message::list', (p) => ({
-        messages: w.messages
-          .filter((m) => m.conversation === p.conversation && !m.thread && (!p.before || m.seq < p.before))
-          .slice(-p.limit),
-        more_before:
-          w.messages.filter((m) => m.conversation === p.conversation && (!p.before || m.seq < p.before)).length >
-          p.limit,
-        more_after: false,
-      })),
+      reads('message::list', (p) => {
+        const all = w.messages.filter((m) => m.conversation === p.conversation && (!m.thread || m.also))
+        const at = p.around ? all.findIndex((m) => m.id === p.around) : -1
+        const end =
+          at >= 0 ? at + Math.ceil(p.limit / 2) : p.before ? all.findIndex((m) => m.seq >= p.before) : all.length
+        const from = Math.max(0, end - p.limit)
+        return { messages: all.slice(from, end), more_before: from > 0, more_after: end < all.length }
+      }),
       reads('thread::get', (p) => ({
         message: w.messages.find((m) => m.id === p.message) ?? null,
         replies: w.messages.filter((m) => m.thread === p.message),
@@ -275,6 +286,20 @@ export async function open(w: World, ui: Record<string, unknown> = {}, storage: 
         soonest: { at: 1, local: '2026-12-31T14:25', words: 'today at 14:25' },
       })),
       reads('when::read', ({ local }) => ({ at: 9_000, local, words: 'tomorrow at 9:00', passed: false })),
+      reads('when::days', () => ({ days: w.days })),
+      reads('message::link', (p) => {
+        const id = p.message ?? p.conversation
+        const to = w.links[id]
+        if (!to) throw new HostError('NOT_FOUND', 'NOT_FOUND: This message is not in your chat.')
+        return { link: linkOf(id), conversation: 'general', title: '#general', kind: 'open', message: null, ...to }
+      }),
+      reads('message::quote', (p) => ({ text: `> ${p.message}\n${linkOf(p.message)}\n\n` })),
+      reads('conversation::pins', (p) => {
+        if (w.failing['conversation::pins']) throw new HostError('SOME_CODE', w.failing['conversation::pins'])
+        return { messages: w.messages.filter((m) => m.conversation === p.conversation && m.pinned) }
+      }),
+      does('message::pin'),
+      does('message::forward', () => ({ sent: [], failed: w.unsent })),
       does('conversation::read'),
       does('thread::read'),
       does('machine::seen'),

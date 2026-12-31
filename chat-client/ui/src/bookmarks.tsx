@@ -31,7 +31,7 @@ import type { Bookmark, Conversation } from './api'
 import { Tile } from './bits'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { Group } from './invites'
-import { asLink, hostOfLink, MOST_BOOKMARKS, placeOf, storedAt, withBookmark } from './links'
+import { asLink, hostOfLink, MOST_BOOKMARKS, readLink, storedAt, withBookmark } from './links'
 import { useMenuPress } from './press'
 import { type Screen, useScreen } from './screen'
 
@@ -47,20 +47,16 @@ const setBookmarks = (
 ) => model.call('conversation::bookmarks', { conversation: c.id, bookmarks, before })
 
 function Glyph({ url }: { url: string }) {
-  if (placeOf(url)) return <Hash size={16} />
+  if (readLink(url)) return <Hash size={16} />
   return /^https?:/i.test(url) ? <Globe size={16} /> : <Link size={16} />
 }
 
 /** Opens what it leads to: a place in the chat here, a file in Storage, a page of the web in a tab of its own. */
 function useOpen() {
-  const { openConversation, openThread, conversations, host } = useScreen()
+  const { openLink, host } = useScreen()
   return (url: string) => {
-    const place = placeOf(url)
-    if (place && conversations.some((c) => c.id === place.conversation)) {
-      openConversation(place.conversation, place.thread ?? place.message)
-      if (place.thread) openThread(place.thread)
-      return
-    }
+    const place = readLink(url)
+    if (place) return openLink(place)
     const file = storedAt(url)
     if (file && host.panels) host.panels.open({ pageId: 'storage-manager', context: file })
     else window.open(url, '_blank', 'noopener,noreferrer')
@@ -221,7 +217,7 @@ export function BookmarksGroup({ conversation: c }: { conversation: Conversation
   const can = canBookmark(screen, c)
   if (!can && c.bookmarks.length === 0) return null
   const about = (url: string) => {
-    const place = placeOf(url)
+    const place = readLink(url)
     const there = place && conversations.find((other) => other.id === place.conversation)
     if (there) return there.kind === 'direct' ? there.title : `#${there.title}`
     return hostOfLink(url)
@@ -315,7 +311,7 @@ function BookmarkDialog({
   const [seen, setSeen] = useState<readonly Bookmark[] | null>(c.bookmarks)
   const { busy, error, submit } = useSubmit(onClose)
   const url = asLink(typed)
-  const page = useTitleOf(title === null && url && /^https?:/i.test(url) && !placeOf(url) ? url : null)
+  const page = useTitleOf(title === null && url && /^https?:/i.test(url) && !readLink(url) ? url : null)
   const save = async () => {
     if (!url) return
     const item = { title: (title ?? page.title).trim(), url }

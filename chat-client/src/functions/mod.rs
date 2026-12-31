@@ -13,6 +13,7 @@ mod message;
 mod person;
 mod prefs;
 mod section;
+mod share;
 mod team;
 mod when;
 
@@ -227,6 +228,7 @@ pub fn register(chat: &Arc<Chat>) {
     conversation::register(chat);
     section::register(chat);
     message::register(chat);
+    share::register(chat);
     file::register(chat);
     when::register(chat);
 }

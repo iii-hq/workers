@@ -39,6 +39,35 @@ accounts (see
 ADE at `http://localhost:3113`; with yours somewhere else, or in the iii app,
 paste it where Team chat asks for an invite.
 
+### With a message
+
+Its menu, **…** beside it, or the bar over it in the ADE, has more than answers
+and reactions:
+
+- **Forward** passes it on to up to five people and channels, with its files and
+  a note of yours. It keeps who wrote it and when, also when it is passed on
+  again. Who is not in the private conversation it comes from sees only that,
+  not which one. When it goes from there to an open channel, you are asked first:
+  everyone on the team can read it then.
+- **Copy link** is for a chat, a task or a commit. It has ids in it and no words,
+  and opens for who can read the message. In the chat it shows where it leads,
+  `#general, Ana, 9:41`; elsewhere it opens the ADE at `http://localhost:3113`.
+  To anybody else it says "This message is not in your chat."
+- **Pin** keeps it in the details of the conversation, for everyone in it. Who
+  can write there can pin, and take down any pin.
+- **Quote** puts its first words and the link to it into the field.
+- An answer in a thread can go to the channel, too: check **Also send to** under
+  the field. It is one message, read in one place it is read in the other.
+
+What was forwarded stays as it was when the first message is edited. When that is
+deleted, its words go from the copies too, but only for who could read it in its
+own place: to take them from everyone, delete the copies as well.
+
+Long code folds. A text file of up to 64 KB shows its first lines in the ADE; in
+the iii app it opens from its card.
+
+### Agents and programs
+
 Your agents can use the chat, too:
 
 ```bash
@@ -52,6 +81,23 @@ sending wait for your approval, unless its session may do everything: what an
 agent reads goes to its model. Your machines, your keys and your recovery code
 are refused to agents in any session. A program you let run commands on this
 machine, though, can do here what you can.
+
+A program that posts for you, such as a deploy script, gives its name and one
+emoji. They stand in place of your name and picture, with the badge **app** and
+"for Ana" beside them, so that everyone sees whose machine it runs on:
+
+```bash
+iii call chat-client::message::send --json '{
+  "conversation": "#general",
+  "text": "Build **0.9.3** passed all checks.",
+  "app": { "name": "Release notes", "icon": "🚀" }
+}'
+```
+
+`also: true` with `thread` sends an answer to the conversation, too, and an `id`
+(a UUID) makes it safe to call again. The other functions are
+`message::forward`, `message::link`, `message::quote`, `message::pin` and
+`conversation::pins`.
 
 ### Your other machines
 

@@ -3,6 +3,8 @@
 //! In the zone of the page that asks, not of this machine: a worker can run on
 //! a computer elsewhere. The app has no zones of its own, so both pages ask here.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Datelike, Days, MappedLocalTime, NaiveDate, NaiveDateTime, NaiveTime};
 use chrono_tz::Tz;
 use iii_chat_protocol::{ChatError, Res};
@@ -45,6 +47,15 @@ pub struct Moment {
 pub struct Choice {
     pub label: String,
     pub moment: Option<Moment>,
+}
+
+/// One day of a conversation, from its first moment to the first one of the next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Day {
+    pub from: i64,
+    pub to: i64,
+    /// "Today", "Yesterday", "Thursday 14 January".
+    pub label: String,
 }
 
 /// Now, where somebody is.
@@ -130,6 +141,37 @@ impl Clock {
         let bare = words.strip_prefix("today at ");
         let bare = bare.or_else(|| words.strip_prefix("on "));
         bare.unwrap_or(&words).to_owned()
+    }
+
+    /// Beside something that was said: "9:41" today, else "yesterday at 9:41".
+    pub fn brief(&self, at: i64) -> String {
+        if self.there(at).date_naive() == self.today() {
+            return self.time(at);
+        }
+        let words = self.words(at);
+        words.strip_prefix("on ").unwrap_or(&words).to_owned()
+    }
+
+    /// The days that these moments are in, each once, the first one first.
+    pub fn days(&self, moments: &[i64]) -> Vec<Day> {
+        let days: BTreeSet<NaiveDate> = moments
+            .iter()
+            .map(|at| self.there(*at).date_naive())
+            .collect();
+        let midnight = |day: NaiveDate| self.at(day.and_time(NaiveTime::MIN));
+        let label = |day: NaiveDate| match (self.today() - day).num_days() {
+            0 => "Today".to_owned(),
+            1 => "Yesterday".to_owned(),
+            _ if day.year() == self.today().year() => day.format("%A %-d %B").to_string(),
+            _ => day.format("%A %-d %B %Y").to_string(),
+        };
+        days.into_iter()
+            .map(|day| Day {
+                from: midnight(day),
+                to: midnight(day.succ_opt().unwrap_or(day)),
+                label: label(day),
+            })
+            .collect()
     }
 
     pub fn moment(&self, at: i64) -> Moment {
@@ -260,6 +302,29 @@ mod tests {
             "Thursday 14 January 2027 at 8:30"
         );
         assert!(Clock::new(0, "Mars/Olympus", false).is_err());
+    }
+
+    #[test]
+    fn the_days_of_a_conversation() {
+        // Wednesday, 14:20 in São Paulo.
+        let here = clock("2026-12-30T17:20:00Z", "America/Sao_Paulo");
+        let said = [
+            "2026-12-30T12:41:00Z",
+            "2026-12-30T02:59:00Z",
+            "2026-12-30T03:00:00Z",
+            "2025-12-24T12:00:00Z",
+        ];
+        let days = here.days(&said.map(at));
+        let labels: Vec<_> = days.iter().map(|d| d.label.as_str()).collect();
+        assert_eq!(labels, ["Wednesday 24 December 2025", "Yesterday", "Today"]);
+        assert_eq!(days[1].to, at("2026-12-30T03:00:00Z"));
+        assert_eq!(days[2].from, days[1].to);
+        assert_eq!(here.brief(at(said[0])), "9:41");
+        assert_eq!(here.brief(at(said[1])), "yesterday at 23:59");
+        assert_eq!(
+            here.brief(at("2026-12-21T12:05:00Z")),
+            "Monday 21 December at 9:05"
+        );
     }
 
     #[test]

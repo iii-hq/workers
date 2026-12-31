@@ -17,10 +17,11 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { asLink, hostOfLink, MOST_BOOKMARKS, placeOf, withBookmark } from '../../ui/src/links'
+import { asLink, hostOfLink, MOST_BOOKMARKS, readLink, withBookmark } from '../../ui/src/links'
 import type { Bookmark, Conversation } from './api'
 import { act, call, isError } from './api'
-import { conversation, outside, setOpen, status } from './state'
+import { openLink } from './links'
+import { outside, status } from './state'
 
 /** Whether this person can change them: whoever writes here can, on a server that takes them. */
 export const canBookmark = (c: Conversation) =>
@@ -37,17 +38,9 @@ const copy = async (url: string, said: string) => {
 }
 
 /** Opens what it leads to: a place in this chat here, a page of the web in the browser. */
-function openLink(url: string): unknown {
-  const place = placeOf(url)
-  if (place && conversation(place.conversation)) {
-    const message = place.thread ?? place.message
-    if (message) return iii.nav.push('thread', { conversation: place.conversation, message })
-    iii.nav.popToRoot()
-    return setOpen(place.conversation)
-  }
-  if (/^https?:/i.test(url)) return iii.openUrl(url)
-  // The app opens no other links from here.
-  return copy(url, 'Link copied. It opens in the ADE.')
+function open(url: string): unknown {
+  // The app opens no others from here.
+  return /^https?:/i.test(url) ? openLink(url) : copy(url, 'Link copied. It opens in the ADE.')
 }
 
 /** As much of a title as a chip has room for. */
@@ -101,10 +94,10 @@ export function useBookmarks(of: () => Conversation | undefined): {
                 {(b, i) => (
                   <Chip
                     testTag={`bookmark-${i()}`}
-                    icon={placeOf(b.url) ? 'hash' : 'link'}
+                    icon={readLink(b.url) ? 'hash' : 'link'}
                     text={cut(b.title)}
                     a11yLabel={b.title}
-                    onPress={() => void act(async () => openLink(b.url))}
+                    onPress={() => void act(async () => open(b.url))}
                     onLongPress={() => void hold(c(), b)}
                   />
                 )}
@@ -155,7 +148,7 @@ function BookmarkForm(props: { conversation: Conversation; bookmark: Bookmark | 
   // The title of the page behind the link, once it stands still. Not every worker can tell it.
   createEffect(() => {
     const wanted = url()
-    if (title() !== null || !wanted || !/^https?:/i.test(wanted) || placeOf(wanted)) return
+    if (title() !== null || !wanted || !/^https?:/i.test(wanted) || readLink(wanted)) return
     const wait = setTimeout(() => {
       call<{ title?: unknown } | null>('preview::get', { url: wanted }).then(
         (page) => typeof page?.title === 'string' && setFound({ url: wanted, title: page.title.slice(0, 100) }),

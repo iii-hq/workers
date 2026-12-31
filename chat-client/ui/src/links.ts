@@ -21,32 +21,6 @@ export function asLink(typed: string): string | null {
 /** What names a link without a title: "docs.example.com". */
 export const hostOfLink = (url: string): string => WEB.exec(url)?.[1].toLowerCase() ?? url
 
-/** A place in this chat. */
-export interface PlaceInChat {
-  conversation: string
-  message?: string
-  thread?: string
-}
-
-/** Where a link to a conversation or a message leads. The address before the `#` is that of somebody's own machine. */
-export function placeOf(url: string): PlaceInChat | null {
-  const [page, query] = WEB.test(url) ? url.slice(url.indexOf('#')).split('?') : []
-  const [, asked] = /(?:^|&)context=([^&]*)/.exec(query ?? '') ?? []
-  if (page !== '#/worker/chat-client/chat-client' || !asked) return null
-  try {
-    const context: unknown = JSON.parse(decodeURIComponent(asked.replace(/\+/g, ' ')))
-    const { conversation, message, thread } = (context ?? {}) as Record<string, unknown>
-    if (typeof conversation !== 'string') return null
-    return {
-      conversation,
-      ...(typeof message === 'string' ? { message } : {}),
-      ...(typeof thread === 'string' ? { thread } : {}),
-    }
-  } catch {
-    return null
-  }
-}
-
 /** The file or folder that an `iii://storage/…` link names, as the page of Storage takes it. */
 export function storedAt(url: string): { bucket: string; prefix: string; objectKey?: string } | null {
   const [, bucket, key = ''] = /^iii:\/\/storage\/([^/]+)(?:\/(.*))?$/i.exec(url) ?? []
@@ -64,4 +38,39 @@ export function storedAt(url: string): { bucket: string; prefix: string; objectK
 export function withBookmark(list: readonly Bookmark[], before: Bookmark | null, item: Bookmark): Bookmark[] {
   const at = before ? list.findIndex((b) => b.url === before.url && b.title === before.title) : -1
   return at < 0 ? [...list, item] : list.map((b, i) => (i === at ? item : b))
+}
+
+/* links to a message or a conversation of the chat, as `message::link` makes them (src/links.rs) */
+
+export interface LinkTo {
+  conversation?: string
+  message?: string
+  /** The message it answers, when only its thread has it. */
+  thread?: string
+}
+
+/** Wherever the console runs: it is opened here, and nothing goes to that address. */
+const PAGE = /^https?:\/\/[^\s#]+#\/worker\/chat-client\/chat-client\?context=([^\s&#]+)$/
+const ID = /^[\w-]{1,80}$/
+
+/** What a link asks for. Somebody else wrote it: only ids are taken from it. */
+export function linkTo(context: unknown): LinkTo | null {
+  if (!context || typeof context !== 'object') return null
+  const to: LinkTo = {}
+  for (const key of ['conversation', 'message', 'thread'] as const) {
+    const id = (context as Record<string, unknown>)[key]
+    if (typeof id === 'string' && ID.test(id)) to[key] = id
+  }
+  return to.message || to.conversation ? to : null
+}
+
+/** Where a link leads, or null when it is one of the web. */
+export function readLink(href: string): LinkTo | null {
+  const context = PAGE.exec(href)?.[1]
+  if (!context) return null
+  try {
+    return linkTo(JSON.parse(decodeURIComponent(context)))
+  } catch {
+    return null
+  }
 }

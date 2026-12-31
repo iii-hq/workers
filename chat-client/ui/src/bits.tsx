@@ -35,9 +35,7 @@ export function Face({ name, url, size }: { name: string; url?: string | null; s
 
 export function Avatar({ person, size }: { person: PersonRef; size?: 'sm' | 'lg' }) {
   const { people } = useScreen()
-  return (
-    <Face name={person.display_name} size={size} url={people.find((p) => p.name === person.name)?.avatar_url} />
-  )
+  return <Face name={person.display_name} size={size} url={people.find((p) => p.name === person.name)?.avatar_url} />
 }
 
 /** What is not a person stands on a square where a person has a face: a channel, a machine, a file. */
@@ -158,10 +156,10 @@ function useCopy(text: string) {
   return { copied, copy, icon: copied ? <Check size={16} /> : <Copy size={16} /> }
 }
 
-export function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label, size = 'sm' }: { text: string; label: string; size?: 'xs' | 'sm' }) {
   const { copied, copy, icon } = useCopy(text)
   return (
-    <IconButton label={copied ? 'Copied' : label} onClick={copy} size="sm">
+    <IconButton label={copied ? 'Copied' : label} onClick={copy} size={size}>
       {icon}
     </IconButton>
   )
@@ -178,6 +176,9 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
 }
 
 /** "Ana", "Ana and Bia", "Ana, Bia and 3 others". */
+/** `Ana`, where there is little room; "you" for the person themselves. The whole name is in the title beside it. */
+export const firstName = (p: PersonRef, me?: string) => (p.name === me ? 'you' : p.display_name.split(/\s+/)[0])
+
 export function namesOf(people: readonly PersonRef[], most = 2): string {
   const names = people.map((p) => p.display_name)
   if (names.length <= 1) return names[0] ?? ''

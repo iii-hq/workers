@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::add;
 use crate::chat::Chat;
 use crate::now_ms;
-use crate::when::{Choice, Clock, Moment, Purpose};
+use crate::when::{Choice, Clock, Day, Moment, Purpose};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ChoicesInput {
@@ -47,6 +47,26 @@ struct Read {
     passed: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DaysInput {
+    /// Moments, in milliseconds.
+    at: Vec<i64>,
+    zone: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Days {
+    /// Each day that one of them is in, the first one first.
+    days: Vec<Day>,
+}
+
+async fn days(_: Arc<Chat>, input: DaysInput) -> Res<Days> {
+    let clock = Clock::new(now_ms(), &input.zone, false)?;
+    Ok(Days {
+        days: clock.days(&input.at),
+    })
+}
+
 async fn choices(_: Arc<Chat>, input: ChoicesInput) -> Res<Choices> {
     let clock = Clock::new(now_ms(), &input.zone, input.hour12)?;
     Ok(Choices {
@@ -79,5 +99,12 @@ pub(super) fn register(chat: &Arc<Chat>) {
         None,
         "Internal: which moment a date and time field says, and how it is said in a sentence.",
         read,
+    );
+    add(
+        chat,
+        "chat-client::when::days",
+        None,
+        "Internal: which days these moments are in where the person is, and their names.",
+        days,
     );
 }

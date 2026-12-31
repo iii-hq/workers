@@ -63,6 +63,12 @@ describe('the messages on screen', () => {
     expect(ids(withEvent(talk, event).messages)).toBe('a b')
     expect(withEvent({ ...talk, moreAfter: true }, event)).toEqual({ ...talk, moreAfter: true })
   })
+  it('has the answers that were also sent to the conversation', () => {
+    const talk = { messages: [message('a', 5)], moreAfter: false }
+    const messages = [message('r', 6, { thread: 'a' }), message('s', 7, { thread: 'a', also: true })]
+    const event = { type: 'messages' as const, conversation: 'c', gone: [], messages }
+    expect(ids(withEvent(talk, event).messages)).toBe('a s')
+  })
   it('does not bring back an old message that was edited above the page', () => {
     const talk = { messages: [message('a', 5)], moreAfter: false }
     const event = { type: 'messages' as const, conversation: 'c', gone: [], messages: [message('old', 2)] }
@@ -73,5 +79,16 @@ describe('the messages on screen', () => {
     expect(follows(message('a', 1, { at }), message('b', 2, { at: at + 60_000 }))).toBe(true)
     expect(follows(message('a', 1, { at }), message('b', 2, { at: at + 600_000 }))).toBe(false)
     expect(follows(message('a', 1, { at }), message('b', 2, { at, agent: true }))).toBe(false)
+    const person = { name: 'bia', display_name: 'Bia' }
+    const alone: Partial<Message>[] = [
+      { also: true, thread: 'x' },
+      { me: true },
+      { saved: true },
+      { pinned: person },
+      { reminder: 5 },
+      { app: { name: 'Release bot', icon: '🚦' } },
+    ]
+    for (const more of alone) expect(follows(message('a', 1, { at }), message('b', 2, { at, ...more }))).toBe(false)
+    expect(follows(message('a', 1, { at, me: true }), message('b', 2, { at }))).toBe(false)
   })
 })

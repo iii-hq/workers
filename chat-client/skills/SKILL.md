@@ -40,12 +40,16 @@ before you send.
 | `chat-client::status` | Whether the chat is set up and connected; `stage` is `ready` when it can be used |
 | `chat-client::person::list` | Who is on the team, by `name` |
 | `chat-client::conversation::list` | Channels and direct messages, with what is unread |
-| `chat-client::message::list` | The latest messages of one conversation, or older ones with `before` |
+| `chat-client::message::list` | The latest messages of one conversation, older ones with `before`, or those `around` one |
 | `chat-client::thread::list` | The threads this person is in, with what is unread |
 | `chat-client::thread::get` | A message with its replies |
 | `chat-client::message::search` | Every word has to be in the message |
 | `chat-client::message::send` | Write: `conversation` is `#channel`, `@person` or an id; `thread` answers a message |
 | `chat-client::message::react` | A reaction, often enough of an answer |
+| `chat-client::message::forward` | Pass a message on, with its files, `to` up to 5 conversations, with a `note` |
+| `chat-client::message::link` | The link to a message or a conversation, to put in a task or an answer |
+| `chat-client::message::pin` | Pin a message for everyone in its conversation; `on: false` takes it down |
+| `chat-client::conversation::pins` | What is pinned there: often the link or the date that is asked for |
 
 - When `stage` is not `ready`, ask the user to open **Team chat** and finish
   setting it up. You cannot do that for them.
@@ -56,6 +60,8 @@ before you send.
   `message::send` an `id` (a UUID): the same `id` is sent once. Until it goes,
   `chat-client::message::discard` takes it back: its `id` is the message's
   `outbox_id`.
+- `message::forward` refuses to take a private message to an open channel
+  (`EVERYONE_READS`). Pass `anyway: true` only after the user agreed to it.
 - Reading here does not mark anything as read for the person.
 
 ## Observing events

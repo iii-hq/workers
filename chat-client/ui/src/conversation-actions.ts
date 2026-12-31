@@ -19,9 +19,6 @@ import type { Conversation } from './api'
 import { StarLine } from './icons'
 import type { Screen } from './screen'
 
-/** Turn it on once the worker answers `message::link` for a conversation, too. */
-const HAS_LINKS: boolean = false
-
 /** The conversation, and what an entry can use. */
 export interface OnConversation {
   conversation: Conversation
@@ -114,7 +111,7 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     label: () => 'Copy link',
     icon: () => Link,
     group: 'own',
-    when: () => HAS_LINKS,
+    when: () => true,
     run: ({ conversation: c, screen: { act, model } }) =>
       act(async () => copyText((await model.call<{ link: string }>('message::link', { conversation: c.id })).link)),
   },

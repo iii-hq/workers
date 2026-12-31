@@ -3,6 +3,7 @@ import {
   Avatar,
   Badge,
   type Bound,
+  Box,
   Button,
   Card,
   Chip,
@@ -19,20 +20,35 @@ import {
   iii,
   itemHandler,
   List,
+  ListRow,
   Markdown,
   Row,
   Sheet,
   Show,
+  Spacer,
   Spinner,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import type { Message } from '../api'
+import type { Conversation, Reaction as Given, Message, Moment } from '../api'
 import { act, call } from '../api'
-import { menuOf } from '../message-actions'
+import { askDays, dayOf, past } from '../days'
+import { askLinks, openLink, openTo } from '../links'
+import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
 import { LEAD } from '../parts'
-import { type Attached, isPicture, type Row as MessageRow, type Reaction, rows } from '../rows'
+import {
+  type Attached,
+  isPicture,
+  type Card as LinkCard,
+  type Row as MessageRow,
+  type Passed,
+  pagesOf,
+  type Reaction,
+  rows,
+} from '../rows'
+import { me, people } from '../state'
 import type { Talk } from '../talk'
+import { pickTime, WhenChips } from '../when'
 import { openFile, pickFile } from './files'
 
 const EMOJI = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🔥', '💯', '😮', '😢', '👎']
@@ -40,14 +56,42 @@ const EMOJI = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🔥', 
 const GAP = 10
 const INDENT = LEAD + GAP
 
-const link = (href: string) => {
-  // The host takes no other scheme and asks before it opens one.
-  if (/^(https?|mailto):/i.test(href)) void iii.openUrl(href)
-}
+/** Rows in a Sheet: it brings its own sides. */
+const FLUSH: [number, number] = [0, 1]
 
-export function Messages(props: { talk: Talk; thread: boolean; writable: boolean; onEdit: (m: Message) => void }) {
+export function Messages(props: {
+  talk: Talk
+  thread: boolean
+  conversation: Conversation | undefined
+  writable: boolean
+  onEdit: (m: Message) => void
+}) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
-  createEffect(() => list.set(rows(props.talk.messages(), props.talk.newAfter(), props.thread)))
+  const title = () =>
+    !props.conversation || props.conversation.kind === 'direct' ? 'the conversation' : `#${props.conversation.title}`
+  createEffect(() => {
+    const messages = props.talk.messages()
+    if (iii.env.visible) void askDays(messages.map((m) => m.at))
+    askLinks(messages.flatMap((m) => [m.text, m.forward?.text ?? '']))
+  })
+  /** The messages whose long code is shown to the end. */
+  const [whole, setWhole] = createSignal<ReadonlySet<string>>(new Set())
+  const unfold = (row: MessageRow) => setWhole((now) => new Set(now).add(row.key))
+  /** A thread of today needs no line that says so. */
+  const dated = () => !props.thread || props.talk.messages().some((m) => past(m.at))
+  createEffect(() =>
+    list.set(
+      rows(props.talk.messages(), props.talk.newAfter(), {
+        inside: props.thread,
+        title: title(),
+        me: me()?.name,
+        day: dated() ? dayOf : () => undefined,
+        status: (name) => people().find((p) => p.name === name)?.status?.emoji ?? '',
+        writable: props.writable,
+        whole: (id) => whole().has(id),
+      }),
+    ),
+  )
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
 
   /** The files beside the picture that is drawn, in the places of the row. */
@@ -75,25 +119,87 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
   }
   const thread = (row: MessageRow) => {
     const m = find(row)
-    if (m && !props.thread) void iii.nav.push('thread', { conversation: m.conversation, message: m.id })
+    // An answer that stands here, too, is of the thread it was written in.
+    if (m && !props.thread) void iii.nav.push('thread', { conversation: m.conversation, message: m.thread ?? m.id })
   }
   const retry = (row: MessageRow) => {
     const m = find(row)
     if (m?.error) void act(() => call('message::retry', { id: m.outbox_id }))
   }
+  /** The thread that an answer beside it is from. */
+  const from = (row: MessageRow) => {
+    const m = find(row)
+    if (m?.thread) void iii.nav.push('thread', { conversation: m.conversation, message: m.thread, at: m.id })
+  }
+  const page = (row: MessageRow, at: number) => {
+    const m = find(row)
+    const p = m && pagesOf(m)[at]
+    if (p) void iii.openUrl(p.url)
+  }
+  const drop = (row: MessageRow, at: number) => {
+    const m = find(row)
+    const gone = m && pagesOf(m)[at]?.url
+    const stay = m?.previews.map((p) => p.url).filter((url) => url !== gone)
+    if (gone) void act(() => call('message::edit', { message: m.id, previews: stay }))
+  }
+  const original = (row: MessageRow) => {
+    const f = find(row)?.forward
+    if (f?.can_open && !f.deleted) void openTo({ message: f.message })
+  }
+  /** The reaction whose people are shown. */
+  const [given, setGiven] = createSignal<Given | null>(null)
+  /** The message whose further entries are shown, and the one to be reminded of. */
+  const [more, setMore] = createSignal<OnMessage | null>(null)
+  const [reminding, setReminding] = createSignal<Message | null>(null)
   const menu = async (row: MessageRow) => {
     const m = find(row)
     if (!m || m.happened || m.deleted) return
-    const actions = menuOf({
+    const on: OnMessage = {
       message: m,
       writable: props.writable,
       thread: props.thread,
       react: () => setReacting(m),
       reply: () => thread(row),
       edit: () => props.onEdit(m),
+      remind: () => setReminding(m),
+    }
+    const entries = menuOf(on)
+    const rest = moreOf(on).length > 0
+    const which = await iii.ui.actionMenu(null, {
+      actions: [
+        ...entries.map(({ label, icon, destructive }) => ({ label, icon, ...(destructive ? { destructive } : {}) })),
+        ...(rest ? [{ label: 'More…', icon: 'ellipsis' as const }] : []),
+      ],
     })
-    const which = await iii.ui.actionMenu(null, { actions: actions.map(({ run: _, ...a }) => a) })
-    await actions[which]?.run()
+    if (rest && which === entries.length) setMore(on)
+    else await entries[which]?.run()
+  }
+  const choose = async (entry: Entry) => {
+    // A question comes over the Sheet: it is not closed to ask.
+    if (entry.asks) await entry.run()
+    setMore(null)
+    if (!entry.asks) await entry.run()
+  }
+  const remind = (m: Message | null, moment: Moment | null) => {
+    setReminding(null)
+    if (m && moment)
+      void act(async () => {
+        await call('reminder::add', { message: m.id, at: moment.at })
+        const undo = await iii.ui.toast(`You are reminded ${moment.words}`, { action: 'Undo' })
+        if (undo) await call('reminder::done', { id: m.id, remove: true })
+      })
+  }
+  const remindAt = async (m: Message | null) => {
+    setReminding(null)
+    if (!m) return
+    const moment = await pickTime({
+      title: 'Remind me',
+      subject: wordsOf(m).slice(0, 80),
+      button: 'Remind me',
+      says: 'You are reminded {when}.',
+      purpose: 'remind',
+    })
+    if (moment) remind(m, moment)
   }
 
   const File = (p: { of: Bound<Attached>; at: number }) => (
@@ -117,29 +223,59 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         const m = find(row)
         react(m, m?.reactions[p.at]?.emoji)
       }}
+      onLongPress={(row: MessageRow) => setGiven(find(row)?.reactions[p.at] ?? null)}
     />
   )
-  const Body = (p: { row: Bound<MessageRow> }) => (
-    <Column gap={6}>
+  /** What the sender's machine read behind a link. */
+  const Page = (p: { of: Bound<LinkCard>; at: number }) => (
+    <Card testTag={`page-${p.at}`} visible={p.of.on} padding={[10, 12]} onPress={(row: MessageRow) => page(row, p.at)}>
+      <Row gap={12} align="start">
+        <Column gap={2} weight={1}>
+          <Text role="small" tone="faint" maxLines={1} text={p.of.site} />
+          <Text role="strong" maxLines={1} text={p.of.title} />
+          <Text role="small" tone="muted" maxLines={2} text={p.of.text} />
+        </Column>
+        <Image
+          visible={p.of.hasPicture}
+          file={p.of.picture}
+          width={56}
+          height={56}
+          radius={6}
+          fit="cover"
+          a11yLabel="Picture of the page"
+        />
+        <IconButton
+          testTag={`drop-${p.at}`}
+          visible={p.of.mine}
+          icon="x"
+          label="Remove this preview"
+          size={28}
+          tone="faint"
+          onPress={(row: MessageRow) => drop(row, p.at)}
+        />
+      </Row>
+    </Card>
+  )
+  /** What was passed on, as it was said there. */
+  const PassedOn = (p: { of: Bound<Passed> }) => (
+    <Card testTag="passed" visible={p.of.on} gap={6} padding={[10, 12]} onPress={original}>
+      <Row gap={8} align="center">
+        <Avatar name={p.of.name} size={20} />
+        <Text role="smallStrong" maxLines={1} text={p.of.name} />
+        <Text role="small" tone="faint" weight={1} maxLines={1} text={p.of.from} />
+        <Timestamp at={p.of.at} style="dateTime" role="small" tone="faint" />
+      </Row>
       <Markdown
-        visible={p.row.hasText}
-        selectable
-        text={p.row.text}
-        onLink={itemHandler((_: MessageRow, href: string) => link(href))}
+        visible={p.of.hasText}
+        dense
+        text={p.of.text}
+        onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
-      <Image
-        visible={p.row.hasPicture}
-        file={p.row.picture}
-        aspect={p.row.aspect}
-        width={p.row.width}
-        radius={8}
-        a11yLabel="Picture"
-        onPress={itemHandler((row: MessageRow) => picture(row))}
-      />
-      <File of={p.row.file0} at={0} />
-      <File of={p.row.file1} at={1} />
-      <File of={p.row.file2} at={2} />
-      <Button visible={p.row.hasMoreFiles} small kind="ghost" icon="paperclip" text={p.row.moreFiles} onPress={files} />
+    </Card>
+  )
+  /** The reactions, who answered, and how it stands with the message. */
+  const Under = (p: { row: Bound<MessageRow> }) => (
+    <>
       <Row visible={p.row.hasReactions} wrap gap={6}>
         <Said of={p.row.reaction0} at={0} />
         <Said of={p.row.reaction1} at={1} />
@@ -159,10 +295,71 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         <Text role="small" tone={p.row.noteTone} weight={1} text={p.row.note} />
         <Button visible={p.row.failed} small text="Send again" onPress={retry} />
       </Row>
+    </>
+  )
+  const Body = (p: { row: Bound<MessageRow> }) => (
+    <Column gap={6}>
+      <Markdown
+        testTag="words"
+        visible={p.row.hasText}
+        selectable
+        text={p.row.text}
+        onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
+      />
+      <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
+      <PassedOn of={p.row.passed} />
+      <Image
+        testTag="photo"
+        visible={p.row.hasPicture}
+        file={p.row.picture}
+        aspect={p.row.aspect}
+        width={p.row.width}
+        radius={8}
+        a11yLabel="Picture"
+        onPress={itemHandler((row: MessageRow) => picture(row))}
+      />
+      <File of={p.row.file0} at={0} />
+      <File of={p.row.file1} at={1} />
+      <File of={p.row.file2} at={2} />
+      <Button visible={p.row.hasMoreFiles} small kind="ghost" icon="paperclip" text={p.row.moreFiles} onPress={files} />
+      <Page of={p.row.card0} at={0} />
+      <Page of={p.row.card1} at={1} />
+      <Page of={p.row.card2} at={2} />
+      <Under row={p.row} />
     </Column>
   )
   const More = () => (
-    <IconButton icon="ellipsis" label="More about this message" size={28} tone="faint" onPress={menu} />
+    <IconButton testTag="menu" icon="ellipsis" label="More about this message" size={28} tone="faint" onPress={menu} />
+  )
+  /** Over a message: that it is pinned, or that it stands in a thread and in the conversation. */
+  const Over = (p: { row: Bound<MessageRow> }) => (
+    <>
+      <Row visible={p.row.hasPinned} gap={6} padding={[0, 0, 2, INDENT]} align="center">
+        <Icon name="pin" size={12} tone="faint" />
+        <Text role="small" tone="muted" weight={1} maxLines={1} text={p.row.pinned} />
+      </Row>
+      <Row visible={p.row.hasAlso} gap={6} padding={[0, 0, 2, INDENT]} align="center">
+        <Icon name="message-square" size={12} tone="faint" />
+        <Text
+          testTag="also"
+          role="small"
+          tone="muted"
+          weight={1}
+          maxLines={1}
+          text={p.row.also}
+          onPress={props.thread ? undefined : from}
+        />
+      </Row>
+    </>
+  )
+  const Marks = (p: { row: Bound<MessageRow> }) => (
+    <>
+      <Icon visible={p.row.saved} name="flag" size={14} tone="muted" />
+      <Row visible={p.row.hasRemind} gap={4} align="center">
+        <Icon name="timer" size={14} tone="muted" />
+        <Timestamp at={p.row.remind} style="time" role="small" tone="faint" />
+      </Row>
+    </>
   )
 
   return (
@@ -186,18 +383,29 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         onStartReached={() => void props.talk.older()}
         templates={[
           (row) => (
-            <Row gap={GAP} padding={[12, 0, 2, 0]} align="start">
-              <Avatar name={row.name} size={LEAD} />
-              <Column gap={2} weight={1}>
-                <Row gap={8} align="center">
-                  <Text role="strong" text={row.name} maxLines={1} />
-                  <Badge visible={row.agent} icon="bot" text="agent" />
-                  <Timestamp at={row.at} style="dateTime" role="small" tone="faint" weight={1} />
-                  <More />
-                </Row>
-                <Body row={row} />
-              </Column>
-            </Row>
+            <Column padding={[12, 0, 2, 0]}>
+              <Over row={row} />
+              <Row gap={GAP} align="start">
+                <Avatar visible={row.isPerson} name={row.name} size={LEAD} />
+                <Box visible={row.isApp} width={LEAD} height={LEAD} contentAlign="center">
+                  <Text size={24} text={row.app} />
+                </Box>
+                <Column gap={2} weight={1}>
+                  <Row gap={8} align="center">
+                    <Text role="strong" text={row.name} maxLines={1} />
+                    <Text visible={row.hasStatus} text={row.status} />
+                    <Badge visible={row.agent} icon="bot" text="agent" />
+                    <Badge visible={row.isApp} text="app" />
+                    <Text visible={row.isApp} role="small" tone="faint" maxLines={1} text={row.forWho} />
+                    <Timestamp at={row.at} style="time" role="small" tone="faint" />
+                    <Marks row={row} />
+                    <Spacer weight={1} />
+                    <More />
+                  </Row>
+                  <Body row={row} />
+                </Column>
+              </Row>
+            </Column>
           ),
           (row) => (
             <Row gap={GAP} padding={[4, 0, 2, INDENT]} align="start">
@@ -208,23 +416,32 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
             </Row>
           ),
           (row) => (
-            <Column gap={4} padding={[10, 0, 4, INDENT]}>
-              <Row gap={8} align="center">
-                <Text role="small" tone="muted" text={row.name} />
-                <Timestamp at={row.at} style="dateTime" role="small" tone="faint" />
+            <Column gap={4} padding={[10, 0, 4, 0]}>
+              <Over row={row} />
+              <Row gap={8} padding={[0, 0, 0, INDENT]} align="center">
+                <Text visible={row.isEvent} role="small" tone="muted" text={row.name} />
+                <Markdown visible={row.me} weight={1} text={row.text} />
+                <Timestamp at={row.at} style="time" role="small" tone="faint" />
+                <Marks row={row} />
+                <IconButton
+                  testTag="menu"
+                  visible={row.hasMenu}
+                  icon="ellipsis"
+                  label="More about this message"
+                  size={28}
+                  tone="faint"
+                  onPress={menu}
+                />
               </Row>
-              <Row visible={row.hasNote} gap={6} align="center">
-                <Icon name={row.noteIcon} size={12} tone={row.noteTone} />
-                <Text role="small" tone={row.noteTone} weight={1} text={row.note} />
-              </Row>
+              <Column gap={6} padding={[0, 0, 0, INDENT]}>
+                <Under row={row} />
+              </Column>
             </Column>
           ),
-          () => (
+          (row) => (
             <Row gap={10} padding={[14, 0, 2, 0]} align="center">
               <Divider weight={1} alignSelf="center" />
-              <Text role="smallStrong" tone="accent">
-                New messages
-              </Text>
+              <Text role="smallStrong" tone={row.lineTone} text={row.line} />
               <Divider weight={1} alignSelf="center" />
             </Row>
           ),
@@ -253,6 +470,50 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
             )}
           </For>
         </Row>
+      </Sheet>
+      <Sheet testTag="more" open={more() !== null} title="More" onDismiss={() => setMore(null)}>
+        <Column>
+          <For each={more() ? moreOf(more() as OnMessage) : []}>
+            {(entry) => (
+              <ListRow
+                testTag={`more-${entry.id}`}
+                padding={FLUSH}
+                icon={entry.icon}
+                title={entry.label}
+                tone={entry.destructive ? 'danger' : 'default'}
+                onPress={() => void choose(entry)}
+              />
+            )}
+          </For>
+        </Column>
+      </Sheet>
+      <Sheet testTag="given" open={given() !== null} title={given()?.emoji ?? ''} onDismiss={() => setGiven(null)}>
+        <Column>
+          <For each={given()?.people ?? []}>
+            {(p) => (
+              <ListRow
+                testTag="giver"
+                padding={FLUSH}
+                title={p.name === me()?.name ? 'You' : p.display_name}
+                leading={<Avatar name={p.display_name} size={28} />}
+              />
+            )}
+          </For>
+        </Column>
+      </Sheet>
+      <Sheet testTag="remind" open={reminding() !== null} title="Remind me" onDismiss={() => setReminding(null)}>
+        <Column gap={12}>
+          <Show when={reminding()}>
+            <Text role="small" tone="muted" maxLines={2}>
+              {`${reminding()?.person.display_name}: ${wordsOf(reminding() as Message)}`}
+            </Text>
+            <WhenChips
+              purpose="remind"
+              onChoose={(moment) => remind(reminding(), moment)}
+              onPick={() => void remindAt(reminding())}
+            />
+          </Show>
+        </Column>
       </Sheet>
     </Show>
   )

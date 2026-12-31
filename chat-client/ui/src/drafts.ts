@@ -27,9 +27,11 @@ export interface Draft {
   editing: { message: Message; text: string } | null
   /** It was sent while its files were on their way: it goes by itself once they are there. */
   sending: boolean
+  /** In a thread: the answer also goes to the conversation. Off again once it was sent. */
+  also: boolean
 }
 
-const EMPTY: Draft = { text: '', files: [], editing: null, sending: false }
+const EMPTY: Draft = { text: '', files: [], editing: null, sending: false, also: false }
 const drafts = new Map<string, Draft>()
 const stops = new Map<string, AbortController>()
 const listeners = new Set<() => void>()
@@ -183,8 +185,14 @@ export function sendDraft(model: ChatModel, key: string, conversation: string, t
     setDraft(key, (d) => ({ ...d, sending: true }))
     return true
   }
-  setDraft(key, (d) => ({ ...d, text: '', files: [], sending: false }))
+  setDraft(key, (d) => ({ ...d, text: '', files: [], sending: false, also: false }))
   model.stoppedTyping(key)
-  model.send({ conversation, thread: thread ?? null, text: draft.text.trim(), files })
+  model.send({
+    conversation,
+    thread: thread ?? null,
+    also: thread ? draft.also : undefined,
+    text: draft.text.trim(),
+    files,
+  })
   return true
 }

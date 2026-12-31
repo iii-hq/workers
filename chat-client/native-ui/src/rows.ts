@@ -1,6 +1,9 @@
 import type { HostFile, IconName, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
-import type { Message } from './api'
+import { plain } from '../../ui/src/plain'
+import type { Day, Message, PersonRef } from './api'
+import { literal, withLinks } from './links'
+import { firstName } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
 export interface Reaction {
@@ -16,19 +19,71 @@ export interface Attached {
   icon: IconName
 }
 
+/** What a page behind a link says of itself. */
+export interface Card {
+  on: boolean
+  site: string
+  title: string
+  text: string
+  picture: HostFile | null
+  hasPicture: boolean
+  /** The person can take it away. */
+  mine: boolean
+}
+
+/** What was passed on, as it was said there. */
+export interface Passed {
+  on: boolean
+  name: string
+  from: string
+  at: number
+  text: string
+  hasText: boolean
+}
+
 /**
  * What a message shows, computed here: the app only draws it. A row of a List is drawn from one template, with no
  * loop in it, so what a message has several of (files, reactions, who answered) has a fixed number of places.
  */
 export interface Row {
   key: string
-  /** 0: a message with its author, 1: one more of the same person, 2: something that happened, 3: where new ones begin. */
+  /** 0: a message with its author, 1: one more of the same person, 2: something that happened or that they do, 3: a line. */
   kind: 0 | 1 | 2 | 3
   name: string
+  /** The emoji of their status. */
+  status: string
+  hasStatus: boolean
   agent: boolean
+  /** A program posted it: its emoji stands in place of the face. */
+  isApp: boolean
+  isPerson: boolean
+  app: string
+  forWho: string
   at: number
+  saved: boolean
+  remind: number
+  hasRemind: boolean
+  pinned: string
+  hasPinned: boolean
+  /** That it stands in the thread and in the conversation. */
+  also: string
+  hasAlso: boolean
+  /** In kind 2: what they do, and not what happened. */
+  me: boolean
+  isEvent: boolean
+  hasMenu: boolean
+  /** Of kind 3: a day, or where new ones begin. */
+  line: string
+  lineTone: Tone
+  passed: Passed
+  card0: Card
+  card1: Card
+  card2: Card
   text: string
   hasText: boolean
+  /** "Show all 64 lines", where code in it is cut. */
+  fold: string
+  hasFold: boolean
   picture: HostFile | null
   aspect: number
   width: number
@@ -104,6 +159,33 @@ export function markdown(text: string): string {
     .join('\n')
 }
 
+/** A block of code with more lines than this is cut, as in the ADE's page. */
+const LONG = 20
+const CUT = 16
+
+/** The words with their long blocks of code cut, and how many lines the longest of these has: 0 when all is there. */
+export function folded(text: string): [string, number] {
+  const out: string[] = []
+  let block: string[] | null = null
+  let longest = 0
+  const close = (code: string[]) => {
+    if (code.length > LONG) {
+      longest = Math.max(longest, code.length)
+      out.push(...code.slice(0, CUT), '…')
+    } else out.push(...code)
+  }
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      if (block) close(block)
+      block = block ? null : []
+      out.push(line)
+    } else if (block) block.push(line)
+    else out.push(line)
+  }
+  if (block) close(block)
+  return [out.join('\n'), longest]
+}
+
 function note(m: Message): [string, IconName, Tone] {
   if (m.error) return [`Not sent: ${m.error}`, 'circle-alert', 'danger']
   if (m.sending) return ['Waiting to be sent', 'clock', 'muted']
@@ -115,9 +197,52 @@ function note(m: Message): [string, IconName, Tone] {
 
 const NO_FILE: Attached = { on: false, name: '', size: '', icon: 'file' }
 const NO_REACTION: Reaction = { on: false, text: '', mine: false }
+const NO_CARD: Card = { on: false, site: '', title: '', text: '', picture: null, hasPicture: false, mine: false }
+const NOT_PASSED: Passed = { on: false, name: '', from: '', at: 0, text: '', hasText: false }
 
-/** `inside`: in its own thread, where how many answered is plain to see. */
-export function row(m: Message, before: Message | undefined, first: boolean, inside = false): Row {
+/** Somebody else wrote it: only a page of the web is a link. Each has its place in the row. */
+export const pagesOf = (m: Message) => (m.deleted ? [] : m.previews.filter((p) => /^https?:\/\//i.test(p.url)))
+
+/** What the messages themselves do not say. */
+export interface Around {
+  /** The messages are those of a thread, where how many answered is plain to see. */
+  inside: boolean
+  /** The conversation in a sentence: `#launch`. */
+  title: string
+  me: string | undefined
+  day(at: number): Day | undefined
+  /** The emoji of somebody's status, or nothing. */
+  status(name: string): string
+  /** The person may write here. */
+  writable: boolean
+  /** The person asked for all of its code. */
+  whole(message: string): boolean
+}
+
+const passed = (m: Message): Passed => {
+  const { forward: f } = m
+  if (!f || m.deleted) return NOT_PASSED
+  const text = f.deleted ? '_The message was deleted_' : withLinks(markdown(f.text))
+  return {
+    on: true,
+    name: f.person.display_name,
+    from: f.title === null ? 'from a private conversation' : `from ${f.title}`,
+    at: f.at,
+    text,
+    hasText: text !== '',
+  }
+}
+
+const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : firstName(p.display_name))
+
+function also(m: Message, { inside, title }: Around): string {
+  if (!m.also || m.deleted) return ''
+  if (inside) return `Also sent to ${title}`
+  return `answered in a thread: ${plain(m.about ?? '') || 'a message that was deleted'}`
+}
+
+export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {
+  const { inside } = around
   const picture = m.deleted ? undefined : m.files.find(isPicture)
   const others = m.deleted ? [] : m.files.filter((f) => f !== picture)
   const file = (at: number): Attached => {
@@ -128,18 +253,69 @@ export function row(m: Message, before: Message | undefined, first: boolean, ins
     const r = m.reactions[at]
     return r ? { on: true, text: `${r.emoji} ${r.people.length}`, mine: r.mine } : NO_REACTION
   }
-  const [words, noteIcon, noteTone] = note(m)
-  const text = m.deleted ? '_This message was deleted_' : markdown(m.text)
+  const pages = pagesOf(m)
+  const card = (at: number): Card => {
+    const p = pages[at]
+    if (!p) return NO_CARD
+    const { site, title, text, image } = p
+    return {
+      on: true,
+      site,
+      title: title || p.url,
+      text,
+      picture: image ? hostFile(m.id, image.id) : null,
+      hasPicture: !!image,
+      mine: m.mine && around.writable && m.seq > 0,
+    }
+  }
+  const [told, noteIcon, noteTone] = note(m)
+  const who = m.app?.name ?? m.person.display_name
+  const does = m.me && !m.deleted
+  const words = m.forward?.note ?? m.text
+  const [cut, lines] = around.whole(m.id) || m.deleted ? [words, 0] : folded(words)
+  const said = withLinks(markdown(cut))
+  const text = m.deleted
+    ? '_This message was deleted_'
+    : does
+      ? `_${literal(who)} ${withLinks(m.text.replace(/\s+/g, ' ').trim())}_`
+      : said
   const aspect = picture?.width && picture.height ? Math.min(3, Math.max(0.5, picture.width / picture.height)) : 1.5
   const answered = !inside && m.replies?.count ? m.replies : null
+  const pinned = m.pinned && !m.deleted ? `Pinned by ${name(m.pinned, around.me)}` : ''
+  const there = also(m, around)
+  const status = m.app ? '' : around.status(m.person.name)
   return {
     key: m.id,
-    kind: m.happened ? 2 : !first && follows(before, m) ? 1 : 0,
-    name: m.happened ? `${m.mine ? 'You' : m.person.display_name} ${m.happened}` : m.person.display_name,
-    agent: m.agent,
+    kind: m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0,
+    name: m.happened ? `${m.mine ? 'You' : m.person.display_name} ${m.happened}` : who,
+    status,
+    hasStatus: status !== '',
+    agent: m.agent && !m.app,
+    isApp: !!m.app,
+    isPerson: !m.app,
+    app: m.app?.icon ?? '',
+    forWho: m.app ? `for ${name(m.person, around.me)}` : '',
     at: m.at,
+    saved: m.saved,
+    remind: m.reminder ?? 0,
+    hasRemind: m.reminder !== null,
+    pinned,
+    hasPinned: pinned !== '',
+    also: there,
+    hasAlso: there !== '',
+    me: does,
+    isEvent: !!m.happened,
+    hasMenu: !m.happened && !m.deleted,
+    line: '',
+    lineTone: 'muted',
+    passed: passed(m),
+    card0: card(0),
+    card1: card(1),
+    card2: card(2),
     text,
     hasText: text !== '',
+    fold: lines ? `Show all ${lines} lines` : '',
+    hasFold: lines > 0,
     picture: picture ? hostFile(m.id, picture.id) : null,
     aspect,
     width: Math.round(Math.min(WIDEST, TALLEST * aspect)),
@@ -155,7 +331,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, ins
     reaction3: reaction(3),
     reaction4: reaction(4),
     reaction5: reaction(5),
-    hasReactions: m.reactions.length > 0,
+    hasReactions: m.reactions.length > 0 && !m.deleted,
     replies: answered ? (answered.count === 1 ? '1 reply' : `${answered.count} replies`) : '',
     hasReplies: !!answered,
     replier0: answered?.people[0]?.display_name ?? '',
@@ -163,43 +339,62 @@ export function row(m: Message, before: Message | undefined, first: boolean, ins
     hasReplier1: (answered?.people.length ?? 0) > 1,
     fresh: answered?.unread ? `${answered.unread} new` : '',
     hasFresh: !!answered?.unread,
-    note: words,
+    note: told,
     noteIcon,
     noteTone,
-    hasNote: words !== '',
+    hasNote: told !== '',
     failed: !!m.error,
   }
 }
 
-const NEW: Row = {
-  ...row(
-    {
-      id: 'new',
-      person: { name: '', display_name: '' },
-      files: [],
-      reactions: [],
-      text: '',
-      at: 0,
-    } as unknown as Message,
-    undefined,
-    true,
-  ),
-  key: 'new',
-  kind: 3,
+const NOBODY = {
+  id: '',
+  person: { name: '', display_name: '' },
+  files: [],
+  previews: [],
+  reactions: [],
+  text: '',
+  at: 0,
+}
+const NOWHERE: Around = {
+  inside: false,
+  title: '',
+  me: undefined,
+  day: () => undefined,
+  status: () => '',
+  writable: false,
+  whole: () => true,
 }
 
-export function rows(messages: readonly Message[], newAfter: number, inside = false): Row[] {
+/** A line across the messages. */
+const line = (key: string, words: string, tone: Tone): Row => ({
+  ...row({ ...NOBODY, reminder: null } as unknown as Message, undefined, true, NOWHERE),
+  key,
+  kind: 3,
+  line: words,
+  lineTone: tone,
+})
+
+export function rows(messages: readonly Message[], newAfter: number, around: Around): Row[] {
   const out: Row[] = []
   let marked = newAfter === 0
+  let day: Day | undefined
   messages.forEach((m, i) => {
     let first = false
+    const of = around.day(m.at)
+    // One that waits here has the time it was written at, and stands last all the same.
+    if (of && of.from !== day?.from && (!day || of.from > day.from)) {
+      out.push(line(`day ${of.from}`, of.label, 'muted'))
+      day = of
+      first = true
+    }
     if (!marked && m.seq > newAfter && !m.mine) {
       marked = true
       // At the top of what was loaded there is nothing read above it to tell it from.
-      if (i > 0) out.push(NEW)
+      if (i > 0) out.push(line('new', 'New messages', 'accent'))
       first = true
     }
-    out.push(row(m, messages[i - 1], first, inside))
+    out.push(row(m, messages[i - 1], first, around))
   })
   return out
 }

@@ -1,7 +1,9 @@
 /* what somebody wrote */
 
-[data-iii-ui="chat-client"] .tc-text {
+[data-iii-ui="chat-client"] .tc-text > :not(.tc-code-block) {
   max-width: 76ch;
+}
+[data-iii-ui="chat-client"] .tc-text {
   font-size: var(--text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;

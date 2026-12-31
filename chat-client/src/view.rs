@@ -7,7 +7,7 @@ use iii_chat_protocol::Res;
 use iii_chat_protocol::api::Member;
 use iii_chat_protocol::codes;
 use iii_chat_protocol::conversation::{Conversation, Kind, Op};
-use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
+use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview, line};
 use iii_chat_protocol::keys::MachineKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -114,9 +114,13 @@ impl From<&Preview> for PreviewView {
     }
 }
 
-/// Where a message that was passed on comes from.
+/// The message that was passed on, and where it comes from.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ForwardView {
+    /// What was said when it was passed on. The `text` of the message has it, too, and the words as a quote.
+    pub note: String,
+    /// The words that were passed on. Empty once the message itself was deleted.
+    pub text: String,
     /// Empty when it is private and this person is not in it.
     pub conversation: String,
     pub message: String,
@@ -126,6 +130,8 @@ pub struct ForwardView {
     pub at: i64,
     /// The message itself is on this machine.
     pub can_open: bool,
+    /// The message itself was deleted by who wrote it.
+    pub deleted: bool,
 }
 
 /// A thread this person is in.
@@ -193,6 +199,8 @@ pub struct MessageView {
     pub doubt: Option<String>,
     /// An answer in a thread that is shown in the conversation, too.
     pub also: bool,
+    /// With `also`, the first words of what it answers. Empty when that was deleted.
+    pub about: Option<String>,
     /// What the person does, not what they say: show it after their name.
     pub me: bool,
     pub previews: Vec<PreviewView>,
@@ -363,6 +371,14 @@ pub fn title(core: &Core, conversation: &Conversation) -> String {
     }
 }
 
+/// As it is called in a sentence: `#general`, or the other people of a direct message.
+pub fn named(core: &Core, conversation: &Conversation) -> String {
+    match conversation.kind {
+        Kind::Direct => title(core, conversation),
+        _ => format!("#{}", conversation.name),
+    }
+}
+
 fn happened(core: &Core, by: &str, change: &Op) -> String {
     match change {
         Op::Create {
@@ -467,12 +483,13 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         None => core.store.replies(&m.id, me)?,
     };
     let refs = |names: &[String]| names.iter().map(|n| person_ref(core, n)).collect();
+    let from = m.more.forward.as_ref();
+    let from = from.map(|from| forward(core, from, &text)).transpose()?;
     Ok(Some(MessageView {
         person: person_ref(core, &m.person),
         mine: m.person == me,
         seq: m.seq,
         at: m.at,
-        thread: m.thread,
         files: m.files.iter().map(FileView::from).collect(),
         mentions_me: names_me(core, &mentions),
         text,
@@ -502,11 +519,13 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         error: open.and_then(|out| out.error.clone()),
         outbox_id: open.map(|out| out.id.clone()),
         doubt: m.doubt,
+        about: about(core, m.thread.as_deref().filter(|_| m.also))?,
         also: m.also,
         me: m.more.me,
         previews: previews.iter().map(PreviewView::from).collect(),
-        forward: m.more.forward.map(|f| forward(core, &f)).transpose()?,
+        forward: from,
         app: m.more.app,
+        thread: m.thread,
         pinned: pinned
             .filter(|_| !m.deleted)
             .map(|name| person_ref(core, &name)),
@@ -517,28 +536,52 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
     }))
 }
 
+/// The first words of what an answer is about, on one line.
+fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
+    let Some(root) = root else {
+        return Ok(None);
+    };
+    let root = core.store.message(root)?;
+    Ok(Some(root.map_or_else(String::new, |m| opening(&m))))
+}
+
+/// What a message begins with, or the first file it brings, on one line.
+fn opening(m: &Message) -> String {
+    let text = match &m.more.forward {
+        Some(_) => crate::forward::split(&m.text).1,
+        None => m.text.clone(),
+    };
+    match m.files.as_slice() {
+        [file, ..] if text.trim().is_empty() => file_name(&file.name),
+        _ => line(&text, 120),
+    }
+}
+
 fn is_saved(core: &Core, message: &str) -> Res<bool> {
     let saved: Option<Saved> = core.store.personal_as(&format!("{SAVED}{message}"))?;
     Ok(saved.is_some_and(|saved| !saved.done))
 }
 
-fn forward(core: &Core, from: &Forward) -> Res<ForwardView> {
+fn forward(core: &Core, from: &Forward, text: &str) -> Res<ForwardView> {
     // Who can read the original goes by it, and not by what the one who passed it on says of it.
-    let here = core.store.message(&from.message)?.filter(|m| !m.deleted);
+    let here = core.store.message(&from.message)?;
+    let deleted = here.as_ref().is_some_and(|m| m.deleted);
+    let here = here.filter(|m| !m.deleted);
     let conversation = here
         .as_ref()
         .map_or(&from.conversation, |m| &m.conversation);
     let talk = core.store.talk(conversation)?.filter(|t| !t.gone);
-    let title = talk.and_then(|t| t.conversation).map(|c| match c.kind {
-        Kind::Direct => title(core, &c),
-        _ => format!("#{}", c.name),
-    });
+    let title = talk.and_then(|t| t.conversation).map(|c| named(core, &c));
+    let (note, words) = crate::forward::split(text);
     Ok(ForwardView {
+        note,
+        text: if deleted { String::new() } else { words },
         conversation: conversation.clone(),
         message: from.message.clone(),
         person: person_ref(core, here.as_ref().map_or(&from.person, |m| &m.person)),
         at: here.as_ref().map_or(from.at, |m| m.at),
         can_open: here.is_some() && title.is_some(),
+        deleted,
         title,
     })
 }
@@ -577,13 +620,14 @@ fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
         error: out.error.clone(),
         outbox_id: Some(out.id.clone()),
         doubt: None,
+        about: about(core, text.thread.as_deref().filter(|_| text.also)).unwrap_or_default(),
         also: text.also,
         me: text.me,
         previews: text.previews.iter().map(PreviewView::from).collect(),
         forward: text
             .forward
             .as_ref()
-            .and_then(|from| forward(core, from).ok()),
+            .and_then(|from| forward(core, from, &text.text).ok()),
         app: text.app.clone(),
         pinned: None,
         saved: false,
@@ -638,7 +682,7 @@ pub fn page(core: &Core, id: &str, found: Vec<Message>, end: bool) -> Res<Vec<Me
         .collect::<Res<Vec<_>>>()?;
     if end {
         let waits = outbox.iter().filter_map(|out| pending(core, out));
-        views.extend(waits.filter(|m| m.thread.is_none()));
+        views.extend(waits.filter(|m| m.thread.is_none() || m.also));
     }
     Ok(views)
 }
@@ -889,6 +933,38 @@ pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
     Ok((machines, asks))
 }
 
+/// What is pinned in a conversation, the last one first, with what waits to be sent already done. `limit`: at most so many.
+pub fn pins(core: &Core, conversation: &str, limit: usize) -> Res<Vec<MessageView>> {
+    let mut pins: Vec<String> = core
+        .store
+        .pins_of(conversation)?
+        .into_iter()
+        .map(|pin| pin.target)
+        .collect();
+    let outbox = waiting(core, conversation)?;
+    for out in outbox.iter().filter(|out| out.error.is_none()) {
+        if let Item::Content {
+            content: Content::Pin { target, on },
+        } = &out.item
+        {
+            pins.retain(|pin| pin != target);
+            if *on {
+                pins.insert(0, target.clone());
+            }
+        }
+    }
+    let mut views = Vec::new();
+    for pin in pins {
+        if views.len() == limit {
+            break;
+        }
+        if let Some(found) = core.store.message(&pin)? {
+            views.extend(message(core, found, &outbox)?);
+        }
+    }
+    Ok(views)
+}
+
 /// Which messages that came in a person wants to be told of ([`notify::tells`]), unless they are told of nothing now.
 pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
     let prefs = notify::prefs(core);
@@ -959,7 +1035,10 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
 }
 
 /// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
+/// What is quoted names nobody again.
 pub fn mentions(core: &Core, text: &str) -> Vec<String> {
+    let said = text.lines().filter(|line| !line.starts_with('>'));
+    let text = said.collect::<Vec<_>>().join("\n");
     let mut found = Vec::new();
     let mut before = ' ';
     for (at, c) in text.char_indices() {

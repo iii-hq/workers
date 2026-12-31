@@ -1,6 +1,7 @@
 /* writing */
 
 [data-iii-ui="chat-client"] .tc-foot {
+  position: relative;
   flex: none;
   padding: 0 16px 4px;
 }
@@ -175,7 +176,7 @@
 }
 [data-iii-ui="chat-client"] .tc-to-end {
   position: absolute;
-  bottom: 124px;
+  bottom: calc(100% + 12px);
   left: 50%;
   z-index: 2;
   border-radius: var(--radius-full);

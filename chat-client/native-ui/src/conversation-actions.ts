@@ -4,9 +4,6 @@ import type { Conversation } from './api'
 import { call } from './api'
 import { online, open, outside, readLists, setOpen } from './state'
 
-/** Turn it on once the worker answers `message::link` for a conversation, too. */
-const HAS_LINKS: boolean = false
-
 /** The conversation, and what an entry can use. */
 export interface OnConversation {
   conversation: Conversation
@@ -88,9 +85,11 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     label: () => 'Copy link',
     icon: () => 'link',
     group: 'own',
-    when: () => HAS_LINKS,
-    run: async ({ conversation: c }) =>
-      iii.clipboard.writeText((await call<{ link: string }>('message::link', { conversation: c.id })).link),
+    when: () => true,
+    run: async ({ conversation: c }) => {
+      await iii.clipboard.writeText((await call<{ link: string }>('message::link', { conversation: c.id })).link)
+      iii.ui.toast('Link copied')
+    },
   },
   {
     id: 'archive',

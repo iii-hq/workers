@@ -115,7 +115,7 @@ describe('the menu of a conversation', () => {
   }
 
   test('has what fits: of a channel, of one with a star, of the one everyone is in, of a direct message', async () => {
-    const own = ['Star', 'Move to section…', 'Notifications…']
+    const own = ['Star', 'Move to section…', 'Notifications…', 'Copy link']
     expect(await labels('qa')).toEqual(['Mark as read', ...own, 'Leave'])
     expect(await labels('launch')).toEqual(['Remove star', ...own.slice(1), 'Leave'])
     expect(await labels('general')).toEqual(own)
@@ -286,6 +286,7 @@ describe('bookmarks', () => {
   const marked = async (ui: Record<string, unknown> = {}, bookmarks = three) => {
     const w = arranged()
     w.conversations[2].bookmarks = bookmarks
+    w.links.zebra = { conversation: 'zebra', title: '#zebra' }
     const opened = await open(w, ui)
     await opened.host.itemPress('conversations', 'qa')
     await opened.host.tick(20)
