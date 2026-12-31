@@ -258,6 +258,7 @@ async fn scrub(ctx: Arc<Ctx>, request: ScrubRequest) -> Result<ScrubResponse, Se
         cut: found.cut,
         secrets: found.secrets,
         many: found.many,
+        list: found.list,
         any,
     })
 }

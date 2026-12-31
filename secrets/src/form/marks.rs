@@ -16,10 +16,13 @@
 //! text around it.
 //!
 //! Cutting answers a question: who has a worker repeat guesses reads which one
-//! is missing. [`Found::many`] says that a value stood among many like it.
+//! is missing. What is read for cutting is counted for that at the same time
+//! ([`lists`](super::lists)), so that nothing is read by one and not by the
+//! other.
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
+use std::ops::Range;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
@@ -27,15 +30,16 @@ use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 
+use super::lists::{Count, Lists};
 use super::{Field, FieldKind};
 use crate::secret::SecretString;
 
 /// What stands where a value was.
 pub const CUT: &str = "[private]";
 /// Text this long is matched anywhere; shorter text only as a whole word.
-const ANYWHERE: usize = 8;
+pub(super) const ANYWHERE: usize = 8;
 /// Shorter text is not looked for.
-const SHORTEST: usize = 4;
+pub(super) const SHORTEST: usize = 4;
 /// The digits that make a number worth recognising however it is written.
 const DIGITS: usize = 8;
 /// A key file's line, or an address's, that says something by itself.
@@ -43,12 +47,6 @@ const KEY_LINE: usize = 16;
 const MAX_LINES: usize = 256;
 /// How many times text is unescaped, one escape inside another.
 const ESCAPES: usize = 3;
-/// So many others like a key or a password in one answer, and it was a list
-/// of guesses, or may have been.
-const MANY_SECRETS: usize = 10;
-/// The same for a number that is no key: a phone, a postcode. A page of
-/// customers has some of them.
-const MANY_NUMBERS: usize = 100;
 
 /// Words people do use as the password of a database on their own machine, and
 /// words the answers of workers are made of. Cutting them out would break
@@ -112,8 +110,16 @@ const COMMON: [&str; 51] = [
 struct Mark {
     len: usize,
     mac: [u8; 32],
-    /// Of a key or a password.
+    of: Of,
+}
+
+/// What a mark is part of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Of {
+    /// A key or a password.
     secret: bool,
+    /// Its kind in [`Lists`].
+    kind: Option<usize>,
 }
 
 /// What cutting found in one answer.
@@ -126,16 +132,9 @@ pub struct Found {
     /// A value stood among so many like it that the answer may be a list of
     /// guesses: what is missing from it says what the value is.
     pub many: bool,
-}
-
-/// What a cut value looked like, to count others like it.
-#[derive(Debug, PartialEq, Eq)]
-struct Look {
-    /// `0` a digit, `a` a letter (or either, in a value with both), `#` the
-    /// digits of a number however they are separated, and other characters
-    /// as they are.
-    shape: Vec<u8>,
-    enough: usize,
+    /// The answer is a list of things like some value known here, whether one
+    /// is in it or not: the same is said of the same list with and without.
+    pub list: bool,
 }
 
 /// What [`Marks::scrub`] finds on its way.
@@ -143,7 +142,8 @@ struct Look {
 struct Finds {
     cut: usize,
     secrets: usize,
-    looks: Vec<Look>,
+    kinds: Vec<usize>,
+    count: Count,
 }
 
 /// Everything this process recognises.
@@ -156,6 +156,7 @@ pub struct Marks {
     short: HashMap<u64, Vec<Mark>>,
     /// By the hash of a number's last [`DIGITS`] digits.
     digits: HashMap<u64, Vec<Mark>>,
+    lists: Lists,
 }
 
 impl Default for Marks {
@@ -170,6 +171,7 @@ impl Default for Marks {
             long: HashMap::new(),
             short: HashMap::new(),
             digits: HashMap::new(),
+            lists: Lists::default(),
         }
     }
 }
@@ -191,9 +193,7 @@ impl Marks {
             return;
         }
         let secret = field.kind == FieldKind::Secret;
-        for form in spellings(value) {
-            self.mark(form.as_bytes(), secret);
-        }
+        self.mark_text(value, secret);
         if matches!(field.kind, FieldKind::Phone | FieldKind::Text) {
             self.mark_number(value);
         }
@@ -211,9 +211,7 @@ impl Marks {
                     if password.len() >= SHORTEST
                         && !COMMON.contains(&password.to_lowercase().as_str())
                     {
-                        for form in spellings(&password) {
-                            self.mark(form.as_bytes(), secret);
-                        }
+                        self.mark_text(&password, secret);
                     }
                 }
             }
@@ -229,41 +227,37 @@ impl Marks {
             .take(MAX_LINES)
             .collect();
         for part in parts {
-            for form in spellings(part) {
-                self.mark(form.as_bytes(), secret);
-            }
+            self.mark_text(part, secret);
+        }
+    }
+
+    /// `text` however a program writes it.
+    fn mark_text(&mut self, text: &str, secret: bool) {
+        let kind = self.lists.add(text, secret);
+        for form in spellings(text) {
+            self.mark(form.as_bytes(), Of { secret, kind });
         }
     }
 
     /// A number is the same number with other separators, and without the
     /// code of its country.
     fn mark_number(&mut self, value: &str) {
-        if !value
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '+' || separator(c))
-        {
-            return;
-        }
-        let digits: Vec<u8> = value.bytes().filter(u8::is_ascii_digit).collect();
-        if digits.len() < DIGITS {
-            return;
-        }
-        let mut forms = vec![digits.clone()];
-        if value.trim_start().starts_with('+') && digits.len() > 9 {
-            forms.push(digits[digits.len() - 9..].to_vec());
-        }
-        for form in forms {
+        let of = Of {
+            secret: false,
+            kind: self.lists.add(value, false),
+        };
+        for form in digits_of(value) {
             let at = self.hasher.hash_one(tail::<DIGITS>(&form));
             let mark = Mark {
                 len: form.len(),
                 mac: self.mac(&form),
-                secret: false,
+                of,
             };
             remember(&mut self.digits, at, mark);
         }
     }
 
-    fn mark(&mut self, text: &[u8], secret: bool) {
+    fn mark(&mut self, text: &[u8], of: Of) {
         let text = text.to_ascii_lowercase();
         if text.len() < SHORTEST {
             return;
@@ -271,7 +265,7 @@ impl Marks {
         let mark = Mark {
             len: text.len(),
             mac: self.mac(&text),
-            secret,
+            of,
         };
         if text.len() >= ANYWHERE {
             let at = self.hasher.hash_one(tail::<ANYWHERE>(&text));
@@ -299,7 +293,11 @@ impl Marks {
         let found = Found {
             cut: finds.cut,
             secrets: finds.secrets,
-            many: finds.looks.iter().any(|look| look.is_common_in(&value)),
+            many: finds
+                .kinds
+                .iter()
+                .any(|kind| self.lists.is_list(&finds.count, *kind)),
+            list: self.lists.is_any_list(&finds.count),
         };
         (value, found)
     }
@@ -357,7 +355,12 @@ impl Marks {
 
     fn cut(&self, text: String, finds: &mut Finds) -> String {
         let mut spans = Vec::new();
-        Reading::each(&text, |reading| self.spans(reading, &mut spans, finds));
+        let mut alike = self.lists.count(&mut finds.count, &self.hasher);
+        Reading::each(&text, |reading| {
+            self.spans(reading, &mut spans, &mut finds.kinds);
+            alike.read(&reading.bytes, reading.joined, &mut finds.count);
+        });
+        alike.done(&mut finds.count);
         if spans.is_empty() {
             return text;
         }
@@ -382,26 +385,28 @@ impl Marks {
         out
     }
 
-    fn spans(&self, reading: &Reading, spans: &mut Vec<(usize, usize, bool)>, finds: &mut Finds) {
+    fn spans(
+        &self,
+        reading: &Reading,
+        spans: &mut Vec<(usize, usize, bool)>,
+        kinds: &mut Vec<usize>,
+    ) {
         let bytes = &reading.bytes;
-        self.find::<ANYWHERE>(&self.long, bytes, |start, end, secret| {
+        let mut found = |start, end, of: Of| {
             let (from, to) = reading.place(start, end);
-            spans.push((from, to, secret));
-            finds.look(&bytes[start..end], secret);
-        });
-        self.find::<SHORTEST>(&self.short, bytes, |start, end, secret| {
+            spans.push((from, to, of.secret));
+            kinds.extend(of.kind.filter(|kind| !kinds.contains(kind)));
+        };
+        self.find::<ANYWHERE>(&self.long, bytes, &mut found);
+        self.find::<SHORTEST>(&self.short, bytes, |start, end, of| {
             if is_a_word(bytes, start, end) {
-                let (from, to) = reading.place(start, end);
-                spans.push((from, to, secret));
-                finds.look(&bytes[start..end], secret);
+                found(start, end, of);
             }
         });
         if !self.digits.is_empty() {
             each_number(bytes, |digits, at| {
-                self.find::<DIGITS>(&self.digits, digits, |start, end, secret| {
-                    let (from, to) = reading.place(at[start], at[end - 1] + 1);
-                    spans.push((from, to, secret));
-                    finds.look(&digits[start..end], secret);
+                self.find::<DIGITS>(&self.digits, digits, |start, end, of| {
+                    found(at[start], at[end - 1] + 1, of);
                 });
             });
         }
@@ -411,7 +416,7 @@ impl Marks {
         &self,
         marks: &HashMap<u64, Vec<Mark>>,
         bytes: &[u8],
-        mut found: impl FnMut(usize, usize, bool),
+        mut found: impl FnMut(usize, usize, Of),
     ) {
         if marks.is_empty() || bytes.len() < TAIL {
             return;
@@ -424,108 +429,15 @@ impl Marks {
                 if let Some(start) = end.checked_sub(mark.len)
                     && self.mac(&bytes[start..end]) == mark.mac
                 {
-                    found(start, end, mark.secret);
+                    found(start, end, mark.of);
                 }
-            }
-        }
-    }
-}
-
-impl Finds {
-    /// Remember what a value looked like where it stood.
-    fn look(&mut self, value: &[u8], secret: bool) {
-        let digits = value.iter().filter(|b| b.is_ascii_digit()).count();
-        let letters = value.iter().any(|b| b.is_ascii_alphabetic() || *b > 127);
-        // The names, the mail and the streets of other people stand in the
-        // answers of any shop: only a number tells a list of guesses there.
-        if !secret && letters {
-            return;
-        }
-        let separated = value
-            .iter()
-            .all(|b| b.is_ascii_digit() || separator(char::from(*b)));
-        let shape = match separated && digits >= DIGITS {
-            true => vec![b'#'; digits],
-            false => value
-                .iter()
-                .map(|byte| match byte {
-                    b'0'..=b'9' if letters => b'a',
-                    b'0'..=b'9' => b'0',
-                    b'a'..=b'z' | 128.. => b'a',
-                    other => *other,
-                })
-                .collect(),
-        };
-        let enough = match secret {
-            true => MANY_SECRETS,
-            false => MANY_NUMBERS,
-        };
-        let look = Look { shape, enough };
-        if self.looks.len() < 16 && !self.looks.contains(&look) {
-            self.looks.push(look);
-        }
-    }
-}
-
-impl Look {
-    /// Whether enough other values that look like this one stand in `value`.
-    fn is_common_in(&self, value: &Value) -> bool {
-        let mut seen = HashSet::new();
-        self.count(value, &mut seen);
-        seen.len() >= self.enough
-    }
-
-    fn count(&self, value: &Value, seen: &mut HashSet<Vec<u8>>) {
-        if seen.len() >= self.enough {
-            return;
-        }
-        match value {
-            Value::String(text) => {
-                Reading::each(text, |reading| self.count_in(&reading.bytes, seen));
-            }
-            Value::Number(number) => self.count_in(number.to_string().as_bytes(), seen),
-            Value::Array(items) => items.iter().for_each(|item| self.count(item, seen)),
-            Value::Object(fields) => {
-                for (key, item) in fields {
-                    self.count_in(key.to_ascii_lowercase().as_bytes(), seen);
-                    self.count(item, seen);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn count_in(&self, bytes: &[u8], seen: &mut HashSet<Vec<u8>>) {
-        let len = self.shape.len();
-        let mut add = |value: &[u8]| {
-            if seen.len() < self.enough && !seen.contains(value) {
-                seen.insert(value.to_vec());
-            }
-        };
-        if self.shape[0] == b'#' {
-            each_number(bytes, |digits, _| digits.windows(len).for_each(&mut add));
-            return;
-        }
-        let both = self.shape.contains(&b'a');
-        for (start, window) in bytes.windows(len).enumerate() {
-            let alike = window
-                .iter()
-                .zip(&self.shape)
-                .all(|(byte, shape)| match shape {
-                    b'0' => byte.is_ascii_digit(),
-                    b'a' => byte.is_ascii_lowercase() || *byte > 127 || byte.is_ascii_digit(),
-                    other => byte == other,
-                });
-            let digits_only = both && window.iter().all(u8::is_ascii_digit);
-            if alike && !digits_only && (len >= ANYWHERE || is_a_word(bytes, start, start + len)) {
-                add(window);
             }
         }
     }
 }
 
 /// The runs of digits of `bytes`, separated or not, with where each stands.
-fn each_number(bytes: &[u8], mut run: impl FnMut(&[u8], &[usize])) {
+pub(super) fn each_number(bytes: &[u8], mut run: impl FnMut(&[u8], &[usize])) {
     let (mut digits, mut at) = (Vec::new(), Vec::new());
     let mut gap = 0;
     let mut index = 0;
@@ -552,7 +464,7 @@ fn each_number(bytes: &[u8], mut run: impl FnMut(&[u8], &[usize])) {
 }
 
 /// Whether no letter and no digit touches `bytes[start..end]`.
-fn is_a_word(bytes: &[u8], start: usize, end: usize) -> bool {
+pub(super) fn is_a_word(bytes: &[u8], start: usize, end: usize) -> bool {
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let before = &bytes[start.saturating_sub(4)..start];
     let after = &bytes[end..bytes.len().min(end + 4)];
@@ -571,6 +483,21 @@ fn bytes_of(items: &[Value]) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The digits of a number that is worth recognising however it is written,
+/// and without the code of its country.
+pub(super) fn digits_of(value: &str) -> Vec<Vec<u8>> {
+    let number = |c: char| c.is_ascii_digit() || c == '+' || separator(c);
+    let digits: Vec<u8> = value.bytes().filter(u8::is_ascii_digit).collect();
+    if !value.chars().all(number) || digits.len() < DIGITS {
+        return Vec::new();
+    }
+    let mut forms = vec![digits.clone()];
+    if value.trim_start().starts_with('+') && digits.len() > 9 {
+        forms.push(digits[digits.len() - 9..].to_vec());
+    }
+    forms
+}
+
 fn remember(marks: &mut HashMap<u64, Vec<Mark>>, at: u64, mark: Mark) {
     let marks = marks.entry(at).or_default();
     if !marks.contains(&mark) {
@@ -584,6 +511,8 @@ struct Reading {
     bytes: Vec<u8>,
     /// Where each byte begins and ends; `None` when it is the text itself.
     at: Option<Vec<(usize, usize)>>,
+    /// Its broken lines are joined, so what stood in two may be one.
+    joined: bool,
 }
 
 impl Reading {
@@ -593,6 +522,7 @@ impl Reading {
         let mut reading = Self {
             bytes: text.to_ascii_lowercase().into_bytes(),
             at: None,
+            joined: false,
         };
         for turn in 0..=ESCAPES {
             read(&reading);
@@ -623,6 +553,7 @@ impl Reading {
         Self {
             bytes: Vec::new(),
             at: Some(Vec::new()),
+            joined: false,
         }
     }
 
@@ -660,7 +591,10 @@ impl Reading {
     /// Without its line breaks and the indents after them: long base64 and
     /// long headers are written so. With `space`, that stands for each.
     fn joined(&self, space: Option<u8>) -> Self {
-        let mut out = Self::empty();
+        let mut out = Self {
+            joined: space.is_none(),
+            ..Self::empty()
+        };
         let mut at = 0;
         while at < self.bytes.len() {
             let blank = self.bytes[at..]
@@ -844,15 +778,11 @@ fn spellings(value: &str) -> Vec<String> {
     for shift in 0..3 {
         let mut bytes = vec![0u8; shift];
         bytes.extend_from_slice(value.as_bytes());
-        // Only the characters this value alone decides: those shared with
-        // the bytes before and after it are left out.
-        let first = (shift * 8).div_ceil(6);
-        let whole = bytes.len() * 8 / 6;
         for text in [
             STANDARD_NO_PAD.encode(&bytes),
             URL_SAFE_NO_PAD.encode(&bytes),
         ] {
-            if let Some(core) = text.get(first..whole)
+            if let Some(core) = text.get(whole_base64(shift, value.len()))
                 && core.len() >= ANYWHERE
             {
                 add(core.to_owned());
@@ -860,6 +790,12 @@ fn spellings(value: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The characters of base64 that `len` bytes after `shift` others decide
+/// alone: those shared with the bytes before and after them are left out.
+pub(super) fn whole_base64(shift: usize, len: usize) -> Range<usize> {
+    (shift * 8).div_ceil(6)..(shift + len) * 8 / 6
 }
 
 /// The inside of the JSON string for `value`.
@@ -1242,6 +1178,142 @@ mod tests {
         let person = marks(FieldKind::Email, "leo@acme.example");
         let customers: Vec<String> = (0..500).map(|n| format!("l{n:02}@acme.example")).collect();
         assert!(!many(&person, json!([customers, ["leo@acme.example"]])));
+    }
+
+    /// A list that is held back says that the value is in it, if the same list
+    /// without it goes through: by halves, fourteen lists say a number of four
+    /// digits. So every half is a list, whichever has the value.
+    #[test]
+    fn a_list_is_one_with_the_value_and_without() {
+        type Guess = fn(usize) -> String;
+        let word: Guess = |n| {
+            let names = [
+                "gaivota", "lisboa", "verao", "benfica", "mariana", "tesouro", "girassol",
+            ];
+            let signs = ["", "!", "#", "@", "."];
+            let (name, year) = (names[n % 7], 1900 + n / 7 % 200);
+            format!("{name}{year}{}", signs[n / 1400 % 5])
+        };
+        let hex: Guess = |n| {
+            format!("{n:04}")
+                .bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let base: Guess = |n| STANDARD_NO_PAD.encode(format!("me:73{n:04}"));
+        let postcode: Guess = |n| format!("880{:02}-{:03}", n / 1000, n % 1000);
+        let cases: [(&str, FieldKind, usize, Guess); 7] = [
+            ("4831", FieldKind::Secret, 10_000, |n| format!("{n:04}")),
+            ("4831", FieldKind::Secret, 10_000, hex),
+            ("730514", FieldKind::Secret, 10_000, |n| format!("73{n:04}")),
+            ("730514", FieldKind::Secret, 10_000, base),
+            ("88058-512", FieldKind::Address, 60_000, postcode),
+            ("+351 912 345 678", FieldKind::Phone, 1000, |n| {
+                format!("912345{n:03}")
+            }),
+            (&word(5_123), FieldKind::Secret, 7_000, word),
+        ];
+        for (value, kind, all, write) in cases {
+            let marks = marks(kind, value);
+            let mut with = 0;
+            for bit in 0..all.ilog2() + 1 {
+                for half in [0, 1] {
+                    let list: Vec<String> = (0..all)
+                        .filter(|n| n >> bit & 1 == half)
+                        .map(write)
+                        .collect();
+                    if list.len() < 400 {
+                        continue;
+                    }
+                    let (_, found) = marks.scrub(json!(list.join(" ")));
+                    assert!(found.list, "{value}, bit {bit}, half {half}");
+                    assert_eq!(found.many, found.cut > 0, "{value}, bit {bit}, half {half}");
+                    with += usize::from(found.many);
+                }
+            }
+            assert!(with > 0, "{value} is in no list");
+        }
+    }
+
+    /// Nine different ones at a time, however they are written, and the tenth
+    /// makes a list, with the value or without.
+    #[test]
+    fn nine_guesses_are_no_list_and_ten_are() {
+        let pin = marks(FieldKind::Secret, "4831");
+        let hex = |n: usize| -> String {
+            (format!("{n:04}").bytes())
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        for from in [4825, 5000] {
+            let plain = |many: usize| -> Vec<String> {
+                (from..from + many).map(|n| n.to_string()).collect()
+            };
+            let bytes = |many: usize| -> Vec<Vec<u8>> {
+                plain(many).into_iter().map(String::into_bytes).collect()
+            };
+            let names = |many: usize| -> serde_json::Map<String, Value> {
+                (plain(many).iter())
+                    .map(|n| n.bytes().map(|b| format!("%{b:02X}")).collect::<String>())
+                    .map(|name| (name, json!(true)))
+                    .collect()
+            };
+            for (what, nine, ten) in [
+                ("words", json!(plain(9)), json!(plain(10))),
+                (
+                    "lines",
+                    json!(plain(9).join("\n")),
+                    json!(plain(10).join("\n")),
+                ),
+                ("bytes", json!(bytes(9)), json!(bytes(10))),
+                (
+                    "bytes in text",
+                    json!(json!(bytes(9)).to_string()),
+                    json!(json!(bytes(10)).to_string()),
+                ),
+                ("names", json!(names(9)), json!(names(10))),
+                (
+                    "some of each",
+                    json!([plain(5), hex(from + 5), hex(from + 6)]),
+                    json!([plain(5), bytes(8)[5..], hex(from + 8), hex(from + 9)]),
+                ),
+                // The same nine twice are nine.
+                (
+                    "twice",
+                    json!([plain(9), json!(plain(9)).to_string()]),
+                    json!([plain(9), plain(10)]),
+                ),
+            ] {
+                assert!(!pin.scrub(nine).1.list, "{what} from {from}: nine");
+                let found = pin.scrub(ten).1;
+                assert!(found.list, "{what} from {from}: ten");
+                assert_eq!(found.many, from == 4825, "{what} from {from}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_workers_answer_every_day_is_no_list() {
+        let orders: Vec<Value> = (0..200)
+            .map(|n| {
+                json!({ "id": format!("ord_x{n:06}"), "total": n * 7 % 997, "at": 1_767_139_200_000u64 + n,
+                    "customer": format!("Ana {n}"), "mail": format!("ana.{n}@acme.example") })
+            })
+            .collect();
+        let prose = "The order was sent on Monday and the customer has it since Tuesday. \
+                     Nothing else is open for it, and the invoice was paid by card."
+            .repeat(20);
+        for value in [
+            "730514",
+            "Gaivota-1987!",
+            "gaivota1987",
+            "h7x2",
+            "qy_live_canary_71c2f09a",
+        ] {
+            let marks = marks(FieldKind::Secret, value);
+            let (_, found) = marks.scrub(json!({ "orders": orders, "note": prose }));
+            assert_eq!(found, Found::default(), "{value}");
+        }
     }
 
     #[test]

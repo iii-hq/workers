@@ -14,6 +14,7 @@
 pub mod book;
 pub mod forms;
 pub mod handlers;
+pub mod lists;
 pub mod marks;
 pub mod readers;
 
@@ -424,6 +425,12 @@ pub struct ScrubResponse {
     /// what is missing is the answer: the caller holds the whole answer back.
     #[serde(default)]
     pub many: bool,
+    /// There are many things in it like a value this worker knows, whether
+    /// one is in it or not. A caller that held back a list with `many` holds
+    /// back these too: that one goes through and the other does not would be
+    /// the answer.
+    #[serde(default)]
+    pub list: bool,
     /// Whether this worker knows any private value: while it does not,
     /// nothing has to be asked again until `secrets::form::on-changed`.
     pub any: bool,
