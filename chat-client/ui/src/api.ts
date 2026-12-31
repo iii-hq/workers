@@ -15,6 +15,22 @@ export interface Person extends PersonRef {
   in_chat: boolean
   key_changed: boolean
   verified: boolean
+  /** They are at one of their machines now. */
+  active_now: boolean
+  status: PersonStatus | null
+  /** What they do on the team. */
+  title: string | null
+  /** Where they are, such as `Europe/Lisbon`. */
+  zone: string | null
+  /** They take no notices now. */
+  paused: boolean
+}
+
+export interface PersonStatus {
+  emoji: string
+  text: string
+  /** When it goes away by itself. */
+  until: number | null
 }
 
 export interface FileInfo {
@@ -24,6 +40,34 @@ export interface FileInfo {
   size: number
   width: number | null
   height: number | null
+}
+
+/** What a page behind a link says of itself. */
+export interface Preview {
+  url: string
+  title: string
+  text: string
+  site: string
+  /** Read like a file of the message. */
+  image: FileInfo | null
+}
+
+/** Where a message that was passed on comes from. */
+export interface Forward {
+  /** Empty when it is private and this person is not in it. */
+  conversation: string
+  message: string
+  /** The conversation, as it is named here. Null when this person can not read it. */
+  title: string | null
+  person: PersonRef
+  at: number
+  /** The message itself is on this machine. */
+  can_open: boolean
+}
+
+export interface Bookmark {
+  title: string
+  url: string
 }
 
 export interface Reaction {
@@ -54,7 +98,24 @@ export interface Message {
   error: string | null
   outbox_id: string | null
   doubt: 'removed_machine' | 'changed_key' | null
+  /** An answer in a thread that is shown in the conversation, too. */
+  also: boolean
+  /** What the person does, not what they say: it stands after their name. */
+  me: boolean
+  previews: Preview[]
+  forward: Forward | null
+  /** The program that posted it for the person. */
+  app: { name: string; icon: string } | null
+  /** Who pinned it, while it is. */
+  pinned: PersonRef | null
+  /** This person keeps it for later. Nobody else sees that. */
+  saved: boolean
+  /** When this person is reminded of it. */
+  reminder: number | null
 }
+
+/** Of which new messages a person is told. */
+export type Level = 'all' | 'mentions' | 'nothing'
 
 export interface Conversation {
   id: string
@@ -73,6 +134,23 @@ export interface Conversation {
   seen: number
   locked: number
   blocked: string | null
+  starred: boolean
+  /** The section of the person's list it is in, by its id. */
+  section: string | null
+  /** Null: as the person's preferences say. */
+  level: Level | null
+  bookmarks: Bookmark[]
+  /** How many messages are pinned. */
+  pins: number
+  /** Something was begun here, or in a thread of it, and not sent. */
+  draft: boolean
+}
+
+/** A part of the person's list, with a name they gave it. The lowest `order` stands first. */
+export interface Section {
+  id: string
+  name: string
+  order: number
 }
 
 export interface TeamRef {
@@ -111,6 +189,17 @@ export interface Status {
    * wait for it, too.
    */
   locked: number | null
+  can: Can
+}
+
+/** What the team's server takes. What it does not is not offered. */
+export interface Can {
+  pins: boolean
+  bookmarks: boolean
+  /** The team's own emoji. */
+  emoji: boolean
+  /** Who is active, and what people say of themselves. */
+  people: boolean
 }
 
 /** This machine waits to be let in, and shows the open channels meanwhile. */
@@ -193,8 +282,17 @@ export type ChatEvent =
   | { type: 'messages'; conversation: string; messages: Message[]; gone: string[] }
   | { type: 'reload'; conversation: string }
   | { type: 'machine'; name: string; waiting: boolean }
+  /** What the person keeps for themselves changed under these keys; without keys, under many. See [`touches`]. */
+  | { type: 'personal'; keys: string[] }
   | { type: 'typing'; conversation: string; thread: string | null; person: PersonRef }
   | { type: 'arrived'; conversation: string; title: string; message: Message }
+
+/** Something under one of these prefixes, such as `saved:`, may be another now. */
+export const touches = (keys: readonly string[], ...prefixes: string[]) =>
+  keys.length === 0 || keys.some((key) => prefixes.some((prefix) => key.startsWith(prefix)))
+
+/** What changes how the list of conversations looks. */
+export const inTheList = (keys: readonly string[]) => touches(keys, 'star:', 'section:', 'level:', 'draft:')
 
 /** The id `chat-client::status` gives a team whose chat is on this very engine. */
 export const THIS_ENGINE = 'this-engine'

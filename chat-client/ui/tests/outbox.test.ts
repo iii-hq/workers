@@ -49,6 +49,14 @@ const message = (id: string, more: Partial<Message> = {}): Message => ({
   error: null,
   outbox_id: null,
   doubt: null,
+  also: false,
+  me: false,
+  previews: [],
+  forward: null,
+  app: null,
+  pinned: null,
+  saved: false,
+  reminder: null,
   ...more,
 })
 

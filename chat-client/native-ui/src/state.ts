@@ -1,10 +1,13 @@
 import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
-import type { Ask, ChatEvent, Conversation, Machine, Person, Status, ThreadItem } from './api'
-import { act, call, hear, heard, inside, onlyLooks, say } from './api'
+import { lastWins, oneAtATime } from '../../ui/src/reads'
+import type { Ask, ChatEvent, Conversation, Machine, Person, Section, Status, ThreadItem } from './api'
+import { act, call, hear, heard, inside, inTheList, onlyLooks, say } from './api'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
 export const [problem, setProblem] = createSignal<string | null>(null)
 export const [conversations, setConversations] = createSignal<Conversation[]>([])
+/** The parts that the person made of their list. */
+export const [sections, setSections] = createSignal<Section[]>([])
 export const [people, setPeople] = createSignal<Person[]>([])
 export const [machines, setMachines] = createSignal<Machine[]>([])
 export const [waiting, setWaiting] = createSignal<Ask[]>([])
@@ -25,8 +28,6 @@ export const me = () => status()?.me
 /** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
 export const outside = () => onlyLooks(status())
 
-let reading = false
-let again = false
 /** Another number for each team: what was asked of the one before is not shown on the next. */
 let turn = 0
 
@@ -43,6 +44,7 @@ function stand(next: Status) {
       turn += 1
       setOpen(null)
       setConversations([])
+      setSections([])
       setPeople([])
       setMachines([])
       setWaiting([])
@@ -53,37 +55,56 @@ function stand(next: Status) {
   })
 }
 
-/** Reads the lists, once more when something changed meanwhile. */
-export async function readLists(): Promise<void> {
+/** Shows what was read, unless the team is another by then. */
+async function show(read: () => Promise<() => void>): Promise<void> {
   if (!inside(status())) return
-  again = true
-  if (reading) return
-  reading = true
-  while (again) {
-    again = false
-    const asked = turn
-    try {
-      const [c, p, m, t] = await Promise.all([
-        call<{ conversations: unknown }>('conversation::list'),
-        call<{ people: unknown }>('person::list'),
-        call<{ machines: unknown; waiting: unknown }>('machine::list'),
-        call<{ threads: unknown }>('thread::list'),
-      ])
-      if (asked !== turn) continue
-      batch(() => {
-        setConversations(list<Conversation>(c.conversations))
-        setPeople(list<Person>(p.people))
-        setMachines(list<Machine>(m.machines))
-        setWaiting(list<Ask>(m.waiting))
-        setThreads(list<ThreadItem>(t.threads))
-        setProblem(null)
-      })
-    } catch (error) {
-      if (asked === turn) setProblem(say(error))
-    }
+  const asked = turn
+  try {
+    const set = await read()
+    if (asked !== turn) return
+    batch(() => {
+      set()
+      setProblem(null)
+    })
+  } catch (error) {
+    if (asked === turn) setProblem(say(error))
   }
-  reading = false
 }
+
+const listed = lastWins(() => call<{ conversations: unknown; sections: unknown }>('conversation::list'))
+
+function showListed(found: Awaited<ReturnType<typeof listed>>) {
+  if (!found) return
+  setConversations(list<Conversation>(found.conversations))
+  setSections(list<Section>(found.sections))
+}
+
+/** Reads the lists, once more when something changed meanwhile. */
+export const readLists = oneAtATime(() =>
+  show(async () => {
+    const [c, p, m, t] = await Promise.all([
+      listed(),
+      call<{ people: unknown }>('person::list'),
+      call<{ machines: unknown; waiting: unknown }>('machine::list'),
+      call<{ threads: unknown }>('thread::list'),
+    ])
+    return () => {
+      showListed(c)
+      setPeople(list<Person>(p.people))
+      setMachines(list<Machine>(m.machines))
+      setWaiting(list<Ask>(m.waiting))
+      setThreads(list<ThreadItem>(t.threads))
+    }
+  }),
+)
+
+/** Only what the person changes of their own list. */
+const readConversations = oneAtATime(() =>
+  show(async () => {
+    const found = await listed()
+    return () => showListed(found)
+  }),
+)
 
 let postponed = false
 
@@ -127,6 +148,7 @@ const onEvent = (event: ChatEvent) => {
     const other = before?.team?.id !== now?.team?.id || before?.stage !== now?.stage
     if (other || before?.locked !== now?.locked) void readLists()
   } else if (event.type === 'lists') void readLists()
+  else if (event.type === 'personal' && inTheList(event.keys)) void readConversations()
 }
 
 let started = false

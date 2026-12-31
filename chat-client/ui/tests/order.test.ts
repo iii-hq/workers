@@ -23,6 +23,14 @@ const message = (id: string, seq: number, more: Partial<Message> = {}): Message 
   error: null,
   outbox_id: null,
   doubt: null,
+  also: false,
+  me: false,
+  previews: [],
+  forward: null,
+  app: null,
+  pinned: null,
+  saved: false,
+  reminder: null,
   ...more,
 })
 const ids = (messages: readonly Message[]) => messages.map((m) => m.id).join(' ')

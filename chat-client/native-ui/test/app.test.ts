@@ -34,6 +34,20 @@ describe('the list', () => {
     expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, muted: true })
   })
 
+  test('what the person changes of their own list reads the conversations again, and nothing else', async () => {
+    const w = world()
+    const { host, say } = await open(w)
+    const [listed, peopled] = [w.listed, w.peopled]
+    w.conversations[0].title = 'general, starred'
+    await say({ type: 'personal', keys: ['saved:a', 'prefs'] })
+    expect([w.listed, w.peopled]).toEqual([listed, peopled])
+    await say({ type: 'personal', keys: ['star:general'] })
+    expect([w.listed, w.peopled]).toEqual([listed + 1, peopled])
+    expect(host.items('conversations')[1]).toMatchObject({ title: 'general, starred' })
+    await say({ type: 'lists' })
+    expect([w.listed, w.peopled]).toEqual([listed + 2, peopled + 1])
+  })
+
   test('a machine that asks to come in is let in with its code', async () => {
     const w = world()
     w.waiting = [{ id: 'm2', name: "Ana's phone", code: 'AB12-CD34', at: 0 }]

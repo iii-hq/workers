@@ -16,12 +16,14 @@ import type {
   MessagePage,
   Person,
   PersonRef,
+  Section,
   Status,
   ThreadItem,
 } from './api'
-import { inside } from './api'
+import { inside, inTheList } from './api'
 import { merge, withEvent, withNewer } from './order'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
+import { lastWins, oneAtATime } from './reads'
 import { say } from './say'
 import { uuid } from './uuid'
 
@@ -63,6 +65,8 @@ export interface State {
   /** This page reaches the engine of its machine. */
   connected: boolean
   conversations: readonly Conversation[] | null
+  /** The parts that the person made of their list. */
+  sections: readonly Section[]
   people: readonly Person[]
   machines: readonly Machine[]
   waiting: readonly Ask[]
@@ -114,6 +118,7 @@ export class ChatModel {
     problem: null,
     connected: true,
     conversations: null,
+    sections: [],
     people: [],
     machines: [],
     waiting: [],
@@ -126,9 +131,8 @@ export class ChatModel {
   }
   #listeners = new Set<() => void>()
   #news = new Set<(event: News) => void>()
+  #personal = new Set<(keys: readonly string[]) => void>()
   #stop: (() => void) | null = null
-  #lists: Promise<void> | null = null
-  #listsAgain = false
   #typed = new Map<string, number>()
   #focus = 0
   #watched = new Map<symbol, string>()
@@ -169,6 +173,12 @@ export class ChatModel {
   onNews(listener: (event: News) => void): () => void {
     this.#news.add(listener)
     return () => this.#news.delete(listener)
+  }
+
+  /** What the person keeps for themselves changed, by its keys: for a view that shows some of it. See `touches`. */
+  onPersonal(listener: (keys: readonly string[]) => void): () => void {
+    this.#personal.add(listener)
+    return () => this.#personal.delete(listener)
   }
 
   /** Says a pane shows this conversation; the return value says it no longer does. */
@@ -293,6 +303,10 @@ export class ChatModel {
           if (thread.root?.conversation === event.conversation) void this.openThread(id)
         }
         break
+      case 'personal':
+        if (inTheList(event.keys)) void this.#readConversations()
+        for (const listener of this.#personal) listener(event.keys)
+        break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)
         break
@@ -316,6 +330,7 @@ export class ChatModel {
     this.#postponed = false
     this.#set({
       conversations: null,
+      sections: [],
       people: [],
       machines: [],
       waiting: [],
@@ -331,32 +346,34 @@ export class ChatModel {
   onForget: (() => void) | null = null
 
   /** Conversations, people and machines, once for any number of changes in a row. */
-  #readLists(): Promise<void> {
-    if (this.#lists) {
-      this.#listsAgain = true
-      return this.#lists
+  #conversations = lastWins(() =>
+    this.call<{ conversations: Conversation[]; sections: Section[] }>('conversation::list'),
+  )
+
+  #readLists = oneAtATime(() =>
+    this.#show(async () => {
+      const [conversations, people, machines, { threads }] = await Promise.all([
+        this.#conversations(),
+        this.call<{ people: Person[] }>('person::list'),
+        this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
+        this.call<{ threads: ThreadItem[] }>('thread::list'),
+      ])
+      return { ...conversations, ...people, ...machines, mine: threads }
+    }),
+  )
+
+  /** Only what the person changes of their own list: a star does not make every pane read everything. */
+  #readConversations = oneAtATime(() => this.#show(async () => ({ ...(await this.#conversations()) })))
+
+  /** Shows what was read, unless the team is another by then. */
+  async #show(read: () => Promise<Partial<State>>): Promise<void> {
+    const turn = this.#turn
+    try {
+      const found = await read()
+      if (turn === this.#turn) this.#set(found)
+    } catch (error) {
+      if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
     }
-    const read = async () => {
-      do {
-        this.#listsAgain = false
-        const turn = this.#turn
-        try {
-          const [conversations, people, machines, { threads }] = await Promise.all([
-            this.call<{ conversations: Conversation[] }>('conversation::list'),
-            this.call<{ people: Person[] }>('person::list'),
-            this.call<{ machines: Machine[]; waiting: Ask[] }>('machine::list'),
-            this.call<{ threads: ThreadItem[] }>('thread::list'),
-          ])
-          if (turn === this.#turn) this.#set({ ...conversations, ...people, ...machines, mine: threads })
-        } catch (error) {
-          if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
-        }
-      } while (this.#listsAgain)
-    }
-    this.#lists = read().finally(() => {
-      this.#lists = null
-    })
-    return this.#lists
   }
 
   #take(event: Extract<ChatEvent, { type: 'messages' }>): void {

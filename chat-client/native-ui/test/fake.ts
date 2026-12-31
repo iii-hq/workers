@@ -9,6 +9,7 @@ import type {
   Machine,
   Message,
   Person,
+  Section,
   Status,
   ThreadItem,
 } from '../../ui/src/api'
@@ -38,6 +39,14 @@ export function message(id: string, seq: number, text: string, more: Partial<Mes
     error: null,
     outbox_id: null,
     doubt: null,
+    also: false,
+    me: false,
+    previews: [],
+    forward: null,
+    app: null,
+    pinned: null,
+    saved: false,
+    reminder: null,
     ...more,
   }
 }
@@ -60,6 +69,12 @@ function talk(id: string, kind: Conversation['kind'], title: string, more: Parti
     seen: 0,
     locked: 0,
     blocked: null,
+    starred: false,
+    section: null,
+    level: null,
+    bookmarks: [],
+    pins: 0,
+    draft: false,
     ...more,
   }
 }
@@ -73,6 +88,11 @@ export const person = (of: { name: string; display_name: string }, more: Partial
   in_chat: true,
   key_changed: false,
   verified: false,
+  active_now: false,
+  status: null,
+  title: null,
+  zone: null,
+  paused: false,
   ...more,
 })
 
@@ -89,6 +109,7 @@ export function world() {
     max_file_bytes: 1000,
     code_not_kept: false,
     locked: null,
+    can: { pins: true, bookmarks: true, emoji: true, people: true },
   }
   return {
     status,
@@ -98,6 +119,7 @@ export function world() {
       talk('news', 'open', 'news', { member: false }),
       talk('dm', 'direct', 'Bia'),
     ],
+    sections: [] as Section[],
     people: [person(ana), person(bia)] as Person[],
     machines: [{ id: 'm1', name: "Ana's Mac", this: true, recovery: false, added_at: 0, new: false }] as Machine[],
     waiting: [] as Ask[],
@@ -112,6 +134,9 @@ export function world() {
     /** What the app called, without the reading. */
     done: [] as [string, Record<string, unknown>][],
     threadSeen: 0,
+    /** How often the conversations were read, and the people. */
+    listed: 0,
+    peopled: 0,
     /** Where this person's account leads. */
     found: { teams: [], opened: 0, sign_in: false } as Found,
     /** The team's link, on a team that takes accounts. */
@@ -146,9 +171,13 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
       }),
       reads('conversation::list', () => {
         if (w.failing['conversation::list']) throw new HostError('SOME_CODE', w.failing['conversation::list'])
-        return { conversations: w.conversations }
+        w.listed += 1
+        return { conversations: w.conversations, sections: w.sections }
       }),
-      reads('person::list', () => ({ people: w.people })),
+      reads('person::list', () => {
+        w.peopled += 1
+        return { people: w.people }
+      }),
       reads('machine::list', () => ({ machines: w.machines, waiting: w.waiting })),
       reads('thread::list', () => ({ threads: w.threads })),
       reads('recovery::pending', () => ({ recovery_code: w.code })),

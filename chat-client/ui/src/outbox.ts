@@ -88,6 +88,14 @@ export function asMessage(out: Outbound, me: PersonRef): Message {
     error: out.error ?? null,
     outbox_id: out.id,
     doubt: null,
+    also: false,
+    me: false,
+    previews: [],
+    forward: null,
+    app: null,
+    pinned: null,
+    saved: false,
+    reminder: null,
   }
 }
 

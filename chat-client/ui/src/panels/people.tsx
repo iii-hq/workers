@@ -14,6 +14,11 @@ export const GONE: Person = {
   in_chat: false,
   key_changed: false,
   verified: false,
+  active_now: false,
+  status: null,
+  title: null,
+  zone: null,
+  paused: false,
 }
 
 export function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {
