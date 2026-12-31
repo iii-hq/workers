@@ -467,6 +467,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
 | `always_judge` | `string[]` (function patterns) | The floor: the `policy` judges the call's arguments in every mode. `needs_approval` holds the call, `deny` denies it, and `allow` lets the evaluation go on as if the function were not listed; with no policy, or one that fails, is late or cannot be read, the call holds. A first matching inline `deny` still denies; no mode, allow rule or grant skips the question or lifts its answer. Same grammar as `never`. Default `[]`. |
 | `ask_unmarked_in_full` | `boolean` | Mode `full` holds a call of a function whose worker marks it, as the other modes do, and of one whose worker does not say whether a person must allow it. An `allow` rule, an `approved_always` grant and `needs_no_human` let it run. Default `false`. |
+| `ask_first` | `{ function_id, may_allow?, functions?, timeout_ms? }[]` | Functions the gate asks at the same time right before it would hold a call for a person. Each may deny; the allow of one with `may_allow` lets a call run that no rule matched while no `policy` is configured, and nothing else. The strictest answer counts; no answer leaves it to the person. Default `[]`. |
 
 A `never`, `always_ask` or `always_judge` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
@@ -561,6 +562,7 @@ type PendingResolvedEvent = {
   function_id: string;
   outcome: "allow" | "deny" | "timeout" | "aborted";
   reason?: string;              // operator-supplied on deny
+  decided_by?: string;          // the name of the connection the decision came in by
   session_metadata?: Record<string, unknown>;  // tenancy routing, from the record
   resolved_at: number;
 };

@@ -151,9 +151,17 @@ async fn resolve_record(
         ResolveDecision::Allow => floor_refusal(deps, &record).await,
         ResolveDecision::Deny => None,
     };
+    let decided_by = caller_name();
     let payload = match &floor {
         Some(envelope) => deliver_envelope_payload(req, &record, envelope),
-        None => build_payload(deps, req, &record).await,
+        None => {
+            let mut payload = build_payload(deps, req, &record).await;
+            // A folder's answer is not the call's: that one was given before.
+            if record.kind == PendingKind::Function {
+                payload["approval"] = approval_note(req.decision, decided_by.as_deref());
+            }
+            payload
+        }
     };
 
     // An allowed `function` record is marked approved before the resume,
@@ -282,6 +290,8 @@ async fn resolve_record(
                         function_id: deleted.function_id,
                         outcome,
                         reason,
+                        // Another resolve may have settled the call first.
+                        decided_by: decided_by.filter(|_| floor.is_none() && acknowledged),
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
@@ -367,6 +377,7 @@ async fn settle_leftover(deps: &Deps, req: &ResolveRequest, record: &PendingAppr
                     function_id: current.function_id,
                     outcome: ResolvedOutcome::Aborted,
                     reason: None,
+                    decided_by: None,
                     session_metadata: current.session_metadata,
                     resolved_at: now_ms(),
                 })
@@ -437,6 +448,26 @@ async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprov
         }
         ResolveDecision::Deny => deliver_denial_payload(req, record, req.reason.as_deref()),
     }
+}
+
+/// The name of the connection that called this handler.
+fn caller_name() -> Option<String> {
+    iii_sdk::current_invocation()
+        .and_then(|invocation| invocation.caller)
+        .and_then(|caller| caller.worker_name)
+        .filter(|name| !name.is_empty())
+}
+
+/// What the harness keeps on the call's result (`ApprovalNote` there).
+fn approval_note(decision: ResolveDecision, by: Option<&str>) -> Value {
+    let mut note = json!({ "decision": match decision {
+        ResolveDecision::Allow => "allow",
+        ResolveDecision::Deny => "deny",
+    }});
+    if let Some(by) = by {
+        note["by"] = json!(by);
+    }
+    note
 }
 
 /// `grants` goes with every answer to a folder request, even one that names no

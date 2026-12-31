@@ -80,6 +80,7 @@ export const RUNS_ANYTHING: readonly string[] = [
   'cron::schedules::run',
   'engine::queue::enqueue',
   'iii::durable::publish',
+  'queue::enqueue',
   'queue::publish',
   'queue::replace',
   'a2ui::binding::set',

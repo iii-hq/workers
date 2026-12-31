@@ -133,6 +133,9 @@ implementation):
 11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
     function without a mark → **hold** (below)
 
+Before the gate asks a person, at whichever step, it asks the functions of
+[`ask_first`](#functions-that-answer-before-you), if you named any.
+
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
 Inline `rules` are the operator's explicit lines and win, but an `allow` does not lift a hold or
@@ -414,6 +417,47 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   empty list: remove the field, not only its entries, before going back to one.
 - A tool's own hints (`mcp.annotations`) are no mark.
 
+### Functions that answer before you
+
+A rule of your own can answer before the gate asks you:
+
+```yaml
+ask_first:
+  - function_id: office-hours::check   # may refuse, or leave it to you
+  - function_id: receipts::check
+    may_allow: true                    # its allow lets a call run
+    functions: ["mail::send"]          # only asked about these (default: all)
+    timeout_ms: 1000                   # default 2000, below 4000
+```
+
+Right before it would ask you, the gate calls all of them at the same time, with
+the `policy`'s request (credentials replaced) plus `mode` and `why` (`no_rule`,
+`policy`, `always_ask`, `needs_human`, `unmarked`, `sub_agent` or `gate_settings`). Each answers
+`{ decision: "deny" | "needs_approval" | "allow", reason?, rule_id? }`, or `null` when
+it has nothing to say.
+
+- **The strictest answer counts:** `deny`, then `needs_approval`, then `allow`. A
+  function that fails, is late or answers something else leaves it to you, even
+  when another one allows the call.
+- **`allow` counts only with `may_allow: true`,** which needs `functions` with exact
+  ids, no patterns. It counts for this one call, and only when no rule matched it
+  and no `policy` is configured. It lifts neither `always_ask`, a worker's own
+  mark, a sub-agent in another harness, a write to the gate's own entry nor a
+  `rules` list the gate can't read.
+- **An allow doesn't count for what the function didn't see:** when a credential in
+  the call was replaced, the gate asks you. It asks you too while any entry of the
+  list can't be read; a refusal still counts then.
+- **The chat says so:** the call's row reads "Allowed by" and the function, also
+  after a reload (`allowed_by` in the `origin` of its result entry).
+- **A function with `may_allow` speaks for you.** Name only functions of workers
+  you run yourself: it answers in your place.
+- All of them together have the 4 seconds the hook can spare, so one that waits for
+  a call of its own that is held ends in the question to you.
+- They aren't asked about a call that runs or is denied without you, about one you
+  already allowed, or by `approval::evaluate`.
+- A gate older than this list refuses an entry that has the field: remove it
+  before going back to one.
+
 When the configuration entry omits `rules`, the gate denies only this
 worker's own `approval::*` surface; every other call **holds**. On startup the
 worker seeds/backfills the stored entry so `rules` are editable in the console.
@@ -547,7 +591,7 @@ are counted per function and reason) and unordered. Reconcile with one
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
-| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, decided_by?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny; `decided_by` the name of the connection the decision came in by |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the
@@ -664,6 +708,7 @@ stored values are never overwritten except to add a missing `rules` field.
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
   "always_judge": ["web::fetch"],  // the policy is asked first in every mode; no answer holds (default [])
+  "ask_first": [],                 // functions asked before a person is (default [])
   "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
   "ask_unmarked_in_full": false    // true: mode full asks about marked functions and those nobody marked (default false)
 }

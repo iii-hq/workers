@@ -18,7 +18,7 @@ const FOLDER: Record<string, string> = {
   shell: 'ide',
 }
 /** Registered by the engine or by a worker from another repository. */
-const ELSEWHERE = ['mcp::*', 'configuration::*', 'sandbox::*']
+const ELSEWHERE = ['mcp::*', 'configuration::*', 'sandbox::*', 'queue::enqueue']
 
 function source(folder: string): string {
   return readdirSync(join(REPOSITORY, folder, 'src'), {

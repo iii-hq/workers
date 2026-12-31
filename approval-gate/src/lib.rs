@@ -18,6 +18,7 @@
 //! its observers stay pending while a sibling is absent, so the worker also
 //! boots standalone.
 
+pub mod ask_first;
 pub mod config;
 pub mod configuration;
 pub mod credentials;

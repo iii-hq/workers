@@ -90,7 +90,7 @@ fn answer(function_id: &str, outcome: Outcome) -> Result<EvaluateResponse, Appro
 /// The verdict and reason the probe reports for a ladder outcome.
 pub fn response(function_id: &str, outcome: Outcome) -> EvaluateResponse {
     let (verdict, reason) = match outcome {
-        Outcome::Allow => {
+        Outcome::Allow | Outcome::AllowedBy(_) => {
             return EvaluateResponse {
                 verdict: EvaluateVerdict::Allow,
                 reason: None,

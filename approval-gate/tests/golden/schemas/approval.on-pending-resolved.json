@@ -15,6 +15,13 @@
     },
     "description": "Event of `approval::on-pending-resolved` — a pending call left the inbox. Called exactly once per record (gated on the record delete).",
     "properties": {
+      "decided_by": {
+        "description": "The name of the connection the decision came in by (`iii-cli:call`, `browser:…`). Absent when nobody decided (the floor refused the call, or it was cleaned up) or another answer had settled the call first.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -76,6 +83,13 @@
     },
     "description": "Event of `approval::on-pending-resolved` — a pending call left the inbox. Called exactly once per record (gated on the record delete).",
     "properties": {
+      "decided_by": {
+        "description": "The name of the connection the decision came in by (`iii-cli:call`, `browser:…`). Absent when nobody decided (the floor refused the call, or it was cleaned up) or another answer had settled the call first.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "function_call_id": {
         "type": "string"
       },

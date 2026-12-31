@@ -266,6 +266,15 @@ export interface ThoughtMessage extends BaseMessage {
   startedAt?: number
 }
 
+/** How a held call was decided (`origin.approval` of its result entry). */
+export interface ApprovalNote {
+  decision: 'allow' | 'deny'
+  by?: string
+  /** The function of the gate's `ask_first` that let the call run
+   * (`origin.allowed_by`): nobody was asked. */
+  allowedBy?: string
+}
+
 export interface FunctionCallMessage extends BaseMessage {
   role: 'function-call'
   functionId: string
@@ -318,6 +327,9 @@ export interface FunctionCallMessage extends BaseMessage {
   eachTime?: boolean
   /** How the held function's worker describes it — shown in the prompt. */
   described?: string
+  /** How a held call was decided, from its result entry: `by` is the name of
+   * the connection the decision came in by. */
+  approval?: ApprovalNote
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
