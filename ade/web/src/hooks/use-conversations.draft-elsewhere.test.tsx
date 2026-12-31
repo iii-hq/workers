@@ -336,6 +336,18 @@ it('keeps a file that is still being stored', async () => {
   ])
 })
 
+it('keeps only what they wrote on once its beginning was sent from here', async () => {
+  await boot('one')
+  await open()
+  await wait(6_000)
+  elsewhere('one and two')
+  // The composer empties itself into the send.
+  await type('')
+  await wait(600)
+  expect(text()).toBe('and two')
+  expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBe('and two')
+})
+
 it('saves their draft again when a message was sent here meanwhile', async () => {
   await boot()
   const answer = answersLater()
