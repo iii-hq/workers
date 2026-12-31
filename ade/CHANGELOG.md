@@ -131,7 +131,8 @@
   chosen. A worker's list chosen on another device asks once before it is drawn on this one.
 - **A worker can bring themes.** `host.looks.offer('colors', { id, title, look: { light?, dark? } })`: its colours
   stand among the themes in Settings with the worker's name, go through the same guard, and carry
-  no code or CSS. While the worker is away, the colours you chose stay.
+  no code or CSS. While the worker is away, the colours you chose stay, and Settings
+  says so.
 - **The light and the dark theme are one entry each in `configuration`,** `console-colors-light` and
   `console-colors-dark`, so every device follows: `ade:NAME`, `WORKER/ID`, or `saved:ID` for one that
   you or an agent made. A choice a browser made before goes up where none is stored yet.

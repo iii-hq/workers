@@ -7,7 +7,12 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
-import { chooseThemes, chosenTheme, offerColors } from '@/lib/theme/colors'
+import {
+  chooseThemes,
+  chosenTheme,
+  keepCopies,
+  offerColors,
+} from '@/lib/theme/colors'
 import {
   addedThemes,
   deleteHere,
@@ -175,6 +180,12 @@ it('has the colors of a worker beside the others, and says whose they are', () =
   act(() => card()?.click())
   expect(chosenTheme('dark')).toBe('looks/dusk')
   expect(chosen('Dark theme')).toBe('Duskfrom looks')
-  act(() => off())
+  // Its worker goes away: the page stays in its colors, so it stands there still.
+  act(() => {
+    keepCopies()
+    off()
+  })
+  expect(chosen('Dark theme')).toBe('Duskfrom looks, away')
+  act(() => chooseThemes({ dark: 'grove' }))
   expect(card()).toBeUndefined()
 })

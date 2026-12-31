@@ -187,7 +187,7 @@ function ThemeChoice({
             {isBuiltIn(theme.id) ? null : (
               <span className="shrink-0 text-xs text-ink-ghost">
                 {theme.from
-                  ? `from ${theme.from.split('/')[0]}`
+                  ? `from ${theme.from.split('/')[0]}${theme.away ? ', away' : ''}`
                   : theme.by_agent
                     ? 'by an agent'
                     : 'yours'}

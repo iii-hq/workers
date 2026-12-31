@@ -1,7 +1,7 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
 import { CODE_TONE_NAMES } from './code'
 import { plainColor } from './color'
-import { copiedTheme, isWorkerTheme, workerThemes } from './colors'
+import { chosenTheme, copiedTheme, isWorkerTheme, workerThemes } from './colors'
 import { isRole, type Mode } from './palette'
 import { LONGEST, themeIdFrom, themeName } from './theme-name'
 import {
@@ -25,6 +25,8 @@ export interface AddedTheme extends Theme {
   offered?: true
   /** A worker offers it: the script it came from. */
   from?: string
+  /** It is chosen, and its worker isn't running. */
+  away?: true
 }
 
 export const THEMES_KEY = 'iii-themes'
@@ -134,14 +136,24 @@ export function findTheme(id: string): AddedTheme | undefined {
   return [...BUILT_IN_THEMES, ...addedThemes()].find((theme) => theme.id === id)
 }
 
-/** The themes that have colours for this mode. */
+/** The themes that have colours for this mode. A worker's that is chosen stands
+ *  there while its worker is away, too: it is what the page is painted in. */
 export function themesFor(
   mode: Mode,
   added: readonly AddedTheme[],
 ): readonly AddedTheme[] {
-  return [...BUILT_IN_THEMES, ...added, ...workerThemes()].filter(
-    (theme) => theme[mode],
-  )
+  const offered = workerThemes()
+  const chosen = chosenTheme(mode)
+  const away =
+    isWorkerTheme(chosen) && !offered.some((theme) => theme.id === chosen)
+      ? findTheme(chosen)
+      : undefined
+  return [
+    ...BUILT_IN_THEMES,
+    ...added,
+    ...offered,
+    ...(away ? [{ ...away, away: true as const }] : []),
+  ].filter((theme) => theme[mode])
 }
 
 /** Why a theme wasn't kept: the browser has no room, there are too many, or
