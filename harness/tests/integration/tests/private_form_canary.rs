@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -498,7 +499,8 @@ fn shipping(iii: &Arc<IIIClient>, given: &Given) {
     );
 }
 
-/// One conversation of the real harness.
+/// One conversation of the real harness, that a person opens in a window of the
+/// desktop app.
 struct Chat<'a> {
     app: &'a IIIClient,
     model: &'a Model,
@@ -507,11 +509,13 @@ struct Chat<'a> {
 
 impl Chat<'_> {
     async fn say(&self, message: &str, says: impl IntoIterator<Item = Says>) {
+        static TYPED: AtomicUsize = AtomicUsize::new(0);
         self.model.will(&self.id, says);
         let sent = call(
             self.app,
             "harness::send",
             json!({ "session_id": self.id, "message": message, "model": "stand-in", "provider": "stand-in",
+                "idempotency_key": format!("typed-{}", TYPED.fetch_add(1, Ordering::Relaxed)),
                 "options": { "functions": { "allow": ["*"] } } }),
         )
         .await
@@ -690,6 +694,12 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     ] {
         stack.worker(name);
     }
+    let window = connect(&url, "iii-desktop-canary").await;
+    until("the engine to know the window's name", || async {
+        let all = call(&app, "engine::workers::list", json!({})).await.ok()?;
+        all.to_string().contains("iii-desktop-canary").then_some(())
+    })
+    .await;
     let (model, given) = (Model::default(), Given::default());
     let router = connect(&url, "llm-router").await;
     model.register(&router);
@@ -723,7 +733,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     // 1. A key: refused once, then accepted, then used by a worker that
     // repeats it in its answer and in its error.
     let chat = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-key".into(),
     };
@@ -821,7 +831,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     // to a call: an observed event, the error of an observer's target, what a
     // condition says, and what a validator says at the end of a turn.
     let paths = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-paths".into(),
     };
@@ -903,7 +913,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         ),
     ] {
         let gated = Chat {
-            app: &app,
+            app: &window,
             model: &model,
             id: id.into(),
         };
@@ -929,7 +939,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     // the person reads why. The next one is not either, without the key, or
     // half by half they would say which one it is: also after a restart.
     let guesses = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-guesses".into(),
     };
@@ -982,7 +992,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     guesses.quiet().await;
     // Nor in a conversation that this agent opens, where it would be the first.
     let opened = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-opened".into(),
     };
@@ -998,6 +1008,24 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     held(&opened.results("payments::lists", 1).await[0]);
     opened.quiet().await;
     guesses.quiet().await;
+    // A schedule and a script don't say for which agent they open one, so all of
+    // theirs are one conversation: the second list is held for the first one.
+    for (id, lists) in [
+        ("canary-nightly", uses("payments::lists")),
+        ("canary-script", without_it()),
+    ] {
+        model.will(id, [lists, Says::Text("Hm.")]);
+        let sent = json!({ "session_id": id, "message": "Try some keys.", "model": "stand-in",
+            "provider": "stand-in", "options": { "functions": { "allow": ["*"] } } });
+        call(&app, "harness::send", sent).await.unwrap();
+        let theirs = Chat {
+            app: &window,
+            model: &model,
+            id: id.into(),
+        };
+        held(&theirs.results("payments::lists", 1).await[0]);
+        theirs.quiet().await;
+    }
 
     // 1e. A worker writes to an agent as a person's app does, with a key of
     // its own for the message: it is a worker, so its words are cut.
@@ -1006,7 +1034,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         "idempotency_key": "one-of-its-own", "model": "stand-in", "provider": "stand-in" });
     call(&paying, "harness::send", sent).await.unwrap();
     let from_worker = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-worker".into(),
     };
@@ -1021,7 +1049,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     // name (the engine refuses a second one while the first is there): what is
     // typed does not go to it, and the next form says that it came.
     let twice = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-twice".into(),
     };
@@ -1097,7 +1125,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
 
     // 2. Put off, and left after a refusal.
     let later = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-later".into(),
     };
@@ -1144,7 +1172,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
 
     // 3. An address, read one time by a worker that prints it back.
     let parcel = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-once".into(),
     };
@@ -1191,7 +1219,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
 
     // 4. A key that stays as long as its conversation, which is deleted.
     let here = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-here".into(),
     };
@@ -1237,7 +1265,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         stack.worker("database");
         registered(&app, &["database::addPrivateConnection"]).await;
         let shop = Chat {
-            app: &app,
+            app: &window,
             model: &model,
             id: "canary-shop".into(),
         };
@@ -1389,7 +1417,19 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     let again = chat.results("payments::repeats", 2).await[1].to_string();
     assert!(again.matches("[private]").count() >= 5, "{again}");
     chat.quiet().await;
+    // The engine's own word on one function, which the harness goes by.
+    let scrub = async || {
+        let asked = json!({ "function_ids": ["secrets::form::scrub"], "namespace": "default" });
+        let said = call(&app, "engine::functions::info", asked).await.unwrap();
+        assert_eq!(said["functions"][0]["function_id"], "secrets::form::scrub");
+        said["functions"][0]["error"].clone()
+    };
+    assert_eq!(scrub().await, Value::Null);
     stack.stop("secrets");
+    until("the engine to say that it is gone", || async {
+        (scrub().await == "not_found").then_some(())
+    })
+    .await;
     // What a worker sends there cannot be checked, so it is not taken in, and
     // the worker hears it. What a person types is theirs.
     let mut and_again = json!({ "session_id": chat.id, "message": "And again.", "model": "stand-in",
@@ -1406,12 +1446,6 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
             Says::Text("Done."),
         ],
     );
-    let window = connect(&url, "iii-desktop-canary").await;
-    until("the engine to know the window's name", || async {
-        let all = call(&app, "engine::workers::list", json!({})).await.ok()?;
-        all.to_string().contains("iii-desktop-canary").then_some(())
-    })
-    .await;
     and_again["idempotency_key"] = json!("typed-once");
     call(&window, "harness::send", and_again).await.unwrap();
     let held = chat.results("state::get", 1).await;
@@ -1423,7 +1457,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     chat.quiet().await;
     // A conversation without a private value goes on.
     let plain = Chat {
-        app: &app,
+        app: &window,
         model: &model,
         id: "canary-plain".into(),
     };
