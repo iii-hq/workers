@@ -353,3 +353,36 @@ fn blank(id: &str, conversation: &str, person: &str, words: &str) -> Message {
         more: Default::default(),
     }
 }
+
+/// Whom a text tells is who the page marks in it: tests/parse.test.ts of the page has the same names.
+#[tokio::test]
+async fn a_name_typed_in_full_is_of_one_person() {
+    let hub = Hub::new();
+    let team = [
+        ("ana", "Ana Souza"),
+        ("anas", "Ana Souza Lima"),
+        ("caio", "Caio de Sá"),
+    ];
+    let team = team.map(|(name, shown)| Member {
+        name: name.into(),
+        display_name: shown.into(),
+        active: true,
+        ..Member::default()
+    });
+    hub.service.set_team(team.to_vec()).unwrap();
+    let (ana, _) = hub.person("ana").await;
+    ana.hear().await;
+    let core = ana.session.core();
+    for (text, named) in [
+        ("@Ana Souza, look", &["ana"][..]),
+        ("@ana souza lima and @Caio de Sá.", &["anas", "caio"]),
+        ("@Ana Souzada", &[]),
+        ("@ana Silva", &["ana"]),
+    ] {
+        assert_eq!(
+            iii_chat_client::view::mentions(&core, text),
+            named,
+            "{text}"
+        );
+    }
+}

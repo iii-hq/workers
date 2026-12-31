@@ -105,9 +105,10 @@ pub fn named(name: &str) -> Option<&'static str> {
         }
         all
     });
+    let name = name.to_lowercase();
     // As Slack writes some of them: `man-shrugging`.
-    let name = name.to_lowercase().replace('-', "_");
-    NAMES.get(&name).copied()
+    let other = || NAMES.get(&name.replace('-', "_"));
+    NAMES.get(&name).or_else(other).copied()
 }
 
 /// The names in a text as the emoji they mean, but not in code. `own`: those of the team, which stay as they are.
@@ -282,6 +283,7 @@ mod tests {
             (":tada: out!", "🎉 out!"),
             (":white_check_mark: :100: (:x:)", "✅ 💯 (❌)"),
             (":+1::+1:", "👍👍"),
+            (":-1: :man-shrugging:", "👎 🤷‍♂️"),
             (":thinking_face: and :thinking:", "🤔 and 🤔"),
             (":ship_day: at 10:30:15", ":ship_day: at 10:30:15"),
             (
