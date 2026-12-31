@@ -41,10 +41,12 @@ vi.mock('@/lib/iii-client', () => ({
         engine.asked.push(payload.repos)
         return { host: 'github.com', repos: [{ items: engine.pulls }] }
       }
-      const args = payload.args as string[]
       if (engine.noGit) throw new Error('function_not_found')
-      if (args[0] === 'config')
-        return { exit_code: engine.remote ? 0 : 1, stdout: engine.remote }
+      if (id === 'shell::scm::repository')
+        return engine.remote
+          ? { repository: engine.remote, host: 'github.com' }
+          : { repository: null, host: null }
+      const args = payload.args as string[]
       if (args.includes('status'))
         return { exit_code: 0, stdout: engine.status }
       return { exit_code: 1, stdout: '' }
@@ -181,7 +183,7 @@ it('brings an unsent chat back once more was written in it', async () => {
 
 it("opens a pull request's chat, else its page, also while an agent works", async () => {
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  engine.remote = 'remote.origin.url git@github.com:acme/shop.git\n'
+  engine.remote = 'acme/shop'
   const pull = (number: number, reason: string) => ({
     kind: 'pr',
     repo: 'acme/shop',
@@ -218,7 +220,7 @@ it("opens a pull request's chat, else its page, also while an agent works", asyn
 })
 
 it('finds the pull requests later when git could not be asked at first', async () => {
-  engine.remote = 'remote.origin.url git@github.com:acme/shop.git\n'
+  engine.remote = 'acme/shop'
   engine.pulls = [
     {
       kind: 'pr',

@@ -157,9 +157,14 @@ it.each([
   ],
   ['its own, from a worker that lists no remotes', mine, ['me/shop']],
   ['none without a remote', { repository: null, host: null }, []],
+  ['none that is elsewhere', { ...mine, host: 'gitlab.example' }, []],
   [
-    'none that is elsewhere',
-    { ...mine, host: 'gitlab.example', remotes: [] },
+    'none that is elsewhere, with its remotes',
+    {
+      ...mine,
+      host: 'gitlab.example',
+      remotes: [{ name: 'origin', ...mine, host: 'gitlab.example' }],
+    },
     [],
   ],
 ])('asks the worker for the repositories: %s', async (_, answer, repos) => {
