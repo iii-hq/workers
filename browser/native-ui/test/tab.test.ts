@@ -498,6 +498,14 @@ eachApp('the mobile user agent (design §9.3)', () => {
       { session_id: 'asks', url: 'https://admin.acme.example/', holder: { kind: 'asked', conversation } },
       { session_id: 'did', url: 'https://shop.acme.example/pay', conversation, holder: null },
       { session_id: 'slept', url: 'https://shop.acme.example/lamp', conversation, active: false },
+      { session_id: 'came', url: 'https://shop.acme.example/desk', conversation, active: false },
+      {
+        session_id: 'dozed',
+        url: 'https://shop.acme.example/size',
+        conversation,
+        active: false,
+        holder: { kind: 'agent', conversation },
+      },
     ]
     const { host } = await start({ tabs })
     for (const id of ['has', 'asks', 'did']) {
@@ -505,6 +513,25 @@ eachApp('the mobile user agent (design §9.3)', () => {
       await host.emit('screen', 'frame', [412, 780, true])
       expect(callsOf(host, 'browser::history')).toEqual([])
     }
+    // Nor one that slept while an agent had it: it may have gone on there by now.
+    await openTab(host, 'dozed')
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // And once that agent is gone, what it did there is still not loaded away.
+    await host.emitObserved('browser::on-session-updated', {
+      session_id: 'dozed',
+      active: true,
+      holder: null,
+      timestamp: 1,
+    })
+    await host.emit('screen', 'frame', [780, 412, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
+    // Nor one that an agent came to and left while its first picture was on the way.
+    await openTab(host, 'came')
+    for (const holder of [{ kind: 'agent', conversation, since: 1 }, null])
+      await host.emitObserved('browser::on-session-updated', { session_id: 'came', active: true, holder, timestamp: 1 })
+    await host.emit('screen', 'frame', [412, 780, true])
+    expect(callsOf(host, 'browser::history')).toEqual([])
     // One that slept loads its page anew: nothing is there to lose.
     await openTab(host, 'slept')
     await host.emit('screen', 'frame', [412, 780, true])
