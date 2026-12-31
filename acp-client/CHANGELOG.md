@@ -32,11 +32,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
-- **Side chats in every agent's conversations.** `describe` declares `fork`, and
-  the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
-  a copy of a chat the options picked in the original, before the copy's first
-  turn. The copy's agent gets the messages up to there as text. Needs the
-  harness that calls it; an older one ignores it.
+- **An `iii call` from an agent's shell says whose conversation it is for.** Some
+  functions take the caller's own conversation and say so in their metadata
+  (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
+  to remember to give it. The worker puts it in `III_CALL_DEFAULTS`, which `iii
+  call` reads since iii 0.27, with the defaults in the entry's own `env`. A
+  call that says another conversation still says that one. An entry with
+  `"III_CALL_DEFAULTS": ""` in its `env` gets none.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
@@ -50,6 +52,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **Side chats in every agent's conversations.** `describe` declares `fork`, and
+  the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
+  a copy of a chat the options picked in the original, before the copy's first
+  turn. The copy's agent gets the messages up to there as text. Needs the
+  harness that calls it; an older one ignores it.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
