@@ -1,16 +1,16 @@
 //! A conversation's title, written once from the person's first message.
 //!
-//! Once a send is accepted, in the background, `writing::title` names the
-//! conversation, whichever harness runs it. The `writing` worker picks a small
+//! Once a send is accepted, in the background, `router::title` names the
+//! conversation, whichever harness runs it. The router picks a small
 //! model and knows the person's rules for titles; the conversation's own model
 //! is never asked.
 //!
 //! Only an empty title or a client's provisional one (`title_by: "client"`)
 //! is replaced, and the new one is marked `title_by: "harness"`. After that
 //! the title stays until a person renames the conversation. When nothing can
-//! write now (no model, or no `writing` worker), the provisional title stays
-//! and the next message tries again. Imported and automated conversations,
-//! sub-agents and side chats are not named.
+//! write now (no model, or a router older than `router::title`), the
+//! provisional title stays and the next message tries again. Imported and
+//! automated conversations, sub-agents and side chats are not named.
 //!
 //! While a title is being written the conversation says so
 //! (`title_writing_at_ms`), so that every client can show it. A rename at any
@@ -51,12 +51,12 @@ const UNTITLED: &str = "New chat";
 /// Metadata key: since when a title is being written. A client ignores one
 /// older than two minutes: the harness stopped meanwhile.
 pub const WRITING_AT: &str = "title_writing_at_ms";
-const WRITE_ID: &str = "writing::title";
+const WRITE_ID: &str = "router::title";
 /// How a message names another chat.
 const CHAT_MENTION: &str = "@session(id=\"";
 /// More chats than this in one message don't make its title clearer.
 const MAX_CHATS: usize = 5;
-/// `writing` answers within 100 seconds.
+/// `router::title` answers within 100 seconds.
 const WRITE_TIMEOUT_MS: u64 = 120_000;
 
 /// How the job ended: for logs and tests.
@@ -314,7 +314,7 @@ async fn name(
     let answer = match write(deps, session_id, request(summary, first)).await {
         Ok(title) => Some(title),
         // Asking again won't help.
-        Err(why) if why.code == "writing/bad_answer" => None,
+        Err(why) if why.code == "router/bad_answer" => None,
         Err(why) => return Outcome::Failed(why.message),
     };
     let now = session.summary(session_id).await;
@@ -371,13 +371,13 @@ async fn forget(session: &SessionClient, session_id: &str) {
     }
 }
 
-/// Why `writing::title` gave none: its error's code and message.
+/// Why `router::title` gave none: its error's code and message.
 struct NoTitle {
     code: String,
     message: String,
 }
 
-/// What `writing::title` is asked: the person can have rules of their own for
+/// What `router::title` is asked: the person can have rules of their own for
 /// a project.
 fn request(summary: &SessionSummary, text: &str) -> Value {
     let mut request = json!({ "kind": "chat", "text": text });
@@ -419,7 +419,7 @@ async fn write(deps: &Deps, session_id: &str, payload: Value) -> Result<String, 
     );
     if title.is_empty() {
         return Err(NoTitle {
-            code: "writing/bad_answer".into(),
+            code: "router/bad_answer".into(),
             message: format!("{WRITE_ID} answered no title"),
         });
     }

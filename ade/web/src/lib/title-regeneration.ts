@@ -11,7 +11,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 
 export const REGENERATE_TITLE_FUNCTION_ID = 'harness::regenerate-title'
-/** `writing` answers within 100 seconds. */
+/** `router::title` answers within 100 seconds. */
 const TIMEOUT_MS = 120_000
 
 export interface TitleNotice {

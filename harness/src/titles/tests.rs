@@ -1,6 +1,6 @@
 //! Titles from the first message: the rules pure, and the whole job over an
 //! isolated SDK transport (a fake engine with a session store,
-//! `writing::title` and state). No live engine.
+//! `router::title` and state). No live engine.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -161,13 +161,13 @@ fn skips_external_and_automation_conversations() {
 struct Data {
     meta: Value,
     messages: Vec<Value>,
-    /// What `writing::title` answers; `Err` is the error's code.
+    /// What `router::title` answers; `Err` is the error's code.
     written: Option<Result<Value, String>>,
     /// What `session::list` lists.
     sessions: Vec<Value>,
     /// The `next_cursor` every `session::list` page carries.
     list_cursor: Option<String>,
-    /// Applied to `meta` when `writing::title` is called (top-level keys,
+    /// Applied to `meta` when `router::title` is called (top-level keys,
     /// `metadata` merged): someone writing while the model answers.
     on_write: Option<Value>,
     state: BTreeMap<(String, String), Value>,
@@ -226,7 +226,7 @@ impl Data {
             "session::list" => {
                 json!({ "sessions": self.sessions, "next_cursor": self.list_cursor })
             }
-            "writing::title" if self.on_write.is_some() => {
+            "router::title" if self.on_write.is_some() => {
                 let written = self.on_write.take().unwrap_or_default();
                 for (key, value) in written.as_object().into_iter().flatten() {
                     if key == "metadata" {
@@ -240,7 +240,7 @@ impl Data {
                 self.calls.pop();
                 return self.rpc(function, p);
             }
-            "writing::title" => match self.written.clone() {
+            "router::title" => match self.written.clone() {
                 Some(Ok(answer)) => answer,
                 Some(Err(code)) => return Err((code, "no title".into())),
                 None => Value::Null,
@@ -391,7 +391,7 @@ async fn a_conversation_is_named_once_from_its_first_message() {
         let fake = Fake::new(meta).await;
         assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
         assert_eq!(
-            fake.calls_to("writing::title"),
+            fake.calls_to("router::title"),
             [json!({ "kind": "chat", "text": FIRST })]
         );
         let patches = fake.calls_to("session::patch-meta");
@@ -408,7 +408,7 @@ async fn a_conversation_is_named_once_from_its_first_message() {
         assert_eq!(fake.meta()["metadata"], json!({ "title_by": "harness" }));
         // The next message: the title stays, and nothing is asked.
         assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
-        assert_eq!(fake.calls_to("writing::title").len(), 1);
+        assert_eq!(fake.calls_to("router::title").len(), 1);
         assert!(fake.calls_to("router::complete").is_empty());
     }
 }
@@ -438,7 +438,7 @@ async fn a_chat_that_goes_on_with_another_is_named_with_that_name_in_sight() {
     assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
     let asked = r#"Go on with the chat "Dark \"mode\" by the system", not with @session(id="s_new") or @session(id="s_main")."#;
     assert_eq!(
-        fake.calls_to("writing::title"),
+        fake.calls_to("router::title"),
         [json!({ "kind": "chat", "text": asked })]
     );
 }
@@ -459,15 +459,15 @@ async fn a_name_somebody_gave_stays() {
             Outcome::Skipped("named"),
             "{metadata}"
         );
-        assert!(fake.calls_to("writing::title").is_empty());
+        assert!(fake.calls_to("router::title").is_empty());
     }
 }
 
-/// Nothing can write now, or there is no `writing` worker: the opening words
-/// stay provisional, and the next message tries again.
+/// Nothing can write now, or the router is older than `router::title`: the
+/// opening words stay provisional, and the next message tries again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_model_the_next_message_tries_again() {
-    for code in ["writing/no_model", "function_not_found"] {
+    for code in ["router/no_model", "function_not_found"] {
         let fake = Fake::new(provisional()).await;
         fake.data.lock().unwrap().written = Some(Err(code.into()));
         assert!(matches!(
@@ -487,7 +487,7 @@ async fn without_a_model_the_next_message_tries_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rename_after_a_failed_title_is_kept() {
     let fake = Fake::new(provisional()).await;
-    fake.data.lock().unwrap().written = Some(Err("writing/no_model".into()));
+    fake.data.lock().unwrap().written = Some(Err("router/no_model".into()));
     assert!(matches!(
         run(&fake.deps, "s_main").await,
         Outcome::Failed(_)
@@ -572,11 +572,11 @@ async fn a_name_from_before_this_harness_is_kept() {
         assert_eq!(run(&fake.deps, "s_main").await, outcome, "{name}");
         if outcome == Outcome::Skipped("named") {
             assert_eq!(fake.meta()["title"], name);
-            assert!(fake.calls_to("writing::title").is_empty());
+            assert!(fake.calls_to("router::title").is_empty());
             // The next message changes nothing either.
             assert_eq!(run(&fake.deps, "s_main").await, outcome);
             assert_eq!(fake.meta()["title"], name);
-            assert!(fake.calls_to("writing::title").is_empty());
+            assert!(fake.calls_to("router::title").is_empty());
         }
     }
 }
@@ -609,7 +609,7 @@ async fn a_bad_answer_settles_the_opening_words() {
         (untitled(), FIRST),
     ] {
         let fake = Fake::new(meta).await;
-        fake.data.lock().unwrap().written = Some(Err("writing/bad_answer".into()));
+        fake.data.lock().unwrap().written = Some(Err("router/bad_answer".into()));
         assert_eq!(run(&fake.deps, "s_main").await, title(words));
         assert_eq!(fake.meta()["metadata"]["title_by"], "harness");
     }
@@ -628,7 +628,7 @@ async fn a_rename_while_the_model_answers_is_kept() {
         );
         // The next message changes nothing either.
         assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
-        assert_eq!(fake.calls_to("writing::title").len(), 1);
+        assert_eq!(fake.calls_to("router::title").len(), 1);
         assert_eq!(fake.meta()["title"], "My retry notes");
         assert!(fake.meta()["metadata"].get(WRITING_AT).is_none());
     }
@@ -647,7 +647,7 @@ async fn a_name_the_agent_gave_meanwhile_gives_way_to_a_title_only() {
     {
         let mut data = fake.data.lock().unwrap();
         data.on_write = Some(agent);
-        data.written = Some(Err("writing/bad_answer".into()));
+        data.written = Some(Err("router/bad_answer".into()));
     }
     assert_eq!(
         run(&fake.deps, "s_main").await,
@@ -701,7 +701,7 @@ fn renamed() -> Value {
 async fn a_title_is_written_again_from_the_whole_conversation() {
     let fake = Fake::new(renamed()).await;
     assert_eq!(again(&fake).await, Ok(regenerate::Status::Renamed));
-    let asked = &fake.calls_to("writing::title")[0];
+    let asked = &fake.calls_to("router::title")[0];
     assert_eq!(asked["previous_title"], "My notes");
     assert_eq!(asked["scope"], json!(["project:prj_1"]));
     let text = asked["text"].as_str().unwrap();
@@ -739,8 +739,8 @@ async fn a_provisional_title_that_still_fits_is_settled() {
 async fn why_there_is_no_new_title_is_said() {
     let fake = Fake::new(renamed()).await;
     for code in [
-        "writing/no_model",
-        "writing/bad_answer",
+        "router/no_model",
+        "router/bad_answer",
         "function_not_found",
     ] {
         fake.data.lock().unwrap().written = Some(Err(code.into()));

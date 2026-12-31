@@ -24,7 +24,6 @@ import {
   Monitor,
   Network,
   Palette,
-  PenLine,
   Radio,
   Route,
   ScanSearch,
@@ -141,7 +140,6 @@ const CONFIGURATION_ICONS: Record<string, LucideIcon> = {
   web: Globe2,
   workflow: Workflow,
   worktree: GitBranch,
-  writing: PenLine,
 }
 
 /** Stable operator-facing names. Registration metadata remains useful for the
@@ -198,7 +196,6 @@ const CONFIGURATION_NAMES: Record<string, string> = {
   web: 'Web',
   workflow: 'Workflow',
   worktree: 'Worktree',
-  writing: 'Writing',
 }
 
 interface ConfigurationProps {
