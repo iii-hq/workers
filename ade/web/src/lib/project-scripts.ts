@@ -125,6 +125,18 @@ const ALLOWED_MAX = 500
     that was taken back. It counts before what is stored. */
 const allowedHere = new Map<string, string>()
 
+const listeners = new Set<() => void>()
+
+/** Hear of every yes that is given or taken back, also in another tab. */
+export function onScriptAnswers(listener: () => void): () => void {
+  listeners.add(listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', listener)
+  }
+}
+
 const keyOf = (projectId: string, script: ScriptCommand) =>
   JSON.stringify([projectId, script.id])
 
@@ -192,6 +204,7 @@ function keepAnswers(answers: readonly (readonly [string, string])[]): void {
     // This page knows it until it goes; the next one asks again.
     for (const [key, terms] of answers) allowedHere.set(key, terms)
   }
+  for (const listener of listeners) listener()
 }
 
 /** For tests: a page that has just been opened. */

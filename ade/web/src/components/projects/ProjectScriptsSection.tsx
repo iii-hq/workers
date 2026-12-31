@@ -5,9 +5,9 @@ import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/shadcn/input'
 import { Textarea } from '@/components/shadcn/textarea'
 import { IconButton } from '@/components/ui/IconButton'
+import { useScriptAllowed } from '@/hooks/use-script-allowed'
 import {
   forgetScripts,
-  isAllowed,
   newProjectScript,
   PROJECT_DIR_ENV,
   PROJECT_SCRIPTS_MAX,
@@ -169,7 +169,7 @@ function ScriptYes({
   name: string
 }) {
   const [takenBack, setTakenBack] = useState(false)
-  const allowed = isAllowed(project, script)
+  const allowed = useScriptAllowed(project, script)
   if (!allowed && !takenBack) return null
   return (
     <div className="flex min-h-7 items-center gap-2 text-xs text-ink-faint">

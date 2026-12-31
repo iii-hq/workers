@@ -19,6 +19,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { useScriptAllowed } from '@/hooks/use-script-allowed'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { isChatArchived } from '@/lib/chat-list-arrangement'
 import { errText } from '@/lib/errors'
@@ -283,6 +284,8 @@ export function ArchiveChatHost({
   }, [])
 
   const shown = queue[0]
+  const asks = shown?.kind === 'asks' ? shown.ending : undefined
+  const allowed = useScriptAllowed(asks?.project, asks?.script)
   if (!shown) return null
   if (shown.kind === 'asks') {
     const { ending } = shown
@@ -291,7 +294,7 @@ export function ArchiveChatHost({
       <Question
         key={shown.key}
         title={`Run ${readableCommand(script.name)} and archive?`}
-        text={`The project runs this command in the worktree of “${chat.title}” when you archive that chat.${isAllowed(project, script) ? '' : " You haven't allowed it yet."}`}
+        text={`The project runs this command in the worktree of “${chat.title}” when you archive that chat.${allowed ? '' : " You haven't allowed it yet."}`}
         command={script.command}
         folders={project.folders}
         note={runsByItself({ ...script, on_done: false })}
