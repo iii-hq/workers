@@ -118,6 +118,17 @@ async fn frame(wire: &Wire, what: &str, is: impl Fn(&Value) -> bool) -> Value {
     panic!("{what} never came");
 }
 
+/// The worker and its home, gone when the test ends, also when it fails.
+struct Worker(std::process::Child, std::path::PathBuf);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_payload_goes_to_the_traces() {
     const TYPED: &str = "made-up-Passw0rd";
@@ -143,7 +154,7 @@ async fn no_payload_goes_to_the_traces() {
         let runs = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(home.join(tool), runs).unwrap();
     }
-    let mut worker = Command::new(env!("CARGO_BIN_EXE_ios-simulator"))
+    let worker = Command::new(env!("CARGO_BIN_EXE_ios-simulator"))
         .args(["--url", &url])
         .env("HOME", &home)
         .env("III_COMPOSE_DIR", &home)
@@ -157,6 +168,7 @@ async fn no_payload_goes_to_the_traces() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let worker = Worker(worker, home.clone());
 
     let on = "00000000-0000-4000-8000-0000000000AA";
     let mut refused = Vec::new();
@@ -194,9 +206,7 @@ async fn no_payload_goes_to_the_traces() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _ = worker.kill();
-    let _ = worker.wait();
-    let _ = std::fs::remove_dir_all(&home);
+    drop(worker);
 
     assert!(all_ended(), "a span never came: nothing was checked");
     // It got as far as the key itself.

@@ -89,6 +89,17 @@ async fn frame(wire: &Wire, what: &str, is: impl Fn(&Value) -> bool) {
     panic!("{what} never came");
 }
 
+/// The worker and its home, gone when the test ends, also when it fails.
+struct Worker(std::process::Child, std::path::PathBuf);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typed_text_and_pictures_stay_out_of_the_traces() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -106,7 +117,7 @@ async fn typed_text_and_pictures_stay_out_of_the_traces() {
     let home =
         std::env::temp_dir().join(format!("browser-traces-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir(&home).unwrap();
-    let mut worker = Command::new(env!("CARGO_BIN_EXE_browser"))
+    let worker = Command::new(env!("CARGO_BIN_EXE_browser"))
         .args(["--url", &url])
         .env("HOME", &home)
         .env("TMPDIR", &home)
@@ -120,6 +131,7 @@ async fn typed_text_and_pictures_stay_out_of_the_traces() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let worker = Worker(worker, home.clone());
 
     // The last one shows that the others' payloads would be there.
     let names = [
@@ -174,9 +186,7 @@ async fn typed_text_and_pictures_stay_out_of_the_traces() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _ = worker.kill();
-    let _ = worker.wait();
-    let _ = std::fs::remove_dir_all(&home);
+    drop(worker);
     for name in names {
         let span = format!("execute browser::{name}");
         assert!(traced(&span), "`{span}` never came: nothing was checked");

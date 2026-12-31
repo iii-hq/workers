@@ -200,7 +200,10 @@ impl PtyManager {
         })
         .await
         .map_err(|error| format!("terminal spawn task failed: {error}"))?
-        .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        .map_err(|error| {
+            let text = error.to_string();
+            format!("terminal spawn failed: {}", spawn_reason(&text))
+        })?;
 
         let session_id = Uuid::new_v4().to_string();
         let control = SessionControl::new(&caller_worker_id, &req.output_function_id);
@@ -835,6 +838,17 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
     );
 }
 
+/// Why a program did not start. On Windows the library's text for it holds the
+/// whole command line: only the system's reason is kept.
+fn spawn_reason(text: &str) -> &str {
+    match text.strip_prefix("CreateProcessW ") {
+        Some(rest) => rest
+            .rsplit_once(" failed: ")
+            .map_or("the program could not be started", |(_, why)| why),
+        None => text,
+    }
+}
+
 fn spawn_process(
     cwd: &Path,
     cols: u16,
@@ -1281,6 +1295,23 @@ mod tests {
     use crate::code::path::PathResolver;
 
     use super::*;
+
+    #[test]
+    fn a_program_that_did_not_start_is_told_without_its_command_line() {
+        let windows = "CreateProcessW `\"mysql\" \"-pmade-up\"` in cwd `Some(\"C:\\\\x\")` failed: \
+             The system cannot find the file specified. (os error 2)";
+        assert_eq!(
+            super::spawn_reason(windows),
+            "The system cannot find the file specified. (os error 2)"
+        );
+        let unreadable = "CreateProcessW `\"mysql\" \"-pmade-up\"`";
+        assert_eq!(
+            super::spawn_reason(unreadable),
+            "the program could not be started"
+        );
+        let elsewhere = "No such file or directory (os error 2)";
+        assert_eq!(super::spawn_reason(elsewhere), elsewhere);
+    }
 
     #[derive(Debug)]
     struct HarnessOpen {

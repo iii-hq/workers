@@ -105,6 +105,17 @@ async fn frame(wire: &Wire, what: &str, is: impl Fn(&Value) -> bool) -> Value {
     panic!("{what} never came");
 }
 
+/// The worker and its home, gone when the test ends, also when it fails.
+struct Worker(std::process::Child, std::path::PathBuf);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_payload_goes_to_the_traces() {
     const CODE: &str = "made-up-code-7431#state";
@@ -133,7 +144,7 @@ async fn no_payload_goes_to_the_traces() {
             command.env_remove(&name);
         }
     }
-    let mut worker = command
+    let worker = command
         .args(["--url", &url])
         .env("HOME", &home)
         .env("TMUX_TMPDIR", &home)
@@ -143,6 +154,7 @@ async fn no_payload_goes_to_the_traces() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let worker = Worker(worker, home.clone());
 
     let mut refused = Vec::new();
     for (name, data) in [
@@ -208,9 +220,7 @@ async fn no_payload_goes_to_the_traces() {
             "`{span}` never came: nothing was checked"
         );
     }
-    let _ = worker.kill();
-    let _ = worker.wait();
-    let _ = std::fs::remove_dir_all(&home);
+    drop(worker);
 
     for told in [CODE, "7431"] {
         assert!(

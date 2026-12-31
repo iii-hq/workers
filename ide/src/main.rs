@@ -182,12 +182,16 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
-/// Logs what `filter` asks for, without the websocket library's own lines,
-/// which stay off whatever it says.
+/// Logs what `filter` asks for, without the websocket library's own lines
+/// and the terminal library's, which stay off whatever it says: the first are
+/// whole messages, the second a command line that did not start.
 fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
     let no_websocket = filter_fn(|meta| {
         let library = meta.target().split("::").next();
-        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+        !matches!(
+            library,
+            Some("tungstenite" | "tokio_tungstenite" | "portable_pty")
+        )
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -966,6 +970,7 @@ mod tests {
             assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
             assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
             assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(!tracing::enabled!(target: "portable_pty::win::psuedocon", Level::ERROR));
             assert!(tracing::enabled!(target: "ide", Level::TRACE));
         });
     }
