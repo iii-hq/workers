@@ -466,10 +466,9 @@ impl HookRegistry {
             by,
             held_by: held_by.map(str::to_string),
             // What the model reads: a side chat's values are masked there.
-            reason: ContentBlock::join_text(&crate::side_chat::consult::mask::result(
-                record,
-                &result.content,
-            )),
+            reason: ContentBlock::join_text(
+                &crate::side_chat::consult::mask::result(record, result.clone()).content,
+            ),
         });
         if last_word {
             self.tell(point, &record.session_id, || input);
