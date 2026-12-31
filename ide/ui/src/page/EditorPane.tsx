@@ -71,8 +71,9 @@ export { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 export type ReadOnlyReason = 'binary' | 'truncated' | null
 
 /** Where "Add to Chat" put a reference: in a chat's composer, or nowhere,
-    because several chats are open and the console would not guess. */
-export type ReferenceDelivery = 'composed' | 'ambiguous'
+    because several chats are open and the console would not guess, or because
+    none can open here. */
+export type ReferenceDelivery = 'composed' | 'ambiguous' | 'unavailable'
 
 /** How long a note about a reference stays over the code. */
 const REFERENCE_NOTE_MS = 4000
@@ -414,8 +415,11 @@ function EditorPaneView({
               shortcut: 'Mod+L',
               run: (selection: CodeEditorSelection) => {
                 const range = selectionLines(selection)
-                if (onAddToChat(reference(range)) === 'ambiguous') {
+                const landed = onAddToChat(reference(range))
+                if (landed === 'ambiguous') {
                   copy(range, 'More than one chat is open, so %s was copied. Paste it into the one you mean.')
+                } else if (landed === 'unavailable') {
+                  copy(range, 'There is no chat here, so %s was copied. Paste it into any chat.')
                 }
               },
             },

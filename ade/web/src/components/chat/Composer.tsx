@@ -1368,7 +1368,8 @@ export function Composer({
         for (const [i, one] of picked.entries()) {
           const source = sources?.[i]
           // Twice in one go: the last one counts.
-          if (source && sources?.lastIndexOf(source) !== i) continue
+          if (source && sources?.lastIndexOf(source, files.length - 1) !== i)
+            continue
           const older = copyOf(source, attachmentsRef.current)
           // The very same once more: it is there already.
           if (await sameBytes(older?.file, one.file)) continue

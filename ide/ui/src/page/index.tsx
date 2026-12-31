@@ -1921,9 +1921,8 @@ export function ShellExplorerPage({
   const addReferenceToChat = useMemo(() => {
     if (!composeInChat) return undefined
     return (reference: string): ReferenceDelivery =>
-      composeInChat({ text: reference, inline: true, beside: 'ext:ide', ifUnambiguous: true }) === 'ambiguous'
-        ? 'ambiguous'
-        : 'composed'
+      // An older console says nothing when it has taken it.
+      composeInChat({ text: reference, inline: true, beside: 'ext:ide', ifUnambiguous: true }) || 'composed'
   }, [composeInChat])
   // The chat beside the IDE without a selection: the console's chat, to the
   // right of this pane (reused where the workspace already shows it).
