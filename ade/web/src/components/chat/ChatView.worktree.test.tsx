@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { type ChatStart, isChatStarting, stopChatStart } from '@/lib/chat-start'
-import { heldMessages, isMessageHeld, releaseMessage } from '@/lib/held-message'
+import type { FolderSetup } from '@/lib/folder-setup'
+import {
+  heldMessages,
+  holdMessage,
+  isMessageHeld,
+  releaseMessage,
+} from '@/lib/held-message'
 import type { Conversation, Message } from '@/types/chat'
 import type { ComposerSubmitPayload } from './Composer'
+import type { FolderSetupCard } from './FolderSetupCard'
 
 const mocks = vi.hoisted(() => ({
   validate: vi.fn<(dir: string) => Promise<unknown>>(),
@@ -20,6 +27,7 @@ const mocks = vi.hoisted(() => ({
     messages: Message[]
     isThinking?: boolean
     thinkingDetail?: string
+    setupCard?: ReactElement<ComponentProps<typeof FolderSetupCard>>
   },
   models: [{ id: 'openai::one', label: 'one' }],
   keys: ['openai::one'],
@@ -27,6 +35,10 @@ const mocks = vi.hoisted(() => ({
   order: [] as string[],
   start: vi.fn<(chat: unknown) => Promise<ChatStart | null>>(),
   session: vi.fn(),
+  typed: undefined as string | undefined,
+  setup: null as FolderSetup | null,
+  resumes: false,
+  choose: vi.fn(),
   setDraftText: vi.fn(),
   setDraftAttachments: vi.fn(),
   append: vi.fn(),
@@ -56,6 +68,16 @@ vi.mock('@/lib/chat-start', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   startNewChat: mocks.start,
 }))
+vi.mock('@/lib/chat-folder-setup', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  folderSetup: () => mocks.setup,
+  chooseSetup: mocks.choose,
+  resumesSetup: async () => {
+    const { resumes } = mocks
+    mocks.resumes = false
+    return resumes
+  },
+}))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   validateWorkspaceDir: mocks.validate,
@@ -81,7 +103,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
       mocks.order.push('session')
       mocks.session(...args)
     },
-    getDraftText: () => undefined,
+    getDraftText: () => mocks.typed,
     getDraftAttachments: () => undefined,
     setDraftText: mocks.setDraftText,
     setDraftAttachments: mocks.setDraftAttachments,
@@ -171,6 +193,9 @@ beforeEach(async () => {
   mocks.gone = false
   mocks.changes = null
   mocks.formed = undefined
+  mocks.typed = undefined
+  mocks.setup = null
+  mocks.resumes = false
   mocks.validate.mockResolvedValue({ ok: true, path: '/w/acme' })
   host = document.createElement('div')
   document.body.append(host)
@@ -312,6 +337,60 @@ it('gives the message and its files back when it is stopped, from any view', asy
   mocks.start.mockResolvedValue(inWorktree)
   await send()
   expect(mocks.stream).toHaveBeenCalledOnce()
+})
+
+it('shows the steps in place of the waiting line, with its three ways out', async () => {
+  mocks.setup = {
+    id: 's',
+    revision: 1,
+    phase: 'failed',
+    startedAt: 1,
+    steps: [],
+  }
+  const wait = await sendAndWait()
+  await show(draft)
+  expect(mocks.list?.isThinking).toBe(false)
+  const card = mocks.list?.setupCard?.props
+  expect(card?.setup).toBe(mocks.setup)
+  card?.onTryAgain?.()
+  card?.onWorkLocally?.()
+  expect(mocks.choose.mock.calls).toEqual([
+    ['c-new', 'again'],
+    ['c-new', 'local'],
+  ])
+  await act(async () => card?.onCancel?.())
+  await wait.sent()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+})
+
+it('goes on by itself after a reload in the middle, and only once', async () => {
+  // What the page before this one was sending, and words typed since.
+  holdMessage(draft, 'Go', [])
+  mocks.resumes = true
+  mocks.typed = 'Go\n\nand hur'
+  mocks.start.mockResolvedValue(inWorktree)
+  await show(draft)
+  await vi.waitFor(() => expect(mocks.stream).toHaveBeenCalledOnce())
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'and hur')
+  expect(mocks.session).toHaveBeenCalledWith(
+    'c-new',
+    'Go',
+    expect.objectContaining({ workingDir: '/w/acme.chat-1' }),
+  )
+  await show(draft)
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(mocks.stream).toHaveBeenCalledOnce()
+})
+
+it('leaves a message alone that was changed after the reload', async () => {
+  holdMessage(draft, 'Go', [])
+  mocks.resumes = true
+  mocks.typed = 'Go on'
+  await show(draft)
+  await vi.waitFor(() => expect(mocks.resumes).toBe(false))
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(mocks.start).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).not.toHaveBeenCalled()
 })
 
 it('sends nothing when the worktree cannot be made, and gives the text back', async () => {

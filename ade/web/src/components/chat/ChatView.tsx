@@ -37,7 +37,11 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useChatStarting, useMakingWorktree } from '@/hooks/use-chat-starting'
+import {
+  useChatStarting,
+  useFolderSetup,
+  useMakingWorktree,
+} from '@/hooks/use-chat-starting'
 import { useClaudePermissionMode } from '@/hooks/use-claude-permission-mode'
 import {
   harnessStartingModel,
@@ -66,6 +70,7 @@ import {
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useResumedSetup } from '@/hooks/use-resumed-setup'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -148,6 +153,7 @@ import {
   useQuoteHighlights,
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { chooseSetup } from '@/lib/chat-folder-setup'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import {
   asItsChat,
@@ -201,6 +207,7 @@ import {
   holdSent,
   releaseMessage,
   returnMessage,
+  takeWhole,
 } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
@@ -267,6 +274,7 @@ import {
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
+import { messageGoesOut, writing } from '@/lib/worktree-ahead'
 import {
   consoleClaimFor,
   recordConsoleClaim,
@@ -352,6 +360,7 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FolderSetupCard } from './FolderSetupCard'
 import type { FolderRequest } from './folder-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -1170,6 +1179,7 @@ export function ChatView({
     folderProblem?.dir === conversationWorkingDir ? folderProblem.message : null
   const chatStarting = useChatStarting(conversation.id)
   const makingWorktree = useMakingWorktree(conversation.id)
+  const folderSetup = useFolderSetup(conversation.id)
   const conversationNowRef = useRef(conversation)
   conversationNowRef.current = conversation
   // Its session was made by this view, also before the chat shows it.
@@ -2931,8 +2941,9 @@ export function ChatView({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       conversationsCtx?.setDraftText(conversation.id, text)
+      if (backend.id === 'real') writing(conversationNowRef.current, text)
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, backend.id],
   )
   const noteFirstMessage = useCallback(
     (sent: Omit<FirstMessage, 'folder'>) =>
@@ -3319,6 +3330,7 @@ export function ChatView({
           // and its project with it.
           const { projectId, keepFolder, noProject, pickedWorktree } =
             conversationNowRef.current
+          messageGoesOut(conversationId)
           try {
             const made = await orStopped(
               startNewChat({
@@ -4348,6 +4360,35 @@ export function ChatView({
       announcer.announceAssertive(text)
     },
     [onAppendMessage, conversation.id, announcer],
+  )
+  useResumedSetup(
+    conversation.draft &&
+      !side &&
+      !submitBlocked &&
+      connectionState === 'connected' &&
+      // Until the list is read, nobody knows whether it has started after all.
+      !conversationsCtx?.conversationsLoading &&
+      !conversationsCtx?.conversationsError &&
+      effectiveModel
+      ? conversation.id
+      : null,
+    () => {
+      const { id } = conversation
+      const found = takeWhole(
+        id,
+        conversationsCtx?.getDraftText(id) ?? '',
+        conversationsCtx?.getDraftAttachments(id) ?? [],
+      )
+      if (!found) return false
+      const { message, rest } = found
+      conversationsCtx?.setDraftText(id, rest.text)
+      conversationsCtx?.setDraftAttachments(id, rest.attachments, {
+        reason: 'submit',
+      })
+      refillComposers(id)
+      void handleSubmit(message)
+      return true
+    },
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -6019,7 +6060,23 @@ export function ChatView({
                             },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
+                          isThinking={
+                            (isThinking || showWaitingOnAnswer) && !folderSetup
+                          }
+                          setupCard={
+                            folderSetup ? (
+                              <FolderSetupCard
+                                setup={folderSetup}
+                                onCancel={handleStop}
+                                onTryAgain={() =>
+                                  chooseSetup(conversation.id, 'again')
+                                }
+                                onWorkLocally={() =>
+                                  chooseSetup(conversation.id, 'local')
+                                }
+                              />
+                            ) : undefined
+                          }
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}
                           turnKey={turnVisualState.turnKey}

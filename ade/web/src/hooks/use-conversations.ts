@@ -77,6 +77,7 @@ import {
 import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_KEY } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { dropSetup } from '@/lib/chat-folder-setup'
 import { isChatStarting, stopChatStart } from '@/lib/chat-start'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
@@ -194,6 +195,7 @@ import {
   sentMessages,
 } from '@/lib/unsent-elsewhere'
 import { workingDirScopeNotice } from '@/lib/working-dir'
+import { notSent } from '@/lib/worktree-ahead'
 import { releaseConsoleClaimIfAny } from '@/lib/worktree-claims'
 import {
   type AgentProfileChangeOptions,
@@ -4774,6 +4776,8 @@ export function useConversations(
       for (const deletedId of deletedIds) {
         forgetSingleConversation(deletedId)
         stopChatStart(deletedId)
+        notSent(deletedId)
+        dropSetup(deletedId)
         releaseMessage(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)

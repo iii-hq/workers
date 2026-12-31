@@ -222,6 +222,20 @@
   not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
   the chat says so and waits for another folder. Needs a harness whose chat settings have
   `worktrees` and an IDE worker with `shell::worktree::create`.
+- **A new chat shows how its worktree is set up.** While the worktree is made, a card under the
+  message shows each step with its time: fetching the base branch and checking out the files, with
+  git's own percent. "Work locally" goes on in the project's own folder, and Cancel stops it, takes
+  back what was made and returns the message to the composer; Stop does the same. When it fails, the
+  card says why and offers another try; the message stays where it is until you choose. After a
+  reload in the middle the card is there again in the chat you have open, and the message goes out
+  once the worktree is ready; another chat goes on when you open it while its worktree is still
+  being made. Otherwise, and over plain `http` from another device, the message waits in the
+  composer, and sending it uses the worktree that is there. Needs an IDE worker with
+  `shell::worktree::setup::get`; with an older one "preparing worktree" stays.
+- **A new chat's worktree is made while you write.** Two seconds after the first letter the console
+  begins with it, so in most cases it is ready when you send. Pick another folder, delete the chat or
+  leave it unsent for ten minutes, and it is removed again. The project's scripts still wait for the
+  message. Needs an IDE worker with `shell::worktree::remove`.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files
   uploaded or the harness had not answered yet, the message was only on the page. It is now kept
   with its files, and is back in the composer after the reload unless the harness has it already.
