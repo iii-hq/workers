@@ -3464,6 +3464,8 @@ pub(crate) async fn seed_new(
         parent: lineage.parent.clone(),
         display_parent_session_id: lineage.display_parent_session_id.clone(),
         functions_acknowledged,
+        side_chat: None,
+        told_side_chat: prior.is_some_and(|record| record.told_side_chat),
         function_contract_ledger,
         // Per turn: a new message may have changed what failed before.
         failed_calls: Default::default(),
@@ -4595,6 +4597,8 @@ mod tests {
             parent: None,
             display_parent_session_id: None,
             functions_acknowledged: Some(vec![generation as u32]),
+            side_chat: None,
+            told_side_chat: false,
             function_contract_ledger: Default::default(),
             failed_calls: Default::default(),
             skill_ack: Some(crate::types::turn::SkillAck {

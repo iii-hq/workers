@@ -142,6 +142,11 @@ impl Stack {
         self.spawn_worker_with_env("harness", &bins.harness, extra_env)
     }
 
+    /// Spawn acp-client, which only a scenario with an ACP agent runs.
+    pub fn spawn_acp_client(&mut self, bins: &StackBins) -> anyhow::Result<()> {
+        self.spawn_worker(bins, "acp-client")
+    }
+
     /// Spawn the production ADE worker on a run-scoped loopback port.
     pub fn spawn_console(&mut self, bin: &Path) -> anyhow::Result<String> {
         let port = free_loopback_port()?;
@@ -200,7 +205,7 @@ impl Stack {
     fn spawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
         let bin = bins
             .resolve(worker)
-            .ok_or_else(|| anyhow::anyhow!("no binary configured for {worker}"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing --worker-bin for: {worker}"))?;
         // Exercise the Console's identity lookup even when the worker's
         // configuration name differs from its form name, as it can in Compose.
         if bins.console.is_some() && worker == "iii-directory" {

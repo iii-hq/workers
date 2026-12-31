@@ -1847,7 +1847,8 @@ sentence) numbers its editions, `rev: 7`: one with a lower number than the conve
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
 no other sender would ever be past. No agent sends one (`limits_not_yours`), and in no conversation does an agent write
 the `harness_*` and `approval_*` scopes of the state worker, or those of workflow's runs, whatever the policy allows. A
-sub-agent gets its parent's: what it is given on top can only narrow it.
+sub-agent gets its parent's: what it is given on top can only narrow it. A side chat
+starts under its conversation's, in another harness too.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
 gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
@@ -1948,7 +1949,25 @@ the conversation's frozen `runtime_context` entry, so the system prompt is
 the conversation's byte for byte and the session id change reaches the model
 as a notice after it. Refusals: `nested_side_chat` (the session is a side
 chat), `nothing_to_fork` (no turn yet), `not_found` (unknown session or
-entry).
+entry), `side_chat_unsupported` (see the next paragraph).
+
+**In another harness.** A conversation another harness runs has side chats
+when that harness declares `capabilities.side_chats` or `capabilities.fork`;
+else `open` is refused with `side_chat_unsupported`. With `side_chats` the side
+chat consults the conversation (see [Of a conversation in another
+harness](#of-a-conversation-in-another-harness)). With `fork` alone it is a fork
+like iii's own, and runs in the same harness. Before it is
+handed out, `open` calls `<namespace>::harness::fork {session_id,
+from_session_id}` (15 s), with which the worker gives the copy what it keeps
+for the conversation, such as the mode picked there; without the answer
+`{status: "forked"}` the fork is deleted and `open` fails. The agent gets the
+messages up to the fork from its worker, before the first message. The lock
+holds the model, provider, effort, folder and account of the conversation's
+last turn there (for a chat continued from elsewhere with no turn yet, the
+model and folder of its session; no model means the agent's own default), and
+each turn of the side chat runs on them. While a turn runs, the fork ends by
+default at the message it answers: what that turn wrote so far, and a message sent into
+it, are left out. `summarize` with `items` is refused (`unsupported_by_harness`).
 
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
 names a different `model`, `provider`, `thinking_level`, `provider_options`,
@@ -1964,10 +1983,20 @@ conversation's turn record when it has none of its own. The first send names
 the side chat after its message (whitespace collapsed, cut at 60 characters
 with `…`), unless `title_manual` is set.
 
+**What its agent is told.** The side chat has the whole conversation up to the
+fork, so its agent can take that conversation's task for its own. A `side-chat`
+notice says that it is in a side chat and should answer what is asked there. It
+is told once while it stays in the window, and again after a compaction. When
+the side chat is kept (below), one more notice says so. It is a hint to the
+model and changes no permission. The side chat of a conversation another harness
+runs has it in its system prompt instead, and a decision side chat
+(`side_chat_question`) is told what it is for by its first message.
+
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
-answers `deleted: true`; one with messages stays (`deleted: false`). Clients
-call it when the person closes an empty side chat. **`keep`** removes
+answers `deleted: true`; one with messages, or with a draft in it
+(`session::set-draft`), stays (`deleted: false`). Clients call it when the person
+closes an empty side chat. **`keep`** removes
 `side_chat_of`, `side_chat_from`, `side_chat_lock`, `side_chat_fork_point` and
 the lock, and puts the conversation's `project_id` on it (`touch: false`): it
 becomes an ordinary conversation in the conversation's project.
@@ -2009,8 +2038,8 @@ message, runs on a model of its own, and nothing it does reaches the
 conversation's agent. `open` creates it (`harness: "iii"`, `side_chat_of`,
 `side_chat_consults: { harness, name, model?, provider? }`, the conversation's
 project and folder) and keeps `harness_side_chat_consult/<side chat id>` in
-state; `entry_id` and `quote` are ignored. A harness that does not declare it
-answers `side_chat_unsupported`, and so does `keep` here.
+state; `entry_id` and `quote` are ignored. A harness that declares neither it
+nor `fork` answers `side_chat_unsupported`, and so does `keep` here.
 
 | Function | Request | Response |
 |---|---|---|
@@ -2189,7 +2218,7 @@ family's accounts the same way. Each of its turns, when it starts, resolves
 its account from the conversation's `accounts.<family>`, else its project's
 pin on `accounts.<family>`, else the default account the family's owner
 lists now (`"global"` in the conversation follows the default, even in a
-pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
+pinned project), a side chat's from its lock; its owner is asked, never tmux. `<namespace>::harness::turn`
 gets it as `account {id, source, family, name}`, the record and the verbose
 `harness::status` keep it. With no worker holding the family (it left, is
 restarting, or two workers claim it), a turn gets no account and its agent
@@ -2645,7 +2674,7 @@ answers the harnesses a conversation can run in:
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "attachment_mentions": true,
                         "compact": true, "stop": true,
-                        "switch_from": false, "switch_to": false,
+                        "switch_from": false, "switch_to": false, "fork": true,
                         "accounts": true, "retry": true, "steer": true,
                         "background": true }
     }
@@ -2676,7 +2705,8 @@ its agent compacts) and `stop`. `attachment_mentions` says its agent reads
 `@attachment(id="…")` in a message's words as the file's name: an app writes a
 file's place that way only for a harness that sets it. It has `switch_from`
 and `switch_to` too, whether a chat can leave or enter it with `harness::switch`
-(iii sets neither yet). `accounts` says each of its turns runs on a tmux
+(iii sets neither yet). `fork` says a copy of one of its chats can go on in
+it, which is what side chats need (see Side chats, above). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).

@@ -53,6 +53,7 @@ IGNORE_DIRS = {".git", ".github", "registry", "target", "node_modules"}
 # The integration suite boots this stack directly. Its path gate is separate
 # from the per-worker matrices, which only contain directly changed workers.
 INTEGRATION_WORKERS = {
+    "acp-client",
     "harness",
     "queue",
     "session-manager",

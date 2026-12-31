@@ -83,6 +83,7 @@ pub(super) struct Scenario {
     skill_files: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
+    acp_agent: bool,
     match_any: bool,
 }
 
@@ -120,6 +121,7 @@ impl Scenario {
             skill_files: Vec::new(),
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
+            acp_agent: false,
             match_any: false,
         }
     }
@@ -532,6 +534,13 @@ impl Scenario {
         self
     }
 
+    /// Run the real acp-client beside the stack, with the runner's scripted
+    /// agent as the harness `acp-scripted`.
+    pub(super) fn acp_agent(mut self) -> Self {
+        self.acp_agent = true;
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
         let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);
@@ -586,6 +595,7 @@ impl Scenario {
             skill_files: self.skill_files,
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
+            acp_agent: self.acp_agent,
         }
     }
 }

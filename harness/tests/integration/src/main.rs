@@ -28,6 +28,9 @@ enum Command {
     Validate(SelectionArgs),
     /// Boot one stack and ADE for manual or Playwright stimulus.
     Playground(PlaygroundArgs),
+    /// Be the scripted ACP agent that acp-client starts in a scenario.
+    #[command(hide = true)]
+    AcpAgent,
 }
 
 #[derive(Debug, Args)]
@@ -121,6 +124,11 @@ async fn dispatch(cli: Cli) -> i32 {
         Command::Run(args) => return run(args).await,
         Command::Validate(args) => validate(args),
         Command::Playground(args) => return playground(args).await,
+        Command::AcpAgent => {
+            harness_integration::acp_agent::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                .map(|()| String::new())
+                .map_err(anyhow::Error::from)
+        }
     };
     match result {
         Ok(message) => {

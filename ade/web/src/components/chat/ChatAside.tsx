@@ -237,6 +237,9 @@ interface ChatAsideProps {
   onSideChatsChanged?: () => void
 }
 
+/** The quotes of side chats that were left with their text unsent, by side chat. */
+const leftQuotes = new Map<string, SideChatQuote>()
+
 /**
  * The chat's side panel: the conversation's Context, and a temporary Side
  * chat that sees the conversation up to when it opened. The side chat is a
@@ -369,16 +372,18 @@ export function ChatAside({
     [watchedForkId, watchConversation],
   )
 
+  // Read in render, so the callback captures a boolean and not the whole
+  // conversation (which would make every field change rebuild it).
+  const alreadySideChat =
+    isSideChat(conversation) ||
+    (conversation.title ?? '').startsWith('Side chat · ')
   const ensureFork = useCallback(async (): Promise<string | null> => {
     if (forkRef.current) return forkRef.current.id
     if (forkIdRef.current) return forkIdRef.current
     if (forkingRef.current) return forkingRef.current
     // A side chat of a side chat is never wanted, and a loop that forks the
     // fork would fill the session list: refuse outright.
-    if (
-      isSideChat(conversation) ||
-      (conversation.title ?? '').startsWith('Side chat · ')
-    ) {
+    if (alreadySideChat) {
       setForkError('This is already a side chat. Ask in it directly.')
       return null
     }
@@ -443,7 +448,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [conversation.id, conversation.title, alreadySideChat])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats
@@ -496,6 +501,16 @@ export function ChatAside({
     })
   }, [])
 
+  /** Something is in the box of the side chat `id`, and wasn't sent. */
+  const holdsUnsent = (id: string) =>
+    Boolean(ctx.getDraftText(id)?.trim() || ctx.getDraftAttachments(id)?.length)
+  /** The side chat `id` goes off the screen: its quote stays with its text. */
+  const putQuoteAside = (id: string) => {
+    if (pendingQuote && holdsUnsent(id)) leftQuotes.set(id, pendingQuote)
+    onPendingQuoteChange(null)
+  }
+  const putQuoteAsideRef = useRef(putQuoteAside)
+  putQuoteAsideRef.current = putQuoteAside
   const openNewSideChat = useCallback(
     async (target: { entryId?: string; quote?: SideChatQuote }) => {
       if (openingRef.current) return
@@ -509,6 +524,8 @@ export function ChatAside({
           sessionId: conversation.id,
           ...target,
         })
+        // The quote in the box is of the one on screen, not of the new one.
+        if (openIdRef.current) putQuoteAsideRef.current(openIdRef.current)
         setOpenId(opened.session_id)
         sideChangedRef.current?.()
       } catch (error) {
@@ -523,12 +540,21 @@ export function ChatAside({
     },
     [conversation.id],
   )
-  const openExistingSideChat = useCallback((id: string) => {
-    setSideError(null)
-    setKept(null)
-    setFocusSide(true)
-    setOpenId(id)
-  }, [])
+  const openExistingSideChat = useCallback(
+    (id: string) => {
+      setSideError(null)
+      setKept(null)
+      setFocusSide(true)
+      if (id !== openIdRef.current) {
+        if (openIdRef.current) putQuoteAsideRef.current(openIdRef.current)
+        // Its own quote or none, also after a new side chat that didn't start.
+        onPendingQuoteChange(leftQuotes.get(id) ?? null)
+      }
+      leftQuotes.delete(id)
+      setOpenId(id)
+    },
+    [onPendingQuoteChange],
+  )
 
   const openSince = openChat ? (openChat.createdAt ?? 0) : 0
   const openFrom = sideChatFrom(openChat)
@@ -538,13 +564,14 @@ export function ChatAside({
   // Leaving a side chat in which nothing was sent discards it, without
   // asking (§2.3.2): `close` deletes it only when it is empty. One left
   // before its transcript was read goes to `close` too, since the engine
-  // keeps one that was sent in; but not with text typed in it, the draft of
-  // an Enter that waited for that read.
+  // keeps one that was sent in. One with something in its box stays: an
+  // older engine doesn't look at the draft, and a newer one may not have it yet.
   const leaveSideChat = () => {
     const target = openChat
     setOpenId(null)
     setSideError(null)
-    onPendingQuoteChange(null)
+    if (target) putQuoteAside(target.id)
+    else onPendingQuoteChange(null)
     if (
       !target ||
       target.status === 'working' ||
@@ -552,10 +579,9 @@ export function ChatAside({
     ) {
       return
     }
-    const unread = target.hydrated === false
-    if (unread && ctx.getDraftText(target.id)?.trim()) return
-    // A read one is known to be empty: out of the list at once.
-    if (!unread) hideSide(target.id, true)
+    if (holdsUnsent(target.id)) return
+    // One that was read is known to be empty: out of the list at once.
+    if (target.hydrated !== false) hideSide(target.id, true)
     void closeSideChat(target.id).then(
       (result) => {
         hideSide(target.id, Boolean(result?.deleted))

@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
+     switch_to, fork, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -61,7 +61,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      the permission rules its conversations use in `<id>::permissions::list|remove` and retries a \
      card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and \
      `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
-     of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
+     of one with `side_chats` or `fork` have side chats (harness::side-chat::open); one with `instructions` \
      gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
      function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one \
      that could doesn't now. `mark` names the \
@@ -147,6 +147,9 @@ pub const OPTIONS_SUFFIXES: [&str; 4] = [
 
 /// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
 pub const RELEASE_SUFFIX: &str = "::harness::release";
+/// Gives a copy of a chat what the worker keeps for the original, before the
+/// copy's first turn (`capabilities.fork`).
+pub const FORK_SUFFIX: &str = "::harness::fork";
 
 /// What a routable harness registers to continue an agent session started outside iii. The import calls it; this harness only keeps agents from it.
 pub const ADOPT_SUFFIX: &str = "::harness::adopt";
@@ -242,6 +245,15 @@ pub struct HarnessCapabilities {
     /// (`harness::switch`).
     #[serde(default)]
     pub switch_to: bool,
+    /// A copy of one of its chats (`session::fork`) goes on in it, knowing
+    /// the messages up to there: its worker answers
+    /// `<namespace>::harness::fork {session_id, from_session_id}`, called
+    /// before the copy's first turn, with `{status: "forked"}` once the copy
+    /// has what the worker keeps for the original, the options picked there
+    /// among it. A harness that does not declare `side_chats` runs its side
+    /// chats in such copies.
+    #[serde(default)]
+    pub fork: bool,
     /// Each turn runs on a Claude Code account (tmux's): the harness resolves
     /// it as it does for iii's `claude-code` turns (D139) and hands it to the
     /// worker as the turn's `account`, so the Chat's account controls, usage
@@ -295,8 +307,9 @@ pub struct HarnessCapabilities {
     /// another harness's a side chat is an iii session that consults the
     /// conversation (chat-harnesses H34): the harness answers
     /// `<id>::permissions::check` with what the conversation may do now, and
-    /// its transcript is in session-manager. A client shows no side chat
-    /// where it is not set.
+    /// its transcript is in session-manager. One that declares only `fork`
+    /// runs its side chats itself, in a copy. A client shows no side chat
+    /// where neither is set.
     #[serde(default)]
     pub side_chats: bool,
     /// A send's `options.system_prompt` reaches its agent beside the agent's
@@ -415,6 +428,7 @@ pub fn iii_entry() -> HarnessEntry {
             stop: true,
             switch_from: false,
             switch_to: false,
+            fork: true,
             accounts: true,
             retry: true,
             steer: true,
@@ -1127,6 +1141,9 @@ pub struct ForeignTarget {
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
     /// passes the command to it as its turn's message instead of refusing it.
     pub compact: bool,
+    /// The harness declares `fork`: a copy of one of its chats can go on in
+    /// it.
+    pub fork: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
@@ -1204,6 +1221,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
+                fork: entry.capabilities.fork,
                 steer: entry.capabilities.steer,
                 said: entry.capabilities.said,
                 effort: entry.capabilities.effort,
@@ -1482,7 +1500,7 @@ mod tests {
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
-            "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
+            "stop, switch_from, switch_to, fork, accounts, retry, steer, background, permissions, \
              delegation, side_chats, instructions, limits }"
         ));
     }
@@ -2163,6 +2181,7 @@ mod tests {
                 account_family: None,
                 retry: false,
                 compact: false,
+                fork: false,
                 steer: false,
                 said: false,
                 effort: false,

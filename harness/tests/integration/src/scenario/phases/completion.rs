@@ -280,6 +280,9 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
             return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::ACP_SIDE_CHAT_ACTION {
+            return super::acp_side_chat::run(services, &payload, deadline).await;
+        }
         if action.function_id == crate::fixtures::GATE_ACTION {
             return gate_probe_action(services, &payload, deadline).await;
         }
@@ -402,28 +405,38 @@ async fn side_chat_probe_action(
         )
         .await
         .map_err(|error| failed("harness::send in the side chat", error))?;
+    wait_until_terminal(services, &side_chat, deadline)
+        .await
+        .map_err(|error| failed("side chat turn", error))
+        .map(drop)
+}
+
+/// The status of a session the run's observers don't follow, once its turn
+/// has ended.
+pub(super) async fn wait_until_terminal(
+    services: &RunServices,
+    session_id: &str,
+    deadline: Deadline,
+) -> Result<Value, String> {
     loop {
         let status = services
             .client()
             .call_with_deadline(
                 "harness::status",
-                json!({ "session_id": side_chat }),
+                json!({ "session_id": session_id }),
                 deadline,
                 DEFAULT_CALL_TIMEOUT_MS,
             )
             .await
-            .map_err(|error| failed("harness::status of the side chat", error))?;
+            .map_err(|error| format!("harness::status: {error}"))?;
         if matches!(
             status["status"].as_str(),
             Some("completed" | "failed" | "cancelled")
         ) {
-            return Ok(());
+            return Ok(status);
         }
         if deadline.is_expired() {
-            return Err(failed(
-                "side chat turn",
-                format!("not terminal before the deadline: {status}"),
-            ));
+            return Err(format!("not terminal before the deadline: {status}"));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

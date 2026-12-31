@@ -52,6 +52,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **Side chats in every agent's conversations.** `describe` declares `fork`, and
+  the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
+  a copy of a chat the options picked in the original, before the copy's first
+  turn. The copy's agent gets the messages up to there as text. Needs the
+  harness that calls it; an older one ignores it.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.

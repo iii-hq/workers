@@ -71,6 +71,9 @@ pub struct ScenarioFixture {
     pub stand_in_functions: Vec<StandInFunction>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// Run the real acp-client beside the stack, with the runner's own
+    /// scripted agent ([`crate::acp_agent`]) as its only one.
+    pub acp_agent: bool,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
@@ -123,6 +126,12 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// waits until that turn is terminal. A side chat is no child of the
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
+
+/// The probe action that holds a conversation with the scripted ACP agent,
+/// picks a mode in it and asks in a side chat of it. Its payload names the
+/// two messages: `{ message, side_message }`. Needs
+/// [`ScenarioFixture::acp_agent`].
+pub const ACP_SIDE_CHAT_ACTION: &str = "probe::acp-side-chat";
 
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";

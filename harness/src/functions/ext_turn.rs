@@ -88,6 +88,11 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The turn sums a side chat up (`harness::side-chat::summarize`). A
+    /// queued message keeps it; the worker is not told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub summary: bool,
     /// `options.system_prompt`, for a harness that declares `instructions`:
     /// what its agent is told beside its own system prompt. The
     /// conversation's later turns keep it until a send brings another
@@ -142,6 +147,7 @@ impl TurnOpts {
         let mut own = self.clone();
         let limits = own.limits.take();
         own.person &= limits.is_some();
+        own.summary = false;
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
@@ -249,6 +255,9 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The turn sums a side chat up: its reply joins `side_chat_summaries`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary: bool,
     /// [`TurnOpts::instructions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -286,6 +295,7 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            summary: false,
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
             person: false,
@@ -309,6 +319,7 @@ impl ExtTurnRecord {
             // queued messages after it); whether a send may carry
             // `/compact` was settled when it was accepted.
             compact: false,
+            fork: false,
             steer: self.steer,
             said: self.said,
             // Read only when a turn is first sent: a delegated session's
@@ -642,6 +653,45 @@ pub(crate) async fn swap_record(
     Ok(swapped?.is_none())
 }
 
+/// A copy of a conversation goes on under what that keeps of its last turn: its
+/// limits, and what its agent is told of it. Nothing to do where it has neither.
+pub(crate) async fn seed_copy(
+    deps: &Deps,
+    last: &ExtTurnRecord,
+    copy: &str,
+) -> Result<(), HarnessError> {
+    if last.limits.is_none() && last.instructions.is_none() {
+        return Ok(());
+    }
+    // A turn that is over. What became of the original's, and whom it reports
+    // to, are not the copy's.
+    let seeded = ExtTurnRecord {
+        session_id: copy.to_string(),
+        turn_id: crate::ids::new_turn_id(),
+        status: TurnStatus::Completed,
+        stopping: false,
+        last_report_at: None,
+        reason: None,
+        result_error: None,
+        account: None,
+        skip_permissions: None,
+        failure: None,
+        undelivered_entry_id: None,
+        parent_session_id: None,
+        user_entry_id: None,
+        ended_at: Some(AgentMessage::now_ms()),
+        summary: false,
+        person: false,
+        ..last.clone()
+    };
+    match swap_record(deps, None, Some(&seeded)).await? {
+        true => Ok(()),
+        false => Err(HarnessError::State(format!(
+            "the copy {copy} already has a turn"
+        ))),
+    }
+}
+
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
 /// `metadata.fs_scope.root`, `system_prompt` where the harness declares
@@ -649,11 +699,30 @@ pub(crate) async fn swap_record(
 /// belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     target: ForeignTarget,
-    stored: Option<StoredSession>,
+    mut stored: Option<StoredSession>,
     person: bool,
 ) -> Result<SendResponse, HarnessError> {
+    // Taken before the idempotency read, so a retried send waits for the
+    // first one's answer instead of racing it.
+    let mut guard = None;
+    if let Some(id) = req.session_id.as_deref() {
+        guard = Some(deps.locks.guard(id).await);
+        // Read again under the lock: a side chat was made ready since, or it
+        // could not be and is gone.
+        if stored.is_some() {
+            let now = deps.session().await.stored(id).await?;
+            let gone = || crate::side_chat::not_found(&format!("session {id}"));
+            stored = Some(now.ok_or_else(gone)?);
+        }
+    }
+    let side_chat = match (req.session_id.clone(), stored.as_ref()) {
+        (Some(id), Some(stored)) => {
+            crate::side_chat::prepare_foreign_send(deps, &id, &stored.metadata, &mut req).await?
+        }
+        _ => None,
+    };
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
         return Err(HarnessError::InvalidRequest(
@@ -664,12 +733,6 @@ pub async fn send(
         super::send::ensure_writable(&stored.metadata, id)?;
     }
     let cfg = deps.cfg().await;
-    // Taken before the idempotency read, so a retried send waits for the
-    // first one's answer instead of racing it.
-    let mut guard = match req.session_id.as_deref() {
-        Some(id) => Some(deps.locks.guard(id).await),
-        None => None,
-    };
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
@@ -726,6 +789,7 @@ pub async fn send(
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        summary: side_chat.is_some() && crate::side_chat::is_summary(options.metadata.as_ref()),
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
@@ -855,9 +919,11 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // A summary is the reply of a turn of its own, which knows that it is one.
+    let may_steer = was_running && !limits_begin && !opts.summary;
     let steered = match last
         .as_ref()
-        .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
+        .filter(|r| may_steer && behind.as_ref() == Some(&r.turn_id))
     {
         Some(record) => {
             let entry_id = keyed_entry
@@ -931,6 +997,9 @@ pub async fn send(
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
     drop(guard);
+    if let Some(prepared) = side_chat {
+        crate::side_chat::after_send(deps, &response.session_id, prepared).await;
+    }
     Ok(response)
 }
 
@@ -1423,6 +1492,7 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        summary: opts.summary,
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
@@ -2008,6 +2078,10 @@ async fn settle(
     if end.harness_ended {
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
+    // Before the turn's end is told: who waits for it reads the summary then.
+    if done.summary && end.status == TurnStatus::Completed {
+        crate::side_chat::record_foreign_summary(&session, session_id, turn_id).await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = if holds_queue(&done) {
         Vec::new()
@@ -2158,6 +2232,7 @@ async fn relaunch_locked(
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
     let opts = TurnOpts {
+        summary: failed.summary,
         person: failed.person,
         ..failed.opts()
     };

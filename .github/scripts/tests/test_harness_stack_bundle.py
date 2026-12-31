@@ -15,6 +15,7 @@ STACK_BINARIES = [
     "cron",
     "state",
     "database",
+    "acp-client",
     "harness",
     "harness-integration",
     "ade",

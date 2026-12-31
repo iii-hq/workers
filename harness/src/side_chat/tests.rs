@@ -2,6 +2,8 @@
 //! in-memory session-manager (fork, patch-meta, list, transcript) and state.
 //! No live engine, no model.
 
+mod foreign;
+
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,10 @@ pub(crate) struct Data {
     pub(crate) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
+    /// What `acp-codex::harness::describe` answers; unset, no such worker.
+    codex: Value,
+    /// What `acp-codex::harness::fork` answers.
+    codex_fork: Value,
     /// What `router::models::get` lists, as `provider/id`.
     pub(crate) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
@@ -237,6 +243,11 @@ impl Data {
                 json!({ "entry_id": id })
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
+            "acp-codex::harness::describe" => self.codex.clone(),
+            "acp-codex::harness::fork" => self.codex_fork.clone(),
+            "acp-codex::harness::turn" | "acp-codex::harness::steer" => {
+                json!({ "accepted": true })
+            }
             "session::create" => {
                 self.forks += 1;
                 let new_id = format!("s_new{}", self.forks);
@@ -1124,6 +1135,27 @@ async fn close_deletes_an_empty_side_chat_and_keeps_one_with_messages() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_keeps_what_was_written_and_not_sent() {
+    let fake = Fake::with_conversation().await;
+    let file = json!([{ "attachment_id": "att_1", "name": "log.txt" }]);
+    for (key, value, deleted) in [
+        ("draft", json!("Why 5?"), false),
+        ("draft_attachments", file, false),
+        ("draft", json!("  "), true),
+        ("draft_attachments", json!([]), true),
+    ] {
+        let sid = fake.open().await.session_id;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions.get_mut(&sid).unwrap()[key] = value.clone();
+        }
+        let request = SideChatRequest { session_id: sid };
+        let closed = close(&fake.deps, request).await.unwrap();
+        assert_eq!(closed.deleted, deleted, "{key}: {value}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_reads_an_old_side_chats_transcript_after_its_fork_point() {
     let fake = Fake::with_conversation().await;
     {
@@ -1220,6 +1252,46 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_knows_what_its_session_is_and_what_was_told_there() {
+    let fake = Fake::with_conversation().await;
+    let mut main = main_record();
+    main.told_side_chat = true;
+    fake.put_turn(&main).await;
+    let sid = fake.open().await.session_id;
+    let session = fake.deps.session().await;
+    let is_side_chat = async |id: &str| {
+        let mut record = main_record();
+        record.session_id = id.into();
+        record.parent = None;
+        crate::autocompact::for_turn(&fake.deps, &session, &record)
+            .await
+            .1
+    };
+    assert_eq!(is_side_chat(MAIN).await, Some(false));
+    assert_eq!(is_side_chat(&sid).await, Some(true));
+    assert_eq!(is_side_chat("s_gone").await, None);
+
+    // Told in a turn before; then kept, and written to again.
+    let mut record = fake.turn(&sid).await.unwrap();
+    assert!(!record.told_side_chat, "not what its conversation was told");
+    record.side_chat = Some(true);
+    record.told_side_chat = true;
+    fake.put_turn(&record).await;
+    keep_and_finish(&fake, &sid).await;
+    let next = fake.turn(&sid).await.unwrap();
+    assert_ne!(next.turn_id, record.turn_id);
+    assert_eq!((next.side_chat, next.told_side_chat), (None, true));
+    assert_eq!(is_side_chat(&sid).await, Some(false));
+
+    // A copy of a pending decision names a conversation too.
+    for (key, value) in [(SIDE_CHAT_OF, MAIN), (DECISION_KEY, "s_main/q_1")] {
+        let patch = MetaPatch::set(key, json!(value));
+        session.patch_meta(&sid, &patch).await.unwrap();
+    }
+    assert_eq!(is_side_chat(&sid).await, None);
 }
 
 /// The text a session gets from one read.
