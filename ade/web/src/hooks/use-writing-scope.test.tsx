@@ -89,7 +89,7 @@ it('is the project with a checkout of it, then the repository', async () => {
   await show()
   expect(found.scope).toEqual(['project:p1', 'repo:quay/ferry'])
   expect(await found.readScope()).toEqual(found.scope)
-  await show('quay/tides')
+  await show('Quay/Tides')
   expect(await found.readScope()).toEqual(['repo:quay/tides'])
 })
 
@@ -117,8 +117,15 @@ it.each(['/away', '/odd', '/slow', '/closed', '/many'])(
       { id: 'p2', folders: [folder] },
     ]
     await show('quay/tides')
-    await expect(found.readScope()).rejects.toThrow('Nothing was sent')
+    expect(found.scope).toBeNull()
+    // Too many are too many the next time as well.
+    await expect(found.readScope()).rejects.toThrow(
+      folder === '/many'
+        ? /^Nothing was sent.*more than 40 checkouts.*own folder/
+        : /^Nothing was sent.*Try again/,
+    )
     await show()
+    expect(found.scope).toEqual(['project:p1', 'repo:quay/ferry'])
     expect(await found.readScope()).toEqual(['project:p1', 'repo:quay/ferry'])
   },
 )
@@ -132,6 +139,7 @@ it('knows a folder of up to forty checkouts whole', async () => {
 it('fails while the projects aren’t known', async () => {
   mocks.loaded = false
   await show()
+  expect(found.scope).toBeNull()
   await expect(found.readScope()).rejects.toThrow('Nothing was sent')
   mocks.loaded = true
   mocks.error = 'No answer.'

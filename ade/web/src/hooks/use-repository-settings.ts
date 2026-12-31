@@ -19,7 +19,7 @@ import {
 /** A slow disk doesn't hold up a merge for long. */
 const TIMEOUT_MS = 4_000
 /** Repositories looked for below a folder that is none itself. */
-const MOST_BELOW = 40
+export const MOST_BELOW = 40
 
 interface Ran {
   exit_code: number | null
@@ -76,12 +76,14 @@ interface Below {
   places: RemotePlace[]
   /** Some of it couldn't be read. */
   isPart: boolean
+  /** There is more than is looked at: it is the same the next time. */
+  isCrowded: boolean
 }
 
 /** Where the remotes of a folder lead, or those of the checkouts in it. */
 async function placesIn(client: IiiClient, folder: string): Promise<Below> {
   const own = await remotesIn(client, folder)
-  if (own) return { places: own, isPart: false }
+  if (own) return { places: own, isPart: false, isCrowded: false }
   // It ends with 1 for folders below that nobody here can enter: whoever
   // works in one of those doesn't do it from here.
   const below = await runIn(client, folder, 'find', [
@@ -106,6 +108,7 @@ async function placesIn(client: IiiClient, folder: string): Promise<Below> {
       (path) =>
         `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
     )
+  const isCrowded = checkouts.length > MOST_BELOW
   const each = await Promise.allSettled(
     checkouts.slice(0, MOST_BELOW).map((path) => remotesIn(client, path)),
   )
@@ -113,16 +116,15 @@ async function placesIn(client: IiiClient, folder: string): Promise<Below> {
     places: each.flatMap((one) =>
       one.status === 'fulfilled' ? (one.value ?? []) : [],
     ),
-    isPart:
-      checkouts.length > MOST_BELOW ||
-      each.some((one) => one.status === 'rejected'),
+    isPart: isCrowded || each.some((one) => one.status === 'rejected'),
+    isCrowded,
   }
 }
 
 interface Found {
   places: { id: string; places: RemotePlace[] }[]
   /** The folders that couldn't be read, or not whole. */
-  unread: string[]
+  unread: { folder: string; isCrowded: boolean }[]
 }
 
 async function placesOf(projects: readonly ChatProject[]): Promise<Found> {
@@ -147,11 +149,12 @@ async function placesOf(projects: readonly ChatProject[]): Promise<Found> {
         ? [{ id: folders[index].id, places: one.value.places }]
         : [],
     ),
-    unread: read.flatMap((one, index) =>
-      one.status === 'rejected' || one.value.isPart
-        ? [folders[index].folder]
-        : [],
-    ),
+    unread: read.flatMap((one, index) => {
+      const { folder } = folders[index]
+      if (one.status === 'rejected') return [{ folder, isCrowded: false }]
+      const { isPart, isCrowded } = one.value
+      return isPart ? [{ folder, isCrowded }] : []
+    }),
   }
 }
 

@@ -109,9 +109,9 @@ async fn nothing_to_write_about_asks_no_model() {
 async fn failures_say_what_to_do_and_never_the_material() {
     for (theirs, ours) in [
         ("function_not_found", "NO_WRITER"),
-        ("writing/no_model", "NO_MODEL"),
-        ("writing/bad_answer", "NO_TEXT"),
-        ("writing/unknown_kind", "WRITER_FAILED"),
+        ("router/no_model", "NO_MODEL"),
+        ("router/bad_answer", "NO_TEXT"),
+        ("router/unknown_kind", "WRITER_FAILED"),
     ] {
         let writing = Writing::new(Err(fail(theirs, "SECRET TALK")));
         let asked = input(json!({ "text": "TALK" }));

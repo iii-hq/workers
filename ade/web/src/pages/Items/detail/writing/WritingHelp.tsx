@@ -17,12 +17,12 @@ import { useItemActions } from '../item-actions'
 import type { Own, WritingKind } from './material'
 import { hidesParts } from './visible'
 
-/** The worker ends by itself before that. */
+/** The router ends by itself before that. */
 const TIMEOUT_MS = 120_000
 
 /**
  * Under a box of an item, inside its form: Generate, Shorter, Try again and
- * Undo. There is nothing to see without a worker that writes.
+ * Undo. There is nothing to see without a router that writes.
  */
 export function WritingHelp({
   kind,

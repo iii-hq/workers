@@ -84,7 +84,7 @@ beforeEach(() => {
   writes = []
   readScope.mockReset().mockResolvedValue(['project:p1', 'repo:harbor/ferry'])
   call.mockReset().mockImplementation(async (name, input) => {
-    if (name === 'writing::kinds') return { kinds: [] }
+    if (name === 'router::kinds') return { kinds: [] }
     asked.push({ name, input })
     return { text: writes.shift(), model: 'made-up::quill' }
   })

@@ -13,7 +13,7 @@ import {
 
 test.use({ scenario: 'streamed-text' })
 
-/** In place of the `writing` worker and its model: writes what it is given. */
+/** In place of the model router and its model: writes what it is given. */
 async function serveWriting(stack: HarnessStack, texts: string[]) {
   const worker = registerWorker(stack.ready.engine_url, {
     workerName: 'writing',
@@ -21,11 +21,11 @@ async function serveWriting(stack: HarnessStack, texts: string[]) {
     enableMetricsReporting: false,
   })
   const asked: Record<string, unknown>[] = []
-  worker.registerFunction('writing::kinds', async () => ({
+  worker.registerFunction('router::kinds', async () => ({
     kinds: [{ id: 'comment', asks: ['made-up::quill'] }],
   }))
   worker.registerFunction(
-    'writing::draft',
+    'router::draft',
     async (input: Record<string, unknown>) => {
       asked.push(input)
       return { text: texts.shift(), model: 'made-up::quill' }
@@ -33,7 +33,7 @@ async function serveWriting(stack: HarnessStack, texts: string[]) {
   )
   await expect
     .poll(() =>
-      stack.invoke('writing::kinds', {}).then(
+      stack.invoke('router::kinds', {}).then(
         () => 'there',
         ({ message }) => String(message),
       ),

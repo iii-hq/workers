@@ -194,8 +194,9 @@
   and issues here" in Settings turns it off.
 - **A text in the box, written for you.** Under each box of a pull request or an issue: Generate, then
   Shorter, Try again and Undo. The model you chose for writing gets what the page shows and your own
-  words, and the row names it before you press. Nothing is sent by itself, and without the `writing`
-  worker there is no row.
+  words, and the row says before you press where they go: to which model, where the router tells.
+  Nothing is sent by itself, and without `llm-router`'s
+  `router::draft` there is no row.
 - Newest or oldest comment first: what you choose on one pull request or issue holds for all.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The

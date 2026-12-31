@@ -1,5 +1,9 @@
 import { errorCode } from '@iii-dev/console-ui/format'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { useEffect } from 'react'
 import {
   formatModelLabel,
@@ -8,8 +12,8 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
 
-const ROOT = 'writing-worker'
-/** The worker came or went, or somebody has changed which models write. */
+const ROOT = 'who-writes'
+/** The router came or went, or somebody has changed which models write. */
 const CHANGES = ['engine::on-functions-changed', 'configuration::on-updated']
 
 export interface Writer {
@@ -20,26 +24,32 @@ export interface Writer {
   asks: readonly string[] | null
 }
 
-/** Who writes a text of `kind` that belongs to `scope`. `null` without a worker that does, and before that is known. */
+/**
+ * Who writes a text of `kind` that belongs to `scope`. `null` without a router
+ * that writes, and before that is known. Without a `scope` that is known yet
+ * nobody is named: a project's settings can lead to another model.
+ */
 export function useWriter(
   kind: string,
-  scope: readonly string[] = [],
+  scope: readonly string[] | null = [],
 ): Writer | null {
   const queries = useQueryClient()
-  const { data, isError } = useQuery({
-    queryKey: [ROOT, scope],
+  const { data, isError, isPlaceholderData } = useQuery({
+    queryKey: [ROOT, scope ?? []],
     queryFn: async () => {
       const client = await getIiiClient()
       try {
         const { kinds } = await client.call<{
           kinds: { id: string; asks?: string[] | null }[]
-        }>('writing::kinds', { scope: [...scope] })
+        }>('router::kinds', { scope: [...(scope ?? [])] })
         return kinds
       } catch (error) {
         if (errorCode(error) === 'function_not_found') return null
         throw error
       }
     },
+    // The row stays, and the focus in it, while another scope is read.
+    placeholderData: keepPreviousData,
   })
   useEffect(() => {
     let isOver = false
@@ -62,8 +72,9 @@ export function useWriter(
     }
   }, [queries])
   if (!data) return null
-  // Names from before a change that can't be read may be wrong by now.
-  if (isError) return { asks: null }
+  // Names of another scope, or from before a change that can't be read, may be
+  // wrong.
+  if (!scope || isError || isPlaceholderData) return { asks: null }
   return { asks: data.find(({ id }) => id === kind)?.asks ?? null }
 }
 

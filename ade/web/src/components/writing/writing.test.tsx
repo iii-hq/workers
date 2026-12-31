@@ -85,11 +85,12 @@ function Form({
         value={value}
         onChange={(event) => setValue(event.target.value)}
       />
-      <WritingRow writing={writing} kind="comment" scope={SCOPE} />
+      <WritingRow writing={writing} kind="comment" scope={scope} />
     </form>
   )
 }
 
+let scope: readonly string[] | null = SCOPE
 const box = () => document.querySelector('textarea') as HTMLTextAreaElement
 const names = () =>
   [...document.querySelectorAll('button')].map((node) => node.textContent)
@@ -113,6 +114,7 @@ beforeEach(async () => {
   asked = []
   elsewhere = null
   shared = false
+  scope = SCOPE
   changes.clear()
   submitted.mockClear()
   call.mockReset()
@@ -285,6 +287,32 @@ it('keeps the way back when the worker goes away', async () => {
   expect(names()).toEqual([])
 })
 
+it('names nobody until the project is known, and keeps the focus', async () => {
+  kinds(['openai::gpt-6-luna'])
+  scope = null
+  await reopen()
+  const general = 'Goes to the model your Writing settings lead to'
+  expect(page()).toContain(general)
+  const generate = button('Generate')
+  generate.focus()
+
+  // The project is found, and its settings are read.
+  const settings = Promise.withResolvers<object>()
+  call.mockReturnValue(settings.promise)
+  scope = SCOPE
+  await act(async () => set.value('mine'))
+  expect(call).toHaveBeenLastCalledWith('router::kinds', { scope: SCOPE })
+  expect(page()).toContain(general)
+  expect(document.activeElement).toBe(generate)
+  await act(async () =>
+    settings.resolve({ kinds: [{ id: 'comment', asks: ['b::two'] }] }),
+  )
+  await vi.waitFor(() =>
+    act(async () => expect(page()).toContain('Goes to Two (B)')),
+  )
+  expect(document.activeElement).toBe(generate)
+})
+
 it.each([
   [null, 'Goes to the model your Writing settings lead to'],
   [[], 'No model can write right now'],
@@ -303,6 +331,6 @@ it.each([
     kinds(asks)
     await reopen()
     expect(page()).toContain(line)
-    expect(call).toHaveBeenLastCalledWith('writing::kinds', { scope: SCOPE })
+    expect(call).toHaveBeenLastCalledWith('router::kinds', { scope: SCOPE })
   },
 )

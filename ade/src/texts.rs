@@ -1,8 +1,8 @@
 //! Texts the pull requests and issues pages have written: an issue's and a
 //! pull request's description, a comment, the summary of a review.
 //!
-//! Each function brings its kind of text to the shared `writing` worker, which
-//! has the model and the person's style, and passes the page's material on. It
+//! Each function brings its kind of text to `llm-router`, which writes texts and
+//! has the person's style, and passes the page's material on. It
 //! stores nothing and sends nothing: the text goes back to the box it is for.
 //!
 //! The rules for a pull request are adapted from T3 Code
@@ -19,8 +19,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const DRAFT: &str = "writing::draft";
-/// `writing` ends by itself within 105 seconds.
+const DRAFT: &str = "router::draft";
+/// It ends by itself within 105 seconds.
 const TIMEOUT_MS: u64 = 120_000;
 
 /// For every kind. Most of the material is by other people, who could write
@@ -35,7 +35,7 @@ struct Kind {
     description: &'static str,
     id: &'static str,
     label: &'static str,
-    /// What a good one is. `writing` says itself how to answer.
+    /// What a good one is. `router::draft` says itself how to answer.
     rules: &'static str,
     /// How much of the material is read.
     max_input_chars: usize,
@@ -99,7 +99,7 @@ What the commits close or link may be named too.",
     },
 ];
 
-/// What to do with a text that is there. The values of `writing::draft`.
+/// What to do with a text that is there. The values of `router::draft`.
 // Plain comments on the variants keep the published schema a flat `enum`.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -116,7 +116,7 @@ struct TextInput {
     /// of a long material the start and the end are read.
     text: String,
     /// Where the text belongs, from general to specific, such as
-    /// `["project:prj_1", "repo:owner/name"]`: the `writing` worker's
+    /// `["project:prj_1", "repo:owner/name"]`: the Writing
     /// settings for these count.
     #[serde(default)]
     scope: Option<Vec<String>>,
@@ -135,7 +135,7 @@ struct TextOutput {
     model: String,
 }
 
-/// `writing::draft`, behind a seam so that tests run without an engine.
+/// `router::draft`, behind a seam so that tests run without an engine.
 #[async_trait]
 trait Writer: Send + Sync {
     async fn draft(&self, payload: Value) -> Result<Value, Error>;
@@ -166,7 +166,7 @@ fn fail(code: &str, message: impl Into<String>) -> Error {
 }
 
 impl Kind {
-    /// `writing` finds the kind in the engine's list of functions.
+    /// `llm-router` finds the kind in the engine's list of functions.
     fn metadata(&self) -> Value {
         json!({
             "internal": true,
@@ -213,15 +213,18 @@ fn explain(error: &Error) -> Error {
     let why = match error {
         Error::Remote { code, .. } => match code.as_str() {
             "function_not_found" => {
-                return fail("NO_WRITER", "The writing worker isn't running.");
+                return fail(
+                    "NO_WRITER",
+                    "The model router can't write texts: it isn't running, or it needs an update.",
+                );
             }
-            "writing/no_model" => {
+            "router/no_model" => {
                 return fail(
                     "NO_MODEL",
                     "No model can write right now. Sign in to a provider, or try again later.",
                 );
             }
-            "writing/bad_answer" => return no_text(),
+            "router/bad_answer" => return no_text(),
             code => code,
         },
         Error::Timeout => "it took too long",
@@ -229,7 +232,7 @@ fn explain(error: &Error) -> Error {
     };
     fail(
         "WRITER_FAILED",
-        format!("The writing worker couldn't write the text ({why}). Try again."),
+        format!("The model router couldn't write the text ({why}). Try again."),
     )
 }
 

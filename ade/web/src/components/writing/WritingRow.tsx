@@ -4,7 +4,7 @@ import type { Writing } from './use-writing'
 
 /**
  * Under a box, inside its form: has a text written into it, changes a written
- * one and takes it back. Without the worker that writes only the way back stays.
+ * one and takes it back. Without a router that writes only the way back stays.
  */
 export function WritingRow({
   writing,
@@ -12,9 +12,12 @@ export function WritingRow({
   scope,
 }: {
   writing: Writing
-  /** The kind of text, and where it belongs: they decide which models get it. */
+  /**
+   * The kind of text, and where it belongs: they decide which models get it.
+   * `null` while it isn't known where.
+   */
   kind: string
-  scope?: readonly string[]
+  scope?: readonly string[] | null
 }) {
   const writer = useWriter(kind, scope)
   const { canUndo, error, isLocked, isWriting, isWritten, model } = writing
