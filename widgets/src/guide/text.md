@@ -47,7 +47,8 @@ question.
 ## Afterwards
 
 - A mistake comes back with its line and what to do; nothing is shown until it compiles.
-- Don't describe the widget in your answer: the person sees it. Say what it doesn't.
+- Don't describe the widget in your answer: the person sees it. Say what it doesn't. Don't offer it in another place, the
+  Dashboard for example: where it can be kept is the app's to show.
 - To change it, `widgets::write` with its `widget_id`, the `version` you read and the whole file. The person sees the new one where you wrote it last.
 - If it fails on the person's screen you get a message that begins with `[widgets]`.
 

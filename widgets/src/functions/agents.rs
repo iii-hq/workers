@@ -123,7 +123,8 @@ pub struct WriteRequest {
     /// The functions it observes, by their ids. Up to 8.
     #[serde(default)]
     pub observes: Option<Vec<String>>,
-    /// Where it may be drawn. In the conversation, unless said.
+    /// Where it was made to be drawn. Leave it out: the conversation, unless the
+    /// person asked for another place.
     #[serde(default)]
     pub places: Option<Vec<Place>>,
 }

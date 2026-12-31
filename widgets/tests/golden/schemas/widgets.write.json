@@ -64,7 +64,7 @@
       },
       "places": {
         "default": null,
-        "description": "Where it may be drawn. In the conversation, unless said.",
+        "description": "Where it was made to be drawn. Leave it out: the conversation, unless the person asked for another place.",
         "items": {
           "$ref": "#/definitions/Place"
         },
