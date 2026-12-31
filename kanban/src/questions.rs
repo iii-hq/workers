@@ -154,6 +154,14 @@ pub struct AskEntry {
     pub settled_at: Option<i64>,
 }
 
+impl AskEntry {
+    /// The device the person answered on, with the name they gave it, is for
+    /// their own agent: a team's server gets the answer without it.
+    pub fn keep_device_here(&mut self) {
+        self.question.extra.remove("from");
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct AskPage {
     entries: Vec<AskEntry>,
@@ -765,6 +773,7 @@ async fn mirror_all_here(
         }
         if which == Which::Team {
             row.open = asked_now;
+            row.entry.keep_device_here();
             there.push(row);
             continue;
         }

@@ -672,6 +672,17 @@ fn question_answer_and_mirror_sinks_publish_typed_response_schemas() {
     }
 }
 
+/// Prevents: what a person calls their phone sent to their team's server.
+#[test]
+fn the_device_of_an_answer_stays_on_the_persons_machine() {
+    let mut asked = serde_json::to_value(entry(Some("KAN-1"), Some("answered"))).unwrap();
+    let before = asked.clone();
+    asked["from"] = json!({ "device": { "name": "Blue Phone" } });
+    let mut asked: AskEntry = serde_json::from_value(asked).unwrap();
+    asked.keep_device_here();
+    assert_eq!(serde_json::to_value(asked).unwrap(), before);
+}
+
 #[test]
 fn a_client_opens_only_its_new_questions_and_settles_the_ones_on_the_board() {
     let row = |entry: AskEntry, open: bool| questions::MirrorEntry {
