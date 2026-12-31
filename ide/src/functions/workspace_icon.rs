@@ -420,10 +420,15 @@ fn files_of(link: &str, page: &str) -> Vec<String> {
     let path = link.strip_prefix('/').unwrap_or(link);
     let mut files = vec![format!("public/{path}"), path.to_string()];
     if let Some((folder, _)) = page.rsplit_once('/') {
-        files.push(if link.starts_with('/') {
-            format!("{folder}/public/{path}")
-        } else {
-            format!("{folder}/{path}")
+        let [served, beside] = [
+            format!("{folder}/public/{path}"),
+            format!("{folder}/{path}"),
+        ];
+        // The likelier one first: `/` is what is served, and `/src/a.svg` is a
+        // file of the page's own folder, as Vite has it.
+        files.extend(match link.starts_with('/') {
+            true => [served, beside],
+            false => [beside, served],
         });
     }
     files

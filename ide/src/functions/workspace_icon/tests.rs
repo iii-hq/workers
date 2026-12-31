@@ -195,11 +195,11 @@ fn reads_the_links_a_browser_reads() {
     assert_eq!(files_of("/a.svg", "index.html"), ["public/a.svg", "a.svg"]);
     assert_eq!(
         files_of("/a.svg", "web/index.html"),
-        ["public/a.svg", "a.svg", "web/public/a.svg"]
+        ["public/a.svg", "a.svg", "web/public/a.svg", "web/a.svg"]
     );
     assert_eq!(
         files_of("a.svg", "src/index.html"),
-        ["public/a.svg", "a.svg", "src/a.svg"]
+        ["public/a.svg", "a.svg", "src/a.svg", "src/public/a.svg"]
     );
 }
 
