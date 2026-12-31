@@ -146,6 +146,7 @@
             "type": "null"
           }
         ],
+        "default": null,
         "description": "The device and app the person answers on, as `options.from` of `harness::send`: the answer is their next message."
       },
       "question_id": {

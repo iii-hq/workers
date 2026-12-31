@@ -365,6 +365,11 @@ fn answer_forwards_structured_answers_and_dismissal_as_kanban_without_closing_th
         questions::answer_request(&board, &input).unwrap(),
         json!({"session_id":"session-1","question_id":"call-1","dismissed":true,"by":{"channel":"kanban","user":"Pat"}})
     );
+    // The device goes on as it came: the harness reads and bounds it.
+    let phone = json!({ "device": { "form": "phone" }, "app": "iii in Chrome" });
+    input.from = Some(phone.clone());
+    let forwarded = questions::answer_request(&board, &input).unwrap();
+    assert_eq!(forwarded["from"], phone);
     assert_eq!(questions::open_questions(get(&board, "KAN-1")), 1);
     input.ticket_id = "KAN-2".into();
     assert!(questions::answer_request(&board, &input).is_err());

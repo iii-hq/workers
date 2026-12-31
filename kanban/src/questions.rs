@@ -580,6 +580,9 @@ pub struct AnswerInput {
     #[serde(default)]
     pub dismissed: bool,
     pub user: String,
+    /// The device the person answers on, as `harness::ask::answer` takes it.
+    #[serde(default)]
+    pub from: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -625,6 +628,9 @@ fn answer_request_on(ticket: &Ticket, input: &AnswerInput) -> Result<Value, Stri
         request["dismissed"] = json!(true);
     } else {
         request["answers"] = json!(input.answers);
+    }
+    if let Some(from) = &input.from {
+        request["from"] = from.clone();
     }
     Ok(request)
 }

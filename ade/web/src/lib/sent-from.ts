@@ -85,18 +85,21 @@ export function thisDevice(): SentFrom {
   return describeBrowser(navigator, loadDeviceName())
 }
 
-const ANSWER_FN = 'harness::ask::answer'
+/** What a card calls with the person's answer; the board hands it on. */
+const ANSWERS = ['harness::ask::answer', 'kanban::question::answer']
 
 /**
  * `iii` for a worker's page, whose question cards say this device with the
  * answer: it is the person's next message. Here for all of them, as only the
  * console knows the name the person gave the device.
  */
-export function answeringFromHere(iii: IiiClient): IiiClient {
+export function answeringFromHere<T extends Pick<IiiClient, 'call'>>(
+  iii: T,
+): T {
   const call: IiiClient['call'] = (functionId, payload, ...options) =>
     iii.call(
       functionId,
-      functionId === ANSWER_FN ? { from: thisDevice(), ...payload } : payload,
+      ANSWERS.includes(functionId) ? { from: thisDevice(), ...payload } : payload,
       ...options,
     )
   return { ...iii, call, trigger: call }

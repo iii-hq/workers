@@ -484,6 +484,7 @@ pub async fn accept_card(
         answers: None,
         answer_text: None,
         by: None,
+        from: None,
         outcome: None,
         settled_at: None,
         deliver_to,

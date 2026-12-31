@@ -126,12 +126,17 @@ describe('answeringFromHere', () => {
     const answer = { session_id: 's', question_id: 'q', dismissed: true }
 
     expect(await page.call('harness::ask::answer', answer)).toBe('ok')
-    await page.trigger('harness::ask::answer', { ...answer, from: { app: 'x' } })
+    await page.trigger('harness::ask::answer', {
+      ...answer,
+      from: { app: 'x' },
+    })
+    await page.call('kanban::question::answer', { comment_id: 'c' })
     await page.call('session::get', { session_id: 's' }, { timeoutMs: 5 })
 
     expect(inner.mock.calls).toEqual([
       ['harness::ask::answer', { ...answer, from: thisDevice() }],
       ['harness::ask::answer', { ...answer, from: { app: 'x' } }],
+      ['kanban::question::answer', { comment_id: 'c', from: thisDevice() }],
       ['session::get', { session_id: 's' }, { timeoutMs: 5 }],
     ])
     expect(thisDevice().device?.name).toBe('Studio Mac')
