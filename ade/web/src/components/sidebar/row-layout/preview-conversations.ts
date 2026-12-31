@@ -17,6 +17,7 @@ type PreviewStatus =
   | 'waiting'
   | 'input'
   | 'approval'
+  | 'action'
   | 'failed'
   | 'done'
   | 'idle'
@@ -64,13 +65,15 @@ export const PREVIEW_HARNESSES: readonly SidebarProviderEntry[] = [
   { id: 'acp-gemini', name: 'Gemini CLI' },
 ]
 
-/** The samples' projects, for a row that looks its project up. */
+/** The samples' projects, for a row that looks its project up. Their icons are
+ *  given, so that nothing looks for one in a folder that isn't there. */
 export const PREVIEW_PROJECTS: readonly [ChatProject, ChatProject] = [
   {
     id: 'preview-project-shop',
     name: 'acme-shop',
     color: 'blue',
     folders: ['/preview/acme-shop'],
+    icon: { kind: 'letters', text: 'AS' },
     created_at_ms: 0,
     updated_at_ms: 0,
   },
@@ -79,6 +82,7 @@ export const PREVIEW_PROJECTS: readonly [ChatProject, ChatProject] = [
     name: 'website',
     color: 'green',
     folders: ['/preview/website'],
+    icon: { kind: 'letters', text: 'WE' },
     created_at_ms: 0,
     updated_at_ms: 0,
   },
@@ -151,6 +155,15 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     issues: 0,
     minutesAgo: 2880,
   },
+  {
+    title: 5,
+    status: 'action',
+    project: 1,
+    harness: 'claude-code',
+    pullRequest: null,
+    issues: 1,
+    minutesAgo: 6,
+  },
 ]
 
 const STATUSES: ReadonlyArray<PreviewStatus> = [
@@ -158,6 +171,7 @@ const STATUSES: ReadonlyArray<PreviewStatus> = [
   'waiting',
   'input',
   'approval',
+  'action',
   'failed',
   'done',
   'idle',
@@ -236,6 +250,8 @@ function stateOf(status: PreviewStatus, since: number): Partial<Conversation> {
       }
     case 'approval':
       return { status: 'working', needsYou: 'approval' }
+    case 'action':
+      return { status: 'working', needsYou: 'action' }
     case 'input':
       return { status: 'done', statusReason: AWAITING_ANSWER_REASON }
     case 'failed':

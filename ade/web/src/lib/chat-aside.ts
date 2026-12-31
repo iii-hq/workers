@@ -147,7 +147,8 @@ export function splitQuotedMessage(
 
 /**
  * The range of `text` inside `root`'s rendered text, ignoring whitespace (a
- * selection joins blocks with newlines the DOM does not have), or null.
+ * selection joins blocks with newlines the DOM does not have) and the checks
+ * behind a link, which change and are in no selection. Or null.
  */
 export function findTextRange(root: Node, text: string): Range | null {
   const wanted = text.replace(/\s+/g, '')
@@ -157,6 +158,10 @@ export function findTextRange(root: Node, text: string): Range | null {
   const walker = root.ownerDocument?.createTreeWalker(
     root,
     NodeFilter.SHOW_TEXT,
+    (node) =>
+      node.parentElement?.closest('.chat-link-checks')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
   )
   for (let node = walker?.nextNode(); node; node = walker?.nextNode()) {
     const value = (node as Text).data
@@ -878,15 +883,6 @@ export function collectChatLinks(messages: readonly Message[]): {
   return { links, pullRequests }
 }
 
-/** `owner/name` from a GitHub remote URL (https, scp-style or ssh://). */
-export function parseGithubRemote(remote: string): string | null {
-  const match =
-    /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com(?::\d+)?[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(
-      remote.trim(),
-    )
-  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null
-}
-
 export interface GitSummary {
   branch: string | null
   /** Commits ahead of the upstream; 0 without one. */
@@ -1010,6 +1006,22 @@ interface ExecResult {
 
 type Call = IiiClient['call']
 
+/** `owner/name` of the folder's repository on GitHub. The `ide` worker says
+ *  which it is, so the page never has the remote's own address; an older one
+ *  can't, and then no repository is shown. */
+async function githubRepository(
+  call: Call,
+  cwd: string,
+): Promise<string | null> {
+  const origin = await call<{
+    repository: string | null
+    host?: string | null
+  }>('shell::scm::repository', { path: cwd }, { timeoutMs: 5_000 })
+  return origin.host === 'github.com'
+    ? (origin.repository?.toLowerCase() ?? null)
+    : null
+}
+
 /** One read of the folder's git state; `null` when it is not a repository. */
 export async function readGitSummary(
   call: Call,
@@ -1023,12 +1035,12 @@ export async function readGitSummary(
       cwd,
       timeout_ms: 15_000,
     })
-  const [status, diff, remote, top] = await Promise.allSettled([
+  const [status, diff, repo, top] = await Promise.allSettled([
     // Files one by one, as the IDE's Source control (where the row leads)
     // counts them.
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
-    git(['remote', 'get-url', 'origin']),
+    githubRepository(call, cwd),
     git(['rev-parse', ...CHECKOUT_FLAGS]),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
@@ -1050,10 +1062,7 @@ export async function readGitSummary(
     ahead,
     changed: lines.length - (header ? 1 : 0),
     ...lineCounts,
-    repo:
-      remote.status === 'fulfilled' && remote.value.exit_code === 0
-        ? parseGithubRemote(remote.value.stdout)
-        : null,
+    repo: repo.status === 'fulfilled' ? repo.value : null,
     ...parseCheckout(
       top.status === 'fulfilled' && top.value?.exit_code === 0
         ? top.value.stdout

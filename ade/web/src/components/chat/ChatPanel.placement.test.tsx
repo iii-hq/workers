@@ -500,3 +500,16 @@ it('tells the list once it is known what waits on the person', async () => {
   await act(async () => answer(new Map()))
   expect(list().needsKnown).toBe(true)
 })
+
+it('checks engine pins again when a Settle action reaches the panel', async () => {
+  const ids = ['a']
+  const settle = vi.fn(async () => ({}))
+  await render([chat('a'), chat('b')], 'a', {
+    pinning: { available: true, ids, now: () => ids, set: vi.fn() },
+    settling: { available: true, set: settle, now: () => undefined },
+  })
+  // A command or selection can outlive the state that first allowed it.
+  await act(async () => list().settle?.settle(['a']))
+  expect(settle).not.toHaveBeenCalled()
+  expect(calls.select).not.toHaveBeenCalled()
+})

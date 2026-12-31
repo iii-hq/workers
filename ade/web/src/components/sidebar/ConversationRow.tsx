@@ -43,6 +43,7 @@ import {
   conversationThread,
 } from './conversation-thread'
 import { RowDetailsDialog } from './RowDetailsDialog'
+import { type RowSettleActions, RowSettleButton } from './RowSettle'
 import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 import { SWEEP_HANDLE } from './use-archive-sweep'
@@ -97,10 +98,10 @@ export interface ConversationRowProps {
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
-  /** The engine's chat projects: the details' Project select and "Move to project". */
+  /** The engine's chat projects: the details' Project select. */
   projects?: readonly ChatProject[]
-  /** Move the conversation to a project, or `none` ("No project"). */
-  onMoveToProject?: (projectId: string) => Promise<void> | void
+  /** Ask which project it moves to. */
+  onMoveToProject?: () => void
   /** Show "Let the agent keep it up to date" in the details. */
   agentSwitch?: boolean
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
@@ -115,14 +116,18 @@ export interface ConversationRowProps {
   archivedWith?: string
   /** Putting it to sleep and waking it; absent on an engine without snooze. */
   snooze?: RowSnoozeActions
+  /** Settling it and opening it again; absent on an engine without. Its button
+   *  stands where the archive's would, which is in the menu then. */
+  settle?: RowSettleActions
   /** Putting it into a group and taking it out, by the menu or by drag. */
   group?: {
     grouped: boolean
     onAsk: () => void
     onLeave: (keyboard: boolean) => void
-    /** Absent where there is no group to drag it to, or no pointer. */
-    onDragStart?: (event: DragEvent<HTMLDivElement>) => void
   }
+  /** Dragging it to a group or a project; absent where there is none, or no
+   *  pointer. */
+  onDragStart?: (event: DragEvent<HTMLDivElement>) => void
   /** When it wakes, while it is asleep; absent: not by itself. */
   wakesAt?: number
   /** It woke by itself and was not opened since. */
@@ -168,7 +173,9 @@ export function ConversationRow({
   onToggleArchive,
   archivedWith,
   snooze,
+  settle,
   group,
+  onDragStart,
   wakesAt,
   woke = false,
   unsentText,
@@ -245,7 +252,7 @@ export function ConversationRow({
      line: there archiving is only in the menu. */
   const archiveFits = card || !hasChildren || !snooze
   const archiveShortcut =
-    onToggleArchive && archiveFits ? (
+    onToggleArchive && archiveFits && (!settle || archived) ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -281,6 +288,9 @@ export function ConversationRow({
           open={snoozeOpen}
           onOpenChange={setSnoozeOpen}
         />
+      ) : null}
+      {settle && archiveFits ? (
+        <RowSettleButton {...settle} title={conversation.title} />
       ) : null}
       {archiveShortcut}
       <DropdownMenu
@@ -326,20 +336,21 @@ export function ConversationRow({
         >
           {sharedMenu ?? (
             <ConversationRowMenu
-              conversation={conversation}
               keys={active && !isChildSession(conversation)}
               depth={depth}
               pinned={pinned}
               onTogglePin={onTogglePin}
-              projects={projects}
               onMoveToProject={onMoveToProject}
               snooze={snooze}
+              settle={settle}
               group={group}
               reorder={reorder}
               archived={archived}
               onToggleArchive={onToggleArchive}
               archivedWith={archivedWith}
-              onDiscardDraft={!card && unsentText ? onDiscardDraft : undefined}
+              onDiscardDraft={
+                (!card || view.touch) && unsentText ? onDiscardDraft : undefined
+              }
               onRemove={onRemove}
               onDetails={() => setRenaming(true)}
             />
@@ -392,7 +403,9 @@ export function ConversationRow({
         isSelected={selected}
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
-        isSettled={archived || activity === 'inactive'}
+        isSettled={
+          archived || settle?.state === 'settled' || activity === 'inactive'
+        }
         snooze={sleep}
         hasWoken={woke}
         unsentDraft={unsentText}
@@ -401,6 +414,7 @@ export function ConversationRow({
         pullRequestList={view.badges?.pullRequestList}
         modelLabel={view.modelLabel}
         agentName={conversation.agentProfile?.name}
+        groupName={view.groupName}
         statusDetail={
           activity === 'idle' || activity === 'inactive'
             ? undefined
@@ -442,9 +456,12 @@ export function ConversationRow({
             [
               selected ? 'selected' : null,
               sleep ? snoozedUntilText(sleep.until) : null,
+              settle?.state === 'settled' ? 'settled' : null,
+              settle?.state === 'soon' ? settle.note : null,
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.groupName ? `in the group ${view.groupName}` : null,
               view.harnessName ? `on ${view.harnessName}` : null,
               view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,
@@ -467,9 +484,9 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder || group?.onDragStart ? !renaming : undefined,
+          draggable: reorder || onDragStart ? !renaming : undefined,
           onDragStart: (event) => {
-            group?.onDragStart?.(event)
+            onDragStart?.(event)
             reorder?.onDragStart(event)
           },
           // Coming in counts as moving: after it a pointer can rest, and let go.

@@ -367,10 +367,10 @@ describe('the preview', () => {
 
   it('draws the sidebar’s own rows, laid out as the layout is stored', async () => {
     const dialog = await openEditor()
-    expect(samples(dialog)).toHaveLength(7)
-    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopWorking/)
+    expect(samples(dialog)).toHaveLength(8)
+    expect(samples(dialog)[0].textContent).toMatch(/^ASacme-shopWorking/)
     await press('ArrowDown', chip('time'))
-    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopAdd dynamic/)
+    expect(samples(dialog)[0].textContent).toMatch(/^ASacme-shopAdd dynamic/)
   })
 
   it('leaves no line blank, as the list does', async () => {
@@ -417,6 +417,19 @@ describe('the preview', () => {
     await press('ArrowDown', chip('pullRequest'))
     expect(shown('hidden')).toEqual(['pullRequest'])
     expect(names().map(([text]) => text)).toEqual(['+2'])
+  })
+
+  it('gives every wrapped preview title the same weight', async () => {
+    const dialog = await openEditor()
+    act(() =>
+      saveSidebarRowLayout(resolveSidebarRowLayout({ middle: ['title:wrap'] })),
+    )
+    for (const sample of samples(dialog)) {
+      const title = sample.querySelector('[data-row-title]')
+      expect(title?.classList.contains('line-clamp-2')).toBe(true)
+      expect(title?.classList.contains('font-normal')).toBe(true)
+      expect(title?.classList.contains('font-medium')).toBe(false)
+    }
   })
 
   it('lets nothing on a sample act', async () => {

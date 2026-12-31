@@ -1,7 +1,9 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { ChatGroup } from '@/lib/chat-groups'
+import type { ChatSettled } from '@/lib/chat-settled'
 import type { ChatSnooze } from '@/lib/chat-snooze'
+import type { LinkReading } from '@/lib/linked-items'
 import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
@@ -328,6 +330,11 @@ export interface FunctionCallMessage extends BaseMessage {
     onceOnly?: boolean
   }
   /**
+   * When the approval gate held this call. The gate can hold one call again,
+   * so an answer names the hold the person was shown with it.
+   */
+  pendingAt?: number
+  /**
    * A placeholder from a paged transcript read: the call's arguments and
    * result were left out of the page (`TranscriptItem.elided`) because it
    * sits inside a collapsed activity run. The card draws a skeleton in
@@ -366,10 +373,11 @@ export interface ObserverWaiting {
 
 /**
  * What a chat waits on the person for: a yes or no (`approval`), an answer its
- * turn holds for (`input`), or one its agent asked for while it goes on
- * working (`question`, iii's own).
+ * turn holds for (`input`), one its agent asked for while it goes on working
+ * (`question`, iii's own), or something only the person can do, somewhere else
+ * (`action`: "Wake the Mac").
  */
-export type ChatNeed = 'approval' | 'input' | 'question'
+export type ChatNeed = 'approval' | 'input' | 'question' | 'action'
 
 /** Why a chat's last turn failed (`SessionMeta.status_failure`). */
 export interface StatusFailure {
@@ -631,6 +639,7 @@ export interface MessagePatch {
     errorCode?: string
     onceOnly?: boolean
   }
+  pendingAt?: number
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
   kind?: 'notice' | 'compaction' | 'turn-failure' | 'working-dir' | 'skills'
@@ -891,6 +900,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when nothing does.
    */
   needsYou?: ChatNeed
+  /**
+   * How what the chat is linked to stands (`harness::links::standing`): its
+   * metadata only names it. Joined onto the list by the chat panel.
+   */
+  linkReadings?: readonly LinkReading[]
   /** Since when it waits on the person (epoch ms), when the harness said it:
    *  the newest of what it waits for. */
   needsYouSince?: number
@@ -902,6 +916,8 @@ export interface Conversation {
    * come. Joined onto the list; absent on an engine without snooze.
    */
   snoozed?: ChatSnooze
+  /** It was settled (`session::settle`), joined on the same way. */
+  settled?: ChatSettled
   /** The group the person put it in (`session::groups`), joined on the same way. */
   chatGroup?: ChatGroup
   /** When the current status began, for a change this tab heard. */

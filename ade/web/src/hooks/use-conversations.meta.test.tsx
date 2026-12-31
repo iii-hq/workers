@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { assignProject } from '@/lib/backend/projects'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -34,6 +35,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   setSessionMeta: vi.fn(),
   patchSessionMeta: vi.fn(),
+}))
+vi.mock('@/lib/backend/projects', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/projects')>()),
+  assignProject: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(),
@@ -282,6 +287,69 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
     await act(async () => projectEvent('prj_acme', 99))
     expect(time()).toBe(2)
     await vi.waitFor(() => expect(time()).toBe(40))
+  })
+})
+
+describe('a chat moved to a project', () => {
+  const project = () => api.conversations.find((c) => c.id === id)?.projectId
+  /** What was sent, and how to answer it. */
+  let sent: { to: string; answer: (error?: Error) => Promise<void> }[]
+  const move = async (to: string) => {
+    let result: Promise<string> | undefined
+    await act(async () => {
+      result = api.moveToProject(id, to).then(
+        () => 'moved',
+        (error: Error) => error.message,
+      )
+    })
+    return () => result
+  }
+  beforeEach(() => {
+    sent = []
+    vi.mocked(assignProject).mockImplementation(
+      (_, to) =>
+        new Promise((resolve, reject) => {
+          sent.push({
+            to,
+            answer: (error) =>
+              act(async () =>
+                error ? reject(error) : resolve({ updated: 1 }),
+              ),
+          })
+        }),
+    )
+  })
+
+  it('sends the next move once the one before it is through', async () => {
+    await move('a')
+    const back = await move('none')
+    expect(project()).toBe('none')
+    expect(sent.map((call) => call.to)).toEqual(['a'])
+    await sent[0].answer()
+    expect(sent.map((call) => call.to)).toEqual(['a', 'none'])
+    await sent[1].answer()
+    expect(await back()).toBe('moved')
+    expect(project()).toBe('none')
+  })
+
+  it('stays where a later move put it when an earlier one fails', async () => {
+    const first = await move('a')
+    await move('b')
+    await sent[0].answer(new Error('no'))
+    expect(await first()).toBe('no')
+    expect(project()).toBe('b')
+    await sent[1].answer()
+    expect(project()).toBe('b')
+  })
+
+  it('goes back to the last project it really was in', async () => {
+    await move('a')
+    await move('b')
+    await move('c')
+    await sent[0].answer()
+    await sent[1].answer(new Error('no'))
+    await sent[2].answer(new Error('no'))
+    expect(project()).toBe('a')
   })
 })
 

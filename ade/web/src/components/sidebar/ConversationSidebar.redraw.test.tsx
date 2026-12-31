@@ -3,12 +3,14 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { linkReadingCopies, withLinkReadings } from '@/hooks/use-link-readings'
 import { withNeedsYou } from '@/hooks/use-needs-you'
 import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 
@@ -86,6 +88,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  resetKnownChecksForTests()
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -137,6 +140,79 @@ it('draws only the row of the chat whose links changed', () => {
   expect(drawn).toEqual(['chat-a'])
   expect(badges()).toEqual(['+2', '2'])
   expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
+})
+
+it('draws no row again when a count of checks changes, only its badge', () => {
+  const chats = ['a', 'b'].map((id, at) =>
+    chat(id, {
+      sessionMetadata: {
+        linked_items: [
+          {
+            id: `pull_request:github.com/acme/shop#${at + 1}`,
+            kind: 'pull_request',
+            provider: 'github',
+            host: 'github.com',
+            scope: 'acme/shop',
+            key: String(at + 1),
+            url: `https://github.com/acme/shop/pull/${at + 1}`,
+            state: { category: 'open' },
+          },
+        ],
+      },
+    }),
+  )
+  render(chats)
+  drawn.length = 0
+  act(() =>
+    noteChecks(
+      { repo: 'acme/shop', number: 1 },
+      { total: 22, passed: 13, failed: 0, running: 9 },
+    ),
+  )
+  const texts = [...host.querySelectorAll('[data-linked-badge]')].map(
+    (badge) => badge.textContent,
+  )
+  expect(texts.sort()).toEqual(['19/22', '2'])
+  expect(drawn).toEqual([])
+})
+
+it('draws only the row whose linked item stands otherwise', () => {
+  const linked = (id: string) =>
+    chat(id, {
+      sessionMetadata: { linked_items: [{ id: 'i', kind: 'issue', key: '1' }] },
+    })
+  const list = [linked('chat-a'), linked('chat-b'), ...chats]
+  const read = (category: 'open' | 'closed') => [
+    { id: 'i', state: { category } },
+  ]
+  const [a, b] = [read('open'), read('open')]
+  const copies = linkReadingCopies()
+  render(
+    withLinkReadings(
+      list,
+      new Map([
+        ['chat-a', a],
+        ['chat-b', b],
+      ]),
+      copies,
+    ),
+  )
+  const next = new Map([
+    ['chat-a', read('closed')],
+    ['chat-b', b],
+  ])
+  render(withLinkReadings(list, next, copies))
+  expect(drawn).toEqual(['chat-a'])
+  // Another chat's reply: the rows with readings are left alone.
+  const [first, second, streaming, ...others] = list
+  render(
+    withLinkReadings(
+      [first, second, { ...streaming, updatedAt: 2 }, ...others],
+      next,
+      copies,
+    ),
+  )
+  expect(drawn).toEqual(['streaming'])
 })
 
 it('draws only that row where chats sleep, work and stand in groups', async () => {

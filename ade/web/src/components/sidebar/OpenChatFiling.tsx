@@ -2,15 +2,12 @@ import { useMemo, useState } from 'react'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import { isChildSession } from '@/lib/archive-calls'
 import { archiveHolds } from '@/lib/archive-hold'
-import { useChatListArrangement } from '@/lib/chat-list-arrangement'
-import { usePinnedConversations } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi } from '@/types/injectable-ui'
-import type { ChatArchiving } from '../chat/use-leave-archived'
 import { ArchiveQuestion } from './ArchiveQuestion'
 import { archiveSeveral } from './archive-several'
 import { useListCommands } from './use-list-commands'
-import { useUndoableList } from './use-undoable-list'
+import type { useUndoableList } from './use-undoable-list'
 
 /**
  * Archive and pin for the open chat while its list is out of sight, as in a
@@ -21,31 +18,28 @@ export function OpenChatFiling({
   openId,
   conversations,
   archive,
-  order,
-  onArchiving,
+  filed,
+  pinned,
+  undoable,
 }: {
   commands: PageCommandsApi | undefined
   openId: string
   /** The list's chats, with what waits on the person. */
   conversations: readonly Conversation[]
   archive: ArchivedConversations
-  /** The main chats as the list would show them. */
-  order: () => readonly string[]
-  onArchiving: ChatArchiving
+  /** The chats this browser filed by itself. */
+  filed: ReadonlySet<string>
+  pinned: ReadonlySet<string>
+  /** What the list and the chat's title do as well, each with its Undo. */
+  undoable: Pick<ReturnType<typeof useUndoableList>, 'pin' | 'archive'>
 }) {
-  const pins = usePinnedConversations()
-  const filing = useChatListArrangement()
-  const undoable = useUndoableList(pins, filing, archive, (id, refused) =>
-    onArchiving(id, refused, order()),
-  )
   const held = useMemo(
     () => [...conversations, ...archive.chats, ...archive.below],
     [conversations, archive.chats, archive.below],
   )
   const chat = held.find((c) => c.id === openId)
   const archived =
-    archive.chats.some((c) => c.id === openId) ||
-    filing.archivedChats.has(openId)
+    archive.chats.some((c) => c.id === openId) || filed.has(openId)
   // A chat that is only filed in this browser is still seen.
   const hold =
     archive.available === false ? undefined : archiveHolds(held).get(openId)
@@ -53,7 +47,7 @@ export function OpenChatFiling({
   const put = (chat: Conversation, allowed?: ReadonlySet<string>) =>
     archiveSeveral([chat], {
       holds: hold ? new Map([[chat.id, hold]]) : new Map(),
-      pinned: pins.pinned,
+      pinned,
       archivedIds: new Set(),
       archive: undoable.archive,
       allowed,
@@ -65,7 +59,7 @@ export function OpenChatFiling({
         ? {
             id: openId,
             archived,
-            pinned: pins.pinned.has(openId),
+            pinned: pinned.has(openId),
             canPin: !archived,
           }
         : null,

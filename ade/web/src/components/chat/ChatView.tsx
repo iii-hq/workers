@@ -17,7 +17,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
@@ -48,6 +48,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -62,7 +63,10 @@ import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import {
+  type DraftAttachmentChange,
+  withLateFiles,
+} from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
@@ -169,7 +173,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
-import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { linkedExtra, linkHolder } from '@/lib/linked-items'
 import { tellListFailure } from '@/lib/list-failure'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
@@ -181,6 +185,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { canChangeProjectFolder } from '@/lib/project-folder'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -290,6 +295,7 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import { type ChatTitleActions, ChatTitleMenu } from './ChatTitleMenu'
 import {
   Composer,
   type ComposerSubmitPayload,
@@ -307,10 +313,12 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FollowLinkedChecks } from './FollowLinkedChecks'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { LinkedItemsContext } from './linked-item-look'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -320,6 +328,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { SettlesWhen } from './SettlesWhen'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
@@ -419,6 +428,7 @@ interface ChatViewProps {
   density?: 'route' | 'dock'
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
+  titleActions?: ChatTitleActions
   /** What the list says of this chat, on a line above the composer. */
   statusLine?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
@@ -549,6 +559,7 @@ export function ChatView({
   catalogLoading: contextCatalogLoading,
   density = 'route',
   panelTitle,
+  titleActions,
   statusLine,
   onRequestClose,
   commands,
@@ -808,9 +819,11 @@ export function ChatView({
     [conversationMetadata],
   )
   const gathered = contextItems.items
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversationsCtx?.conversations ?? [],
+  // The chat on screen: its text says how what is linked stands.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversationsCtx?.conversations ?? []),
+    realBackend,
+    conversation.status,
   )
   const contextCount = useMemo(() => {
     if (!gathered) return 0
@@ -819,12 +832,13 @@ export function ChatView({
     )
     return (
       contextItemCount(gathered, dismissedPrKeys) +
-      linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
+      linkedExtra(linked, {
         pullRequests,
         links: gathered.links,
       })
     )
-  }, [gathered, dismissedPrKeys, linkMetadata])
+  }, [gathered, dismissedPrKeys, linked])
+  const titleTrigger = useRef<HTMLButtonElement>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -866,7 +880,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name and the description open Conversation details (§1.3.5).
+  // The title and the account and auto-compact chips share the details dialog.
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -1198,6 +1212,9 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  // Until the turn has really ended, a stopped one too: it works in the folder
+  // it began in.
+  const turnRunning = isStreaming || serverWorking
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -2271,7 +2288,8 @@ export function ChatView({
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
-    ) => fn(sessionId, functionCallId, decision, { namespace })
+      pendingAt?: number,
+    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -2324,6 +2342,7 @@ export function ChatView({
             sessionId: event.sessionId,
             namespace: event.namespace,
             filesystemAccess: event.filesystemAccess,
+            pendingAt: event.pendingAt,
           }))
           return
         }
@@ -2339,6 +2358,7 @@ export function ChatView({
           sessionId: event.sessionId,
           namespace: event.namespace,
           filesystemAccess: event.filesystemAccess,
+          pendingAt: event.pendingAt,
           createdAt: Date.now(),
         }
         onAppendMessage(conversation.id, message)
@@ -2550,18 +2570,35 @@ export function ChatView({
       functionCallId: string,
       functionId: string,
       namespace?: string,
+      pendingAt?: number,
     ) => {
-      // The gate reads the grants of the chat that made the call, and that can
-      // be a sub-agent's.
-      if (sId === sessionId) {
-        await approvalSettings.approveAlways(functionId, namespace)
-      } else {
-        await approveAlways(sId, functionId, namespace)
+      let approved = false
+      try {
+        // Answered first: an answer that decided nothing leaves no grant.
+        await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
+        approved = true
+        // The gate reads the grants of the chat that made the call, and that
+        // can be a sub-agent's.
+        if (sId === sessionId) {
+          await approvalSettings.approveAlways(functionId, namespace)
+        } else {
+          await approveAlways(sId, functionId, namespace)
+        }
+      } catch (err) {
+        // Said in the chat: the card shows no error once the call left it.
+        onAppendMessage(
+          sessionId,
+          makeSystemNotice(
+            `“approve always” was not saved for ${functionId}: ${err instanceof Error ? err.message : String(err)}`,
+            'warn',
+          ),
+        )
+        if (!approved) throw err
+        return
       }
-      await resolveFn(sId, functionCallId, 'allow', { namespace })
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approvalSettings, announcer, sessionId])
+  }, [backend, approvalSettings, announcer, sessionId, onAppendMessage])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
@@ -2577,6 +2614,7 @@ export function ChatView({
       functionCallId: string,
       action: FilesystemAccessAction,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2584,7 +2622,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny')
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2599,6 +2637,7 @@ export function ChatView({
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
         namespace,
+        pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         filesystemGrants.addOptimistic(requestedRoot)
@@ -2650,13 +2689,23 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
-      conversationsCtx?.setDraftAttachments(
-        conversation.id,
+      if (composerGeneration === composerGenerationRef.current) {
+        conversationsCtx?.setDraftAttachments(
+          conversation.id,
+          attachments,
+          change,
+        )
+        return
+      }
+      const all = withLateFiles(
+        conversationsCtx?.getDraftAttachments(conversation.id) ?? [],
         attachments,
-        change,
       )
+      if (!all) return
+      conversationsCtx?.setDraftAttachments(conversation.id, all, change)
+      for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, composerGeneration],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -2666,37 +2715,42 @@ export function ChatView({
   // render, and re-running on each would start duplicate fetches.
   const getDraftAttachments = conversationsCtx?.getDraftAttachments
   const setDraftAttachments = conversationsCtx?.setDraftAttachments
-  const hydratingRef = useRef(new Set<string>())
+  // By which chips lack theirs: one can get its stored copy long after the chat
+  // was opened, when its session takes over what was written before.
+  const unfetched = getDraftAttachments?.(conversation.id)
+    ?.filter(needsHydration)
+    .map((a) => a.id)
+    .join(' ')
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
     const conversationId = conversation.id
     const chips = getDraftAttachments(conversationId)
-    if (!chips?.some(needsHydration)) return
-    if (hydratingRef.current.has(conversationId)) return
-    hydratingRef.current.add(conversationId)
+    if (!unfetched || !chips) return
     let cancelled = false
-    void hydrateDraftAttachments(conversationId, chips)
-      .then((patches) => {
-        if (cancelled || patches.size === 0) return
-        // Re-read: the user may have attached or removed chips meanwhile.
-        const live = getDraftAttachments(conversationId) ?? []
-        setDraftAttachments(
-          conversationId,
-          live.map((a) => {
-            const patch = patches.get(a.id)
-            return patch && !a.file ? { ...a, ...patch } : a
-          }),
-          { reason: 'hydrate' },
-        )
-      })
-      .finally(() => {
-        hydratingRef.current.delete(conversationId)
-      })
+    void hydrateDraftAttachments(conversationId, chips).then((patches) => {
+      if (cancelled || patches.size === 0) return
+      // Re-read: the user may have attached or removed chips meanwhile.
+      const live = getDraftAttachments(conversationId) ?? []
+      setDraftAttachments(
+        conversationId,
+        live.map((a) => {
+          const patch = patches.get(a.id)
+          return patch && !a.file ? { ...a, ...patch } : a
+        }),
+        { reason: 'hydrate' },
+      )
+    })
     return () => {
       cancelled = true
     }
-  }, [backend.id, conversation.id, getDraftAttachments, setDraftAttachments])
+  }, [
+    backend.id,
+    conversation.id,
+    unfetched,
+    getDraftAttachments,
+    setDraftAttachments,
+  ])
 
   const importStatusPendingRef = useRef(false)
   // The side chat quote riding on the submit in flight. It is reported sent
@@ -2768,7 +2822,9 @@ export function ChatView({
         )
         return
       }
-      if (conversation.draft && payload.attachments.some(isNameOnly)) {
+      // Also right after it got its session: the bytes are the browser's until
+      // the session has them.
+      if (payload.attachments.some(isNameOnly)) {
         const read = await withBytes(conversationId, payload.attachments)
         if (read.lost.length > 0) {
           restoreDraft(payload)
@@ -3469,6 +3525,7 @@ export function ChatView({
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     filesystemAccess: event.filesystemAccess,
+                    pendingAt: event.pendingAt,
                   }))
                   fcallId = existing
                   break
@@ -3493,6 +3550,7 @@ export function ChatView({
                 sessionId: event.sessionId,
                 namespace: event.namespace,
                 filesystemAccess: event.filesystemAccess,
+                pendingAt: event.pendingAt,
                 createdAt: Date.now(),
               }
               fcallId = msg.id
@@ -4407,14 +4465,27 @@ export function ChatView({
     ],
   )
 
+  const canMoveFolder = canChangeProjectFolder(conversation, harnessCatalog)
   useEffect(
     () =>
-      onWorkingDirectoryChangeRequest(({ sessionId, path }) => {
+      onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {
         if (!workingDirEnabled || sessionId !== conversation.id) return false
+        // Asked by a move or its undo: a turn may have started since.
+        if (
+          from &&
+          (!canMoveFolder || turnRunning || workingDirRef.current !== from)
+        )
+          return false
         handleWorkingDirChange(path)
         return true
       }),
-    [conversation.id, handleWorkingDirChange, workingDirEnabled],
+    [
+      conversation.id,
+      handleWorkingDirChange,
+      workingDirEnabled,
+      canMoveFolder,
+      turnRunning,
+    ],
   )
 
   /* Same shape as the working-directory request above: the page asks, the
@@ -4483,6 +4554,19 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
+  // The row last clicked or focused, waiting or not: the only one the approve,
+  // deny and always commands answer, wherever the focus went since. The click
+  // counts by itself, since Safari does not focus a button on one.
+  const usedRowRef = useRef<string | null | undefined>(undefined)
+  const rememberUsedRow = (event: { target: EventTarget }) => {
+    const row = (event.target as Element).closest<HTMLElement>(
+      '[data-message-row]',
+    )
+    if (!row) return
+    // A group has the key of its first row, and is itself no call: null.
+    const group = row.querySelector(':scope > [data-function-call-group]')
+    usedRowRef.current = group ? null : row.dataset.messageRow
+  }
   useEffect(() => {
     if (!commands) return
     const messageNodes = () =>
@@ -4490,8 +4574,11 @@ export function ChatView({
         viewRef.current?.querySelectorAll<HTMLElement>('[data-message-row]') ??
           [],
       )
+    // The innermost: a group's row holds the rows of its calls.
     const focusedRow = () =>
-      messageNodes().find((node) => node.contains(document.activeElement))
+      messageNodes()
+        .filter((node) => node.contains(document.activeElement))
+        .at(-1)
     const actOnFocused = (action: string) => {
       const row = focusedRow()
       const button = row?.querySelector<HTMLButtonElement>(
@@ -4499,34 +4586,29 @@ export function ChatView({
       )
       if (button && !button.disabled) button.click()
     }
-    const pendingApproval = () => {
-      const view = viewRef.current
-      return (
-        view !== null && view.querySelector('[data-approval-actions]') !== null
-      )
-    }
-    const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
-      const row = focusedRow()
+    // The row last used, and none while it does not wait; with no row used,
+    // the only waiting call. Two are a choice the keyboard must not make.
+    const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
+      const used = usedRowRef.current
       const waiting = Array.from(
         viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
+      ).filter(
+        (actions) =>
+          used === undefined ||
+          actions.closest<HTMLElement>('[data-message-row]')?.dataset
+            .messageRow === used,
       )
-      // The focused row if it is waiting; else the only waiting call. Two
-      // waiting calls and no focus is a choice the keyboard must not make.
-      const scope = row?.querySelector('[data-approval-actions]')
-        ? row
-        : waiting.length === 1
-          ? waiting[0]
-          : null
-      scope
-        ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
-        ?.click()
+      return waiting.length === 1
+        ? waiting[0].querySelector<HTMLButtonElement>(
+            `[data-message-action="${action}"]`,
+          )
+        : null
     }
     const focusMessage = (delta: 1 | -1) => {
       const nodes = messageNodes()
       if (nodes.length === 0) return
-      const current = nodes.findIndex((node) =>
-        node.contains(document.activeElement),
-      )
+      const row = focusedRow()
+      const current = row ? nodes.indexOf(row) : -1
       const start = delta === 1 ? 0 : nodes.length - 1
       const index =
         current === -1
@@ -4578,24 +4660,24 @@ export function ChatView({
         title: 'Approve function call',
         detail: 'Let the waiting function call run',
         keywords: ['allow', 'yes', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('approve'),
+        enabled: () => approvalButton('approve') !== null,
+        run: () => approvalButton('approve')?.click(),
       },
       {
         id: 'deny',
         title: 'Deny function call',
         detail: 'Stop the waiting function call from running',
         keywords: ['reject', 'no', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('deny'),
+        enabled: () => approvalButton('deny') !== null,
+        run: () => approvalButton('deny')?.click(),
       },
       {
         id: 'always-allow',
         title: 'Always allow this function',
         detail: 'Approve it now and stop asking',
         keywords: ['allow', 'permission', 'session', 'trust'],
-        enabled: pendingApproval,
-        run: () => answerApproval('always-allow'),
+        enabled: () => approvalButton('always-allow') !== null,
+        run: () => approvalButton('always-allow')?.click(),
       },
       {
         id: 'expand',
@@ -4886,6 +4968,8 @@ export function ChatView({
   const view = (
     <section
       ref={viewRef}
+      onFocusCapture={rememberUsedRow}
+      onPointerDownCapture={rememberUsedRow}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
       data-phone-chrome={phoneViewport ? '' : undefined}
@@ -5032,14 +5116,23 @@ export function ChatView({
             ) : null}
             <h2
               className={cn(
-                'min-w-0 truncate font-medium text-ink',
+                'min-w-0 font-medium text-ink',
+                // The menu truncates the name inside the button, clear of its focus ring.
+                !(titleActions && canEditDetails) && 'truncate',
                 // Phone: the chat's name is the screen's title.
                 phoneViewport && 'text-base font-semibold',
               )}
               title={panelTitle ?? 'Chat'}
             >
-              {canEditDetails ? (
-                /* The name opens Conversation details (§1.3.4). */
+              {titleActions && canEditDetails ? (
+                <ChatTitleMenu
+                  title={panelTitle ?? 'Chat'}
+                  conversation={conversation}
+                  actions={titleActions}
+                  triggerRef={titleTrigger}
+                  onDetails={() => openDetails()}
+                />
+              ) : canEditDetails ? (
                 <Pressable
                   onClick={() => openDetails()}
                   className="max-w-full truncate rounded-sm text-left hover:text-ink"
@@ -5091,7 +5184,7 @@ export function ChatView({
                   }
                   className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
                 >
-                  <ProjectDot color={chatProject.color} />
+                  <ProjectIcon project={chatProject} />
                   <span className="truncate">{chatProject.name}</span>
                 </Pressable>
               ) : null}
@@ -5153,6 +5246,9 @@ export function ChatView({
           conversation={conversation}
           onOpenChange={setDetailsOpen}
           initialSection={detailsSection}
+          returnFocusTo={
+            titleActions && !detailsSection ? titleTrigger : undefined
+          }
           onSave={(draft) =>
             conversationsCtx.saveDetails(conversation.id, draft)
           }
@@ -5167,6 +5263,16 @@ export function ChatView({
         className="chat-conversation-body flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
+        {conversationsCtx ? (
+          <FollowLinkedChecks
+            linked={linked}
+            status={conversation.status}
+            chatRef={conversationBodyRef}
+            githubAvailable={conversationsCtx.githubAvailable}
+            shellAvailable={conversationsCtx.shellAvailable}
+            workingDir={conversation.workingDir ?? null}
+          />
+        ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
           welcome={welcome}
@@ -5192,79 +5298,81 @@ export function ChatView({
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
+                        <LinkedItemsContext.Provider value={linked}>
+                          <MessageList
+                            messages={shownMessages}
+                            header={
+                              side && shownMessages.length === 0
+                                ? side.empty
+                                : continuedEmpty
+                                  ? continuedLine
+                                  : undefined
+                            }
+                            startedBy={startedByLine(
+                              conversation.sessionMetadata,
+                            )}
+                            agentName={conversation.agentProfile?.name}
+                            sessionId={conversation.id}
+                            spawnContext={{
+                              title: conversation.title,
+                              model: effectiveModel,
+                              appearance: conversation.subagentAppearance && {
+                                ...conversation.subagentAppearance,
+                                name:
+                                  subagentName(conversation) ??
+                                  conversation.subagentAppearance.name,
+                              },
+                            }}
+                            transcriptHydrated={conversation.hydrated !== false}
+                            isThinking={isThinking || showWaitingOnAnswer}
+                            waitingOnPerson={showWaitingOnAnswer}
+                            turnVisualPhase={turnVisualState.phase}
+                            turnKey={turnVisualState.turnKey}
+                            thinkingDetail={
+                              showWaitingOnAnswer
+                                ? WAITING_ON_ANSWER_LABEL
+                                : conversation.status === 'working' &&
+                                    conversation.statusReason
+                                  ? conversation.statusReason
+                                  : (phaseDetail ?? waitingFallback)
+                            }
+                            density={density}
+                            onResolveApproval={resolveApproval}
+                            onAlwaysAllow={handleAlwaysAllow}
+                            onResolveFilesystemAccess={handleFilesystemResolve}
+                            onManageFilesystemAccess={
+                              handleManageFilesystemAccess
+                            }
+                            onConfigureProvider={handleConfigureProvider}
+                            ownModelList={ownModelList}
+                            workingDir={conversation.workingDir ?? null}
+                            onWorkingDirChange={
+                              workingDirEnabled
+                                ? handleWorkingDirChange
                                 : undefined
-                          }
-                          startedBy={startedByLine(
-                            conversation.sessionMetadata,
-                          )}
-                          agentName={conversation.agentProfile?.name}
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance && {
-                              ...conversation.subagentAppearance,
-                              name:
-                                subagentName(conversation) ??
-                                conversation.subagentAppearance.name,
-                            },
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
-                              : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
+                            }
+                            defaultWorkingDir={defaultWorkingDir}
+                            worktreePicker={
+                              worktreeEnabled
+                                ? { enabled: true, onPick: handlePickWorktree }
+                                : undefined
+                            }
+                            observersById={observersById}
+                            awaitingQuestionIds={awaitingQuestionIds}
+                            onQuestionsOffscreen={handleQuestionsOffscreen}
+                            focusMessageId={quoteFocusId ?? focusMessageId}
+                            onFocusMessageHandled={() => {
+                              setQuoteFocusId(null)
+                              handleFocusMessageHandled()
+                            }}
+                            history={side ? undefined : conversation.history}
+                            onLoadOlder={side ? undefined : handleLoadOlder}
+                            onLoadActivityEntries={handleLoadActivityEntries}
+                            onShowObservers={
+                              asideEnabled ? showObservers : undefined
+                            }
+                          />
+                        </LinkedItemsContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
@@ -5387,6 +5495,23 @@ export function ChatView({
                   {!workingDirEnabled &&
                     ' The working-directory picker requires the shell worker.'}
                 </p>
+              )}
+              {/* A settled one says so, and an archived one can't be. */}
+              {conversation.settled ||
+              archive?.chats.some(({ id }) => id === conversation.id) ? null : (
+                <SettlesWhen
+                  observers={mergedObservers}
+                  onRemove={async (id) => {
+                    await backend.disposeObserver?.(id, conversation.id)
+                    setSessionObservers((rows) =>
+                      rows.filter((row) => row.id !== id),
+                    )
+                    refreshObservers()
+                  }}
+                  onRemoved={(keyboard) => {
+                    if (keyboard) requestComposerFocus(composerId)
+                  }}
+                />
               )}
               {statusLine}
               {/* The harness holds the session to the functions it was opened

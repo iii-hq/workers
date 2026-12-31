@@ -26,6 +26,7 @@ import remarkGfm from 'remark-gfm'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
+import { useItemLink } from '@/components/chat/linked-item-look'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
 import { Button } from '@/components/shadcn/button'
@@ -71,6 +72,11 @@ import {
   type StorageLink,
   storageLinkLabel,
 } from '@/lib/storage-link'
+import {
+  type BlockRange,
+  createStreamingMarkdown,
+  type ParsedMarkdown,
+} from '@/lib/streaming-markdown'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -360,6 +366,10 @@ function StorageLinkButton({
     `[`iii://storage/…`](iii://storage/…)` is one button, not two nested. */
 const InsideStorageLink = createContext(false)
 
+/** Inside a web link: an address in backticks there is the link's text, not a
+    link in a link. */
+const InsideLink = createContext(false)
+
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
 
@@ -403,6 +413,8 @@ function LinkTarget({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
+  const picture = useContext(PictureButtonSlot) !== undefined
+  const item = useItemLink(picture ? undefined : href)
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
     return (
@@ -434,11 +446,13 @@ function LinkTarget({
     <a
       href={href}
       className={cn(linkClassName, className)}
-      title={title}
+      title={[title, item.description].filter(Boolean).join(', ') || undefined}
       target="_blank"
       rel="noopener noreferrer"
     >
-      {children}
+      {item.mark}
+      <InsideLink.Provider value>{children}</InsideLink.Provider>
+      {item.checks}
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
@@ -486,6 +500,9 @@ function InlineCode({
 }) {
   const openFile = useOpenMessageFile()
   const insideStorageLink = useContext(InsideStorageLink)
+  const insideLink = useContext(InsideLink)
+  const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
+  const item = useItemLink(kind.kind === 'url' ? kind.href : undefined)
   const storage =
     text !== null && !insideStorageLink && STORAGE_TOKEN_RE.test(text)
       ? parseStorageLink(text)
@@ -499,19 +516,20 @@ function InlineCode({
       </StorageLinkButton>
     )
   }
-  const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
-  if (kind.kind === 'url') {
+  if (kind.kind === 'url' && !insideLink) {
     return (
       <a
         href={kind.href}
         target="_blank"
         rel="noopener noreferrer"
-        title={`open ${kind.href}`}
+        title={item.description ?? `open ${kind.href}`}
         className="chat-inline-code-link"
       >
+        {item.mark}
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
+        {item.checks}
         <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
       </a>
     )
@@ -1074,7 +1092,8 @@ const parsed = new Map<string, ReactElement>()
  * Parse once per text. Opening a long chat parsed every reply, and every
  * later update to the chat (a streamed token, a status change) parsed them
  * all again; the element tree for a given text never changes, so it is kept
- * and shared. A reply still streaming changes every token and is not kept.
+ * and shared. A reply still streaming changes every token and is not kept:
+ * `createStreamingMarkdown` reads that one.
  */
 export function markdownTree(source: string, keep: boolean): ReactElement {
   const hit = parsed.get(source)
@@ -1099,6 +1118,42 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     }
   }
   return tree
+}
+
+interface MarkdownNode {
+  type: string
+  children?: MarkdownNode[]
+  position?: { start: { offset?: number }; end: { offset?: number } }
+}
+
+/** `markdownTree` in pieces, with what `createStreamingMarkdown` asks for. */
+export function parseMarkdownBlocks(source: string): ParsedMarkdown {
+  const blocks: BlockRange[] = []
+  let hasDefinition = false
+  const visit = (node: MarkdownNode) => {
+    if (node.type === 'definition' || node.type === 'footnoteDefinition') {
+      hasDefinition = true
+    }
+    node.children?.forEach(visit)
+  }
+  const readBlocks = () => (tree: MarkdownNode) => {
+    for (const { position } of tree.children ?? []) {
+      const start = position?.start.offset
+      const end = position?.end.offset
+      if (start !== undefined && end !== undefined) blocks.push({ start, end })
+    }
+    visit(tree)
+  }
+  const tree = renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins: [...remarkPlugins, readBlocks],
+    rehypePlugins,
+    components,
+  }) as ReactElement<{ children?: ReactNode }>
+  const { children } = tree.props
+  const nodes = Array.isArray(children) ? children : children ? [children] : []
+  return { nodes, blocks, hasDefinition }
 }
 
 /** The indexes of the chips `source` draws (see `chip-marks.ts`). */
@@ -1126,9 +1181,14 @@ export const Markdown = memo(function Markdown({
   className,
   streaming = false,
 }: MarkdownProps) {
+  const [readStream] = useState(() =>
+    createStreamingMarkdown(parseMarkdownBlocks),
+  )
+  // Both hold the same keyed blocks, so a reply that finishes keeps the
+  // elements it was written into.
   const tree = useMemo(
-    () => markdownTree(children, !streaming),
-    [children, streaming],
+    () => (streaming ? readStream(children) : markdownTree(children, true)),
+    [children, streaming, readStream],
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>

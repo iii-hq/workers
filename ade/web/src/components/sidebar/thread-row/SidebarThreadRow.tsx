@@ -17,10 +17,10 @@ import {
   useState,
 } from 'react'
 import { SnoozeWakeLabel } from '@/components/chat/SnoozeMenu'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import { CompactIcon, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
 import { SidebarThreadTooltip } from './SidebarThreadTooltip'
@@ -114,10 +114,12 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
-        shouldRecede ? 'font-normal' : 'font-medium',
+        // One weight where it may wrap: a heavier one could need a second line,
+        // and a click on a chat would move every row below it.
+        shouldRecede || titleWraps ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
-        isSettled && !isActive && status !== 'input'
+        isSettled && !isActive && status !== 'input' && status !== 'action'
           ? 'text-ink-faint'
           : shouldRecede
             ? 'text-ink/75'
@@ -140,7 +142,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       iconOnly={props.signOnly}
     />
   ) : props.hasWoken ? (
-    <WokeLabel iconOnly={variant !== 'card'} />
+    <WokeLabel iconOnly={props.signOnly} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -227,7 +229,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const surfaceClassName = cn(
     'group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left font-inter outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
     isActive
-      ? 'bg-surface-selected hover:bg-surface-active forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid'
+      ? 'thread-row-open forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid'
       : unsentDraft
         ? 'bg-warn/4 hover:bg-warn/8'
         : 'hover:bg-surface-hover',
@@ -254,7 +256,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             'opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0',
         )}
       >
-        <ProjectDot color={project.color} />
+        <SidebarProjectMark project={project} />
       </span>
     ) : null
 
@@ -279,6 +281,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             providerEntryByInstanceId={props.providerEntryByInstanceId}
             modelLabel={props.modelLabel}
             agentName={props.agentName}
+            groupName={props.groupName}
             statusDetail={props.statusDetail}
             pullRequestList={props.pullRequestList}
           />
@@ -291,6 +294,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             // A sample does nothing, so it is no button and no stop for Tab.
             role={preview ? undefined : 'button'}
             tabIndex={preview ? undefined : 0}
+            data-iii-part="tree.item"
             data-row-variant={variant}
             data-selected={isSelected || undefined}
             aria-current={isActive ? 'page' : undefined}

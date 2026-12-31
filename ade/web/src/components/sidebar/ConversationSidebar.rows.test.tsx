@@ -258,6 +258,31 @@ describe('the chat list’s row forms', () => {
     })
   })
 
+  it('has the project’s own icon, and a folder where there is no project', () => {
+    const mark = (title: string) =>
+      row(title)
+        .querySelector('[data-project-icon], [data-project-color]')
+        ?.getAttribute('data-project-icon')
+    const conversations = [
+      chat('Hooks', { projectId: 'prj_acme' }),
+      chat('Elsewhere', { workingDir: '/work/other' }),
+    ]
+    render({ grouping: 'recent' }, { conversations })
+    expect(mark('Hooks')).toBe('letters')
+    expect(mark('Elsewhere')).toBeUndefined()
+    // The folder's mark, and nothing else, has this box.
+    const boxes = [...row('Elsewhere').querySelectorAll('svg')].map((svg) =>
+      svg.getAttribute('viewBox'),
+    )
+    expect(boxes).toContain('0 0 20 20')
+    const icon = { kind: 'emoji', emoji: '🦊' } as const
+    render(
+      { grouping: 'recent' },
+      { conversations, chatProjects: [{ ...acme, icon }] },
+    )
+    expect(mark('Hooks')).toBe('emoji')
+  })
+
   it('has one line per chat when compact', () => {
     render({ grouping: 'recent', rows: 'compact' })
     expect(variant('Webhooks')).toBe('folder')
@@ -270,7 +295,7 @@ describe('the chat list’s row forms', () => {
 
   it('follows the layout this browser keeps, in the open list too', () => {
     render({ grouping: 'recent' })
-    expect(row('Webhooks').textContent).toMatch(/^acme-webWorking/)
+    expect(row('Webhooks').textContent).toMatch(/^AWacme-webWorking/)
     act(() =>
       saveSidebarRowLayout(
         moveSidebarRowToken(
@@ -281,7 +306,7 @@ describe('the chat list’s row forms', () => {
         ),
       ),
     )
-    expect(row('Webhooks').textContent).toMatch(/^Working/)
+    expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
   })
 
@@ -396,7 +421,7 @@ describe('the chat list’s row forms', () => {
     const draft = () =>
       host.querySelector('[data-unsent-chat="new"]') as HTMLElement
     render({ grouping: 'recent' }, { conversations })
-    expect(draft().textContent).toBe('acme-webFix the build')
+    expect(draft().textContent).toBe('AWacme-webFix the build')
     expect(draft().getAttribute('data-row-variant')).toBe('card')
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,

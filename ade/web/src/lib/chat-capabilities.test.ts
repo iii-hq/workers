@@ -26,6 +26,7 @@ const INTERNAL = [
   'harness::projects::create',
   'harness::projects::assign',
   'harness::context-items',
+  'harness::links::standing',
   'harness::chat-settings::get',
   'harness::chat-settings::set',
   'session::patch-meta',
@@ -54,7 +55,9 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       patchMeta: true,
       archive: false,
+      pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
       folders: true,
@@ -62,6 +65,7 @@ describe('chat capabilities (spec §0.2)', () => {
       setDescription: true,
       contextItems: true,
       links: true,
+      linkStandings: true,
       chatSettings: true,
       sideChats: true,
       harnessRetry: false,
@@ -73,6 +77,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -115,7 +120,9 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       patchMeta: true,
       archive: false,
+      pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
       folders: false,
@@ -123,6 +130,7 @@ describe('chat capabilities (spec §0.2)', () => {
       setDescription: false,
       contextItems: true,
       links: false,
+      linkStandings: false,
       chatSettings: false,
       sideChats: true,
       harnessRetry: false,
@@ -134,6 +142,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -152,6 +161,14 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: [{ function_id: 'acp-opencode::harness::sessions' }],
       }).sessionPreview,
     ).toBe(false)
+  })
+
+  it('turns the icons in the repositories on with shell::workspace::icon', () => {
+    const projectIcons = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectIcons
+    expect(projectIcons('shell::workspace::icon')).toBe(true)
+    // An older ide.
+    expect(projectIcons('shell::workspace::validate')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {
@@ -273,7 +290,9 @@ describe('chat capabilities (spec §0.2)', () => {
       tmuxCredential: true,
       patchMeta: true,
       archive: false,
+      pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
     })
@@ -330,7 +349,9 @@ describe('chat capabilities (spec §0.2)', () => {
       projects: true,
       patchMeta: false,
       archive: false,
+      pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
     })

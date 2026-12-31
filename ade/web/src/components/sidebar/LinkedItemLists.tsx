@@ -15,8 +15,10 @@ import {
   Layers,
   SquareKanban,
 } from '@iii-workers/icons'
+import { ChecksMark, checksWords } from '@/components/chat/ChecksMark'
 import { providerName } from '@/components/chat/linked-item-rows'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import { useChecks } from '@/hooks/use-checks'
 import {
   foreignHost,
   type LinkedItem,
@@ -93,6 +95,7 @@ function LinkedItemRow({
   withPlace?: boolean
 }) {
   const state = stateLabel(item)
+  const checks = useChecks([item])
   const host = foreignHost(item)
   const title = item.title ?? item.scope
   // The Context panel's words for the same (`linkedItemRow`).
@@ -129,6 +132,13 @@ function LinkedItemRow({
           </span>
         ) : null}
       </span>
+      {checks ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-meta text-ink-faint">
+          <ChecksMark counts={checks.counts} runningNow={checks.runningNow} />
+          {checks.last ? <span aria-hidden>last known</span> : null}
+          <span className="sr-only">{checksWords(checks)}</span>
+        </span>
+      ) : null}
     </>
   )
   const className = cn(

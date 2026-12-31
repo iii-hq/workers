@@ -8,6 +8,7 @@ import {
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowView,
+  conversationRowViews,
   conversationThread,
   draftRowView,
   runningSubagentCounts,
@@ -210,6 +211,23 @@ describe('conversationRowView', () => {
     expect(draftRowView(chat({ draft: true }), context).modelLabel).toBe('iii')
   })
 
+  it('names the group only when its own heading is absent', () => {
+    const group = (id: string) => ({ id, name: id, position: 1, revision: 1 })
+    const trip = chat({ chatGroup: group('trip') })
+    const views = conversationRowViews(context)
+    const beneath = (heading?: string) =>
+      views(trip, {
+        ...root,
+        group: { chatGroup: heading ? group(heading) : undefined },
+      }).groupName
+    // One chat moves between sections without changing its object identity.
+    expect(beneath('trip')).toBeUndefined()
+    expect(beneath()).toBe('trip')
+    expect(beneath('work')).toBe('trip')
+    expect(beneath('trip')).toBeUndefined()
+    expect(view().groupName).toBeUndefined()
+  })
+
   it('draws an unsent chat as a card with a name on it', () => {
     const draft = (
       extra: Partial<Conversation> = {},
@@ -263,11 +281,17 @@ describe('conversationRowView', () => {
     expect(view({ projectId: 'prj_acme' }).project).toEqual({
       name: 'acme-web',
       color: 'teal',
+      chatProject: acme,
     })
     // The folder too, for the hover card: it may be a worktree of its own.
     expect(
       view({ projectId: 'prj_acme', workingDir: '/home/u/acme-2/' }).project,
-    ).toEqual({ name: 'acme-web', color: 'teal', path: '/home/u/acme-2' })
+    ).toEqual({
+      name: 'acme-web',
+      color: 'teal',
+      path: '/home/u/acme-2',
+      chatProject: acme,
+    })
     expect(view({ workingDir: '/home/u/scratch/' }).project).toEqual({
       name: 'scratch',
       path: '/home/u/scratch',

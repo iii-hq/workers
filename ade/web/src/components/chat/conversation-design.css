@@ -338,6 +338,34 @@
   }
 }
 
+/* A pull request's or an issue's symbol, in front of its link: out of the
+   line's flow, so no line ends between it and the link's first word. */
+.chat-link-mark {
+  position: relative;
+  padding-left: 19px;
+}
+.chat-link-mark > svg {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+}
+/* How the checks of a linked pull request stand, behind its link: read, never
+   copied with the text. */
+.chat-link-checks {
+  display: inline-block;
+  margin-left: 7px;
+  font-size: var(--text-xs);
+  color: var(--color-ink-faint);
+  user-select: none;
+}
+/* The dot is level with the number, and its ring touches neither side. */
+.chat-link-checks > span {
+  gap: 7px;
+}
+.chat-link-checks > span > :first-child {
+  position: relative;
+  top: -1px;
+}
 /* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {
@@ -874,13 +902,17 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
+   choice stays in each trigger's accessible name. Order: memory and the ACP
+   agent's mode first, then the judge (the judge worker folds its own picker
+   at the same width, judge/ui/styles.css), then the agent and the harness.
+   The permission mode drops its chevron, then its shield and Auto's gear (the
+   allowlist stays in Settings), never its word:
+   Manual, Auto or Full decides whether the agent asks, so it reads at a
+   glance at any width. */
 @container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 
@@ -900,6 +932,14 @@
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */
   .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], .composer-fold-extra),
+  .composer-desktop-toolbar
+    [data-model-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 

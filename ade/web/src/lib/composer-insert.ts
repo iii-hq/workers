@@ -15,6 +15,9 @@
 /** Chat composers that take outside input, by id: when each was last used
  *  (0 = not yet), in the order they mounted. */
 const composers = new Map<string, number>()
+/** When a composer that is gone was last used: one that takes its place under
+ *  the same id (a chat puts text back into its draft) is still that one. */
+const lastUsed = new Map<string, number>()
 /** The chat session each composer sends into, when it has one. */
 const composerSessions = new Map<string, string>()
 /** Which composers are out of sight right now: mounted in a tab behind another. */
@@ -30,7 +33,7 @@ export function registerComposer(
   sessionId?: string,
   hidden?: () => boolean,
 ): () => void {
-  composers.set(id, 0)
+  composers.set(id, lastUsed.get(id) ?? 0)
   if (sessionId) composerSessions.set(id, sessionId)
   if (hidden) composerHidden.set(id, hidden)
   return () => {
@@ -60,7 +63,9 @@ export function composerForSession(
 
 /** The person put the caret in this composer: it is the one used last. */
 export function markComposerUsed(id: string): void {
-  if (composers.has(id)) composers.set(id, ++usedClock)
+  if (!composers.has(id)) return
+  composers.set(id, ++usedClock)
+  lastUsed.set(id, usedClock)
 }
 
 /** How many chat composers could take an insert right now. */

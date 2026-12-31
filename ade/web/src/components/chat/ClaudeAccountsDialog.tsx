@@ -7,7 +7,7 @@ import {
 } from '@iii-workers/icons'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import {
@@ -247,7 +247,8 @@ function ProjectsTab({
   const realBackend = getDefaultBackend().id === 'real'
   const chatProjects = useChatProjects(realBackend)
   const ctx = useConversationsCtxOptional()
-  // The counts come from the pages the sidebar has read (`session::list`).
+  // The counts come from the sidebar's list, which may stop short of the
+  // oldest chats.
   const more = useSyncExternalStore(
     subscribeSessionListHasMore,
     sessionListHasMore,
@@ -275,9 +276,7 @@ function ProjectsTab({
                 className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
               >
                 <span className="flex items-center gap-2 text-sm font-medium text-ink">
-                  {row.project ? (
-                    <ProjectDot color={row.project.color} />
-                  ) : null}
+                  {row.project ? <ProjectIcon project={row.project} /> : null}
                   <span className="min-w-0 flex-1 truncate">{row.name}</span>
                   <span className="text-xs font-normal text-ink-faint">
                     {row.sessions}
@@ -325,7 +324,7 @@ function ProjectsTab({
                   <TableCell>
                     <span className="flex items-center gap-2 font-medium text-ink">
                       {row.project ? (
-                        <ProjectDot color={row.project.color} />
+                        <ProjectIcon project={row.project} />
                       ) : null}
                       {row.name}
                     </span>
