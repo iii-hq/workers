@@ -168,10 +168,7 @@ export function NewChatDialog({
     const found = results.flatMap((result) =>
       result.status === 'fulfilled' ? result.value : [],
     )
-    setAttachments((current) => [
-      ...current,
-      ...withOwnNames(found, current),
-    ])
+    setAttachments((current) => [...current, ...withOwnNames(found, current)])
     setReading((count) => count - 1)
   }
 
