@@ -638,11 +638,15 @@ impl Turn {
     }
 
     /// Puts the conversation in what `iii call` sends to the functions that
-    /// take the caller's own (`iii_caller_session`), under the person's own
-    /// defaults in `env`. An engine that doesn't list its functions in
-    /// `WITHIN` leaves the agent to say it, as the note tells it to.
+    /// take the caller's own (`iii_caller_session`), with the entry's own
+    /// defaults in `env`; an entry that sets them empty wants none. An engine
+    /// that doesn't list its functions in `WITHIN` leaves the agent to say it,
+    /// as the note tells it to.
     async fn say_whose(&self, env: &mut std::collections::BTreeMap<String, String>) {
         use iii_caller_session::{ENV, LIST, Takers, WITHIN, request};
+        if env.get(ENV).is_some_and(|own| own.trim().is_empty()) {
+            return;
+        }
         let host = self.manager.host();
         let listed = host.call(LIST, request(), WITHIN.as_millis() as u64);
         let takers = match tokio::time::timeout(WITHIN, listed).await {

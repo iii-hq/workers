@@ -177,6 +177,7 @@ agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
 An agent has no word for `turn_id` or `session_known`, by a call through the
 harness or by `iii call`. A program that connects to the engine by itself can
 pass for the harness, as it can for any worker.
+
 A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
 on the ticket while its turn runs. One that iii doesn't know (an agent in a
 terminal of its own) is only linked, and never shows as working:
@@ -184,6 +185,12 @@ terminal of its own) is only linked, and never shows as working:
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
 ```
+
+In a conversation that iii runs, `iii call` (0.27 or later) gives it by itself:
+these functions say in their metadata which field takes the caller's own
+conversation (`caller_session_field`), and what runs the agent fills it
+([crates/caller-session](../crates/caller-session/README.md)). A call from that
+shell is the agent's then, also for what only a person does with a milestone.
 
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
@@ -214,10 +221,6 @@ who it is has the last one. The team's board is asked only about a conversation
 that wrote there from this machine (`team-sessions.json`, below).
 `kanban::sessions::on-project-changed { session_id }` is called when the answer
 for a conversation asked about may be another one.
-
-The functions that take a `session_id` for the caller's own conversation say so
-in their metadata (`caller_session_field`), so what runs an agent outside iii
-can fill it by itself (`crates/native-ui/README.md`, "Whose conversation").
 
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting

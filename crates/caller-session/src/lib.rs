@@ -10,8 +10,10 @@
 //! that field with the id of the conversation it starts.
 //!
 //! It is what the agent could write itself, no more: a field that the call
-//! says wins, and nothing here proves who calls.
+//! says wins, and nothing here proves who calls. Over what [`ENV`] had before,
+//! that field wins: a settings file can't know which conversation it is.
 
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -31,9 +33,11 @@ pub const WITHIN: Duration = Duration::from_secs(1);
 /// Their functions speak of whichever conversation the payload names: one
 /// that isn't said is a mistake to answer, never the caller's own.
 const OF_ANY: [&str; 3] = ["harness::", "session::", "engine::"];
-/// Functions that are given it, and characters of what goes in [`ENV`]: one
-/// string of a process's environment holds 128 KiB.
+/// Functions that are given it, so many of one worker that it leaves the
+/// others theirs, and characters of what goes in [`ENV`]: one string of a
+/// process's environment holds 128 KiB.
 const MOST: usize = 256;
+const MOST_OF_ONE: usize = 64;
 const MAX_CHARS: usize = 64 * 1024;
 const MAX_FIELD_CHARS: usize = 64;
 
@@ -53,9 +57,28 @@ struct Taker {
 }
 
 impl Takers {
-    /// Those in an answer of [`LIST`].
+    /// Those in an answer of [`LIST`]. A log says of which workers some are
+    /// past the limits.
     pub fn in_list(list: &Value) -> Self {
+        let (takers, left_out) = Self::within_limits(list);
+        for (worker, functions) in left_out {
+            tracing::warn!(
+                worker,
+                functions,
+                most_of_one = MOST_OF_ONE,
+                most = MOST,
+                "too many functions declare `{FIELD}`: these are not given the caller's conversation"
+            );
+        }
+        takers
+    }
+
+    /// With how many of each worker are left out.
+    fn within_limits(list: &Value) -> (Self, BTreeMap<String, usize>) {
         let rows = list["functions"].as_array().into_iter().flatten();
+        let mut of = HashMap::new();
+        let mut takers = Vec::new();
+        let mut left_out = BTreeMap::new();
         let takes = rows.filter_map(|row| {
             let function_id = row["function_id"].as_str()?;
             let field = row["metadata"][FIELD].as_str()?;
@@ -64,21 +87,33 @@ impl Takers {
                 && field.len() <= MAX_FIELD_CHARS
                 && field.chars().all(named)
                 && !OF_ANY.iter().any(|of| function_id.starts_with(of));
-            fine.then(|| Taker {
+            let taker = fine.then(|| Taker {
                 namespace: row["namespace"].as_str().unwrap_or("default").to_string(),
                 function_id: function_id.to_string(),
                 field: field.to_string(),
-            })
+            })?;
+            Some((row["worker_name"].as_str().unwrap_or_default(), taker))
         });
-        Self(takes.take(MOST).collect())
+        for (worker, taker) in takes {
+            let so_many = of.entry(worker).or_insert(0);
+            if *so_many < MOST_OF_ONE && takers.len() < MOST {
+                *so_many += 1;
+                takers.push(taker);
+            } else {
+                *left_out.entry(worker.to_string()).or_insert(0) += 1;
+            }
+        }
+        (Self(takers), left_out)
     }
 
-    /// The value of [`ENV`] for the conversation `session_id`, under the one
-    /// that is `there` already: whatever that says stays. `None` when there is
-    /// nothing to set.
+    /// The value of [`ENV`] for the conversation `session_id`, with what is
+    /// `there` already: all that says stays, but for the fields that take the
+    /// caller's conversation, which is this one. `None` when there is nothing
+    /// to set.
     pub fn defaults(&self, session_id: &str, there: Option<&str>) -> Option<String> {
         let there = there.filter(|there| !there.trim().is_empty());
-        let kept = there.map(str::to_string);
+        let mut kept = there.map(str::to_string);
+        let mut put_right = false;
         if self.0.is_empty() || session_id.is_empty() {
             return kept;
         }
@@ -88,6 +123,24 @@ impl Takers {
             // `iii call` says what is wrong with it.
             Some(_) => return kept,
         };
+        // What `there` says of the field first: that is put right also when the
+        // rest doesn't fit.
+        for Taker {
+            namespace,
+            function_id,
+            field,
+        } in &self.0
+        {
+            let said =
+                (all.get_mut(namespace)).and_then(|of| of.get_mut(function_id)?.get_mut(field));
+            if let Some(said) = said {
+                *said = json!(session_id);
+                put_right = true;
+            }
+        }
+        if put_right {
+            kept = Some(Value::Object(all.clone()).to_string());
+        }
         for taker in &self.0 {
             let empty = || Value::Object(Map::new());
             let functions = all.entry(&taker.namespace).or_insert_with(empty);
@@ -103,11 +156,37 @@ impl Takers {
         }
         let said = Value::Object(all).to_string();
         if said.len() > MAX_CHARS {
+            tracing::warn!(
+                session = session_id,
+                chars = said.len(),
+                most = MAX_CHARS,
+                "{ENV} is too long with the caller's conversation in it: only what it said before stays"
+            );
             kept
         } else {
             Some(said)
         }
     }
+}
+
+/// Of `said`, a value of [`ENV`], only the fields that are the conversation
+/// `session_id`. `None` when none is.
+pub fn only_callers(session_id: &str, said: &str) -> Option<String> {
+    let mut all: Map<String, Value> = serde_json::from_str(said).ok()?;
+    all.retain(|_, functions| {
+        let Some(functions) = functions.as_object_mut() else {
+            return false;
+        };
+        functions.retain(|_, payload| {
+            let Some(payload) = payload.as_object_mut() else {
+                return false;
+            };
+            payload.retain(|_, said| said == session_id);
+            !payload.is_empty()
+        });
+        !functions.is_empty()
+    });
+    (!all.is_empty()).then(|| Value::Object(all).to_string())
 }
 
 #[cfg(test)]
@@ -187,17 +266,20 @@ mod tests {
         }
     }
 
+    /// All but the field that says whose the call is: a file of a folder would
+    /// say one conversation for every one that starts there.
     #[test]
-    fn what_is_there_already_stays_and_ours_goes_under_it() {
+    fn what_is_there_already_stays_but_for_whose_it_is() {
         let takers = list(["a::b", "a::c"].map(|id| takes(id, json!("session_id"))));
-        let there = r#"{"default":{"a::b":{"session_id":"mine","x":1},"z::z":{"y":2}},"other":{}}"#;
+        let there = r#"{"default":{"a::b":{"session_id":"another","x":1},"z::z":{"session_id":"another"}},"other":{}}"#;
         assert_eq!(
             said(&takers, Some(there)),
             json!({
                 "default": {
-                    "a::b": { "session_id": "mine", "x": 1 },
+                    "a::b": { "session_id": "s-1", "x": 1 },
                     "a::c": { "session_id": "s-1" },
-                    "z::z": { "y": 2 },
+                    // It doesn't say that this is the caller's.
+                    "z::z": { "session_id": "another" },
                 },
                 "other": {},
             })
@@ -217,11 +299,56 @@ mod tests {
     }
 
     #[test]
+    fn only_what_says_the_caller_stays() {
+        let said = r#"{"default":{"a::b":{"session_id":"s-1","x":1},"z::z":{"y":2}},"other":{"a::c":{"chat":"another"}},"odd":[]}"#;
+        let only = only_callers("s-1", said).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&only).unwrap(),
+            json!({ "default": { "a::b": { "session_id": "s-1" } } })
+        );
+        for none in ["", "{", "[]", r#"{"default":{"a::b":{"x":"s-2"}}}"#] {
+            assert_eq!(only_callers("s-1", none), None, "{none}");
+        }
+    }
+
+    #[test]
     fn it_fits_in_an_environment() {
-        let many = list((0..1_000).map(|n| takes(&format!("a::{n:0>40}"), json!("session_id"))));
+        let of = |worker: usize, n: usize| {
+            let id = format!("a{worker}::{n:0>40}");
+            let mut row = takes(&id, json!("session_id"));
+            row["worker_name"] = json!(format!("a{worker}"));
+            row
+        };
+        let many = list((0..1_000).map(|n| of(n / 50, n)));
         assert_eq!(many.0.len(), MOST);
         assert!(many.defaults(&"s".repeat(64), None).unwrap().len() < MAX_CHARS);
+        let much = |whose: &str| {
+            let long = json!({ "x": "y".repeat(MAX_CHARS), "session_id": whose });
+            let id = &many.0[0].function_id;
+            json!({ "default": { "b::b": long, id: { "session_id": whose } } })
+        };
+        let mut put_right = much("another");
+        put_right["default"][&many.0[0].function_id]["session_id"] = json!("s-1");
+        assert_eq!(said(&many, Some(&much("another").to_string())), put_right);
         let there = json!({ "default": { "b::b": { "x": "y".repeat(MAX_CHARS) } } }).to_string();
         assert_eq!(many.defaults("s-1", Some(&there)), Some(there));
+
+        // One that declares it on everything leaves the others theirs, and
+        // what is left out is said.
+        let greedy: Vec<_> = (0..1_000).map(|n| of(0, n)).chain([of(1, 0)]).collect();
+        let (_, left_out) = Takers::within_limits(&json!({ "functions": greedy }));
+        assert_eq!(
+            left_out,
+            BTreeMap::from([("a0".to_string(), 1_000 - MOST_OF_ONE)])
+        );
+        let many: Vec<_> = (0..1_000).map(|n| of(n / 50, n)).collect();
+        let (_, left_out) = Takers::within_limits(&json!({ "functions": many }));
+        assert_eq!(left_out.values().sum::<usize>(), 1_000 - MOST);
+        let shared = list(greedy);
+        assert_eq!(shared.0.len(), MOST_OF_ONE + 1);
+        assert_eq!(
+            shared.0.last().unwrap().function_id,
+            format!("a1::{:0>40}", 0)
+        );
     }
 }

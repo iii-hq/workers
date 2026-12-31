@@ -460,7 +460,7 @@ functions its `context` names:
 The worker knows whose conversation a call comes from by the harness's mark in
 the call's baggage (`iii.session.id`), or by a `session_id` that the caller
 gives. Declare that field for agents that call from a shell, as `metadata` says
-in `crates/native-ui` ("Whose conversation").
+in `crates/caller-session`.
 
 ## 8. Files and sound
 

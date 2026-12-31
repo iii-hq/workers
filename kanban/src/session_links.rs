@@ -28,7 +28,7 @@ const STAMP: &str = "__harness_session";
 /// What an agent outside iii says, in the payload.
 pub const SAYS: &str = "session_id";
 /// In a function's metadata: the field of its payload that is the caller's own conversation, and nobody else's. What
-/// runs an agent outside iii fills it for the agent (crates/native-ui/README.md, "Whose conversation").
+/// runs an agent outside iii fills it for the agent (crates/caller-session/README.md).
 pub const FIELD: &str = "caller_session_field";
 /// Characters in a conversation's id.
 const MAX_SESSION_CHARS: usize = 200;

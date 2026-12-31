@@ -1039,6 +1039,7 @@ name = "iii-caller-session"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1544,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.3"
+version = "0.14.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

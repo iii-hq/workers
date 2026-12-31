@@ -777,14 +777,24 @@ async fn the_functions_that_take_the_callers_conversation_are_given_it() {
 
 #[tokio::test]
 async fn the_entrys_own_defaults_stay_and_a_late_engine_holds_no_turn_up() {
-    let mine = json!({"default": {"board::ticket::move": {"session_id": "mine", "board": "shop"}, "x::y": {"z": 1}}});
+    let mine = |whose: &str| json!({"default": {"board::ticket::move": {"session_id": whose, "board": "shop"}, "x::y": {"z": 1}}});
     let path = path_folder(true);
-    let entry = json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": mine.to_string()}});
+    let entry =
+        json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": mine("another").to_string()}});
     let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
     s.host.answer("engine::functions::list", functions());
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
-    assert_eq!(call_defaults(&s, 1), mine);
+    // An entry serves every conversation: it can't say which one this is.
+    assert_eq!(call_defaults(&s, 1), mine("s1"));
+
+    // One that wants none says so.
+    let entry = json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": ""}});
+    let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(s.agent.envs()[1]["III_CALL_DEFAULTS"], "");
 
     let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
     s.host
