@@ -1479,9 +1479,9 @@ fn snippet_of(
             let parts = hit(&text[s..e]).into_iter();
             parts.map(move |part| (s + part.start, s + part.end))
         })
-        // A run may begin before the window and end behind it.
-        .filter(|&(s, e)| s >= start && (e <= end || s == first))
-        .map(|(s, e)| (s, e.min(end)))
+        // A run, and a match in it, may go on past the window's edge.
+        .filter(|&(s, e)| s < end && e > start)
+        .map(|(s, e)| (s.max(start), e.min(end)))
         .collect();
 
     let mut out = String::new();
@@ -1804,6 +1804,13 @@ mod tests {
             );
             assert_eq!(snippet.ranges.len(), 1, "{asked}");
         }
+        // The window ends within the second match: what is left of it is marked.
+        let please = |count| "请".repeat(count);
+        let text = format!("{}搜索{}搜索{}", please(200), please(117), please(100));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query("搜索"), "Misc", &SearchDoc::from_entries(&entries));
+        let ranges = found.unwrap().snippet.unwrap().ranges;
+        assert_eq!(ranges, [[41, 43], [160, 161]]);
         // A mark that makes another letter of the first one: its place isn't known.
         let text = format!("か\u{3099}{}", "あ".repeat(20_000));
         let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
