@@ -64,9 +64,12 @@ Every session's calls leave on the harness's one engine connection, so an
 observer of a function sessions share (`coder::read-file`, an MCP tool,
 `engine::functions::info`) would hand one session the calls of every other,
 payloads included. Each call the harness makes for a session (an agent's call,
-a deferred call, `harness::function::call`, a binding's target call) carries
+a deferred call, `harness::function::call`, a binding's target call and its
+conditions, an agent's post-turn validator) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
-call metadata. A binding's observer captures `[input, output, caller,
+call metadata. The last two only decide something and add `"__harness_check": true`:
+they count as unstamped below, or what an observer does about one would bring the
+same check again. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches
@@ -100,7 +103,9 @@ delivers, and so is the state worker's `state::on-changed` for the harness's
 own public `harness_turn` writes (the same records `state::get` reads). A
 provider (`provider::*`), to which the router relays every session's model
 call, is refused as a source; a stored binding on one is retired, with a
-notice to its owner, at boot or on its first delivery. A second harness under
+notice to its owner, at boot or on its first delivery. The same goes for a
+worker's private state (`<worker>::state::get`, `list` and
+`compare-and-set`). A second harness under
 a different worker name is another worker, so its unstamped internal calls
 deliver. Any callee, and any observer that captures `metadata`, sees the
 calling session's id. An observer created before

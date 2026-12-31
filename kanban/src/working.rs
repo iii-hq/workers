@@ -7,6 +7,11 @@
 //! and read again at boot and every few minutes, since an event can be missed.
 //! Without a session-manager or a harness nobody works, and that is no error.
 //! What each works on is worked out from the board at every read ([`who_works`]).
+//!
+//! On a team board the agents run on the machines of the team. Each says which
+//! of its sessions run when it says hello ([`crate::remote`]), at once when
+//! that changed, and the machine that holds the board counts them in as long
+//! as that one is there ([`crate::team::Team::running`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +27,10 @@ use serde_json::{Value, json};
 use crate::board::{BoardContext, EntityRef, find_ticket};
 use crate::days::{self, Calendar};
 use crate::dispatch::{Ack, harness_status, parse_session_id, runs_card};
-use crate::events::{ON_CHANGE_FN, WORKING_EVENT, WorkingEvent, emit_working};
+use crate::events::{WORKING_EVENT, WorkingEvent, announce_working, anyone_listens};
+use crate::for_you::Person;
 use crate::functions::Ctx;
+use crate::members::ME;
 use crate::progress;
 use crate::store::{Activity, Board, Plan, Ticket, config_snapshot};
 
@@ -59,6 +66,17 @@ pub struct Running {
 pub struct Sessions {
     running: BTreeMap<String, Running>,
     ended: HashMap<String, i64>,
+    /// The ones on another machine of the team, with the member it is of.
+    owners: HashMap<String, String>,
+}
+
+/// A session that runs, as one machine of a team tells another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunsThere {
+    pub session_id: String,
+    /// When its turn began, epoch ms.
+    #[serde(default)]
+    pub since: Option<i64>,
 }
 
 impl Sessions {
@@ -128,6 +146,23 @@ impl Sessions {
         self.running.is_empty()
     }
 
+    /// Count in what runs on a machine of `owner`. A session of this one stays
+    /// what it is.
+    pub fn join(&mut self, owner: &str, found: Vec<RunsThere>) {
+        for there in found {
+            if self.running.contains_key(&there.session_id) {
+                continue;
+            }
+            self.owners
+                .insert(there.session_id.clone(), owner.to_string());
+            let running = Running {
+                since: there.since,
+                stamp: there.since.unwrap_or_default(),
+            };
+            self.running.insert(there.session_id, running);
+        }
+    }
+
     pub fn get(&self, session_id: &str) -> Option<&Running> {
         self.running.get(session_id)
     }
@@ -142,6 +177,8 @@ pub struct Worker {
     pub ticket_id: String,
     /// Agent profile id; empty when nothing says who it is.
     pub who: String,
+    /// The member of the team on whose machine it runs; `None` for this one.
+    pub owner: Option<String>,
     /// What it does now, in words: what its plan says, else what it last wrote
     /// on the ticket. `None` before it wrote anything.
     pub doing: Option<String>,
@@ -207,10 +244,12 @@ pub fn who_works(board: &Board, context: &BoardContext, sessions: &Sessions) -> 
             if ticket.deleted_at.is_some() || !stages.of(&ticket.status).is_open() {
                 return None;
             }
+            let owner = sessions.owners.get(session_id);
             Some(Worker {
                 session_id: session_id.clone(),
                 ticket_id: ticket.id.clone(),
-                who: who(board, ticket, session_id),
+                who: who(board, ticket, session_id, owner),
+                owner: owner.cloned(),
                 doing: doing(board, context, ticket, session_id),
                 since: running.since,
             })
@@ -225,7 +264,7 @@ pub fn who_works(board: &Board, context: &BoardContext, sessions: &Sessions) -> 
 }
 
 /// The profile it writes as; one that never says so is the ticket's assignee.
-fn who(board: &Board, ticket: &Ticket, session_id: &str) -> String {
+fn who(board: &Board, ticket: &Ticket, session_id: &str, owner: Option<&String>) -> String {
     let own = |found: Option<&str>| found == Some(session_id);
     let plan = board.plans.get(&ticket.id);
     ticket
@@ -240,7 +279,8 @@ fn who(board: &Board, ticket: &Ticket, session_id: &str) -> String {
                 .map(|(_, by, _)| by),
         )
         .chain(ticket.assignee.as_deref())
-        .find(|name| !name.is_empty() && *name != "user")
+        // The name of a person is no profile's.
+        .find(|name| !name.is_empty() && *name != ME && owner.is_none_or(|owner| owner != name))
         .unwrap_or_default()
         .to_string()
 }
@@ -311,12 +351,13 @@ pub fn in_words(ticket: &Ticket, entry: &Activity, context: &BoardContext) -> St
     }
 }
 
-/// The moment an answer is about: the time, whose days it is told in, and who
-/// works then.
+/// The moment an answer is about: the time, whose days it is told in, who
+/// works then, and whom it is for.
 #[derive(Debug, Clone)]
 pub struct Moment {
     pub calendar: Calendar,
     pub workers: Vec<Worker>,
+    pub person: Person,
 }
 
 impl Moment {
@@ -333,6 +374,9 @@ pub struct AtWork {
     pub session_id: String,
     /// Agent profile id; empty when nothing says who it is.
     pub who: String,
+    /// On a team board, the member on whose machine it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// What it does now, in a few words.
     pub doing: Option<String>,
     /// When its turn began, epoch ms; null for a turn already running when the worker started.
@@ -344,6 +388,7 @@ impl From<&Worker> for AtWork {
         Self {
             session_id: worker.session_id.clone(),
             who: worker.who.clone(),
+            owner: worker.owner.clone(),
             doing: worker.doing.clone(),
             since: worker.since,
         }
@@ -360,6 +405,8 @@ pub struct Watch {
     /// Session → (ticket, project), as `working.updated` last told.
     told: Mutex<BTreeMap<String, (String, Option<String>)>>,
     telling: AtomicBool,
+    /// What runs here changed since the machine with the team board was told.
+    unsaid: AtomicBool,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -370,13 +417,34 @@ impl Watch {
     /// Change the sessions as an event would; who works is told if it changed.
     pub fn change(&self, change: impl FnOnce(&mut Sessions) -> bool) {
         if change(&mut lock(&self.sessions)) {
+            self.unsaid.store(true, Ordering::SeqCst);
             self.tell();
         }
     }
 
+    /// The sessions that run on this machine, for the one with the team board.
+    pub fn running_here(&self) -> Vec<RunsThere> {
+        let sessions = lock(&self.sessions);
+        let rows = sessions.running.iter().map(|(id, running)| RunsThere {
+            session_id: id.clone(),
+            since: running.since,
+        });
+        rows.collect()
+    }
+
+    /// The sessions that run, here and on the connected machines of the team.
+    fn everywhere(&self) -> Sessions {
+        let mut sessions = lock(&self.sessions).clone();
+        if let Some(ctx) = self.ctx.get().and_then(Weak::upgrade) {
+            for (owner, found) in ctx.team.running(&ctx.members.roster()) {
+                sessions.join(&owner, found);
+            }
+        }
+        sessions
+    }
+
     pub fn workers(&self, board: &Board, context: &BoardContext) -> Vec<Worker> {
-        let sessions = lock(&self.sessions).clone();
-        who_works(board, context, &sessions)
+        who_works(board, context, &self.everywhere())
     }
 
     /// Now, in a zone (UTC when it is `None`).
@@ -385,16 +453,19 @@ impl Watch {
         board: &Board,
         context: &BoardContext,
         zone: Option<&str>,
+        person: Person,
     ) -> Result<Moment, String> {
         Ok(Moment {
             calendar: Calendar::new(chrono::Utc::now(), days::zone(zone)?),
             workers: self.workers(board, context),
+            person,
         })
     }
 
-    /// After a write of the board, which may change who is on what.
+    /// After a write of the board or a word of a machine of the team, which may
+    /// change who is on what.
     pub fn poke(&self) {
-        if !lock(&self.sessions).is_empty() || !lock(&self.told).is_empty() {
+        if !lock(&self.told).is_empty() || !self.everywhere().is_empty() {
             self.tell();
         }
     }
@@ -404,12 +475,18 @@ impl Watch {
         let Some(ctx) = self.ctx.get().and_then(Weak::upgrade) else {
             return;
         };
-        if !ctx.iii.is_observed(ON_CHANGE_FN) || self.telling.swap(true, Ordering::SeqCst) {
+        let heard = anyone_listens(&ctx) || ctx.remote.link().is_some();
+        if !heard || self.telling.swap(true, Ordering::SeqCst) {
             return;
         }
         tokio::spawn(async move {
             tokio::time::sleep(SETTLE).await;
             ctx.working.telling.store(false, Ordering::SeqCst);
+            if ctx.working.unsaid.swap(false, Ordering::SeqCst)
+                && let Some(link) = ctx.remote.link()
+            {
+                link.greet();
+            }
             let Ok(board) = ctx.store.read().await else {
                 return;
             };
@@ -417,7 +494,7 @@ impl Watch {
             let now = assignments(&board, &ctx.working.workers(&board, &context));
             let before = std::mem::replace(&mut *lock(&ctx.working.told), now.clone());
             if let Some(event) = working_event(&board, &before, &now) {
-                emit_working(&ctx.iii, &event).await;
+                announce_working(&ctx, &event).await;
             }
         });
     }
@@ -622,17 +699,32 @@ async fn read_again(ctx: &Ctx) -> Result<(), Error> {
         .change(|sessions| sessions.listed(&found, asked_at));
     let board = ctx.store.read().await.map_err(Error::Handler)?;
     let context = BoardContext::from(&config_snapshot(&ctx.config));
-    for worker in ctx.working.workers(&board, &context) {
-        let Some(known) = lock(&ctx.working.sessions).get(&worker.session_id).copied() else {
+    let shown: Vec<String> = match ctx.remote.link() {
+        // Any of them can be on a ticket there.
+        Some(_) => lock(&ctx.working.sessions)
+            .running
+            .keys()
+            .cloned()
+            .collect(),
+        None => {
+            let workers = ctx.working.workers(&board, &context);
+            workers
+                .into_iter()
+                .map(|worker| worker.session_id)
+                .collect()
+        }
+    };
+    for session_id in shown {
+        let Some(known) = lock(&ctx.working.sessions).get(&session_id).copied() else {
             continue;
         };
-        let runs = match harness_status(ctx, &worker.session_id).await {
+        let runs = match harness_status(ctx, &session_id).await {
             Ok(status) => is_running(&status),
             Err(_) => false,
         };
         if !runs {
             ctx.working
-                .change(|sessions| sessions.forget(&worker.session_id, &known));
+                .change(|sessions| sessions.forget(&session_id, &known));
         }
     }
     Ok(())
@@ -737,6 +829,21 @@ mod tests {
         ));
         assert!(sessions.listed(&[], i64::MAX));
         assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn what_runs_elsewhere_is_counted_in_and_never_takes_the_place_of_what_runs_here() {
+        let there = |id: &str| RunsThere {
+            session_id: id.into(),
+            since: Some(500),
+        };
+        let mut sessions = Sessions::default();
+        sessions.began("here", 100, true);
+        sessions.join("ana", vec![there("here"), there("hers")]);
+        assert_eq!(sessions.get("here").unwrap().since, Some(100));
+        assert_eq!(sessions.get("hers").unwrap().since, Some(500));
+        assert_eq!(sessions.owners.get("here"), None);
+        assert_eq!(sessions.owners["hers"], "ana");
     }
 
     #[test]

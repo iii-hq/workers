@@ -88,7 +88,7 @@ jobs:
           retention-days: 7
 
   tier1-compat:
-    name: Compat certification · ${{ matrix.target }}
+    name: Compat certification · ${{ matrix.target }}${{ matrix.live_view && ' · live view' || '' }}
     if: github.event_name != 'schedule' && !github.event.pull_request.draft
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -102,6 +102,13 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             chrome: target/scrapling-chromium/aarch64-unknown-linux-gnu/chrome-linux/chrome
+          # The tests of the live view alone (tests/native_viewer.rs), beside the
+          # rest: they drive a real page one after another, and take longer than
+          # all the others together.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            chrome: target/scrapling-chromium/x86_64-unknown-linux-gnu/chrome-linux64/chrome
+            live_view: true
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -133,6 +140,8 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: browser
+          # The live view's row has the key of the other x86_64 one, and builds less.
+          save-if: ${{ !matrix.live_view }}
 
       - name: Fetch and verify pinned artifacts
         working-directory: browser
@@ -145,11 +154,12 @@ jobs:
       # The tests in browser/tests that start an iii engine (integration,
       # native_viewer, adversarial_native_viewer, crawl_feed_live,
       # observe_live) return early when `iii` or a Chromium is missing, and
-      # then count as passed. They run for real on the x86_64 runner, whose
+      # then count as passed. They run for real on the x86_64 runners, whose
       # image ships Google Chrome: from this step on a missing one fails them.
       # That Chrome moves with the image (the version is printed here): when
       # they turn red with no change in browser/, look at it first. The
-      # aarch64 runner has no Chrome and still skips them.
+      # aarch64 runner has no Chrome and still skips them. The recording
+      # tests need ffmpeg too, which the image does not have.
       - name: Install iii engine for the engine tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
@@ -160,35 +170,56 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/iii" --version
           google-chrome --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          ffmpeg -version
           echo "BROWSER_TEST_REQUIRE_ENGINE=1" >> "$GITHUB_ENV"
 
       - name: Rust formatting
+        if: ${{ !matrix.live_view }}
         working-directory: browser
         run: cargo fmt --all -- --check
 
       - name: Strict Clippy
+        if: ${{ !matrix.live_view }}
         working-directory: browser
         env:
           SCRAPLING_CHROMIUM_EXECUTABLE: ${{ github.workspace }}/browser/${{ matrix.chrome }}
         run: cargo clippy --all-targets --all-features --no-deps -- -D warnings
 
       - name: Rust tests
+        if: ${{ !matrix.live_view }}
         working-directory: browser
         env:
           PYTHONHASHSEED: '0'
           SCRAPLING_CHROMIUM_EXECUTABLE: ${{ github.workspace }}/browser/${{ matrix.chrome }}
         # Every test target runs even after one fails: a failure in the
-        # first engine test file must not hide the others.
-        run: cargo test --all-targets --all-features --no-fail-fast -- --test-threads=1
+        # first engine test file must not hide the others. Cargo can't leave one
+        # target out, so the others are named, a new file too.
+        run: |
+          targets=(--lib --bins)
+          for file in tests/*.rs; do
+            name=$(basename "$file" .rs)
+            [ "$name" = native_viewer ] || targets+=(--test "$name")
+          done
+          cargo test "${targets[@]}" --all-features --no-fail-fast -- --test-threads=1
+
+      - name: Live view tests
+        if: matrix.live_view
+        working-directory: browser
+        env:
+          SCRAPLING_CHROMIUM_EXECUTABLE: ${{ github.workspace }}/browser/${{ matrix.chrome }}
+        run: cargo test --test native_viewer --all-features -- --test-threads=1
 
       - name: Console UI tests and build
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && !matrix.live_view
         run: |
           pnpm install --frozen-lockfile
           pnpm --dir browser/ui test
           pnpm --dir browser/ui build
 
       - name: Parser and regex fork checks
+        if: ${{ !matrix.live_view }}
         working-directory: browser
         env:
           PYTHONHASHSEED: '0'
@@ -202,6 +233,7 @@ jobs:
           python vendor/rustpython-sre_engine/tests/differential.py --cases 10000 --max-mismatches 30
 
       - name: Curl binding tests
+        if: ${{ !matrix.live_view }}
         working-directory: browser
         run: |
           cargo test --manifest-path vendor/curl_impersonate_sys/Cargo.toml --all-targets --features certified

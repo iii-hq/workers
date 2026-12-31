@@ -7,11 +7,14 @@
   "type": "module",
   "scripts": {
     "examples": "node scripts/build-examples.mjs",
-    "dev": "node scripts/build-examples.mjs && next dev -H 127.0.0.1 -p ${PORT:-4920}",
-    "build": "node scripts/build-examples.mjs && next build",
+    "generate": "node scripts/build-examples.mjs && node scripts/build-workers.mjs && node scripts/build-lab.mjs",
+    "generate:types": "node scripts/build-examples.mjs --types-only && node scripts/build-workers.mjs --types-only && node scripts/build-lab.mjs --types-only",
+    "dev": "pnpm run generate && next dev -H 127.0.0.1 -p ${PORT:-4920}",
+    "build": "pnpm run generate && next build",
+    "build:static": "pnpm run generate && NATIVE_UI_DOCS_EXPORT=1 next build && node scripts/finalize-export.mjs",
     "start": "next start -H ${HOST:-127.0.0.1} -p ${PORT:-4920}",
-    "typecheck": "node scripts/build-examples.mjs --types-only && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.examples.json",
-    "test": "node scripts/build-examples.mjs --types-only && vitest run"
+    "typecheck": "pnpm run generate:types && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.examples.json",
+    "test": "pnpm run generate:types && vitest run"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.8",
@@ -25,10 +28,19 @@
     "react-dom": "catalog:"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@babel/core": "catalog:",
+    "@babel/preset-typescript": "catalog:",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.31.0",
     "@tailwindcss/postcss": "^4.3.0",
     "@types/node": "^25.8.0",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "babel-preset-solid": "catalog:",
+    "esbuild": "catalog:",
+    "openai": "^7.82.1",
+    "quickjs-emscripten": "catalog:",
+    "quickjs-emscripten-core": "^0.31.0",
     "solid-js": "catalog:",
     "tailwindcss": "^4.3.0",
     "typescript": "catalog:",
