@@ -33,10 +33,10 @@ import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
-import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
-import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { offerColors } from '@/lib/theme/colors'
 import { readWorkerColors } from '@/lib/theme/read-worker-colors'
+import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
+import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
   getExtPage,
   registerExtComposerAction,

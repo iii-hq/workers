@@ -92,7 +92,14 @@ describe('what a worker offers', () => {
       { ...dusk, look: { dark: dusk.look.dark, code: {} } },
       {
         ...dusk,
-        look: { dark: { colors: Object.defineProperty({}, 'background', { get: () => '#000', enumerable: true }) } },
+        look: {
+          dark: {
+            colors: Object.defineProperty({}, 'background', {
+              get: () => '#000',
+              enumerable: true,
+            }),
+          },
+        },
       },
     ]) {
       expect(() => read(wrong), JSON.stringify(wrong)).toThrow('looks.offer')

@@ -13,11 +13,7 @@ import {
   startAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
-import {
-  chooseThemes,
-  chosenTheme,
-  subscribeColors,
-} from '@/lib/theme/colors'
+import { chooseThemes, chosenTheme, subscribeColors } from '@/lib/theme/colors'
 import { addedThemes, deleteHere } from '@/lib/theme/library'
 import { PAINT_KEY } from '@/lib/theme/paint'
 import { ThemeRows } from './ThemeRows'
@@ -35,7 +31,9 @@ beforeEach(() => {
   applyThemePreference('dark')
   applyDocumentTheme('dark')
   const stops = [startAppearance(repaintTheme), subscribeColors(repaintTheme)]
-  stop = () => stops.forEach((off) => off())
+  stop = () => {
+    for (const off of stops) off()
+  }
   host = document.createElement('ul')
   document.body.append(host)
   root = createRoot(host)

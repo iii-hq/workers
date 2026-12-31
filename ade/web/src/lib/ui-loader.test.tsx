@@ -24,6 +24,7 @@ import {
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
+import { workerThemes } from './theme/colors'
 import {
   type ConversationAdapter,
   ON_ASSETS_CHANGED_FN,
@@ -40,7 +41,6 @@ import {
   getWorkerPagesOff,
   setUiAssetsStatus,
 } from './ui-slots'
-import { workerThemes } from './theme/colors'
 
 const wakeLockMocks = vi.hoisted(() => ({ acquire: vi.fn() }))
 vi.mock('./screen-wake-lock', () => ({

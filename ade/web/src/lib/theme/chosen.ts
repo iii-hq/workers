@@ -5,8 +5,8 @@ import {
   writeAppearance,
 } from '../appearance-prefs'
 import { bootEngineId } from '../engine-storage'
-import { saveTheme } from './installation'
 import { type ChosenThemes, chooseThemes, chosenTheme } from './colors'
+import { saveTheme } from './installation'
 import { type AddedTheme, findTheme, type NotKept } from './library'
 import type { Mode } from './palette'
 import { OWN_LOOK } from './themes'

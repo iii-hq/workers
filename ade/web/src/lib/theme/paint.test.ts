@@ -43,7 +43,9 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', undefined)
   applyDocumentTheme('dark')
   const stops = [startAppearance(repaintTheme), subscribeColors(repaintTheme)]
-  stop = () => stops.forEach((off) => off())
+  stop = () => {
+    for (const off of stops) off()
+  }
 })
 
 afterEach(() => {

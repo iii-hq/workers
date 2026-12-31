@@ -2,12 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { partEntries, readPartChoice } from '../part-entries'
 import { createPartKind, type PartOffer } from '../parts/part-kind'
 import type { Mode } from './palette'
-import {
-  BUILT_IN_THEMES,
-  isThemeId,
-  OWN_LOOK,
-  type Theme,
-} from './themes'
+import { BUILT_IN_THEMES, isThemeId, OWN_LOOK, type Theme } from './themes'
 
 /**
  * Which theme the person chose, one for light and one for dark. Each is a part
@@ -80,9 +75,9 @@ export function offerColors(
     title: theme.name,
     theme,
   }
-  const offs = MODES.filter(
-    (mode) => theme.id === OWN_LOOK || theme[mode],
-  ).map((mode) => colorKinds[mode].offer(part))
+  const offs = MODES.filter((mode) => theme.id === OWN_LOOK || theme[mode]).map(
+    (mode) => colorKinds[mode].offer(part),
+  )
   return () => {
     for (const off of offs) off()
   }
