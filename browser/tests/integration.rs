@@ -4025,6 +4025,7 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
             "browser::evaluate",
             json!({
                 "session_id": sid,
+                "by": "person",
                 "expression": "document.querySelectorAll('[id^=\"iii-handoff-\"]').length"
             }),
         )
@@ -4076,6 +4077,11 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let (handoff, first) = tokio::join!(handoff, until_waiting(sid.clone()));
     assert_eq!(first["confirm_label"], "Continue", "{first}");
     assert_eq!(handoff["via"], "timeout", "{handoff}");
+    // Whoever comes later still finds it, and can say that it is done.
+    assert_eq!(waiting(sid.clone()).await, Some(vec![first.clone()]));
+    let late = json!({ "handoff_id": first["handoff_id"] });
+    let late = call("browser::handoff::confirm", late).await;
+    assert_eq!(late["ok"], true, "{late}");
     assert_eq!(waiting(sid.clone()).await, Some(vec![]));
 
     // A page whose script never ends answers nothing: the request is
@@ -4113,7 +4119,8 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let close = async {
         let words = timeout(Duration::from_secs(5), asked.recv()).await;
         assert_eq!(words, Ok(Some("stuck page".to_string())));
-        call("browser::sessions::stop", json!({ "session_id": sid })).await
+        let close = json!({ "session_id": sid, "by": "person" });
+        call("browser::sessions::stop", close).await
     };
     let (handoff, _) = tokio::join!(handoff, close);
     assert_eq!(handoff["via"], "cancelled", "{handoff}");
