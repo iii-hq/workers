@@ -1,9 +1,9 @@
 /**
  * The first message of a new chat until the harness has it, so that a
  * reload in between brings it back, files and choices included. One entry for
- * each chat, for this tab only (`sessionStorage`): another tab must not offer
- * a message that this one is about to send. Files go to IndexedDB under the
- * chat's id.
+ * each chat, for this tab only (`sessionStorage`); that other tabs don't offer
+ * the same message meanwhile is `going-chats`' part. Files go to IndexedDB
+ * under the chat's id.
  *
  * Everything here is best effort: without storage only a reload in the middle
  * of a start loses the message.
@@ -85,7 +85,15 @@ export function onHeldMessages(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+// A stable view for useSyncExternalStore. The working map changes in place.
+let snapshot: ReadonlyMap<string, string> | undefined
+export function heldTextByChat(): ReadonlyMap<string, string> {
+  snapshot ??= new Map(heldChats())
+  return snapshot
+}
+
 function changed(): void {
+  snapshot = undefined
   for (const listener of listeners) listener()
 }
 
@@ -170,6 +178,23 @@ export function takeWhole(
   }
 }
 
+/**
+ * The files of a chat whose message a reload stopped: the message's own, then
+ * those attached for the next one, which stand behind its words now.
+ */
+export function filesWithNext(
+  message: { text: string; files: readonly Attachment[] },
+  /** What stands in the composer after the reload. */
+  now: { text: string; files: readonly Attachment[] },
+): Attachment[] {
+  const next = now.files.filter((a) =>
+    message.files.every((b) => b.id !== a.id),
+  )
+  const lead =
+    message.text && now.text !== message.text ? message.text.length + 2 : 0
+  return [...message.files, ...shiftOffsets(next, lead)]
+}
+
 function holdFiles(chatId: string, attachments: readonly Attachment[]): void {
   const kept: KeptFiles = { at: Date.now(), files: [...attachments] }
   void files('readwrite', (store) => store.put(kept, chatId)).catch(
@@ -230,6 +255,7 @@ export function forgetPageForTests(): void {
   ours.clear()
   going.clear()
   held = null
+  snapshot = undefined
 }
 
 /** It is on its way now, as `entryId`, until `releaseMessage`. */

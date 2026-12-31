@@ -6,7 +6,7 @@
  * chat has then. The message takes it (`startNewChat`). When another folder is
  * picked, the chat is deleted or nothing is written for a while, it is taken back.
  */
-import { dropAhead, startAhead } from '@/lib/chat-start'
+import { dropAhead, isChatStarting, startAhead } from '@/lib/chat-start'
 import { noteAhead, takeBackLeftOvers, WAITS_MS } from '@/lib/unused-worktrees'
 import type { Conversation } from '@/types/chat'
 
@@ -28,11 +28,14 @@ let looked = false
 /** The first message of `chat` is being written. */
 export function writing(chat: Conversation, text: string): void {
   if (!chat.draft || chat.parentId || !text.trim()) return
+  // Its first message is out already: this is the next one.
+  if (isChatStarting(chat.id)) return
   const of = JSON.stringify([
     chat.workingDir,
     chat.projectId,
     chat.keepFolder,
     chat.noProject,
+    chat.pickedWorktree,
   ])
   if (all.has(chat.id) && all.get(chat.id)?.of !== of) notSent(chat.id)
   const one = all.get(chat.id) ?? begin(chat, of)

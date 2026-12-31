@@ -34,6 +34,7 @@ import {
   worktreeStart,
 } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
+import { tellGoing, tellGoingEnded } from '@/lib/going-chats'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   noteAhead,
@@ -84,11 +85,13 @@ export function beginChatStart(
     stop = () => resolve('stopped')
   })
   starting.set(chatId, stop)
+  tellGoing(chatId)
   changed()
   return {
     stopped,
     end: () => {
       starting.delete(chatId)
+      tellGoingEnded(chatId)
       endSetup(chatId)
       changed()
     },
@@ -153,11 +156,16 @@ export function chatStarted(chatId: string): void {
  * it back then.
  */
 export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
-  if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
+  if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject) {
+    dropAhead(chat.id)
     return null
+  }
   const begun = starting.get(chat.id)
   const how = await wanted(chat)
-  if (!('from' in how)) return how
+  if (!('from' in how)) {
+    dropAhead(chat.id)
+    return how
+  }
   const from = keyOf(how)
   const known = unused.get(chat.id)
   if (known?.ahead) {

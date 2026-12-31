@@ -123,6 +123,36 @@ it('goes when another folder is picked or the chat is deleted', async () => {
   expect(asked(REMOVE)[1]).toEqual({ path: '/w/late' })
 })
 
+it('goes when the chat is to work in the current checkout after all', async () => {
+  const one = chat()
+  writing(one, 'Fix')
+  await pass(BEGINS_MS)
+  expect(asked(CREATE)).toHaveLength(1)
+  // Picked and sent at once, without another letter.
+  messageGoesOut(one.id)
+  const start = await startNewChat({ ...one, pickedWorktree: false })
+  expect(start?.worktree).toBeFalsy()
+  await pass(0)
+  expect(asked(REMOVE)).toEqual([{ path: '/w/acme.1' }])
+  // Or picked while it is written.
+  const two = chat()
+  writing(two, 'Fix')
+  await pass(BEGINS_MS)
+  writing({ ...two, pickedWorktree: false }, 'Fix it')
+  await pass(BEGINS_MS)
+  expect(asked(REMOVE)).toEqual([{ path: '/w/acme.1' }, { path: '/w/acme.2' }])
+  expect(asked(CREATE)).toHaveLength(2)
+})
+
+it('makes no second one for what is typed while the chat starts', async () => {
+  const one = chat()
+  const begun = beginChatStart(one.id)
+  writing(one, 'and then')
+  begun?.end()
+  await pass(BEGINS_MS)
+  expect(asked(CREATE)).toHaveLength(0)
+})
+
 it('leaves one from another folder behind when the message is sent at once', async () => {
   const one = chat()
   writing(one, 'Fix')

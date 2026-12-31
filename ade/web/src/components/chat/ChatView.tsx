@@ -3377,7 +3377,7 @@ export function ChatView({
             )
           } catch (err) {
             // Nothing was sent: the text goes back into the composer (and into
-            // the new chat's saved draft) rather than being lost with the error.
+            // the unsent chat's record) rather than being lost with the error.
             restoreDraft(payload)
             onAppendMessage(
               conversationId,

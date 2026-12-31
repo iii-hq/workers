@@ -94,6 +94,7 @@ import {
   formatLineRange,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
+import { isGoingElsewhere } from '@/lib/going-chats'
 import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
@@ -102,6 +103,7 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import {
+  filesWithNext,
   forgetOldFiles,
   heldFiles,
   heldMessages,
@@ -2693,7 +2695,10 @@ export function useConversations(
       }
     })
     const unsent = records
-      .filter(({ id }) => !held.some((chat) => chat.id === id))
+      .filter(
+        ({ id }) =>
+          !held.some((chat) => chat.id === id) && !isGoingElsewhere(id),
+      )
       .map((chat) => unsentConversation(blank, chat))
     const kept = [...unsent, ...held]
     const legacy = loadLegacyUnsentText()
@@ -4378,6 +4383,8 @@ export function useConversations(
       const open = activeId === id
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || !isUnsent(chat) || !isWritten(chat)) return null
+      // Its message is on its way, or could not go: `remove` takes that along.
+      if (isChatStarting(id) || isMessageHeld(id)) return null
       const replacement = open ? createNew() : null
       const taken = takeUnsentAway(id)
       if (!taken) return null
@@ -5497,8 +5504,9 @@ export function useConversations(
       publishLiveDraft(id, text)
       if (!serverEnabled) return
       if (!conv || conv.draft) return
-      // A composer also reports a draft it was only filled with.
-      if (!isChanged && !savesDraft(id)) return
+      // A composer also reports a draft it was only filled with. A message that
+      // came back is one the session doesn't have yet.
+      if (!isChanged && !savesDraft(id) && !isReturned(id)) return
       queueDraftSave(id, { text })
     },
     [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
@@ -5728,17 +5736,26 @@ export function useConversations(
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
     void forgetOldFiles().catch(() => undefined)
-    for (const { chatId, text } of heldMessages()) {
+    for (const { chatId, text, returned } of heldMessages()) {
       const chat = conversationsRef.current.find((c) => c.id === chatId)
       const now = chat?.draftText ?? text
       // Also when its session turns out to exist, with an empty draft.
       draftTextsRef.current.set(chatId, now)
       returnMessage(chatId, { text: now })
       void heldFiles(chatId).then((found) => {
-        if (found.length > 0) {
-          setDraftAttachments(chatId, found)
+        const files =
+          draftAttachmentsRef.current.get(chatId) ??
+          chat?.draftAttachments ??
+          []
+        if (found.length > 0 || (files.length > 0 && !returned)) {
+          setDraftAttachments(
+            chatId,
+            returned
+              ? found
+              : filesWithNext({ text, files: found }, { text: now, files }),
+          )
           refillComposers(chatId)
-        } else if (!now) releaseMessage(chatId)
+        } else if (!now && files.length === 0) releaseMessage(chatId)
       })
     }
   }, [])
@@ -5756,12 +5773,13 @@ export function useConversations(
         continue
       }
       const text = draftTextsRef.current.get(chatId)
+      noteWritten(chatId)
       if (text) queueDraftSave(chatId, { text })
       if (draftAttachmentsRef.current.get(chatId)?.length)
         storeDraftAttachments(chatId)
       holdOn(chatId)
     }
-  }, [conversations, queueDraftSave, storeDraftAttachments])
+  }, [conversations, noteWritten, queueDraftSave, storeDraftAttachments])
 
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {

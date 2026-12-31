@@ -10,6 +10,7 @@ import {
   onComposerFocusRequest,
   sendDraftWhenReady,
 } from '@/lib/composer-insert'
+import { GOING_MS } from '@/lib/going-chats'
 import {
   forgetPageForTests,
   heldMessages,
@@ -40,7 +41,7 @@ import {
   saveLastSpeed,
   saveLastThinkingLevel,
 } from '@/lib/storage'
-import { isOnlyInTab } from '@/lib/unsent-chats'
+import { hearUnsentChat, isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment, Conversation } from '@/types/chat'
 import {
   type ConversationsApi,
@@ -166,6 +167,7 @@ beforeEach(() => {
   } as never)
   vi.mocked(subscribeSessionDirectory).mockImplementation(() => () => {})
   vi.mocked(listSessions).mockResolvedValue([])
+  vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
   vi.mocked(putAttachment).mockImplementation(
     async ({ name }) =>
       ({ block: { attachment_id: `at-${name}`, name } }) as never,
@@ -223,6 +225,68 @@ describe('unsent chats', () => {
       model: 'openai::gpt-6-astra',
       workingDir: '/work/acme',
     })
+  })
+
+  it('keeps a worktree picked for it, or the folder it goes on in', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.setDraftText(id, 'fix the build')
+      api.pickWorktree(id, false)
+    })
+    let other = ''
+    await act(async () => {
+      other = api.createNew({ text: '' })
+      api.setWorkingDir(other, '/w/acme.chat-1', { keep: true })
+    })
+    await act(async () => api.setDraftText(other, 'and this'))
+    await boot()
+    expect(drafts().find((c) => c.id === id)?.pickedWorktree).toBe(false)
+    expect(drafts().find((c) => c.id === other)).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      keepFolder: true,
+    })
+  })
+
+  it('does not offer what another tab is sending, unless that comes to nothing', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'fix the build'))
+    await act(async () => void api.createNew())
+    const key = `iii-unsent-going:${id}`
+    const tell = (value: string | null) => {
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+      window.dispatchEvent(new StorageEvent('storage', { key }))
+    }
+    const offered = () => drafts().some((c) => c.id === id)
+    tell(String(Date.now()))
+    await wait(2_000)
+    expect(offered()).toBe(false)
+    // Nor in a tab that is opened meanwhile.
+    await boot()
+    expect(offered()).toBe(false)
+    // It could not start there.
+    tell(null)
+    await wait(2_000)
+    expect(offered()).toBe(true)
+    expect(api.getDraftText(id)).toBe('fix the build')
+    // Or that tab is gone without a word.
+    localStorage.setItem(key, String(Date.now()))
+    await boot()
+    expect(offered()).toBe(false)
+    await wait(GOING_MS)
+    expect(offered()).toBe(true)
+  })
+
+  it('takes no chat away by its row while its message is on its way', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'the next words'))
+    const begun = beginChatStart(id)
+    expect(api.discardDraft(id)).toBeNull()
+    begun?.end()
+    expect(api.getDraftText(id)).toBe('the next words')
   })
 
   it('discards one, leaves an empty chat open, and brings it back whole', async () => {
@@ -1502,8 +1566,15 @@ describe('unsent text in a started chat', () => {
   })
 })
 
-const hold = (id: string, text: string, choices: Partial<Conversation> = {}) =>
+const hold = (
+  id: string,
+  text: string,
+  choices: Partial<Conversation> = {},
+) => {
+  // These ids are reused across tests. Start with this browser's record.
+  hearUnsentChat(id)
   holdMessage({ id, ...choices } as Conversation, text, [])
+}
 
 describe('the new chat across a browser restart', () => {
   it('comes back with what was typed in it', async () => {
@@ -1830,19 +1901,6 @@ describe('the new chat across a browser restart', () => {
     const chat = api.conversations.find((c) => c.id === 'c-held')
     expect(chat?.workingDir).toBe('/w/acme')
     expect(chat?.noProject).toBeUndefined()
-  })
-
-  it('goes back to the new chat that has words in it', async () => {
-    await boot()
-    const { id } = newChat()
-    await act(async () => api.setDraftText(id, 'typed'))
-    await act(async () => void api.createNew({ text: '' }))
-    await act(async () => api.select('somewhere-else'))
-    let again = ''
-    await act(async () => {
-      again = api.createNew()
-    })
-    expect(again).toBe(id)
   })
 
   it('hands a held message to its session, once there is one after all', async () => {

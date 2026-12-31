@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it } from 'vitest'
 import type { Attachment, Conversation } from '@/types/chat'
-import { forgetPageForTests, holdMessage, takeWhole } from './held-message'
+import {
+  filesWithNext,
+  forgetPageForTests,
+  holdMessage,
+  takeWhole,
+} from './held-message'
 
 const file = (id: string, offset?: number) =>
   ({ id, name: id, size: 1, type: 'text/plain', offset }) as Attachment
@@ -34,4 +39,20 @@ it('is none once the message itself or a file of it was changed', () => {
   expect(takeWhole('c', `${text}more`, both)).toBeNull()
   expect(takeWhole('c', text, [file('a')])).toBeNull()
   expect(takeWhole('another', text, both)).toBeNull()
+})
+
+it('keeps the files of the next message behind those of the one that was stopped', () => {
+  const next = { ...file('n'), offset: 3 }
+  const first = { text: 'Go', files: [{ ...file('a'), offset: 2 }] }
+  const now = { text: 'Go\n\nand this', files: [next] }
+  const all = filesWithNext(first, now)
+  expect(all.map(({ id, offset }) => [id, offset])).toEqual([
+    ['a', 2],
+    ['n', 7],
+  ])
+  // Nothing was typed for it, or it is there already.
+  expect(filesWithNext(first, { text: 'Go', files: [next] })[1].offset).toBe(3)
+  expect(filesWithNext(first, { ...now, files: all }).map((a) => a.id)).toEqual(
+    ['a', 'n'],
+  )
 })
