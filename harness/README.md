@@ -1177,7 +1177,8 @@ carries an `idempotency_key` (every app, ADE and terminal-client send does),
 has no session stamp (the harness stamps every call an agent makes), is no
 observer's activation, and its engine-stamped caller is not a worker that
 sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
-`iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
+`iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`, nor `queue`, whose
+calls don't say who queued them. `/compact`, a
 message without text and the harness's own in-process sends never are; a
 deduplicated retry answers nothing itself, but closes the card its first send
 answered when the harness died before that; an unkeyed send (the iii CLI, a
@@ -1188,10 +1189,10 @@ object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency
 record `person: true`. The legacy `harness::ask::settle` (the console's record
 for cards from before ask entries) closes a card's entry too, with nothing
-delivered: `answered` (`by.channel` `chat`) or `dismissed`. At boot the harness
-closes, in the background, every open card of the iii model that the console's
-`harness::ask::settle` record names, or whose transcript after the card's
-result holds a later user message (no origin, not a card's delivered answer,
+delivered: `answered` (`by.channel` `chat`) or `dismissed`; agents cannot call
+it. At boot the harness closes, in the background, every open card of the iii
+model that the console's `harness::ask::settle` record names, or whose
+transcript after the card's result holds a later user message (no origin, not a card's delivered answer,
 sent after the card was asked) marked a person's or, sent before the harness
 began marking, made of the card's own option labels (one `Header: label` line
 per question, a multi-select's labels in option order joined with `, `): a
@@ -1710,8 +1711,8 @@ queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runne
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
-**Deny**. Only that answer runs it: `harness::function::resolve` with `execute` leaves it
-waiting. "Always" is kept for this conversation and that exact function (and its machine),
+**Deny**. Only that answer settles it: `harness::function::resolve` leaves it waiting.
+"Always" is kept for this conversation and that exact function (and its machine),
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
@@ -1723,6 +1724,13 @@ policy the conversation has when it fires. If its turn can't be read then, an ob
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
+
+**A call that a `pre_call` hook holds** is settled by the worker whose hook holds it, and by no
+other: `harness::function::resolve` with `execute` (and its `fs_scope.grants`) or `deliver`
+must come from the connection that registers the holding function, in the harness's
+namespace. The engine stamps that connection on the call. Any other caller gets
+`harness/rejected` with code `function.resolve_not_holder`, and the call keeps waiting. A
+pending call that no hook holds takes its result from any worker.
 
 **With approval-gate**, or any other `pre_call` hook, the hooks come first, and are told
 that the conversation has limits (`limited: true`, as `approval::evaluate` is). What they
@@ -2532,10 +2540,11 @@ answers the harnesses a conversation can run in:
       "description": "Built in: any model, your functions and agents",
       "account_family": "claude-code",
       "capabilities": { "model": true, "effort": true, "profiles": true,
-                        "attachments": true, "compact": true, "stop": true,
+                        "attachments": true, "attachment_mentions": true,
+                        "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,
                         "accounts": true, "retry": true, "steer": true,
-                        "background": false }
+                        "background": true }
     }
   ]
 }
@@ -2560,8 +2569,10 @@ reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 what the harness supports: the composer controls `model` (the model picker),
 `effort`, `profiles`, `attachments`, `compact` (`/compact`: iii compacts its
 own transcript; another harness gets the command as its turn's message, and
-its agent compacts) and `stop`, and `switch_from`
-and `switch_to`, whether a chat can leave or enter it with `harness::switch`
+its agent compacts) and `stop`. `attachment_mentions` says its agent reads
+`@attachment(id="…")` in a message's words as the file's name: an app writes a
+file's place that way only for a harness that sets it. It has `switch_from`
+and `switch_to` too, whether a chat can leave or enter it with `harness::switch`
 (iii sets neither yet). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
@@ -2577,7 +2588,8 @@ one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in
 `<id>::background::list|read|stop|on-changed`, with acp-client's wire (the
 Chat's background tray; tech-specs/2026-12-chat-harnesses H26); the harness
-only passes the flag on, and iii's own loop declares none. `instructions` says a send's
+only passes the flag on. iii's own are the commands its agents leave running
+(see [Background commands](#background-commands)). `instructions` says a send's
 `options.system_prompt` reaches its agent beside the agent's own system prompt, as the
 turn's `instructions` (at most 32 KB, else `instructions_too_long`): the conversation's
 later turns keep the text until a send brings another. Where it is not set the option is
@@ -2685,7 +2697,7 @@ An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `<namespace>::background::list`, `::read`, `::stop` or
-`::on-changed` (another agent's background processes, H26),
+`::on-changed` (an agent's background processes, H26; iii's own too),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
@@ -2747,7 +2759,7 @@ These internal functions serve the owning worker:
   last state's, then the answer's first choice; `choice` and `detail` at most
   2,048 bytes), then `harness::on-ask-relay` fires. Only the worker the answer
   went to may call it: the engine stamps the calling connection on the call
-  (`caller.worker_id`, `caller.worker_name`, iii 0.27+), and the worker
+  (`caller.worker_id`, `caller.worker_name`), and the worker
   `engine::workers::info` finds under that name in the harness's namespace
   must be that same connection and register `<deliver_to>::harness::answer`;
   the call must be its own (not an observer's activation), for a card that is
@@ -2949,11 +2961,55 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
+| `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
 turn events.
+
+### Background commands
+
+`iii::background::list|read|stop|on-changed` (internal; tech-specs/2026-12-chat-harnesses
+H26) are the commands that the agents of a conversation of iii left running with
+`shell::exec_bg`, in the wire every harness with `capabilities.background` uses:
+
+| Function | Answers |
+|---|---|
+| `iii::background::list { session_id, all? }` | `{ items, now_ms }`, oldest first: what runs and what ended in the last minute, or with `all` everything still kept (`job_retention_secs` of the shell worker). A conversation's session lists its sub-agents' too (`subagent_session_id`); a sub-agent's session lists only its own. |
+| `iii::background::read { session_id, id, after?, limit? }` | The output from the byte offset `after`, stdout and stderr as they came (a sandbox job's comes when it ends, stdout and then stderr): `{ id, kind, state, exit_code?, stopped_by?, rev, output_gen, from, next, text, more, truncated }`. |
+| `iii::background::stop { session_id, id }` | `{ id, state: "stopping", via }` at once; `on-changed` says when it ended. A host job's process group gets `SIGTERM`, then `SIGKILL`. A sandbox job gets no signal (`via: "pending"`): it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`. |
+| `iii::background::on-changed` | Observed only: an item with `session_id` (the conversation), `change` (`added`, `output`, `state`) and `now_ms`. Filter on `input.session_id`, or `input.transcript_session_id`. The engine may deliver two close ones out of order: keep the item with the higher `rev`, whatever its `change`. |
+
+The shell workers run the jobs and keep their output: the harness asks each one
+that lists `shell::exec_bg` through its `shell::background::*`, and observes
+their changes, and believes only the observers it registered itself. It stamps
+every agent's `shell::exec_bg` with the session and the call it came from,
+whatever the model wrote there. A `fp::pipe` or `fp::batch` step gets the session
+of the call that runs it, and an observer's delivery the observer's owner. A
+script (`code-runner`), a schedule or a queue has no session to give, so its job
+is in no conversation: the shell worker takes an owner only from a call whose
+metadata the harness stamped. An `id` that is not the asked session's is
+`harness/invalid_request`.
+
+An item's `state` is `running`, `stopping`, `exited`, `stopped` or `lost`. Jobs
+live in their shell worker's memory. The harness keeps the ones it knows in state
+(`harness_background`, private): one its shell answers without is `lost` at once,
+and one whose shell does not answer for 30 s is too, with a notice, or an app
+would show it running for ever. What its shell no longer has stays listed for an
+hour after it ended, without its output, and then leaves the state; a deleted
+session leaves nothing there.
+
+An app that shows an item end takes no more live news of it. So a job that was
+only out of reach, and comes back after it was said to be `lost`, is another item
+(`added`), whose `id` is `<id of the lost one>~<ms when it came back>`, also when
+the lost one has left the list meanwhile.
+
+`rev` never goes back, a restart included. Each change takes an item's to the
+clock, or one above the last, and the state holds a mark above all that was told
+(at most an hour), where the next run goes on from if the clock went back. The
+shell's own `rev` only orders what that shell says.
+An older shell worker, or none, is an empty list.
 
 ### Needs-you index
 
@@ -3083,6 +3139,24 @@ iii.observe(
     "judge::mentions::pre-generate",
 );
 ```
+
+A post-turn validator made through `harness::observe`, by an agent in its turn or
+by a person or a worker that names the session, is called like what the session's
+observers call. Where approval-gate runs, the gate must allow its target without
+asking: the harness asks when the validator is made, and again before each call with
+the payload that goes out. So `fp::pipe` as a validator needs an allow rule, an
+"approve always" in that chat, or a mode that allows it. The conversation's limits are
+checked again before each call, and a validator that works in a folder (`shell::*`,
+`coder::*`, `fp::pipe`, `fp::batch`) gets the session's folder and grants as its
+`fs_scope`. All of that is judged for the session that made the validator, also when it
+gates a child: then the parent's approval mode, limits, folder and grants count, not the
+child's. A session that has not run a turn yet has nothing to judge by, so its validator
+fails until it has. The checks run inside the validator's `timeout_ms`, the call gets the
+time that is left, and a refusal or a check that does not finish follows `on_error`. A
+target that would be refused, one that writes files included, is refused when the
+validator is made. A validator that a worker registers itself with the SDK's
+`iii.observe` is called as before: the gate is not asked, and its payload goes out as
+registered. It too makes no call that writes files.
 
 An `on-post-call` target may move the session's working directory: it answers
 `{ "decision": "continue", "mutations": { "fs_scope": { "root": "/abs/path" } } }`.

@@ -309,7 +309,7 @@ pub fn still_runs(
             let named = asks.inside.join("`, `");
             let named = if asks.itself { function_id } else { &named };
             Err(format!(
-                "`{named}` does not run by itself in this conversation any more"
+                "`{named}` does not run by itself in this conversation"
             ))
         }
     }

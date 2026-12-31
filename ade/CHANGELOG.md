@@ -4,11 +4,17 @@
 
 ### Changed
 
+- **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
+  an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
+  didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
+  screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -33,6 +39,15 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
+  moved to a row above the words. The same after a reload and in a fork, and in the message box.
+- **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
+  [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
+  the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the
+  iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
+  between the words. Before, the pictures came last, without a name, in the order you added them, and
+  with two screenshots the agent often took the wrong one.
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
@@ -50,6 +65,9 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -100,6 +118,9 @@
 
 ### Fixed
 
+- **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
+  approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
+  trust, and saving the default mode or the allowlist leaves it as it was written.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
@@ -115,8 +136,18 @@
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
-  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
-  keeps waiting. A call of the open chat was approved once and announced as approved always.
+  It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
+  can't be stored, the chat says so: the call was approved, and the function asks again.
+- **An answer to an approval is for the request on the card.** The console sends which request it
+  shows, so an answer that comes late, when the call was answered elsewhere or waits for something
+  else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
+  confirmation closes when another request takes its place.
+- The approve, deny and always commands answer the row of the chat you last clicked or focused, also
+  when it is in a group of calls. While that row waits for no answer, because it is a message, a
+  group's header or an answered call, they are off: click or focus the waiting call first. When you
+  used no row yet, they answer the only waiting call.
+- "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
+  "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
