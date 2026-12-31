@@ -1378,7 +1378,9 @@ can read. One exception: no tab opens the worker's own folder (`data_dir`), and
 none attaches to the worker's own browser. A file that a tab of the same profile
 downloaded opens. A file of that folder that a page's window downloads is deleted
 at once, and can lie among the downloads for a moment. No tab opens the control
-page of the worker's own browser.
+page of the worker's own browser. In a browser the worker is only
+connected to, this holds for the tab's own page, not for a frame of another site
+inside it.
 Narrow the list on a shared machine. Rendering a PDF does not need it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
 [Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), so `file` can come
 off the list without losing OCR of scanned PDFs.
@@ -1982,7 +1984,9 @@ three functions can be observed. A date or a colour that counts as a password
   (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
   worker keeps each choice in a private folder under the profile's `uploads`
   (a private temporary folder for incognito and attached tabs). No tab opens
-  them by address. The folder goes with the tab, or once
+  them by address. In a browser the worker is only connected to, this holds for
+  the tab's own page, not for a frame of another site inside it. The folder goes
+  with the tab, or once
   sixteen newer ones came after the page got its files, as those of
   `browser::upload` do. Whoever chooses files may be away from the page for it:
   after `{ holding: true }`, and after each piece, the question stays for ten
