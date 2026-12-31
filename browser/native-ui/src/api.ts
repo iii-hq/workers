@@ -31,6 +31,7 @@ export const EVENT = {
   installProgress: 'browser::on-chromium-install-progress',
   step: 'browser::on-step',
   picked: 'browser::on-picked',
+  recording: 'browser::on-recording-changed',
 } as const
 
 /** The tab list re-reads on these: opened, closed, slept/woke/retitled, navigated. */
@@ -506,6 +507,10 @@ export const PICK_LATE_MS = 1_000
 export const PAGE_TIMEOUT_MS = 3_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
+/** As long as an answer is waited for at all (limits.callTimeoutMsMax). */
+const LONGEST = 120_000
+/** Who records from these screens, for a worker that keeps no more than words of it. */
+const FROM_HERE = 'somebody in the iii app'
 
 /**
  * Calls `browser::<fn>` with an explicit timeout, and settles at that
@@ -588,18 +593,46 @@ export const browser = {
     call<{ entries?: unknown }>('wrong::read', { session_id: session }).then((r) => wrongsOf(r?.entries)),
   wrongDetail: (session: string, id: number) =>
     call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
-  evaluate: (session: string, expression: string) =>
-    call<{ ok?: boolean; value?: unknown }>('evaluate', {
+  /** The text that `expression` is in the page. The engine's traces keep answers, but for what is named `secret…`. */
+  textOf: (session: string, expression: string) =>
+    call<{ ok?: boolean; value?: { secret_text?: unknown } }>('evaluate', {
       session_id: session,
-      expression,
+      expression: `({ secret_text: ${expression} })`,
       timeout_ms: PAGE_TIMEOUT_MS,
     }).then((r) => {
       if (r?.ok === false) throw new Error("The page didn't answer")
-      return r?.value
+      return text(r?.value?.secret_text) ?? ''
     }),
   /** Asks what is at a point of the page: {@link EVENT.picked} says it, but not of which point. One at a time. */
   pick: (session: string, x: number, y: number) =>
     call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }),
+  /** What it answers is a part of what the list says of it: {@link recordingOf} reads both. */
+  record: (session: string) =>
+    call<Record<string, unknown>>('recording::start', { session_id: session, requested_by: FROM_HERE }, LOAD_TIMEOUT),
+  /** Answers once the video is whole. False: none was running. */
+  stopRecording: (session: string) =>
+    call<{ ok?: boolean }>('recording::stop', { session_id: session }, LONGEST).then((r) => r?.ok === true),
+  recordings: () =>
+    call<{ recordings?: unknown }>('recording::list', {}).then((r) =>
+      Array.isArray(r?.recordings) ? r.recordings.flatMap((one) => recordingOf(one) ?? []) : [],
+    ),
+  recording: (id: string) =>
+    call<{ recording?: unknown; poster?: unknown; moments?: unknown }>('recording::get', { recording_id: id }).then(
+      (r) => ({
+        recording: recordingOf(r?.recording, r?.moments),
+        poster: text(r?.poster),
+      }),
+    ),
+  /** A part of its video, in base64, and how many bytes all of it has. */
+  readRecording: (id: string, offset: number) =>
+    call<{ data?: string; size?: number; mime?: string }>('recording::read', { recording_id: id, offset }),
+  /** Puts a copy of it in Storage, which may take longer than an answer is waited for: {@link EVENT.recording} says it too. */
+  keepRecording: (id: string, bucket?: string) =>
+    call<unknown>('recording::keep', compact({ recording_id: id, bucket }), LONGEST),
+  /** False: its video stays where it is, only the worker's note of it is gone. */
+  deleteRecording: (id: string) =>
+    call<{ video_deleted?: boolean }>('recording::delete', { recording_id: id }).then((r) => r?.video_deleted === true),
+  doctor: () => call<{ recording_available?: boolean }>('doctor', {}),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
   chromiumInstall: () => call<InstallResult>('chromium::install', {}),
 }
@@ -772,5 +805,95 @@ export function pickedOf(raw: unknown): Picked | null {
       at.every(isNumber) && (at[2] as number) > 0 && (at[3] as number) > 0
         ? (at as unknown as Picked['bounds'])
         : undefined,
+  }
+}
+
+/** A recording of a tab, as the worker lists it. */
+export interface Recording {
+  id: string
+  tab: string
+  /** `recovered`: made whole after a fault. `unfinished`: its film is there, no video yet. */
+  state: 'recording' | 'ready' | 'recovered' | 'unfinished'
+  format: string
+  path: string
+  /** The worker's own copy, which it deletes in time; else whoever recorded it chose where it is. */
+  ours: boolean
+  width: number
+  height: number
+  title?: string
+  url?: string
+  incognito: boolean
+  /** Who began it: as a page's holder says it, else what the caller called itself. */
+  by?: Pick<Holder, 'kind' | 'conversation'>
+  words?: string
+  started: number
+  ended?: number
+  /** How long it is, or has been so far, in ms. */
+  ms: number
+  bytes: number
+  poster: boolean
+  /** Why it is shorter than it should be, or elsewhere. */
+  note?: string
+  /** Its copy in Storage. */
+  kept?: { bucket: string; key: string; uri?: string }
+  expires?: number
+  missing: boolean
+  /** What was done in it, by the time in it. Undefined: the list, or a worker that doesn't say. */
+  moments?: Moment[]
+  /** The film draws where the page is touched. */
+  taps: boolean
+}
+
+export interface Moment {
+  /** Since the recording began, in ms. */
+  at: number
+  text: string
+}
+
+const STATES = ['recording', 'ready', 'recovered', 'unfinished']
+
+/**
+ * The one place that reads a recording. `started_by`, `taps_drawn` and the
+ * `moments`, which `recording::get` has beside it, came after the rest: a
+ * worker without them says less, and so does what is shown.
+ */
+export function recordingOf(raw: unknown, moments?: unknown): Recording | null {
+  const r = raw as Record<string, unknown> | null
+  if (!r || typeof r !== 'object' || !isText(r.recording_id) || !isText(r.session_id)) return null
+  if (!STATES.includes(r.state as string)) return null
+  const by = holderOf(r.started_by)
+  const kept = r.kept as Record<string, unknown> | null | undefined
+  return {
+    id: r.recording_id,
+    tab: r.session_id,
+    state: r.state as Recording['state'],
+    format: text(r.format) ?? 'mp4',
+    path: text(r.path) ?? '',
+    ours: r.in_worker !== false,
+    width: number(r.width) ?? 0,
+    height: number(r.height) ?? 0,
+    title: text(r.title),
+    url: text(r.url),
+    incognito: r.incognito === true,
+    by: by ? { kind: by.kind, conversation: by.conversation } : undefined,
+    words: text(r.requested_by),
+    started: number(r.started_ms) ?? 0,
+    ended: number(r.ended_ms),
+    ms: number(r.duration_ms) ?? 0,
+    bytes: number(r.size_bytes) ?? 0,
+    poster: r.has_poster === true,
+    note: text(r.note),
+    kept:
+      isText(kept?.bucket) && isText(kept?.key)
+        ? { bucket: kept.bucket, key: kept.key, uri: text(kept.uri) }
+        : undefined,
+    expires: number(r.expires_ms),
+    missing: r.missing === true,
+    moments: Array.isArray(moments)
+      ? moments.flatMap((m: Record<string, unknown> | null) =>
+          m && isNumber(m.at_ms) ? { at: m.at_ms, text: text(m.text) ?? '' } : [],
+        )
+      : undefined,
+    taps: r.taps_drawn === true,
   }
 }
