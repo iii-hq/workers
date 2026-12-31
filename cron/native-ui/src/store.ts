@@ -433,9 +433,9 @@ export function useRuns(
     const current = untrack(runs)
     if (current) setRuns(withRunIn(current, event.run))
     if (event.run.status === 'running') return
-    // An event leaves out hourly counts and failure details.
+    // An event leaves out hourly counts, failure details and why there was nothing to do.
     const saved = untrack(() => schedule(of))
-    if ((saved && isDense(saved)) || isUntold(event.run)) askAgain()
+    if ((saved && isDense(saved)) || isUntold(event.run) || event.run.nothingToDo) askAgain()
   }
   runHandlers.add(add)
   onCleanup(() => {

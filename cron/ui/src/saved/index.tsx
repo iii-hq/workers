@@ -255,6 +255,9 @@ function SavedRow({
             ) : null}
           </span>
         ) : null}
+        {status === 'ok' && !broken && last?.nothingToDo && last.reason ? (
+          <span className="cron-saved-line">{last.reason}</span>
+        ) : null}
         <p role="status" className="cron-ctx-error">
           {refused ?? broken ?? (status !== 'running' && wentWrong(status) ? last?.error : undefined)}
         </p>

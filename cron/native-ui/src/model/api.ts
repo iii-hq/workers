@@ -88,6 +88,8 @@ export interface Run {
   /** Its agent found nothing to report. */
   quiet: boolean
   nothingToDo?: boolean
+  /** Why there was nothing to do, in the check's words. */
+  reason?: string | null
   late: boolean
   /** How many fires it stands for. */
   count: number
@@ -240,6 +242,7 @@ export function readRun(v: unknown): Run | null {
     brief: false,
     quiet: o.quiet === true,
     nothingToDo: o.nothing_to_do === true,
+    reason: str(o.reason),
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),
