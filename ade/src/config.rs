@@ -39,9 +39,18 @@ pub const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 /// names no host (`user:secret@host` without a scheme) or has an `@` after
 /// its host (a raw `/`, `?` or `#` in the credentials) is not repeated.
 pub fn redact_url(s: &str) -> String {
+    // Read from the address as typed: parsing drops a path segment that a `..`
+    // follows.
+    let at_after_host = s
+        .split_once(':')
+        .and_then(|(_, rest)| {
+            rest.trim_start_matches(['/', '\\'])
+                .split_once(['/', '\\', '?', '#'])
+        })
+        .is_some_and(|(_, after)| after.contains('@'));
     let Some(mut u) = url::Url::parse(s)
         .ok()
-        .filter(|u| u.has_host() && !u[url::Position::BeforePath..].contains('@'))
+        .filter(|u| u.has_host() && !at_after_host)
     else {
         return "unparseable url".to_string();
     };
@@ -164,11 +173,12 @@ mod tests {
         ] {
             assert_eq!(redact_url(full), "wss://iii.example.com:1234/path");
         }
-        // A '#', '/' or '?' in the credentials, and an address typed without its
-        // scheme.
+        // A '#', '/' or '?' in the credentials, also when a `..` follows them,
+        // and an address typed without its scheme.
         for unreadable in [
             "ws://user:pa#ss@host:1/?token=abc",
             "ws://user:12/ss@host:1/",
+            "ws://user:12/ss@host/../ws",
             "ws://us#er@host:1/",
             "ws://us?er@host:1/",
             "user:secret@host:49134",
