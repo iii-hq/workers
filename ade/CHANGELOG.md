@@ -90,19 +90,15 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
-  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
-  and paused messages follow. Write something and it is Send again. It stays away while a question
-  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
-- **Search says why it found a chat by its pull request or branch.** With no message to show, the
-  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
-  that finds chats by them.
 - **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
   Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
   opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
   **Send now**, which sends that one alone, also into the running turn, and leaves the others as
   they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
   Needs a harness with `harness::send_queued`.
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
@@ -149,9 +145,6 @@
   `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
   as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
   own.
-- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
-  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
-  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -175,6 +168,10 @@
 - **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
   when the answer is done; what you send after it is read when the conversation is compacted.
   **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. It stays away while a question
+  or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -195,6 +192,9 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **A message sent while another agent works says whether the agent has read it.**
   Agents read such a message between two steps. Until then it says "waiting to be read";
   when the turn ends first, that it may not have arrived. Claude Code confirms what it
