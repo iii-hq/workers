@@ -331,6 +331,7 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         .validate()
         .and_then(|()| guard::taken_on(&running, settings))
         .map_err(|error| format!("invalid_request: {error}; nothing was changed"))?;
+    guard::allow_routes(&running, &taken)?;
     let stored = serde_json::to_value(&route).expect("a route serializes");
     store(egress, |routes| match routes.get_mut(&name) {
         Some(Value::Object(entry)) => {
@@ -355,8 +356,12 @@ pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput,
     if stored.is_none() {
         return Err(format!("unknown_route: no egress route `{name}`"));
     }
-    guard::taken_on(&egress.settings(), settings)
-        .map_err(|error| format!("invalid_request: {error}; nothing was changed"))?;
+    let running = egress.settings();
+    // Settings that do not fit beside a locked route are not taken on at all, and one route less
+    // can only bring them closer to it.
+    if let Ok(taken) = guard::taken_on(&running, settings) {
+        guard::allow_routes(&running, &taken)?;
+    }
     store(egress, |routes| {
         routes.remove(&name);
     })

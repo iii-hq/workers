@@ -177,19 +177,24 @@ pub fn on_reload(
     Ok(hold(started, running, kept, required()))
 }
 
-/// `next` as a worker that is `running` takes its routes on once it is stored ([`on_reload`]).
+/// `next` as a worker that is `running` takes its routes on once it is stored ([`on_reload`]),
+/// but for what [`allow_routes`] refuses.
 ///
 /// # Errors
-/// Settings it would not take on before it restarts.
+/// Settings that do not fit beside a locked route.
 pub(crate) fn taken_on(running: &WorkerConfig, next: WorkerConfig) -> Result<WorkerConfig, String> {
-    let next = keep_locked(running, confine_routes(next))?;
-    if required() && !keeps_confined(&running.egress, &next.egress) {
+    keep_locked(running, confine_routes(next))
+}
+
+/// Refuses routes that a required guard holds back until the worker restarts.
+pub(crate) fn allow_routes(running: &WorkerConfig, taken: &WorkerConfig) -> Result<(), String> {
+    if required() && !keeps_confined(&running.egress, &taken.egress) {
         return Err(
-            "the settings would open, move or remove a confined route or change how it is checked, which a worker with a required node_guard takes on only when it restarts"
+            "refused: this worker's node_guard is required, and its settings would open, move or remove a confined route or change how it is checked; to do that, change the worker's settings and restart the worker"
                 .to_string(),
         );
     }
-    Ok(next)
+    Ok(())
 }
 
 /// `next` as a worker that is `running` with locked routes takes it on.

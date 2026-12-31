@@ -299,6 +299,27 @@ async fn a_new_route_keeps_off_the_ports_of_a_locked_one_the_settings_dropped() 
 }
 
 #[tokio::test]
+async fn routes_on_the_ports_of_a_locked_one_are_removed_one_by_one() {
+    let rig = rig();
+    let mut running = WorkerConfig::from_json(&stored(&rig)).unwrap();
+    running.egress.routes.get_mut("home").unwrap().locked = true;
+    rig.config.store(Arc::new(running));
+    let mut edited = stored(&rig);
+    edited["egress"]["routes"] = json!({
+        "a": {"exit_nodes": ["x"], "socks5_port": 1055},
+        "b": {"exit_nodes": ["x"], "socks5_port": 1056},
+    });
+    rig.engine.lock().unwrap().config = Some(edited);
+    for route in ["a", "b"] {
+        let route = route.to_string();
+        routes::remove(&rig.egress, RemoveInput { route })
+            .await
+            .unwrap();
+    }
+    assert_eq!(stored(&rig)["egress"]["routes"], json!({}));
+}
+
+#[tokio::test]
 async fn a_locked_route_is_refused_by_every_function_that_changes_one() {
     use tailscale::egress::functions::{self, UseInput};
     let rig = rig();

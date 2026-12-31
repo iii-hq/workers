@@ -132,7 +132,7 @@ fn the_environment_requires_a_guard_and_holds_it() {
         assert_eq!(held.egress, confined.egress);
     }
     // The functions refuse what the worker would not take on, whoever stored it.
-    let waits = |error: String| assert!(error.contains("only when it restarts"), "{error}");
+    let waits = |error: String| assert!(error.starts_with("refused:"), "{error}");
     let (set, removed) = set_and_remove(&confined, &confined);
     assert!(set.is_ok(), "{set:?}");
     waits(removed.unwrap_err());
