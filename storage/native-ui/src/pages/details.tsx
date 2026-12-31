@@ -103,11 +103,13 @@ export const Beside = (props: { file: Stored; onMenu(anchor: NodeRef | null): vo
   </Page>
 )
 
-/** The last of the columns. */
+const LAST = 380
+
+/** The last of the columns. Its title has a width of its own: the desktop gives no share to anything inside a sideways Scroll. */
 export const Last = (props: { file: Stored; onMenu(anchor: NodeRef | null): void }) => (
-  <Column width={380} height={-1} testTag="beside">
-    <Row gap={8} align="center" width={-1} padding={[10, 8, 10, 16]}>
-      <Column weight={1} width={0}>
+  <Column width={LAST} height={-1} testTag="beside">
+    <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
+      <Column width={LAST - 72}>
         <Text role="strong" maxLines={2} overflow="middle">
           {nameOf(props.file.key)}
         </Text>
