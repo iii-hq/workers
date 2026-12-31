@@ -212,6 +212,16 @@ it('lets one send start a chat, and Stop end the wait', async () => {
   off()
 })
 
+it('says so when the harness can no longer do what was picked', async () => {
+  settings = {}
+  expect(await startNewChat(chat())).toEqual(plain)
+  expect(await startNewChat(chat({ pickedWorktree: false }))).toEqual(plain)
+  expect((await startNewChat(chat({ pickedWorktree: true })))?.notice).toMatch(
+    /without a worktree: the harness is too old for one\.$/,
+  )
+  expect(created()).toHaveLength(0)
+})
+
 it('waits for a harness that is coming up, and takes an old one as it is', async () => {
   mocks.functions = ['harness::send', CREATE]
   expect(await startNewChat(chat())).toEqual(plain)

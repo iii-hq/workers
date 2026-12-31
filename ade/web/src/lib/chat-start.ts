@@ -273,6 +273,9 @@ interface Wanted {
   from: WorktreeStart
 }
 
+const inFolderItself = (why: string) =>
+  `this chat works in the folder itself, without a worktree: ${why}.`
+
 /** Read afresh for every start: what was read when the page opened knows
     nothing of a harness that came up later. */
 async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
@@ -280,14 +283,19 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   if (harness.size === 0) throw new Error('the harness is not there. Try again')
   const dir = chat.workingDir ?? (await fetchNewChatWorkingDir())
   const plain: ChatStart = { folder: dir, worktree: null }
+  // Picked for this chat while the harness still had the setting.
+  const tooOld = () =>
+    chat.pickedWorktree
+      ? { ...plain, notice: inFolderItself('the harness is too old for one') }
+      : plain
   if (!harness.has(CHAT_SETTINGS_GET_FUNCTION_ID)) {
     // It was there when the page last looked: a harness that is coming up.
     if (getChatCapabilities().chatSettings)
       throw new Error('the harness is still starting. Try again')
-    return plain
+    return tooOld()
   }
   const settings = parseGlobalWorktrees(await getChatSettings())
-  if (!settings) return plain
+  if (!settings) return tooOld()
   const list = harness.has(PROJECTS_CREATE_FUNCTION_ID)
     ? await listProjects()
     : { projects: [] }
@@ -331,7 +339,7 @@ async function make(
     worktree: null,
     ...(why
       ? {
-          notice: `this chat works in the folder itself, without a worktree: ${why}.`,
+          notice: inFolderItself(why),
         }
       : {}),
   })
