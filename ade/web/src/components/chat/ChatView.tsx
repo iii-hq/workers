@@ -192,6 +192,7 @@ import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { shouldShowFolderRow } from '@/lib/folder-row'
 import { formatStopReason } from '@/lib/format-stop-reason'
+import { isGoingElsewhere } from '@/lib/going-chats'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -3101,13 +3102,18 @@ export function ChatView({
       // Before anything waits: the composer empties itself next, which is not
       // the person throwing the unsent chat and its files away.
       if (conversation.draft) beginFirstSend?.(conversationId)
-      if (submitBlockedRef.current) {
+      const refused = submitBlockedRef.current
+        ? 'the chat could not send just then.'
+        : conversation.draft && isGoingElsewhere(conversationId)
+          ? 'another tab is sending the first message of this chat right now.'
+          : null
+      if (refused) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
           conversation.id,
           makeSystemNotice(
-            'the chat could not send just then. Your message is back in the composer.',
+            `${refused} Your message is back in the composer.`,
             'warn',
           ),
         )

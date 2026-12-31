@@ -327,6 +327,20 @@ it('is blocked in every view of the chat while it starts, and goes out once', as
   expect(mocks.composer?.submitBlocked).toBe(false)
 })
 
+it('sends nothing while another tab sends the first message of the chat', async () => {
+  localStorage.setItem('iii-unsent-going:c-new', String(Date.now()))
+  await send()
+  expect(mocks.start).not.toHaveBeenCalled()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+  expect(mocks.append).toHaveBeenCalledWith(
+    'c-new',
+    expect.objectContaining({
+      content: expect.stringContaining('another tab is sending'),
+    }),
+  )
+})
+
 it('gives the message and its files back when it is stopped, from any view', async () => {
   const wait = await sendAndWait()
   await show(draft)

@@ -279,6 +279,38 @@ describe('unsent chats', () => {
     expect(offered()).toBe(true)
   })
 
+  it('leaves a chat that is open here as it is while another tab sends it', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'fix the build'))
+    let leave = () => {}
+    await act(async () => {
+      leave = api.watchConversation(id)
+    })
+    const key = `iii-unsent-going:${id}`
+    localStorage.setItem(key, String(Date.now()))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('fix the build')
+    // That tab writes the next words: they are followed, as always.
+    const record = `iii-unsent-chat:${id}`
+    const kept = JSON.parse(localStorage.getItem(record) ?? '{}')
+    localStorage.setItem(record, JSON.stringify({ ...kept, text: 'and then' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: record }))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('and then')
+    await act(async () => leave())
+  })
+
+  it('brings back its own message after a crash, whatever it told the others', async () => {
+    hold('c-held', 'First')
+    localStorage.setItem('iii-unsent-going:c-held', String(Date.now()))
+    await boot()
+    await wait(2_000)
+    expect(api.getDraftText('c-held')).toBe('First')
+    expect(localStorage.getItem('iii-unsent-going:c-held')).toBeNull()
+  })
+
   it('takes no chat away by its row while its message is on its way', async () => {
     await boot()
     const { id } = newChat()
