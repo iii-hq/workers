@@ -1021,3 +1021,132 @@ async fn on_another_machine_the_chats_are_there_without_an_invite() {
     let all = ["Bom dia", "Chegou alguém?"];
     desktop.sees("#general", &all).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_ana_finds_keeps_and_has_read_is_the_same_on_both_of_her_machines() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, laptop, desktop, bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    for (machine, name) in [(&laptop, "ana"), (&bia, "bia")] {
+        machine.join(&server, name).await;
+        machine.stage("new_person").await;
+        machine.get("chat-client::setup::create", json!({})).await;
+        machine.stage("ready").await;
+    }
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    laptop.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+    let both = [&laptop, &desktop];
+
+    let mine = laptop.say("#general", "Quem revisa a página?").await;
+    bia.sees("#general", &["Quem revisa a página?"]).await;
+    let react = json!({ "message": mine["id"], "emoji": "👍" });
+    bia.get("chat-client::message::react", react).await;
+    let private = bia
+        .say("@ana", "O segredo está em https://example.com/plano")
+        .await;
+    let named = bia.say("#general", "@ana a revisão é sua").await;
+
+    // Words without their accents, filters, and links: in what is private, too, on each of her machines.
+    for ana in both {
+        ana.sees(
+            "#general",
+            &["Quem revisa a página?", "@ana a revisão é sua"],
+        )
+        .await;
+        ana.sees("@bia", &["O segredo está em https://example.com/plano"])
+            .await;
+        let found = async |query: &str| {
+            let search = json!({ "query": query });
+            let hits = ana.get("chat-client::message::search", search).await;
+            let hits = hits["hits"].as_array().unwrap().clone();
+            let ids = hits.iter().map(|hit| hit["message"]["id"].clone());
+            ids.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("revisao from:@bia on:today").await,
+            [named["id"].clone()]
+        );
+        assert_eq!(found("in:@bia has:link").await, [private["id"].clone()]);
+        assert_eq!(found("pagina -quem").await, [Value::Null; 0]);
+        let links = json!({ "conversation": "@bia", "kind": "links" });
+        let links = ana.get("chat-client::file::list", links).await;
+        assert_eq!(links["files"][0]["url"], "https://example.com/plano");
+    }
+
+    // What Bia did is new until Ana looks, on one of them.
+    let activity = async |ana: &Machine| ana.get("chat-client::activity::list", json!({})).await;
+    until("the reaction and her name are new on both", async || {
+        activity(&laptop).await["new"] == 2 && activity(&desktop).await["new"] == 2
+    })
+    .await;
+    let seen = json!({ "at": activity(&laptop).await["items"][0]["at"] });
+    laptop.get("chat-client::activity::seen", seen).await;
+    until("she looked", async || activity(&desktop).await["new"] == 0).await;
+
+    // All is read on one, and with the marks from before it is new again.
+    let unread = async |ana: &Machine| ana.get("chat-client::unread::list", json!({})).await;
+    let list = unread(&laptop).await;
+    assert_eq!(list["messages"], 2, "{list:#}");
+    let marks = list["conversations"].as_array().unwrap().iter();
+    let marks = marks.map(|c| json!({ "conversation": c["conversation"]["id"], "seq": c["last"] }));
+    let marks = json!({ "marks": marks.collect::<Vec<_>>() });
+    let back = laptop.get("chat-client::unread::mark", marks).await;
+    until("it is read", async || {
+        unread(&desktop).await["messages"] == 0
+    })
+    .await;
+    let back = json!({ "marks": back["before"] });
+    laptop.get("chat-client::unread::mark", back).await;
+    until("it is new again", async || {
+        unread(&desktop).await["messages"] == 2
+    })
+    .await;
+
+    // Saved on one and done on the other; a reminder is told on both, once.
+    let later = async |ana: &Machine| ana.get("chat-client::saved::list", json!({})).await;
+    let save = json!({ "message": private["id"] });
+    laptop.get("chat-client::saved::set", save).await;
+    until("it is saved", async || {
+        later(&desktop).await["items"][0]["message"]["id"] == private["id"]
+    })
+    .await;
+    let at = std::time::SystemTime::now() + Duration::from_secs(2);
+    let at = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let remind = json!({ "message": named["id"], "at": at });
+    desktop.get("chat-client::reminder::add", remind).await;
+    let told = |ana: &Machine| {
+        let heard = ana.heard.lock().unwrap();
+        let told = heard.iter().filter(|e| e["type"] == "reminded");
+        told.map(|e| e["item"]["id"].clone()).collect::<Vec<_>>()
+    };
+    until("both told it", async || {
+        both.iter().all(|ana| told(ana) == [named["id"].clone()])
+    })
+    .await;
+    let done = json!({ "id": named["id"] });
+    laptop.get("chat-client::reminder::done", done).await;
+    let done = json!({ "message": private["id"], "done": true });
+    laptop.get("chat-client::saved::set", done).await;
+    until("nothing is left to do", async || {
+        later(&desktop).await["todo"] == 0
+    })
+    .await;
+    assert!(both.iter().all(|ana| told(ana).len() == 1));
+    assert_eq!(told(&bia), [Value::Null; 0]);
+
+    // The server holds none of it by its name.
+    for kept in ["saved:", "remind:", "activity_seen", "O segredo"] {
+        assert_eq!(server.files_with(kept), [""; 0], "{kept}");
+    }
+}
