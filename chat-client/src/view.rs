@@ -267,6 +267,7 @@ fn happened(core: &Core, by: &str, change: &Op) -> String {
         Op::Leave => "left".into(),
         Op::Archive => "archived the channel".into(),
         Op::Restore => "restored the channel".into(),
+        Op::Unknown => "changed something that a newer version shows".into(),
     }
 }
 
@@ -382,14 +383,7 @@ fn state(out: &Outgoing) -> String {
 /// A message that is still in the outbox, as it will be.
 fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
     let Item::Content {
-        content:
-            Content::Text {
-                text,
-                thread,
-                files,
-                mentions,
-                agent,
-            },
+        content: Content::Text(text),
     } = &out.item
     else {
         return None;
@@ -401,11 +395,11 @@ fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
         person: person_ref(core, &core.me),
         mine: true,
         at: out.at,
-        text: text.clone(),
-        thread: thread.clone(),
-        files: files.iter().map(FileView::from).collect(),
-        mentions_me: names_me(core, mentions),
-        agent: *agent,
+        text: text.text.clone(),
+        thread: text.thread.clone(),
+        files: text.files.iter().map(FileView::from).collect(),
+        mentions_me: names_me(core, &text.mentions),
+        agent: text.agent,
         edited: false,
         deleted: false,
         happened: None,

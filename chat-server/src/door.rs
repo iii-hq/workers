@@ -263,6 +263,7 @@ impl Door {
             now,
             machine,
             max_file_bytes: self.service.max_file_bytes,
+            features: vec![api::UNKNOWN.to_owned()],
         })
     }
 

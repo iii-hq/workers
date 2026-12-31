@@ -350,6 +350,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
                 mentions: view::mentions(&session.core(), &input.text),
                 text: input.text.trim_end().to_owned(),
                 target,
+                previews: None,
             })
             .await
         },

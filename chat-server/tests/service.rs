@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
 use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
 use iii_chat_protocol::conversation::{EpochKey, KeyBatch, Kind, Op, channel_id, direct_id};
-use iii_chat_protocol::entry::{Author, Body, Content, Entry};
+use iii_chat_protocol::entry::{Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, Text};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{Signed, codes, hash};
 use iii_chat_server::service::{Caller, Push, Service};
@@ -37,13 +37,10 @@ fn member(name: &str) -> Member {
 }
 
 fn say(text: &str) -> Content {
-    Content::Text {
+    Content::Text(Text {
         text: text.into(),
-        thread: None,
-        files: vec![],
-        mentions: vec![],
-        agent: false,
-    }
+        ..Text::default()
+    })
 }
 
 fn creation(name: &str, kind: Kind, members: &[&str]) -> Op {
@@ -235,6 +232,8 @@ fn told(pushes: &[Push]) -> Vec<(&'static str, Vec<&str>)> {
                 Event::Entry { .. } => "entry",
                 Event::Read { .. } => "read",
                 Event::Typing { .. } => "typing",
+                Event::Presence { .. } => "presence",
+                Event::Person { .. } => "person",
             };
             (kind, push.to.iter().map(String::as_str).collect())
         })
@@ -1070,4 +1069,143 @@ fn a_machine_that_left_by_itself_is_as_good_as_new() {
     laptop.world.service.came_in(&inside).unwrap();
     laptop.take_out();
     assert_eq!(laptop.looks(), Ok(()));
+}
+
+/// An entry of `name` as a later version of the chat would sign it.
+fn from_later(world: &World, name: &str, conversation: &str, body: Value) -> Signed {
+    let keys = &world.people[name].keys;
+    let entry = json!({ "v": 1, "conversation": conversation, "id": id(), "person": name,
+        "machine": keys.id(), "at": NOW, "body": body });
+    Signed::make(keys, ENTRY_DOMAIN, &entry).unwrap()
+}
+
+#[test]
+fn a_kind_that_is_not_known_is_kept_word_for_word() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana"], vec![], &open)
+        .unwrap();
+    let poll = json!({ "type": "poll", "question": "Lunch?", "options": ["yes", { "when": 1 }] });
+    let body = json!({ "is": "open", "content": poll, "also_new": true });
+    let signed = from_later(&world, "ana", &open, body.clone());
+    let (_, pushes) = world.append("ana", signed.clone(), vec![]).unwrap();
+    assert_eq!(told(&pushes)[0].0, "entry");
+    let Event::Entry { entry } = &pushes[0].event else {
+        panic!("an entry is told");
+    };
+    assert_eq!(entry.signed.as_ref(), Some(&signed));
+    let kept = world.entries("bia", &open).pop().unwrap().signed.unwrap();
+    assert_eq!(kept, signed);
+
+    // It is as large as any other, and of who signed it.
+    let mut large = body.clone();
+    large["content"]["question"] = "x".repeat(200 * 1024).into();
+    let large = from_later(&world, "ana", &open, large);
+    assert_eq!(world.append("ana", large, vec![]).unwrap_err(), "INVALID");
+    let mut forged = signed;
+    forged.payload = forged.payload.replace("Lunch?", "Dinner?");
+    assert_eq!(
+        world.append("ana", forged, vec![]).unwrap_err(),
+        "UNTRUSTED"
+    );
+    let not_in_it = from_later(&world, "bia", &open, body.clone());
+    assert_eq!(
+        world.append("bia", not_in_it, vec![]).unwrap_err(),
+        "NOT_ALLOWED"
+    );
+    // Where everything is encrypted it is not taken in the open.
+    let (chat, _) = world.direct();
+    let shown = from_later(&world, "ana", &chat, body);
+    assert_eq!(world.append("ana", shown, vec![]).unwrap_err(), "INVALID");
+
+    // Who may read follows from the changes: one that is not known is not taken.
+    let change = json!({ "is": "op", "change": { "op": "guests", "people": ["dani"] } });
+    let change = from_later(&world, "ana", &open, change);
+    assert_eq!(
+        world.append("ana", change, vec![]).unwrap_err(),
+        "OTHER_VERSION"
+    );
+    let dance = from_later(&world, "ana", &open, json!({ "is": "dance" }));
+    assert_eq!(
+        world.append("ana", dance, vec![]).unwrap_err(),
+        "OTHER_VERSION"
+    );
+}
+
+#[test]
+fn the_new_kinds_stand_where_they_belong() {
+    let world = World::new();
+    let make = |name: &str, main: bool| {
+        let change = match creation(name, Kind::Open, &["ana"]) {
+            Op::Create {
+                kind,
+                name,
+                topic,
+                members,
+                salt,
+                ..
+            } => Op::Create {
+                kind,
+                name,
+                topic,
+                members,
+                main,
+                salt,
+            },
+            _ => unreachable!(),
+        };
+        let id = channel_id("ana", &change).unwrap();
+        world.change("ana", &id, change, vec![]).unwrap();
+        id
+    };
+    let (main, side) = (make("general", true), make("design", false));
+    let write = |conversation: &str, content: Content| {
+        let entry = world
+            .author("ana", conversation, &id())
+            .sign(Body::Open { content })
+            .unwrap();
+        let sent = entry.read::<Entry>().unwrap().id;
+        world.append("ana", entry, vec![]).map(|_| sent)
+    };
+    let message = write(&side, say("look")).unwrap();
+    let pin = Content::Pin {
+        target: message,
+        on: true,
+    };
+    let pin = write(&side, pin).unwrap();
+    let bookmarks = |url: &str| Content::Bookmarks {
+        items: vec![Bookmark {
+            title: "Plan".into(),
+            url: url.into(),
+        }],
+    };
+    write(&side, bookmarks("https://iii.dev")).unwrap();
+    assert_eq!(
+        write(&side, bookmarks("javascript:alert(1)")).unwrap_err(),
+        "INVALID"
+    );
+    let emoji = || Content::Emoji {
+        name: "party".into(),
+        file: None,
+    };
+    write(&main, emoji()).unwrap();
+    assert_eq!(write(&side, emoji()).unwrap_err(), "INVALID");
+    let personal = Content::Personal {
+        key: "prefs".into(),
+        value: None,
+    };
+    assert_eq!(write(&main, personal).unwrap_err(), "INVALID");
+
+    // Who wrote one of them takes it away like a message.
+    let delete = world
+        .author("ana", &side, &id())
+        .sign(Body::Delete {
+            target: pin,
+            edits: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    world.append("ana", delete, vec![]).unwrap();
+    assert!(world.entries("ana", &side)[2].signed.is_none());
 }

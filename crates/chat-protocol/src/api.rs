@@ -50,6 +50,12 @@ pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
 /// A client says hello at least this often; the server forgets one that did not for three times as long.
 pub const HELLO_EVERY_SECS: u64 = 10;
 
+/// Said in [`Hello::features`] and [`Welcome::features`]: a content of a kind that is not known is kept word for word, to
+/// be read by who knows it.
+pub const UNKNOWN: &str = "unknown";
+/// Said there by who tells, or hears, who is active and what people say of themselves.
+pub const PEOPLE: &str = "people";
+
 /// The function a client registers for the server's events. Built from the id a client gives, never taken from it.
 pub fn sink(client: &str) -> Option<String> {
     let hex: String = client.chars().filter(|c| *c != '-').collect();
@@ -123,6 +129,9 @@ pub struct Hello {
     /// None while the machine is not in the chat yet.
     #[serde(default)]
     pub proof: Option<Signed>,
+    /// What this client does beyond the first release, such as [`UNKNOWN`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 impl Hello {
@@ -138,6 +147,7 @@ impl Hello {
             protocol: PROTOCOL,
             prefix,
             proof,
+            features: vec![UNKNOWN.into()],
         }
     }
 }
@@ -156,6 +166,9 @@ pub struct Welcome {
     /// The machine of the proof, once it checked.
     pub machine: Option<String>,
     pub max_file_bytes: u64,
+    /// What this server does beyond the first release, such as [`UNKNOWN`]. One of the first release says nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -438,6 +451,16 @@ pub enum Event {
     Typing {
         conversation: String,
         thread: Option<String>,
+        person: String,
+    },
+    // A client of the first release does not know the ones from here on, and leaves them out.
+    /// Somebody is at one of their machines now, or at none any more.
+    Presence {
+        person: String,
+        active: bool,
+    },
+    /// What a person says of themselves is another: their status, their title.
+    Person {
         person: String,
     },
 }

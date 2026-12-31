@@ -315,6 +315,7 @@ async fn what_was_signed_once_is_good_once() {
             target: target.clone(),
             text: words.into(),
             mentions: vec![],
+            previews: None,
         };
         ana.send(&general, content).await;
     }

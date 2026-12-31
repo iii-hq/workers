@@ -14,7 +14,7 @@ use iii_chat_protocol::api::{
 };
 use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
 use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
-use iii_chat_protocol::entry::{Author, Body, Content, Entry};
+use iii_chat_protocol::entry::{Author, Body, Content, Entry, Text};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, check_id, codes};
 
@@ -757,17 +757,18 @@ impl Core {
                 self.store.delete(&message, &entry.person)?;
                 return Ok(vec![target.clone()]);
             }
-            Body::Op { .. } => return Ok(Vec::new()),
+            Body::Op { .. } | Body::Unknown => return Ok(Vec::new()),
         };
         content.check()?;
         match content {
-            Content::Text {
+            Content::Text(Text {
                 text,
                 thread,
                 files,
                 mentions,
                 agent,
-            } => {
+                ..
+            }) => {
                 let root = thread.as_deref().map(|root| self.store.message(root));
                 if let Some(root) = root.transpose()?.flatten()
                     && root.conversation != entry.conversation
@@ -791,6 +792,7 @@ impl Core {
                 target,
                 text,
                 mentions,
+                ..
             } => {
                 let Some(message) = self.store.message(&target)? else {
                     return wait();
@@ -814,6 +816,7 @@ impl Core {
                 }
                 Ok(vec![target])
             }
+            _ => Ok(Vec::new()),
         }
     }
 

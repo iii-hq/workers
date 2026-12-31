@@ -79,6 +79,13 @@ fn args<T: DeserializeOwned>(payload: Value) -> Res<T> {
     serde_json::from_value(payload).map_err(|e| ChatError::invalid(e.to_string()))
 }
 
+fn older_than_this() -> ChatError {
+    ChatError::new(
+        "OTHER_VERSION",
+        "The team's chat server is older than this. Update chat-server.",
+    )
+}
+
 fn answer<T: Serialize>(value: T) -> Res<Value> {
     serde_json::to_value(value).map_err(broken)
 }
@@ -750,7 +757,11 @@ impl Inner {
                     return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
                 }
                 match body {
-                    Body::Open { content } if conversation.kind == Kind::Open => content.check()?,
+                    // A kind this server does not know is kept as it was signed, for who knows it.
+                    Body::Open { content } if conversation.kind == Kind::Open => {
+                        content.check()?;
+                        content.fits(conversation)?;
+                    }
                     Body::Open { .. } => {
                         return Err(ChatError::invalid(
                             "this conversation takes only encrypted text",
@@ -794,6 +805,7 @@ impl Inner {
                         }
                         erased = Some((gone, files.clone()));
                     }
+                    Body::Unknown => return Err(older_than_this()),
                     Body::Op { .. } => unreachable!("handled above"),
                 }
                 None
@@ -861,6 +873,10 @@ impl Inner {
 
     /// The conversation once `change` is done, or why it is not.
     fn after(&self, me: &str, entry: &Entry, change: &Op, signed: &Signed) -> Res<Conversation> {
+        // Who may read and write follows from the changes, so one it can not check is not taken.
+        if *change == Op::Unknown {
+            return Err(older_than_this());
+        }
         let taken = |name: &str| {
             self.talks.values().any(|t| {
                 t.conversation.id != entry.conversation

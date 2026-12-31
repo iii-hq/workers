@@ -24,7 +24,7 @@ use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name,
     direct_id,
 };
-use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, file_context};
+use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, Text, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, b64, check_id, codes, unb64};
 use serde::Serialize;
@@ -880,6 +880,8 @@ impl Session {
                 });
                 Ok(true)
             }
+            // A server says these to who said that they hear them, which this client does not yet.
+            Event::Presence { .. } | Event::Person { .. } => Ok(true),
         }
     }
 
@@ -976,11 +978,11 @@ impl Session {
     async fn wrote(&self, out: &Outgoing) -> Res<()> {
         let Item::Content {
             content:
-                Content::Text {
+                Content::Text(Text {
                     thread: None,
                     agent: false,
                     ..
-                },
+                }),
         } = &out.item
         else {
             return Ok(());
@@ -1575,11 +1577,12 @@ pub fn text(
     mentions: Vec<String>,
     agent: bool,
 ) -> Content {
-    Content::Text {
+    Content::Text(Text {
         text: text.trim_end().to_owned(),
         thread,
         files,
         mentions,
         agent,
-    }
+        ..Text::default()
+    })
 }
