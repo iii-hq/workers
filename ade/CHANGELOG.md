@@ -25,6 +25,8 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -54,8 +56,6 @@
   iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
   between the words. Before, the pictures came last, without a name, in the order you added them, and
   with two screenshots the agent often took the wrong one.
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
