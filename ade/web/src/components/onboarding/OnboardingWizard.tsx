@@ -17,11 +17,11 @@ import { Button as SharedButton } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { SetupDialogContent } from '@/components/ui/SetupDialogContent'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
@@ -739,8 +739,7 @@ export function OnboardingWizardHost() {
           // Setup is a commitment: a click on the backdrop does not dismiss it.
           disablePointerDismissal
         >
-          <DialogContent
-            className=" flex h-[min(660px,calc(100dvh-32px))] max-h-none w-[min(1260px,calc(100vw-32px))] max-w-none flex-row overflow-hidden rounded-xl bg-dialog-surface p-0 font-sans text-sm font-normal leading-normal tracking-normal text-ink shadow-floating [&>button:last-child]:hidden"
+          <SetupDialogContent
             ref={popupRef}
             // Land on the step's primary action, not the first button in it.
             initialFocus={() => primaryAction(popupRef.current)}
@@ -848,7 +847,7 @@ export function OnboardingWizardHost() {
                 )}
               </m.div>
             </div>
-          </DialogContent>
+          </SetupDialogContent>
         </Dialog>
       </MotionConfig>
       {!open ? (

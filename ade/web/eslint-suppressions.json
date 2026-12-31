@@ -293,14 +293,6 @@
   "src/components/onboarding/ModelsStep.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 4
-    },
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "src/components/onboarding/OnboardingWizard.tsx": {
-    "shadcn/no-restyle": {
-      "count": 10
     }
   },
   "src/components/onboarding/Stepper.tsx": {
@@ -416,9 +408,6 @@
     },
     "shadcn/no-raw-colors": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/demo/stubs/pierre-diffs.tsx": {
@@ -449,11 +438,6 @@
       "count": 1
     }
   },
-  "src/pages/Configuration/components/SettingsNavigation.tsx": {
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
   "src/pages/Configuration/components/primitives.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 4
@@ -467,11 +451,6 @@
   "src/stories/playground/EventLog.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    }
-  },
-  "src/stories/playground/harness.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   }
 }
