@@ -72,6 +72,28 @@ describe('a send while an action still has words for the draft', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit.mock.calls[0]?.[0].text).toBe('Bring bread and milk')
   })
+  it('waits for them after Enter too', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    sending?.finishFirst(async () => {
+      insertIntoComposer('and milk', { inline: true })
+      return true
+    })
+    await act(async () =>
+      document.querySelector('[contenteditable="true"]')?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    await wait()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0]?.[0].text).toBe('Bring bread and milk')
+  })
   it('sends words that went to the place marked for them', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit)
