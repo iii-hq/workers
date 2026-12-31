@@ -136,6 +136,7 @@ export function appendWaitingCall(
     namespace: call.namespace,
     calledNamespace: row.calledNamespace ?? call.calledNamespace,
     filesystemAccess: call.filesystemAccess,
+    pendingAt: call.pendingAt,
   })
 }
 
@@ -219,6 +220,7 @@ function keepOfRow(
     sessionId: known.sessionId ?? m.sessionId,
     namespace: known.namespace,
     filesystemAccess: known.filesystemAccess,
+    pendingAt: known.pendingAt,
   }
 }
 
