@@ -103,12 +103,16 @@ fn spawn_writer_forwarder(iii: IIIClient, r: StreamChannelRef) -> Arc<SdkSink> {
                 SinkMsg::Close => break,
             }
         }
-        if let Some(output) = writer
-            && let Err(error) = output.close().await
-            && !write_failed
-        {
-            // Also when its reader left just before, as after a stop.
-            tracing::info!(channel_id = %r.channel_id, %error, "router stream: closing the write end failed");
+        if let Some(output) = writer {
+            match output.close().await {
+                // Its reader has left: after every ordinary answer, since the
+                // relay stops reading at the last frame, and after a stop.
+                Ok(()) | Err(Error::StreamClosed(_)) => {}
+                Err(_) if write_failed => {}
+                Err(error) => {
+                    tracing::info!(channel_id = %r.channel_id, %error, "router stream: closing the write end failed");
+                }
+            }
         }
     });
     Arc::new(SdkSink { tx, closed })
@@ -190,6 +194,9 @@ pub async fn create_router_channel(iii: &IIIClient) -> Result<RouterChannel, Err
                         }
                     }
                     Some(Ok(ChannelItem::Binary(_))) => {}
+                    // Cancelled on this side: the relay has read the last frame
+                    // and its handler returned before this task saw it.
+                    Some(Err(Error::StreamClosed(_))) => break,
                     Some(Err(error)) => {
                         // The relay sees the sender drop, as at a clean end.
                         tracing::warn!(channel_id, %error, "router stream: reading an answer failed");
