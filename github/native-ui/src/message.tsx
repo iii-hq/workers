@@ -9,6 +9,7 @@ import {
   Button,
   Column,
   Crew,
+  createEffect,
   createMemo,
   createSignal,
   defineMessage,
@@ -21,8 +22,7 @@ import {
   Text,
   useMessage,
 } from '@iii-dev/native-ui'
-import { merge, open, openGoal } from './actions'
-import type { Item } from './model/api'
+import { lookAgain, merge, open, openGoal } from './actions'
 import { opinionText, pipelineSaid, same, stepState, wayName } from './model/say'
 import { itemSlot, useSlot } from './store'
 import { changeText, didText, type Foot, footOf, latest, type Told, toldBy, words } from './told'
@@ -63,10 +63,21 @@ function One(props: { told: Told; width: number }) {
 
   const [asks, setAsks] = createSignal<Asks | null>(null)
   const [busy, setBusy] = createSignal(false)
-  const ask = (i: Item) => {
-    const { pull, card } = i
-    if (pull && card.pr) setAsks({ sha: card.pr.head, base: pull.base, method: pull.methods[0] ?? 'merge' })
+  const goes = () => foot()?.does === 'merge'
+  /** What is there was read a while ago: since then a review may have asked for changes, or a check failed again. */
+  const ask = async () => {
+    if (busy()) return
+    setBusy(true)
+    const seen = await lookAgain(at)
+    setBusy(false)
+    const { pull, card } = item() ?? {}
+    if (!seen || !goes() || !pull || !card?.pr) return
+    setAsks({ sha: card.pr.head, base: pull.base, method: pull.methods[0] ?? 'merge' })
   }
+  // It is read again while it asks, too: nobody says yes to what doesn't go any more.
+  createEffect(() => {
+    if (!goes() && !busy()) setAsks(null)
+  })
   const yes = async () => {
     const way = asks()
     if (!way || busy()) return
@@ -118,14 +129,7 @@ function One(props: { told: Told; width: number }) {
                     </Button>
                   </Show>
                   <Show when={f().does === 'merge'}>
-                    <Button
-                      kind="primary"
-                      testTag="merge"
-                      onPress={() => {
-                        const i = item()
-                        if (i) ask(i)
-                      }}
-                    >
+                    <Button kind="primary" loading={busy()} testTag="merge" onPress={ask}>
                       Merge
                     </Button>
                   </Show>

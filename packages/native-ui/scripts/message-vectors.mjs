@@ -1,5 +1,5 @@
 /** The cases of vectors/message.json (gen-vectors.mjs says what each list holds). */
-import { crewOf, descriptorHas, foldMessages, messageHeight } from '../src/messages.mjs'
+import { crewOf, descriptorHas, foldMessages, MessageRule, messageHeight } from '../src/messages.mjs'
 
 const FILE = { id: 'file', of: ['storage::putObject', 'storage::uploadFinish'], when: 'done', catalog: 10 }
 const RUN = { id: 'run', of: ['ci::start'], when: 'started', catalog: 10 }
@@ -89,6 +89,141 @@ const DESCRIPTORS = [
   ['a v nobody knows yet', { v: 3, replaces: 'storage', catalog: 10, app: true, messages: 1 }],
 ]
 
+const READS = [
+  { id: 'file', reads: ['storage::readForMessage'] },
+  { id: 'run', reads: ['storage::getRun'] },
+  { id: 'bare' },
+]
+const [READ, STATE, REMOVE] = ['storage::readForMessage', 'storage::getRun', 'storage::deleteObject']
+const mount = (at, message, id = 'file') => ({ at, message, id })
+const press = (at, on) => ({ at, press: on })
+const beside = (at, count) => ({ at, beside: count })
+/** The file of a piece, and with no message, of one on a page or a widget. */
+const read = (at, message, fn) => ({ at, may: 'read', message, fn })
+const call = (at, fn) => ({ at, may: 'call', fn })
+const copy = (at) => ({ at, may: 'copy' })
+const stream = (at, message) => ({ at, may: 'stream', message })
+
+/** [name, steps]: `press: 0`, `message: null`: on no message, but on a page or a widget of the worker's. */
+const RULES = [
+  [
+    'by itself a message has only what its declaration reads',
+    [mount(0, 1), read(10, 1, READ), read(10, 1, REMOVE), call(10, READ), call(10, REMOVE), copy(10)],
+  ],
+  [
+    'a declaration with no reads has nothing',
+    [mount(0, 1, 'bare'), read(10, 1, READ), read(10, 1, STATE), call(10, REMOVE)],
+  ],
+  [
+    'a press lets it have the rest for five seconds',
+    [
+      mount(0, 1),
+      press(1_000, 1),
+      read(1_000, 1, REMOVE),
+      call(1_000, REMOVE),
+      copy(1_000),
+      read(6_000, 1, REMOVE),
+      call(6_000, REMOVE),
+      copy(6_000),
+      read(6_001, 1, REMOVE),
+      call(6_001, REMOVE),
+      copy(6_001),
+      read(6_001, 1, READ),
+    ],
+  ],
+  [
+    'a piece reads what its own message declares, not what another one does',
+    [mount(0, 1), mount(0, 2, 'run'), read(10, 1, STATE), read(10, 2, STATE), call(10, STATE), call(10, READ)],
+  ],
+  [
+    'a press is on one message: the pieces of the other go on waiting, a request says of neither',
+    [mount(0, 1), mount(0, 2), press(1_000, 1), read(1_500, 1, REMOVE), read(1_500, 2, REMOVE), call(1_500, REMOVE)],
+  ],
+  [
+    'with a page or a widget there a request is taken for its own, and a piece is still judged by its message',
+    [
+      mount(0, 1),
+      beside(0, 1),
+      call(10, REMOVE),
+      copy(10),
+      read(10, 1, REMOVE),
+      read(10, null, REMOVE),
+      press(1_000, 0),
+      read(1_000, 1, REMOVE),
+    ],
+  ],
+  [
+    'when the last page or widget closes nothing is let through that nobody pressed',
+    [
+      mount(0, 1),
+      beside(0, 2),
+      beside(8_000, 1),
+      call(8_000, REMOVE),
+      beside(9_000, 0),
+      call(9_000, REMOVE),
+      copy(9_000),
+    ],
+  ],
+  [
+    'one that was pressed just before it closed says what it has to for five seconds',
+    [
+      mount(0, 1),
+      beside(0, 1),
+      press(6_000, 0),
+      beside(10_000, 0),
+      call(15_000, REMOVE),
+      call(15_001, REMOVE),
+      read(10_500, 1, REMOVE),
+    ].sort((a, b) => a.at - b.at),
+  ],
+  [
+    'what a press began goes on when the message leaves the screen; its last picture has its files, and the next begins anew',
+    [
+      mount(0, 1),
+      press(1_000, 1),
+      { at: 2_000, gone: 1 },
+      call(3_000, REMOVE),
+      read(3_000, 1, REMOVE),
+      read(3_000, 1, READ),
+      press(3_500, 1),
+      read(3_500, 1, REMOVE),
+      call(6_500, REMOVE),
+      mount(7_000, 2),
+      read(7_000, 2, REMOVE),
+    ],
+  ],
+  [
+    'a hold that was taken back asked for nothing',
+    [mount(0, 1), press(1_000, 1), { at: 1_500, takenBack: 1 }, call(1_500, REMOVE), read(1_500, 1, REMOVE)],
+  ],
+  [
+    'a RemoteScreen is in no message, pressed or not',
+    [mount(0, 1), stream(10, 1), press(1_000, 1), stream(1_000, 1), stream(1_000, null)],
+  ],
+  [
+    'a worker of which no message was drawn has no such rule',
+    [beside(0, 1), beside(5_000, 0), call(20_000, REMOVE), copy(20_000)],
+  ],
+]
+
+/** The steps, each `may` with what comes of it. */
+function followed(steps) {
+  const rule = new MessageRule(READS)
+  return steps.map((step) => {
+    const { at } = step
+    if ('id' in step) rule.mount(step.message, step.id)
+    else if ('gone' in step) rule.unmount(step.gone)
+    else if ('beside' in step) rule.beside(step.beside, at)
+    else if ('press' in step) rule.press(step.press, at)
+    else if ('takenBack' in step) rule.takeBack(step.takenBack)
+    else if (step.may === 'read') return { ...step, is: rule.mayRead(step.message, step.fn, at) }
+    else if (step.may === 'call') return { ...step, is: rule.mayCall(step.fn, at) }
+    else if (step.may === 'stream') return { ...step, is: rule.mayStream(step.message) }
+    else return { ...step, is: rule.mayAct(at) }
+    return step
+  })
+}
+
 export const messageVectors = () => ({
   descriptors: DESCRIPTORS.map(([name, descriptor]) => ({
     name,
@@ -104,4 +239,5 @@ export const messageVectors = () => ({
   })),
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
+  rules: RULES.map(([name, steps]) => ({ name, declarations: READS, steps: followed(steps) })),
 })

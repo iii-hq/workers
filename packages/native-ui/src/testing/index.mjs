@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { MessageRule } from '../messages.mjs'
 import { inOrder } from '../mosaic.mjs'
 import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
@@ -109,6 +110,8 @@ const TOUCHES = new Set(
     ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
   ].map((name) => eventsByName.get(name).tag),
 )
+/** What a field says of its words. On a page or a widget they are the person's as a touch is, for what it saves as it closes. */
+const WRITES = new Set(['change', 'submit', 'edit'].map((name) => eventsByName.get(name).tag))
 const NO_TOUCH = {
   change: new Set(['TextField', 'Slider', 'Dial']),
   select: new Set(['Scroll', 'Lanes']),
@@ -130,6 +133,14 @@ const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
 /** The requests that ask the person something, which no widget may: some host asks before each. */
 const BY_ITSELF = 'a message calls by itself only what its reads names; any other waits for a touch'
+/** The pieces that ask for a file of the worker as they are drawn, and where they have it. */
+const FILES_OF = {
+  Image: (p) => [p.file],
+  Compare: (p) => [p.before, p.after],
+  Markdown: (p) => Object.values(p.images ?? {}).map((image) => image?.file),
+  // One with a poster asks for nothing until it is played.
+  Video: (p) => (p.poster ? [] : [p.src]),
+}
 const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
 
 /** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
@@ -407,6 +418,9 @@ class TestHost {
     this.fetching = new Map()
     /** The touch the last hold began with. */
     this.startOfHold = null
+    /** What may be called while messages are drawn (message.itself), and the files their pieces asked for: node → JSON. */
+    this.rule = new MessageRule()
+    this.askedFiles = new Map()
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
@@ -581,6 +595,9 @@ class TestHost {
   }
 
   _enqueue(entry, key) {
+    // What is on screen changes with an entry that says so.
+    this.rule.beside(this.deck.length + [...this.widgetMounts.values()].filter((m) => !m.message).length, this.clock)
+    if (entry[0] === 4 || (entry[0] === 2 && WRITES.has(entry[2]))) this._wrote(entry[1])
     if (entry[0] === 2) this._acted(entry[1], entry[1], entry[2], entry[3])
     else if (entry[0] === 3) this._acted(entry[1], entry[3], entry[4], entry[5])
     const text = JSON.stringify(entry)
@@ -613,10 +630,16 @@ class TestHost {
     }
     if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
+    this.rule.press(this._isMessage(touch.inst) ? touch.inst : 0, touch.at)
+  }
+
+  _wrote(id) {
+    if (!this._isMessage(this._instanceOf(id))) this.rule.press(0, this.clock)
   }
 
   /** The hold is over, or its button went: the touch of its start doesn't count any more, another one does. */
   _forgetStart() {
+    if (this.startOfHold) this.rule.takeBack(this._isMessage(this.startOfHold.inst) ? this.startOfHold.inst : 0)
     if (this.touch === this.startOfHold) this.touch = null
     if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
     if (this.pageTouch === this.startOfHold) this.pageTouch = null
@@ -705,9 +728,11 @@ class TestHost {
       else if (e[0] === 23) {
         if (this.ready) this._violation('ready came twice')
         this.ready = e[1]
+        this.rule = new MessageRule(e[1]?.messages)
       } else this.model.apply(e)
     }
     this.model.endOfMessage()
+    this._filesOfMessages()
     this._watchCountdowns()
     this._holds()
   }
@@ -792,6 +817,7 @@ class TestHost {
       // With no page open the toast is a widget's.
       if (this._fromWidget()) this.widgetTouch = this.touch
       else this.pageTouch = this.touch
+      this.rule.press(0, this.clock)
     }
     this._enqueue([8, reqId, ok ? 1 : 0, ok ? (value === undefined ? null : value) : value])
   }
@@ -853,7 +879,7 @@ class TestHost {
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
-        if (this._onlyMessages() && !this._lately(this.widgetTouch) && !this._reads().includes(args.fn)) {
+        if (!this.rule.mayCall(args.fn, this.clock)) {
           return this._error(reqId, 'forbidden', `${args.fn}: ${BY_ITSELF}`)
         }
         // Like the device host: the call fails after its timeoutMs (default
@@ -1048,22 +1074,42 @@ class TestHost {
     return this.widgetMounts.get(inst)?.message === true
   }
 
-  /** Nothing but messages of the Chat is on screen: whatever is asked, one of them does. */
-  _onlyMessages() {
-    return this._fromWidget() && [...this.widgetMounts.keys()].every((inst) => this._isMessage(inst))
+  /**
+   * What the pieces of the messages ask for as they are drawn (message.itself): a file that waits for a press, and a
+   * RemoteScreen, are drawn as a failure in the iii app, so a test hears of them.
+   */
+  _filesOfMessages() {
+    for (const [inst, root] of this.model.roots) {
+      if (!this._isMessage(inst)) continue
+      const { id: message } = this.widgetMounts.get(inst)
+      for (const { id } of this._subtree(root)) {
+        const { type, props = {} } = this.model.view(id)
+        if (type === 'RemoteScreen' && !this.askedFiles.has(id)) {
+          this.askedFiles.set(id, type)
+          if (!this.rule.mayStream(inst))
+            this._violation(`RemoteScreen ${id} is in the message "${message}": it is in none`)
+        }
+        const files = (FILES_OF[type]?.(props) ?? []).filter((file) => typeof file?.fn === 'string')
+        const asked = JSON.stringify(files)
+        if (!files.length || this.askedFiles.get(id) === asked) continue
+        this.askedFiles.set(id, asked)
+        for (const { fn } of files) {
+          if (this.rule.mayRead(inst, fn, this.clock)) continue
+          this._violation(`${type} ${id} of the message "${message}" shows a file of ${fn}: ${BY_ITSELF}`)
+        }
+      }
+    }
   }
 
-  /** What the app's messages may call by themselves. */
-  _reads() {
-    return (this.ready?.messages ?? []).flatMap((m) => m.reads ?? [])
-  }
-
-  /** `clipboardWrite`: words at any time, or a file (catalogue 7) for a page somebody touched. */
+  /** `clipboardWrite`: words, or a file (catalogue 7) for a page somebody touched. */
   _copy(reqId, { text, file, as }) {
     if ((text === undefined) === (file === undefined)) {
       return this._error(reqId, 'invalid', 'the clipboard takes text or a file, one of them')
     }
     if (file === undefined) {
+      if (!this.rule.mayAct(this.clock)) {
+        return this._error(reqId, 'forbidden', 'a message copies nothing by itself: it waits for a touch')
+      }
       this._giveUp('clipboardWrite', 'something else was copied')
       this.clipboard.push(text)
       return this._respond(reqId, true, null)
@@ -1294,6 +1340,7 @@ class TestHost {
     const inst = this.nextInst++
     const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
     this.widgetMounts.set(inst, { id, message: true, params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this.rule.mount(inst, id)
     this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
     await this.settle()
     return inst
@@ -1319,6 +1366,7 @@ class TestHost {
   async unmountMessage(inst) {
     this._mountedMessage(inst)
     this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
     this._unmountCard(inst)
     await this.settle()
   }
@@ -2232,6 +2280,10 @@ class TestHost {
     const read = given ? file : (node.props?.file ?? node.props?.src)
     if (typeof read?.fn !== 'string') throw new Error(`readFile: ${node?.type} ${node?.id} has no file`)
     const type = as === 'page' ? 'HtmlView' : (as ?? node?.type)
+    const inst = node && this._instanceOf(node.id)
+    if (node && this._isMessage(inst) && !this.rule.mayRead(inst, read.fn, this.clock)) {
+      throw new HostError('forbidden', `readFile: ${read.fn}: ${BY_ITSELF}`)
+    }
     return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type, ...options })
   }
 

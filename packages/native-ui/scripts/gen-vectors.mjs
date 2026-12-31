@@ -203,6 +203,14 @@
  *     and since when, what its body wants, the most it may have, whether it
  *     is pressed, whether it was given other calls since; is, what it has now,
  *     and when to ask once more.
+ *   rules: [{name, declarations: [{id, reads?}], steps}], message.itself, at
+ *     being ms: {message, id}: that message is drawn as this instance; {gone}:
+ *     it isn't any more; {beside}: so many pages and widgets of the worker's
+ *     are there; {press}: the person pressed that message, 0: a page or a
+ *     widget; {takenBack}: that press was a hold they took back; {may, is}:
+ *     whether it goes out: 'read', of the function fn, the file of a piece in
+ *     that message (null: in none), 'call', an iii.call of fn, 'copy', words
+ *     for the clipboard, 'stream', a RemoteScreen in that message.
  * face.json, `face` (FileFace): an object, a list of cases for each rule.
  *   kinds: [{name, file, mime, kind}].
  *   faces: [{name, file, text, start, end, says}]. text: what was read of

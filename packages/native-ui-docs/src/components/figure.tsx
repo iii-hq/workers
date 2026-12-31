@@ -3,8 +3,8 @@ import type { CSSProperties, ReactNode } from 'react'
 /**
  * One of the three: a square head over its body, with eyes that follow the pointer (Eyes) and shut when it is
  * asleep. `u` is how wide it is and `stem` how tall its body, in px or any CSS length (a class of the caller's may set
- * `--u` and `--stem` instead). Decoration: a screen reader
- * skips it.
+ * `--u` and `--stem` instead). Decoration: a screen reader skips it, and so does PostHog's session replay
+ * (`ph-no-capture`), which would write down each turn of its eyes.
  */
 export function Figure({
   u,
@@ -37,7 +37,7 @@ export function Figure({
   } as CSSProperties
   return (
     <span
-      className={className ? `fig ${className}` : 'fig'}
+      className={className ? `fig ph-no-capture ${className}` : 'fig ph-no-capture'}
       data-asleep={asleep || undefined}
       data-hollow={hollow || undefined}
       style={vars}

@@ -1,4 +1,4 @@
-/* What the `writing` worker is asked for besides the commit message: a
+/* What `router::draft` is asked for besides the commit message: a
    branch's name and a stash's message. Each gathers the little it needs for
    that and leaves out the files the IDE keeps protected, such as `.env`. */
 

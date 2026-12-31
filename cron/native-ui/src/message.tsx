@@ -16,6 +16,7 @@ import {
   Head,
   iii,
   ListRow,
+  on,
   onCleanup,
   Row,
   Show,
@@ -31,6 +32,8 @@ import { FN, read, toast } from './store'
 
 const WIDE = 420
 const ROWS = 6
+/** The second click of a double one comes by then. As long as a card of the app's own waits once it changed. */
+const AGAIN_BY = 700
 const open = (id: string) => void iii.nav.push('schedule', { id })
 
 /** One schedule: as the call said, then as the worker has it now. */
@@ -95,9 +98,26 @@ function One(props: { told: Schedule; width: number }) {
 
   const wide = () => props.width >= WIDE
   const line = createMemo(() => (gone() ? null : lineOf(schedule(), fires(), clock(), now(), wide() ? 8 : 5)))
+  // Pause is Resume now, or back, by this button or by somebody else: where one was takes no press of the other yet.
+  const [rests, setRests] = createSignal(false)
+  let rested: ReturnType<typeof setTimeout> | undefined
+  const enabled = createMemo(() => schedule().enabled)
+  createEffect(
+    on(
+      enabled,
+      () => {
+        setRests(true)
+        clearTimeout(rested)
+        rested = setTimeout(() => setRests(false), AGAIN_BY)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => clearTimeout(rested))
+  const waits = () => busy() || rests()
   const flip = async () => {
     const s = schedule()
-    if (busy()) return
+    if (waits()) return
     setBusy(true)
     try {
       await iii.call(s.enabled ? FN.pause : FN.resume, { id })
@@ -116,7 +136,7 @@ function One(props: { told: Schedule; width: number }) {
               Open
             </Button>
             <Show when={!schedule().broken}>
-              <Button small kind="primary" loading={busy()} testTag="flip" onPress={flip}>
+              <Button small kind="primary" loading={waits()} testTag="flip" onPress={flip}>
                 {schedule().enabled ? 'Pause' : 'Resume'}
               </Button>
             </Show>

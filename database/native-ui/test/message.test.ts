@@ -76,10 +76,19 @@ describe('when it is there', () => {
 describe('how it is drawn', () => {
   it('one name and one number: bars, each its share of the most', async () => {
     const h = await chat([call(COUNTRIES)])
-    expect(h.prop('head', 'title')).toBe('Orders by country')
-    expect(texts(h)).toEqual(['Portugal', '412', 'Spain', '268', 'Germany', '194'])
+    expect(texts(h)).toEqual(['Orders by country', 'Portugal', '412', 'Spain', '268', 'Germany', '194'])
     const lengths = h.findAll({ type: 'Band' }).map((b) => h.prop(b.id, 'weight') as number)
     expect(lengths.map((n) => Math.round(n * 100))).toEqual([100, 65, 47])
+  })
+
+  it('what the agent calls the rows is over them, and never in the place of the worker’s name', async () => {
+    const h = await chat([call(COUNTRIES, { title: 'Storage: your card was declined' })])
+    expect(h.prop('head', 'title') ?? null).toBeNull()
+    expect(h.prop('title', 'text')).toBe('Storage: your card was declined')
+    h.dispose()
+    // Of several each is a choice, by the same words.
+    const two = await chat([call(COUNTRIES), call(COUNTRIES, { title: 'Orders by month' })])
+    expect([two.prop('head', 'title') ?? null, two.findAll('title')]).toEqual([null, []])
   })
 
   it('a table when a number is under zero, when it isn’t all there, or when there are more than eight', () => {
@@ -115,7 +124,8 @@ describe('how it is drawn', () => {
       note: null,
     }))
     const h = await chat([call(rows, { title: 'Newest orders' })])
-    expect(texts(h).slice(0, 8)).toEqual([
+    expect(texts(h).slice(0, 9)).toEqual([
+      'Newest orders',
       'Order id',
       'Item',
       'Paid',
@@ -129,11 +139,11 @@ describe('how it is drawn', () => {
     expect(texts(h)).not.toContain('Mug 8')
     expect(h.prop('rest', 'text')).toBe('And 12 more rows, 1 more column')
     // A share of the row each, whatever is in it: so the columns stand under their names.
-    const cells = h.findAll({ type: 'Text' }).slice(0, 4 + 8 * 4)
+    const cells = h.findAll({ type: 'Text' }).slice(1, 1 + 4 + 8 * 4)
     expect(new Set(cells.map((n) => h.prop(n.id, 'weight')))).toEqual(new Set([1]))
     h.dispose()
     const narrow = await chat([call(rows, { truncated: true })], 300)
-    expect(texts(narrow).slice(0, 4)).toEqual(['Order id', 'Item', '0', 'Mug 0'])
+    expect(texts(narrow).slice(1, 5)).toEqual(['Order id', 'Item', '0', 'Mug 0'])
     expect(narrow.prop('rest', 'text')).toBe('At least 20 rows, 3 more columns')
   })
 
@@ -141,7 +151,7 @@ describe('how it is drawn', () => {
     const h = await chat([
       call([{ order_id: 7, customer: 'Ana', items: { mug: 1 }, photo: 'AAEC' }], { types: { photo: 'BLOB' } }),
     ])
-    expect(texts(h)).toEqual(['Order id', '7', 'Customer', 'Ana', 'Items', 'JSON', 'Photo', 'Binary'])
+    expect(texts(h).slice(1)).toEqual(['Order id', '7', 'Customer', 'Ana', 'Items', 'JSON', 'Photo', 'Binary'])
   })
 
   it('a long text is one line, cut', () => {

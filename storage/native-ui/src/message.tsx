@@ -31,6 +31,9 @@ const WIDE = 420
 const TILES = 4
 const ROWS = 3
 
+/** A file in parts, or a light copy of a picture; the message shows it before anybody touches it. */
+const READ = 'storage::readForMessage'
+
 const open = (uri: string) => {
   iii.openUrl(uri).catch(iii.reportError)
 }
@@ -40,7 +43,7 @@ function Media(props: { file: Put; height: number; edge: 640 | 1280; onGone(): v
   // Read once: a file's bytes are the version that was put, by its etag.
   const { bucket, key, etag, kind, uri } = props.file
   const from = (more: object) => ({
-    fn: 'storage::readForMessage',
+    fn: READ,
     payload: { bucket, key, ...(etag ? { etag } : {}), ...more },
     ...(etag ? { key: etag } : {}),
   })
@@ -96,6 +99,7 @@ export const file = defineMessage({
     'storage::copyObject',
     'storage::moveObject',
   ],
+  reads: [READ],
   params: putBy,
   text: words,
   view: () => {

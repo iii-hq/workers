@@ -99,6 +99,9 @@ mod tests {
         assert_eq!(ui["messages"][0]["id"], "file");
         assert_eq!(ui["messages"][0]["when"], "done");
         assert_eq!(ui["messages"][0]["catalog"], 10);
+        // What it shows before anybody touches it: without this the iii app draws no picture.
+        let reads = &ui["messages"][0]["reads"];
+        assert_eq!(reads, &serde_json::json!(["storage::readForMessage"]));
     }
 
     #[cfg(debug_assertions)]

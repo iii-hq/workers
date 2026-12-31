@@ -786,6 +786,8 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                // The files a message of the Chat draws, in parts.
+                | "storage::readForMessage"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -819,9 +821,6 @@ fn forbidden_unprefixed_step(
                 | "worktree::land-step"
                 | "slack::events"
                 | "openwiki::cron::refresh-due"
-                // Asks a model through the router, which a step can't do either.
-                | "writing::draft"
-                | "writing::title"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
                 // What the person picked leads the next palette they open.
@@ -1998,6 +1997,8 @@ pub(crate) mod tests {
             "router::complete",
             "router::route",
             "router::count_tokens",
+            "router::draft",
+            "router::title",
             "router::provider::resolve",
             "router::models::reconcile",
             "router::models::list::x",
@@ -2280,6 +2281,8 @@ pub(crate) mod tests {
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
             ("queue::native-ui", "console UI"),
+            ("storage::native-ui", "console UI"),
+            ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
@@ -2293,7 +2296,6 @@ pub(crate) mod tests {
             ("ios-simulator::tenants::list", "policy denies"),
             ("slack::events", "policy denies"),
             ("openwiki::cron::refresh-due", "policy denies"),
-            ("writing::title", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
             ("computer::resize", "policy denies"),
