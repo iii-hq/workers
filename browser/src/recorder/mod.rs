@@ -274,6 +274,9 @@ impl Recording {
     /// The same when nobody asked: the tab closed. The next stop of that
     /// tab is still told how it came out.
     pub async fn close(self) -> Result<RecordingInfo, String> {
+        if let Some(marks) = self.marks.upgrade() {
+            marks.stops();
+        }
         let _ = self.stop.send(Some(Instant::now()));
         came_out(self.outcome.clone()).await
     }

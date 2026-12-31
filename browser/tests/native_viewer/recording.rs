@@ -42,8 +42,12 @@ impl Film {
     /// The middle of the mark in each picture that has one, from a moment on for a
     /// second.
     fn marks(&self, from: f64) -> Vec<(usize, usize)> {
-        let first = (from * 15.0) as usize;
-        let shown = self.pictures.iter().skip(first).take(15);
+        self.marks_between(from, from + 1.0)
+    }
+
+    fn marks_between(&self, from: f64, to: f64) -> Vec<(usize, usize)> {
+        let at = |seconds: f64| ((seconds * 15.0) as usize).min(self.pictures.len());
+        let shown = self.pictures[at(from)..at(to)].iter();
         shown.filter_map(|picture| self.mark(picture)).collect()
     }
 
@@ -319,9 +323,46 @@ async fn an_agents_film_is_its_own_and_keeps_what_a_person_presses_to_themselves
     let at = began.elapsed().as_secs_f64();
     shop.person("browser::act", click(300, 300)).await;
     sleep(Duration::from_millis(1_000)).await;
+    // A click that is none; a button that the host let go, as its viewer was lost for
+    // a while; one let go on a page of another size than it was pressed on.
+    let nowhere = began.elapsed().as_secs_f64();
+    let mut none = shop.on(&shop.id, click(300, 300));
+    none["button"] = json!("no such button");
+    none["by"] = json!("person");
+    let refused = try_call(&shop.client, "browser::act", none).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let button = |kind: &str| {
+        format!(
+            "ch.send(JSON.stringify({{ t: '{kind}', x: 300, y: 300, b: 0, button: 0, c: 1 }})); await wait(50)"
+        )
+    };
+    move_fingers(&shop.client, &watcher, &button("d")).await;
+    in_host(
+        &shop.h,
+        "for (const stream of streams.values()) letGo(stream)",
+    )
+    .await;
+    move_fingers(&shop.client, &watcher, &(button("u") + ";" + &button("d"))).await;
+    let larger = json!({ "width": 1600, "height": 1000 });
+    shop.person("browser::resize", larger).await;
+    sleep(Duration::from_millis(300)).await;
+    move_fingers(&shop.client, &watcher, &button("u")).await;
+    sleep(Duration::from_millis(1_000)).await;
+    // Pressed before there is a picture of the page as it is now, or after.
+    let at_once = began.elapsed().as_secs_f64();
+    let as_before = json!({ "width": 1280, "height": 800 });
+    shop.person("browser::resize", as_before).await;
+    shop.person("browser::act", click(640, 400)).await;
+    sleep(Duration::from_millis(1_000)).await;
     let own = shop.person("browser::recording::stop", json!({})).await;
     assert_eq!(own["recording"]["started_by"], by_person, "{own}");
-    Film::of(&own["recording"]).is_marked(at, (300.0, 300.0));
+    let film = Film::of(&own["recording"]);
+    film.is_marked(at, (300.0, 300.0));
+    assert_eq!(film.marks_between(nowhere, at_once), []);
+    for (x, y) in film.marks(at_once) {
+        let is_there = x.abs_diff(640) < 4 && y.abs_diff(400) < 4;
+        assert!(is_there, "a mark at {x} {y}");
+    }
     let none = agent.calls("browser::recording::stop", json!({})).await;
     assert_eq!(none["ok"], false, "{none}");
     let get = json!({ "recording_id": own["recording"]["recording_id"] });

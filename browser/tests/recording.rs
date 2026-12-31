@@ -547,11 +547,13 @@ async fn what_was_done_on_the_page_is_kept_with_its_film() {
     );
     sleep(Duration::from_secs(1)).await;
     let film = recording.marks.upgrade().unwrap();
-    film.press(By::Person, Spot::new(0.5, 0.5, (640.0, 480.0)).unwrap());
-    drop(film);
+    let spot = Spot::new(0.5, 0.5, (640.0, 480.0)).unwrap();
+    film.press(By::Person, spot);
     assert_eq!(first.moments(&id).len(), 2, "at once");
     wait_until(|| on_disk().contains("Pressed “Place order”")).await;
     let info = recording.stop(true).await.expect("a whole video");
+    film.press(By::Person, spot);
+    assert_eq!(film.moments.all().len(), 2, "it was stopped");
 
     let (next, _) = library_with(&dir, WorkerConfig::default());
     let moments = next.moments(&id);

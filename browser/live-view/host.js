@@ -1553,11 +1553,11 @@ function inputPump(stream) {
     }
     const timestamp = hand.time(ts)
     const [finger] = points
-    if (begins && hand.tap === undefined) hand.tap = debuggee.fling ? null : finger
+    if (begins && hand.tap === undefined) hand.tap = debuggee.fling ? null : { ...finger, page: stream.viewport }
     if (hand.tap && finger && (points.length > 1 || isFar(finger, hand.tap))) hand.tap = null
     if (hand.tap && kind === 'e' && !finger) {
-      const { scale } = debuggee
-      tapped({ x: hand.tap.x * scale, y: hand.tap.y * scale })
+      const { x, y, page } = hand.tap
+      tapped({ x: x * debuggee.scale, y: y * debuggee.scale, page })
     }
     if (debuggee.fling && begins) {
       // A finger that stops a flick clicks nothing.
@@ -1737,11 +1737,10 @@ function inputPump(stream) {
   /** `touch`, `key`, `wheel`, or `up` for the end of one. */
   const pressed = (what) => emit({ event: 'pressed', stream_id: stream.id, what })
   /** What was pressed there was let go without a move: a film of the page shows
-   * where. As parts of the picture, which may have another size by then. */
-  const tapped = ({ x, y }) => {
-    const { width, height } = stream.viewport
-    emit({ event: 'tapped', stream_id: stream.id, x: x / width, y: y / height })
-  }
+   * where. As parts of the picture, and of what size the page was as it was
+   * pressed: it may have another by now. */
+  const tapped = ({ x, y, page: { width, height } }) =>
+    emit({ event: 'tapped', stream_id: stream.id, x: x / width, y: y / height, width, height })
   /** Where the mouse was pressed, until it is dragged. */
   let clicks = null
   let turned = -Infinity
@@ -1784,12 +1783,13 @@ function inputPump(stream) {
         move.drop()
         pressed(message.t === 'd' ? 'touch' : 'up')
         if (message.t === 'd') {
-          clicks = held.buttons.size ? null : message
+          clicks = held.buttons.size ? null : { ...message, page: stream.viewport }
           held.buttons.add(message.button | 0)
         } else {
-          if (clicks && !isFar(message, clicks)) tapped(clicks)
+          // `letGo` may have, long ago.
+          const isHeld = held.buttons.delete(message.button | 0)
+          if (isHeld && clicks && !isFar(message, clicks)) tapped(clicks)
           clicks = null
-          held.buttons.delete(message.button | 0)
         }
         sendButton({
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',

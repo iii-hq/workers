@@ -1629,8 +1629,12 @@ impl Session {
     }
 
     pub fn set_viewport(&self, width: u32, height: u32) {
+        let before = self.viewport();
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
+        if let Some(film) = self.tab.film().filter(|_| before != (width, height)) {
+            film.is_resized();
+        }
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2086,7 +2090,7 @@ impl Session {
     /// Whether a frame of the current viewport has gone out, newer than
     /// `since` when given. A tab in the user's own browser (attach) is not
     /// sized by the worker, so any frame counts there.
-    fn has_fresh_frame(&self, since: Option<u64>) -> bool {
+    pub(crate) fn has_fresh_frame(&self, since: Option<u64>) -> bool {
         let slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
         let Some(latest) = slot.as_ref() else {
             return false;
@@ -4624,8 +4628,15 @@ impl Sessions {
             Some((session, viewer))
         };
         let (session, viewer) = self.live_sessions().into_iter().find_map(of)?;
-        if let HostEvent::Tapped { x, y, .. } = event {
-            session.is_pressed_on_picture(By::Person, x, y);
+        if let HostEvent::Tapped {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = event
+        {
+            session.is_pressed_on_picture(By::Person, x, y, (width, height));
             return None;
         }
         self.person_did(&session.id, deed);

@@ -20,7 +20,7 @@ const HURRY: &[(&str, &str)] = &[("BROWSER_TEST_HOLDS_FASTER", "60")];
 
 /// One engine: those who call are told apart by what their calls carry.
 pub struct Shop {
-    h: Harness,
+    pub h: Harness,
     pub client: IIIClient,
     pub id: String,
 }
@@ -77,7 +77,7 @@ impl Shop {
     }
 
     /// With the page's own keys.
-    fn on(&self, id: &str, args: Value) -> Value {
+    pub fn on(&self, id: &str, args: Value) -> Value {
         let mut payload = json!({ "session_id": id });
         let args = args.as_object().expect("args").clone();
         payload.as_object_mut().unwrap().extend(args);

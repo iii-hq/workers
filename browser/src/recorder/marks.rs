@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::clock::Film;
 use super::moments::Moments;
 use crate::field::By;
-use crate::session::{Session, Tab};
+use crate::session::{LatestFrame, Session, Tab};
 
 /// How long a mark shows.
 const SHOWS: Duration = Duration::from_millis(600);
@@ -108,6 +108,8 @@ struct State {
     taps: Vec<Tap>,
     /// Something could not be drawn: nothing is any more.
     fails: bool,
+    /// The recording is asked to stop, though its last pictures may still wait.
+    stops: bool,
 }
 
 /// What a film is told of while it is made.
@@ -126,6 +128,7 @@ impl Marks {
             state: Mutex::new(State {
                 taps: Vec::new(),
                 fails: false,
+                stops: false,
             }),
         })
     }
@@ -136,19 +139,33 @@ impl Marks {
 
     /// The page is pressed there now.
     pub fn press(&self, by: By, spot: Spot) {
+        let mut state = self.state();
+        if state.stops {
+            return;
+        }
         if by == By::Person {
             if !self.tells_of_a_person {
                 return;
             }
             self.moments.tap(Instant::now());
         }
-        let mut state = self.state();
         // The second of a double click takes the place of the first.
         state.taps.retain(|tap| !tap.spot.is_near(&spot));
         if state.taps.len() == MOST {
             state.taps.remove(0);
         }
         state.taps.push(Tap { spot, shown: None });
+    }
+
+    /// The page has another size: nobody knows where on it a place is that was
+    /// pressed before.
+    pub(crate) fn is_resized(&self) {
+        self.state().taps.clear();
+    }
+
+    /// What is pressed from now on is not of the film.
+    pub(super) fn stops(&self) {
+        self.state().stops = true;
     }
 
     /// Those that show now.
@@ -271,25 +288,38 @@ impl Session {
     /// the page's, which shows them larger or smaller as it is zoomed, and count from
     /// the corner of what is seen of it.
     pub fn is_pressed(&self, by: By, x: f64, y: f64) {
-        self.film_shows(by, |page, zoom| (x * zoom / page.0, y * zoom / page.1));
+        self.film_shows(by, |newest| {
+            let shown = &newest.frame.metadata;
+            let zoom = shown.page_scale_factor;
+            let part = |at: f64, side: f64| at * zoom / side;
+            Some((part(x, shown.device_width), part(y, shown.device_height)))
+        });
     }
 
-    /// The same as parts of the picture that a person watches.
-    pub fn is_pressed_on_picture(&self, by: By, x: f64, y: f64) {
-        self.film_shows(by, |_, _| (x, y));
+    /// The same as parts of the picture that a person watches, on a page that was
+    /// `size` as they pressed it.
+    pub fn is_pressed_on_picture(&self, by: By, x: f64, y: f64, size: (u32, u32)) {
+        self.film_shows(by, |newest| {
+            ((newest.width(), newest.height()) == size).then_some((x, y))
+        });
     }
 
-    fn film_shows(&self, by: By, place: impl FnOnce((f64, f64), f64) -> (f64, f64)) {
+    /// `place` finds it on the newest picture. That is of the page as it is now, or
+    /// nobody knows: while a resize is on its way nothing is told.
+    fn film_shows(&self, by: By, place: impl FnOnce(&LatestFrame) -> Option<(f64, f64)>) {
         let Some(marks) = self.tab.film() else {
             return;
         };
+        if !self.has_fresh_frame(None) {
+            return;
+        }
         let Some(newest) = self.newest_frame() else {
             return;
         };
         let shown = &newest.frame.metadata;
         let page = (shown.device_width, shown.device_height);
-        let (x, y) = place(page, shown.page_scale_factor);
-        if let Some(spot) = Spot::new(x, y, page) {
+        let spot = place(&newest).and_then(|(x, y)| Spot::new(x, y, page));
+        if let Some(spot) = spot {
             marks.press(by, spot);
         }
     }
@@ -413,6 +443,31 @@ mod tests {
         let turned = page_of(255, (PAGE.1, PAGE.0));
         assert_eq!(filmed.shows(&turned).await, turned);
         assert_eq!(filmed.failed.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_resize_ends_the_marks_that_show() {
+        let mut filmed = Filmed::new();
+        let picture = page_of(255, PAGE);
+        filmed.press(0.5, 0.5);
+        assert_ne!(filmed.shows(&picture).await, picture);
+        filmed.marks.is_resized();
+        // Of the same shape, so the picture doesn't tell.
+        let larger = page_of(255, (PAGE.0 * 1.5, PAGE.1 * 1.5));
+        assert_eq!(filmed.shows(&larger).await, larger);
+    }
+
+    // The last pictures of a film may wait for ffmpeg long after the stop.
+    #[test]
+    fn what_is_pressed_after_the_stop_is_not_in_the_film() {
+        let marks = Marks::new(true, moments());
+        marks.press(By::Agent, spot(0.5, 0.5));
+        marks.stops();
+        for by in [By::Person, By::Agent] {
+            marks.press(by, spot(0.2, 0.2));
+        }
+        assert_eq!(marks.showing(Instant::now()), [spot(0.5, 0.5)]);
+        assert_eq!(marks.moments.all(), []);
     }
 
     #[tokio::test]
