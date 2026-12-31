@@ -490,14 +490,13 @@ describe('the recordings', () => {
 })
 
 describe('a recording', () => {
-  it('is played from the worker, no taller than leaves the rest in sight', async () => {
-    const { host } = await seen({ env: { width: 390, height: 844 } })
+  it('is played from the worker', async () => {
+    const { host } = await seen()
     expect(props(host, 'recording-video')).toMatchObject({
       label: 'Desk lamp, brass',
       src: { fn: 'browser::recording::read', payload: { recording_id: 'r1' } },
       poster: 'data:image/jpeg;base64,AAAA',
       seconds: 12.4,
-      width: 195,
     })
     // What a person sees signed in stays off the device.
     expect((props(host, 'recording-video').src as { key?: string }).key).toBeUndefined()
@@ -506,6 +505,18 @@ describe('a recording', () => {
       args: {},
       filters: { 'input.recording_id': { $eq: 'r1' } },
     })
+  })
+
+  it.each([
+    ['a phone’s on a phone', 'compact', [780, 1688], 176],
+    ['a computer’s on a phone fills it', 'compact', [1280, 800], -1],
+    ['a phone’s on a computer', 'wide', [780, 1688], 176],
+    ['a computer’s on a computer', 'wide', [1280, 800], 608],
+    ['a very wide one', 'wide', [2000, 800], 640],
+  ] as const)('is no taller than leaves the rest in sight: %s', async (_, windowClass, [width, height], wide) => {
+    // An iii app tells a script of catalogue 1 nothing of its width.
+    const { host } = await seen({ env: { windowClass, width: 0, height: 0 }, of: { width, height } })
+    expect(props(host, 'recording-video').width).toBe(wide)
   })
 
   it('has marks where something was done in it, as the worker says', async () => {
@@ -590,7 +601,7 @@ describe('a recording', () => {
       return ' client '
     }
     const { host, fake } = await seen({ ui: { prompt } })
-    const refuse = 'Storage has several buckets (studio, client); say which one in `bucket`'
+    const refuse = 'handler error: Storage has several buckets (studio, client); say which one in `bucket`'
     fake.overrides['browser::recording::keep'] = (p) => {
       if (!p.bucket) return Promise.reject(new HostError('invocation_failed', refuse))
       delete fake.overrides['browser::recording::keep']

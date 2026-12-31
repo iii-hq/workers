@@ -877,7 +877,9 @@ export function TabPage(props: TabPageProps) {
             </Show>
             <Show when={kind === 'desk' && filming()}>
               <Column testTag="recorder-pill" width={PILL} padding={[0, 0, 12, 0]}>
-                <Card padding={[0, 0]}>{recorder()}</Card>
+                <Card padding={[1, 1]} gap={0}>
+                  {recorder()}
+                </Card>
               </Column>
             </Show>
           </Box>

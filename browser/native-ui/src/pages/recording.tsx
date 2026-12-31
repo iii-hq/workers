@@ -51,9 +51,13 @@ import { Clock } from './recorder'
 /** The most of a video that the iii app fetches (limits.maxFileBytes), and marks on one (maxVideoMarks). */
 const PLAY_MOST = 100 * 1024 * 1024
 const MOST_MARKS = 64
-/** How much of the screen's height the video takes, and the width that all of this has at most. */
-const TALL = 0.5
+/** How tall the video is at most, in dp, so that what is done with it stays in sight, and how wide all of it is. */
+const TALL = 380
 const WIDE = 640
+/** The least width there is on a phone. */
+const LEAST = 288
+
+const wide = () => iii.env.windowClass === 'wide'
 
 export function RecordingPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -192,7 +196,7 @@ export function RecordingPage(props: { params: JsonObject }) {
       >
         <Scroll weight={1} padding={16}>
           <Column width={-1} align="center">
-            <Column width={Math.min(WIDE, iii.env.width - 32 || WIDE)} gap={16}>
+            <Column width={wide() ? WIDE : -1} gap={16}>
               <Show when={error()}>
                 {(words: () => string) => (
                   <StatusPanel
@@ -294,7 +298,7 @@ const factsOf = (r: Recording): string =>
   [
     r.state === 'recording' ? 'Recording now' : long(r.ms),
     r.width && r.height ? `${r.width} × ${r.height}` : '',
-    r.bytes ? size(r.bytes) : '',
+    r.bytes && r.state !== 'recording' ? size(r.bytes) : '',
     r.format.toUpperCase(),
   ]
     .filter(Boolean)
@@ -342,10 +346,10 @@ function Making(props: { rec: Recording }) {
 function Player(props: { rec: Recording; still?: string; moments: { at: number; text: string }[] }) {
   const r = () => props.rec
   const shape = () => (r().width && r().height ? r().width / r().height : 16 / 9)
-  /** As wide as there is room, but no taller than leaves the rest in sight. */
+  /** As wide as its height allows. How wide a phone is, nobody says to a script of catalogue 1: one that may not fit fills it. */
   const width = () => {
-    const room = Math.min(WIDE, iii.env.width - 32 || WIDE)
-    return Math.min(room, Math.round((iii.env.height || 800) * TALL * shape()))
+    const w = Math.min(WIDE, Math.round(TALL * shape()))
+    return wide() || w <= LEAST ? w : -1
   }
   /** Why it can't be played, in words. */
   const not = () => {
@@ -387,7 +391,7 @@ function Player(props: { rec: Recording; still?: string; moments: { at: number; 
                   <Image
                     testTag="recording-still"
                     width={width()}
-                    height={Math.round(width() / shape())}
+                    height={Math.min(TALL, Math.round((width() < 0 ? LEAST : width()) / shape()))}
                     radius={12}
                     src={src()}
                   />

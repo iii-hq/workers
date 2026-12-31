@@ -25,7 +25,7 @@ export function megabytes(done: number, total?: number): string {
 
 /** `0:12`, `1:02:33`: how long a video is. */
 export function long(ms: number): string {
-  const s = Math.round(ms / 1000)
+  const s = Math.floor(ms / 1000)
   const [hours, minutes] = [Math.floor(s / 3600), Math.floor(s / 60) % 60]
   return `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(s % 60)}`
 }
@@ -74,7 +74,8 @@ function clean(message: string): string {
       // Not JSON after all: the text as it is.
     }
   }
-  return text.replace(/^(Error|IiiError):\s*/, '')
+  // The worker's own words have that name before them.
+  return text.replace(/^(Error|IiiError|handler error):\s*/, '')
 }
 
 export const short = (text: string, most: number): string =>
