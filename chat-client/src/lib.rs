@@ -56,6 +56,7 @@ pub mod store;
 pub mod ui;
 pub mod unknown;
 pub mod unreads;
+pub mod uploads;
 pub mod vault;
 pub mod view;
 pub mod when;

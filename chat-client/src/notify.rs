@@ -7,7 +7,6 @@
 use chrono::{Datelike, Days, NaiveTime};
 
 use crate::core::Core;
-use crate::now_ms;
 use crate::personal::{Level, PREFS, Prefs, Quiet};
 use crate::when::Clock;
 
@@ -90,8 +89,7 @@ pub fn prefs(core: &Core) -> Prefs {
 }
 
 /// Whether nothing is told now: they paused it, or it is one of their quiet hours where they are.
-pub fn is_quiet(core: &Core, prefs: &Prefs) -> bool {
-    let now = now_ms();
+pub fn is_quiet(core: &Core, prefs: &Prefs, now: i64) -> bool {
     if prefs.paused_until.is_some_and(|until| until > now) {
         return true;
     }

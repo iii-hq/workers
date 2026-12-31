@@ -982,7 +982,7 @@ pub fn pins(core: &Core, conversation: &str, limit: usize) -> Res<Vec<MessageVie
 /// Which messages that came in a person wants to be told of ([`notify::tells`]), unless they are told of nothing now.
 pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
     let prefs = notify::prefs(core);
-    if ids.is_empty() || notify::is_quiet(core, &prefs) {
+    if ids.is_empty() || notify::is_quiet(core, &prefs, now_ms()) {
         return Ok(Vec::new());
     }
     let mut talks: BTreeMap<String, Talk> = BTreeMap::new();

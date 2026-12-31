@@ -57,8 +57,13 @@ pub enum ChatEvent {
         /// The person wants to hear it, too.
         sound: bool,
     },
-    /// The time of a reminder has come. It stands in Later until the person is done with it.
-    Reminded { item: Box<LaterView> },
+    /// The time of a reminder has come, and it is none of the person's quiet hours. It stands in Later until they are
+    /// done with it.
+    Reminded {
+        item: Box<LaterView>,
+        /// The person wants to hear it, too.
+        sound: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

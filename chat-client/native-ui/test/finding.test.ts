@@ -9,7 +9,7 @@ const caio = { name: 'caio', display_name: 'Caio Lima' }
 type Menu = { actions: { label: string }[] }
 /** Answers `actionMenu` with the action of this name, whatever its place. */
 const choose = (label: string) => (menu: Menu) => menu.actions.findIndex((a) => a.label === label)
-const row = (host: { items: (tag: string) => unknown[] }, tag: string, key: string) =>
+const _row = (host: { items: (tag: string) => unknown[] }, tag: string, key: string) =>
   (host.items(tag) as { key: string }[]).find((r) => r.key === key)
 
 /** The views over the list, as they read. */
@@ -32,7 +32,7 @@ describe('over the list', () => {
     expect(views(host)).toEqual(['Unreads 1', 'Threads', 'Activity 3', 'Later'])
     // A reminder is told once, and counted from then.
     counts.due = 1
-    await say({ type: 'reminded', item: later('r', { text: 'Call the printer', reminder: 5, due: true }) })
+    await say({ type: 'reminded', item: later('r', { text: 'Call the printer', reminder: 5, due: true }), sound: true })
     expect(views(host).at(-1)).toBe('Later 1')
     expect(host.toasts.at(-1)?.text).toBe('Reminder. Call the printer')
     w.conversations[0].unread = 0
@@ -59,12 +59,13 @@ describe('over the list', () => {
     await say({
       type: 'reminded',
       item: later('b', { message: m, person: caio, conversation: 'general', title: 'general', kind: 'open' }),
+      sound: true,
     })
     expect(host.toasts.at(-1)?.text).toBe('Reminder. Caio Lima, #general: line one')
     // It stands where it was said, with what is around it.
     expect(host.prop('conversation', 'title')).toBe('#general')
     expect(host.keys('messages')).toContain('b')
-    await say({ type: 'reminded', item: later('r', { text: 'Call the printer' }) })
+    await say({ type: 'reminded', item: later('r', { text: 'Call the printer' }), sound: true })
     expect(host.findAll('later-page')).toHaveLength(1)
   })
 })

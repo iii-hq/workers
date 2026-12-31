@@ -3,6 +3,7 @@ import { Clock, Hash, Lock, MessageCircle, Moon, PenLine, ShieldAlert, ShieldChe
 import { useEffect, useState } from 'react'
 import { type Person, THIS_ENGINE } from '../api'
 import { ActButton, SwitchRow } from '../bits'
+import { Glyph } from '../custom'
 import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Group } from '../invites'
 import { useAbout } from '../own'
@@ -91,7 +92,11 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
     p.status
       ? {
           key: 'status',
-          icon: <span aria-hidden>{p.status.emoji}</span>,
+          icon: (
+            <span aria-hidden>
+              <Glyph emoji={p.status.emoji} />
+            </span>
+          ),
           words: p.status.text,
         }
       : null,

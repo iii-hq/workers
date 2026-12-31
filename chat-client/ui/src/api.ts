@@ -600,7 +600,7 @@ export type ChatEvent =
   /** These are as they are here now: who is active, their statuses and titles. Nobody comes or goes by it. */
   | { type: 'people'; people: Person[] }
   /** A reminder is due. */
-  | { type: 'reminded'; item: LaterItem }
+  | { type: 'reminded'; item: LaterItem; sound: boolean }
 
 /** Something under one of these prefixes, such as `saved:`, may be another now. */
 export const touches = (keys: readonly string[], ...prefixes: string[]) =>

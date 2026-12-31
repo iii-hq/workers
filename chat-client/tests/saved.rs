@@ -72,7 +72,7 @@ async fn told(device: &Device, now: i64, alone: bool) -> Vec<String> {
     let mut reminders = Reminders::default();
     let events = reminders.due(&device.session, now, alone).await.unwrap();
     let words = events.into_iter().map(|event| match event {
-        ChatEvent::Reminded { item } => {
+        ChatEvent::Reminded { item, .. } => {
             assert!(item.reminder.is_some());
             item.message.map(|m| m.text).or(item.text).unwrap()
         }
@@ -235,6 +235,28 @@ async fn a_message_that_is_gone_or_can_not_be_read_any_more() {
     ana.session.done_with(&left, true).unwrap();
     ana.session.no_longer_later(&deleted).unwrap();
     assert_eq!(list(&ana, false).items.len(), 0);
+}
+
+#[tokio::test]
+async fn a_reminder_waits_until_notices_are_taken_again() {
+    let hub = Hub::new();
+    let (ana, _) = two_machines(&hub).await;
+    let now = now_ms();
+    note(&ana, "stand up", now + MINUTE);
+    let pause = Some(now + HOUR);
+    ana.session.set_prefs(|p| p.paused_until = pause).unwrap();
+    let mut reminders = Reminders::default();
+    let mut look = async |at: i64| reminders.due(&ana.session, at, true).await.unwrap();
+    // The lists are read once more: it counts in Later.
+    assert!(matches!(look(now + MINUTE).await[..], [ChatEvent::Lists]));
+    assert!(look(now + 2 * MINUTE).await.is_empty());
+    assert_eq!(list_at(&ana, now + MINUTE, false).due, 1);
+    let told = look(now + HOUR).await;
+    assert!(matches!(
+        told[..],
+        [ChatEvent::Reminded { sound: true, .. }]
+    ));
+    assert!(look(now + HOUR + 1_000).await.is_empty());
 }
 
 #[tokio::test]

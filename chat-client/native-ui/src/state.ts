@@ -2,6 +2,7 @@ import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev
 import { lastWins, oneAtATime } from '../../ui/src/reads'
 import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
 import { act, call, hear, heard, inside, inTheList, onlyLooks, say, touches } from './api'
+import { forgetFiles } from './attached'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
 import { tellReminders } from './reminded'
@@ -68,6 +69,7 @@ function stand(next: Status) {
       setActivity(0)
       setDue(0)
       forgetWriting()
+      forgetFiles()
     }
     setStatus(next)
     setProblem(null)

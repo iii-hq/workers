@@ -245,12 +245,14 @@ export type World = ReturnType<typeof world>
 export const linkOf = (message: string) =>
   `http://localhost:3113/#/worker/chat-client/chat-client?context=${encodeURIComponent(JSON.stringify({ message }))}`
 
-/** `more`: functions of a test, also in place of one that is here. `storage`: what the app kept on this device. */
+/** `more`: functions of a test, also in place of one that is here. `storage`: what the app kept on this device.
+ * `catalog`: that of an older app. */
 export async function open(
   w: World,
   ui: Record<string, unknown> = {},
   more: Record<string, (p: any) => unknown> = {},
   storage: Record<string, unknown> = {},
+  catalog?: number,
 ) {
   const does = (name: string, answer: (p: any) => unknown = () => ({ ok: true })) =>
     [
@@ -268,6 +270,7 @@ export async function open(
     now: 1_798_000_100_000,
     ui: ui as never,
     storage: storage as never,
+    ...(catalog ? { catalog } : {}),
     calls: Object.fromEntries([
       reads('status', () => {
         if (w.failing.status) throw new HostError('function_not_found', w.failing.status)

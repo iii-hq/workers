@@ -347,12 +347,12 @@ describe('the plus', () => {
     const offered: string[][] = []
     const actionMenu = (menu: { actions: { label: string }[] }) => {
       offered.push(menu.actions.map((a) => a.label))
-      return offered.length === 1 ? -1 : 3
+      return offered.length === 1 ? -1 : 4
     }
     const { host } = await open(w, { actionMenu })
     await into(host)
     await press(host, 'plus')
-    expect(offered[0]).toEqual(['Mention somebody', 'Emoji', 'Formatting'])
+    expect(offered[0]).toEqual(['Photos and files', 'Mention somebody', 'Emoji', 'Formatting'])
     await type(host, 'good morning')
     await press(host, 'plus')
     await press(host, 'when Tomorrow at 9:00')

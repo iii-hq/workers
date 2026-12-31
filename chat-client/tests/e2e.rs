@@ -585,8 +585,12 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
         let add = json!({
             "conversation": "@bia", "name": "contrato.pdf", "mime": "application/pdf",
             "data": base64.encode(part), "upload": upload, "more": i + 1 < parts.len(),
+            "offset": i * 1024 * 1024,
         });
-        file = desktop.get("chat-client::file::add", add).await["file"].take();
+        file = desktop.get("chat-client::file::add", add.clone()).await["file"].take();
+        // As the iii app does when the answer was lost on the way: it is taken once, and the last one says the same.
+        let again = desktop.get("chat-client::file::add", add).await["file"].take();
+        assert_eq!(again, file);
     }
     let send = json!({ "conversation": "@bia", "text": "Segue", "files": [file["id"]] });
     let sent = desktop.get("chat-client::message::send", send).await;

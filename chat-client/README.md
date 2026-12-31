@@ -167,6 +167,10 @@ end of what you write, and the marks and **Send later** are behind the **+**.
 - **Drafts** wait on all your machines, sealed as what else is only yours. Text
   alone: files stay in the page where you attached them. What you are writing is
   never replaced by what another machine has.
+- **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
+  the iii app **+** has **Photos and files**, in a version of the app that can
+  choose them; an older one shows what others sent. Send at once if you like: the
+  message goes when its files are there.
 - **Send later** holds text, up to 100 messages and a year ahead. The server does
   not hold them, for it could not read them: one of your machines has to be on at
   that time. One that was missed goes out late, up to 24 hours; after that it

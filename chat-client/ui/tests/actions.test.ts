@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import type { Conversation, Message } from '../src/api'
 import { conversationButtons, conversationMenu, type OnConversation } from '../src/conversation-actions'
 import { barOf, type MessageActions, menuOf, type OnMessage, wordsOf } from '../src/message-actions'
-import type { State } from '../src/model'
 import type { Screen } from '../src/screen'
 
 const actions = { reply: () => {}, unread: () => {} } as unknown as MessageActions

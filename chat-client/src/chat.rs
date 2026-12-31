@@ -1,8 +1,8 @@
 //! Which team's chat is open, and the task that keeps it so.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use iii_chat_protocol::api::{HELLO_EVERY_SECS, PEOPLE, UNKNOWN};
@@ -20,6 +20,7 @@ use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
 use crate::personal::{REMIND, SAVED};
 use crate::session::{Note, Session, Stage, passing};
 use crate::store::{NEWER_DATA, Store, broken};
+use crate::uploads::Uploads;
 use crate::{now_ms, remind, vault, view};
 
 /// The SDK dials again by itself after 2 s; a look twice a second sees every lost connection.
@@ -42,8 +43,7 @@ pub struct Chat {
     open: RwLock<Option<Open>>,
     outside: RwLock<Outside>,
     wake: Notify,
-    /// Files that a page sends in parts.
-    pub uploads: Mutex<HashMap<String, (Instant, Vec<u8>)>>,
+    pub uploads: Uploads,
 }
 
 #[derive(Clone)]
@@ -181,7 +181,7 @@ impl Chat {
             open: RwLock::default(),
             outside: RwLock::default(),
             wake: Notify::new(),
-            uploads: Mutex::default(),
+            uploads: Uploads::default(),
         })
     }
 

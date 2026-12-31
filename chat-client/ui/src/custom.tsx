@@ -1,6 +1,6 @@
 /** The emoji that the team added: `:ship_day:` with its picture. */
 
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import type { TeamEmoji } from './api'
 import { type ChatModel, useChat } from './model'
 import { useScreen } from './screen'
@@ -65,4 +65,15 @@ export function Custom({ emoji, size }: { emoji: TeamEmoji; size?: number }) {
 export function Glyph({ emoji, size = 16 }: { emoji: string; size?: number }) {
   const own = teamEmoji(useTeamEmoji(), emoji)
   return own ? <Custom emoji={own} size={size} /> : emoji
+}
+
+/** Words in one line, with the emoji of the team in them as pictures. */
+export function Said({ text }: { text: string }): ReactNode {
+  const team = useTeamEmoji()
+  if (team.length === 0 || !text.includes(':')) return text
+  return text.split(/(:[a-z0-9_-]{1,32}:)/).map((part, i) => {
+    const own = teamEmoji(team, part)
+    // biome-ignore lint/suspicious/noArrayIndexKey: the pieces are of one text
+    return own ? <Custom emoji={own} key={i} size={16} /> : part
+  })
 }

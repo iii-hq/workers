@@ -6,6 +6,7 @@ import { Clock, Hash, Lock, Users, X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
 import type { Conversation, Filter, Hits as Found, Hit as FoundOne, Person, Sent } from './api'
 import { Avatar, useWhen } from './bits'
+import { Said } from './custom'
 import { Hit } from './hit'
 import { Loading, NotRead, NotReadAgain, type Paged, ShowMore, usePages } from './pages'
 import { PanelTabs } from './panels/panel'
@@ -514,7 +515,9 @@ function found({ message: m }: FoundOne, words: readonly string[], people: reado
 }
 
 const Marked = ({ text, words }: { text: string; words: readonly string[] }) =>
-  snippet(text, words).map((piece, i) => (piece.marked ? <mark key={i}>{piece.text}</mark> : piece.text))
+  snippet(text, words).map((piece, i) =>
+    piece.marked ? <mark key={i}>{piece.text}</mark> : <Said key={i} text={piece.text} />,
+  )
 
 function FoundFiles({ find, filters, asked }: Set & { asked: { query: string } }) {
   const list = usePages('file::list', { ...asked }, files, 30)

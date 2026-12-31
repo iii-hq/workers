@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from 'vitest'
 import type { ActivityItem, LaterItem, Mark, Message, UnreadItem, Unreads } from '../src/api'
-import { bringBack, did, inPlaceOf, laterPlace, laterWords, twelve, wordsOf } from '../src/telling'
+import { bringBack, did, inPlaceOf, laterPlace, laterWords, wordsOf } from '../src/telling'
 import { changed, follow, marked, summary } from '../src/unreads'
 
 const who = (...names: string[]) => names.map((name) => ({ name, display_name: `${name} Lima` }))

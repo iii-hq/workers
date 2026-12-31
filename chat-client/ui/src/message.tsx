@@ -151,7 +151,7 @@ export const MessageRow = memo(function MessageRow({
             {name}
             {status?.emoji && !m.app ? (
               <span className="tc-message__status" title={status.text}>
-                {status.emoji}
+                <Glyph emoji={status.emoji} />
               </span>
             ) : null}
             {m.app ? (

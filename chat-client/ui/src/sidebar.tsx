@@ -24,7 +24,6 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
-  Hash,
   KeyRound,
   Laptop,
   List,
@@ -45,6 +44,7 @@ import { type Conversation, lockedWords } from './api'
 import { Avatar } from './bits'
 import { KindGlyph } from './conversation'
 import { ConversationMenu, SectionName, useConversationMenu } from './conversation-menu'
+import { Glyph } from './custom'
 import { hasDraft, useDrafts } from './drafts'
 import { fold, setListOptions, useListOptions } from './list-options'
 import { calls, isNew, type ListOptions, type ListPart, listed, rowsOf, type Stays, staying } from './lists'
@@ -348,7 +348,7 @@ function TalkRow({
   const here = person?.active && status.can.people ? (person.active_now ? 'active' : 'away') : null
   return (
     <Row
-      after={person?.status?.emoji}
+      after={person?.status?.emoji ? <Glyph emoji={person.status.emoji} /> : null}
       badge={calls(c) || undefined}
       dim={c.muted || !c.member}
       draft={!selected && (c.draft || hasDraft(c.id))}

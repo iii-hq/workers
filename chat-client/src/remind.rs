@@ -1,7 +1,8 @@
 //! Tells the person what they wanted to be reminded of, once on each machine that is on.
 //!
 //! Beside the connection: a reminder is told without one, too. One that is late may have been done on another machine
-//! while this one was off or asleep, so the server is asked first.
+//! while this one was off or asleep, so the server is asked first. One that is due while the person takes no notices
+//! waits until they do.
 
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use rusqlite::params;
 use crate::chat::Chat;
 use crate::core::Core;
 use crate::events::ChatEvent;
+use crate::notify;
 use crate::now_ms;
 use crate::personal::{REMIND, Reminder};
 use crate::saved;
@@ -65,6 +67,8 @@ impl Store {
 pub struct Reminders {
     looked: Option<i64>,
     next: Option<i64>,
+    /// How many wait for the end of a pause.
+    held: usize,
 }
 
 impl Reminders {
@@ -91,13 +95,26 @@ impl Reminders {
             }
         }
         let core = session.core();
+        let prefs = notify::prefs(&core);
+        if !due.is_empty() && notify::is_quiet(&core, &prefs, now) {
+            // Nobody is told, and yet they are due: the lists count them.
+            let known = std::mem::replace(&mut self.held, due.len());
+            return Ok(match known == due.len() {
+                true => Vec::new(),
+                false => vec![ChatEvent::Lists],
+            });
+        }
+        self.held = 0;
         // How a time is said is the page's: here it is only there to read a reminder.
         let clock = Clock::new(now, "UTC", false)?;
         let mut events = Vec::new();
         for (id, reminder) in due {
             core.store.reminded(&id, reminder.at, now)?;
             if let Some(it) = saved::one(&core, &clock, &id)? {
-                events.push(ChatEvent::Reminded { item: Box::new(it) });
+                events.push(ChatEvent::Reminded {
+                    item: Box::new(it),
+                    sound: prefs.sound.unwrap_or(true),
+                });
             }
         }
         Ok(events)

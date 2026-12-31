@@ -2,6 +2,9 @@
 
 import { Button, uiClasses } from '@iii-dev/console-ui'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from 'react'
+import { Said } from './custom'
+
+const said = (words: ReactNode) => (typeof words === 'string' ? <Said text={words} /> : words)
 
 export function Hit({
   glyph,
@@ -39,12 +42,12 @@ export function Hit({
       <span className="tc-hit__body">
         <span className="tc-hit__head">
           <strong>{who}</strong>
-          <span>{where}</span>
+          <span>{said(where)}</span>
           {fresh ? <span aria-label="New" className="tc-hit__new" role="img" /> : null}
           {at ? <time>{at}</time> : null}
         </span>
         {title ? <span className="tc-hit__title">{title}</span> : null}
-        {text ? <span className="tc-hit__text">{text}</span> : null}
+        {text ? <span className="tc-hit__text">{said(text)}</span> : null}
         {foot ? <span className="tc-hit__foot">{foot}</span> : null}
       </span>
     </>

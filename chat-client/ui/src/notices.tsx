@@ -163,7 +163,7 @@ export function createNotices(host: Host, model: ChatModel) {
         if (event.type === 'arrived' && document.hasFocus() && document.querySelector('.tc-page .tc-nav')) return
         if (event.type === 'machine' && model.isWatched('machines')) return
         const n = noticeOf(event)
-        if (event.type === 'arrived' && event.sound) void ring()
+        if (event.type !== 'machine' && event.sound) void ring()
         if (!document.hasFocus() && notifyState() === 'on') {
           // The same `tag` from every open tab is one notification.
           const shown = new Notification(n.headline, { body: n.words, tag: n.key })

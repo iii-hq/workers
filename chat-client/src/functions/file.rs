@@ -1,7 +1,6 @@
 //! Files.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use iii_chat_protocol::{ChatError, Res};
 use schemars::JsonSchema;
@@ -27,6 +26,10 @@ struct FileInput {
     /// A uuid that joins the parts of one file, sent in order.
     #[serde(default)]
     upload: Option<String>,
+    /// Where this part begins in the file. With it a part may be sent again when its answer did not come: it is taken
+    /// once.
+    #[serde(default)]
+    offset: Option<u64>,
     /// More parts follow.
     #[serde(default)]
     more: bool,
@@ -91,53 +94,47 @@ pub(super) fn decode(data: &str) -> Res<Vec<u8>> {
         .map_err(|_| ChatError::invalid("data is base64"))
 }
 
-/// The bytes of a file once its last part came.
-fn collect(chat: &Chat, input: &FileInput) -> Res<Option<Vec<u8>>> {
-    let part = decode(&input.data)?;
-    let Some(upload) = &input.upload else {
-        return Ok(Some(part));
-    };
-    let mut uploads = chat.uploads.lock().unwrap_or_else(|p| p.into_inner());
-    // What a closed page left behind.
-    uploads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
-    let (at, data) = uploads
-        .entry(upload.clone())
-        .or_insert_with(|| (Instant::now(), Vec::new()));
-    *at = Instant::now();
-    data.extend(part);
-    if data.len() as u64 > chat.max_file_bytes() {
-        uploads.remove(upload);
-        return Err(ChatError::new(
-            "FILE_TOO_LARGE",
-            format!(
-                "A file has at most {} MB.",
-                chat.max_file_bytes() / (1024 * 1024)
-            ),
-        ));
-    }
-    if input.more {
-        return Ok(None);
-    }
-    Ok(uploads.remove(upload).map(|(_, data)| data))
-}
-
 async fn add_file(chat: Arc<Chat>, input: FileInput) -> Res<Added> {
     let session = chat.session()?;
     let id = conversation(&session, &input.conversation, true).await?;
-    let Some(data) = collect(&chat, &input)? else {
-        return Ok(Added { file: None });
-    };
-    let mime = match input.mime.trim() {
-        "" => "application/octet-stream",
-        mime => mime,
-    };
-    let size = input.width.zip(input.height);
+    let part = decode(&input.data)?;
     let max = chat.max_file_bytes();
-    let file = session
-        .put_file(&id, &input.name, mime, size, &data, max)
-        .await?;
+    let put = async |data: &[u8]| -> Res<FileView> {
+        let mime = match input.mime.trim() {
+            "" => "application/octet-stream",
+            mime => mime,
+        };
+        let size = input.width.zip(input.height);
+        let file = session.put_file(&id, &input.name, mime, size, data, max);
+        Ok((&file.await?).into())
+    };
+    let Some(name) = &input.upload else {
+        let file = Some(put(&part).await?);
+        return Ok(Added { file });
+    };
+    let upload = chat.uploads.of(name);
+    let mut upload = upload.lock().await;
+    if upload.added.is_none() {
+        upload.take(&part, input.offset, max)?;
+        if input.more {
+            return Ok(Added { file: None });
+        }
+        match put(&upload.data).await {
+            Ok(file) => {
+                upload.data = Vec::new();
+                upload.added = Some(file);
+            }
+            Err(error) => {
+                // Without a place its last part can not come again.
+                if input.offset.is_none() {
+                    chat.uploads.forget(name);
+                }
+                return Err(error);
+            }
+        }
+    }
     Ok(Added {
-        file: Some((&file).into()),
+        file: upload.added.clone(),
     })
 }
 

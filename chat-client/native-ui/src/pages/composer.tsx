@@ -1,6 +1,7 @@
 /** The field to write in, of a conversation and of a thread, and what stands over it. */
 import {
   Button,
+  Card,
   Checkbox,
   Chip,
   Column,
@@ -10,6 +11,8 @@ import {
   For,
   Icon,
   IconButton,
+  Image,
+  Index,
   iii,
   onCleanup,
   Row,
@@ -26,12 +29,14 @@ import type { Mark } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
 import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say } from '../api'
+import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { EmojiSheet } from '../emoji-sheet'
 import { isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
 import { Paused } from '../paused'
 import { quoted, setQuoted } from '../quote'
+import { fileIcon, size } from '../rows'
 import { conversations, people, setOpen, status } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
@@ -42,6 +47,44 @@ const chip = (c: Choice) => {
   if (c.tells !== undefined) return `${c.label}, ${peopleWords(c.tells)}`
   if (c.emoji) return `${c.emoji} ${c.label.replace(/:/g, '')}`
   return c.command ? c.label.split(' ')[0] : c.label
+}
+
+/** A file on its way into the message. */
+function Waiting(props: { of: Attached; onOut: () => void }) {
+  const how = () => {
+    const { error, file, part, size: bytes } = props.of
+    return error ?? (file ? size(bytes) : `${Math.round(part * 100)}%`)
+  }
+  return (
+    <Card testTag={`attached-${props.of.id}`} padding={[6, 4, 6, 8]} width={220}>
+      <Row gap={8} align="center">
+        <Show
+          when={props.of.preview}
+          fallback={
+            <Icon
+              name={props.of.error ? 'circle-alert' : fileIcon(props.of)}
+              size={18}
+              tone={props.of.error ? 'danger' : 'muted'}
+            />
+          }
+        >
+          <Image src={props.of.preview ?? ''} width={36} height={36} radius={6} fit="cover" a11yLabel="Picture" />
+        </Show>
+        <Column gap={0} weight={1}>
+          <Text role="smallStrong" maxLines={1} overflow="middle" text={props.of.name} />
+          <Text testTag="how" role="small" tone={props.of.error ? 'danger' : 'faint'} maxLines={2} text={how()} />
+        </Column>
+        <IconButton
+          testTag={`take-out-${props.of.id}`}
+          icon="x"
+          label={`Take ${props.of.name} out`}
+          size={32}
+          tone="faint"
+          onPress={props.onOut}
+        />
+      </Row>
+    </Card>
+  )
 }
 
 export function Composer(props: {
@@ -192,9 +235,16 @@ export function Composer(props: {
   }
 
   const send = async (asText = false) => {
-    const words = text().trim()
-    if (!ready() && !(asText && words && !busy())) return
+    if (!ready() && !(asText && text().trim() && !busy())) return
     const editing = props.editing
+    if (!editing && files().length > 0) {
+      // It goes by itself once they are there, with what is written by then.
+      setBusy(true)
+      const there = await allThere(key)
+      setBusy(false)
+      if (!there) return
+    }
+    const words = text().trim()
     const both = !!props.thread && also()
     if (!editing) {
       if (!(await mayTell(words))) return
@@ -203,6 +253,8 @@ export function Composer(props: {
         return
       }
     }
+    const took = editing ? null : takeFiles(key)
+    if (took && !words && took.files.length === 0) return
     setBusy(true)
     if (!editing) {
       write(key, '')
@@ -217,12 +269,14 @@ export function Composer(props: {
           conversation: props.conversation.id,
           thread: props.thread,
           text: words,
+          ...(took?.files.length ? { files: took.files } : {}),
           ...(both ? { also: true } : {}),
         })
     } catch (error) {
       iii.ui.toast(say(error), 'error')
       // What the person wrote is not lost, and does not run over what they wrote since.
       if (!editing) {
+        took?.back()
         change(text() ? `${words}\n${text()}` : words)
         setAlso(both)
       }
@@ -257,6 +311,15 @@ export function Composer(props: {
 
   const add = async () => {
     const entries = [
+      ...(canAttach()
+        ? [
+            {
+              label: 'Photos and files',
+              icon: 'paperclip' as const,
+              run: () => void attach(key, props.conversation.id),
+            },
+          ]
+        : []),
       {
         label: 'Mention somebody',
         icon: 'at-sign' as const,
@@ -264,7 +327,8 @@ export function Composer(props: {
       },
       { label: 'Emoji', icon: 'heart' as const, run: () => setSheet('emoji') },
       { label: 'Formatting', icon: 'type' as const, run: () => setFormatting((on) => !on) },
-      ...(text().trim() && !mayBeCommand()
+      // Only words can wait: a file would be gone from here by then.
+      ...(text().trim() && !mayBeCommand() && files().length === 0
         ? [{ label: 'Send later…', icon: 'calendar-clock' as const, run: () => setSheet('later') }]
         : []),
     ]
@@ -273,7 +337,12 @@ export function Composer(props: {
   }
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
-  const ready = () => !busy() && (text().trim() !== '' || !!props.editing?.forward) && isWhole()
+  const files = () => (props.editing ? [] : filesIn(key))
+  const ready = () =>
+    !busy() &&
+    (text().trim() !== '' || !!props.editing?.forward || files().length > 0) &&
+    !files().some((f) => f.error) &&
+    isWhole()
   return (
     <Column gap={8} padding={[8, 12]}>
       <Paused conversation={props.conversation} />
@@ -333,8 +402,13 @@ export function Composer(props: {
           </For>
         </Scroll>
       </Show>
+      <Show when={files().length > 0}>
+        <Scroll testTag="attached" axis="horizontal" gap={8}>
+          <Index each={files()}>{(f) => <Waiting of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
+        </Scroll>
+      </Show>
       <Row gap={8} align="end">
-        <Show when={!props.thread && !props.editing}>
+        <Show when={!props.editing}>
           <IconButton testTag="plus" icon="plus" label="Add to the message" size={44} onPress={() => void add()} />
         </Show>
         <TextField

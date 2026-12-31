@@ -1,6 +1,7 @@
 import { Button, Input, Select } from '@iii-dev/console-ui'
 import { useState } from 'react'
 import type { PersonStatus } from './api'
+import { Glyph } from './custom'
 import { EmojiPicker } from './emoji-picker'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { Smile } from './icons'
@@ -78,7 +79,7 @@ export function SetStatus({
           onPick={setEmoji}
           trigger={
             <button aria-label={emoji ? `Emoji: ${emoji}` : 'Emoji'} className="tc-status__emoji" type="button">
-              {emoji || <Smile size={16} />}
+              {emoji ? <Glyph emoji={emoji} /> : <Smile size={16} />}
             </button>
           }
         />

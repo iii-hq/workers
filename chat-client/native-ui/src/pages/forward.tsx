@@ -25,6 +25,7 @@ import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
 import { LEAD, Section, Tile } from '../parts'
 import { conversation, conversations, people } from '../state'
+import { newId } from '../uuid'
 
 /** What is passed on. It is not in the page's parameters: the app may keep those, and the words may be private. */
 const [subject, setSubject] = createSignal<Message | null>(null)
@@ -35,13 +36,6 @@ export function forwardMessage(message: Message): void {
 }
 
 const LISTED = 40
-
-/** A uuid for the whole page: what went out does not go again when the rest is tried once more. */
-function newId(): string {
-  const digit = (n: number) => ((Math.random() * n) | 0).toString(16)
-  const some = (count: number) => Array.from({ length: count }, () => digit(16)).join('')
-  return `${some(8)}-${some(4)}-4${some(3)}-${['8', '9', 'a', 'b'][(Math.random() * 4) | 0]}${some(3)}-${some(12)}`
-}
 
 const under = (p: Place) => {
   if (p.kind === 'direct') return p.person?.me ? 'You' : null

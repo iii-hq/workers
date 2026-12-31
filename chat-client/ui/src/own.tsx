@@ -14,6 +14,7 @@ import {
 import { Bell, Laptop, Moon, SlidersHorizontal } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { AboutPerson, Moment, Person } from './api'
+import { Glyph } from './custom'
 import { Smile } from './icons'
 import { useChat } from './model'
 import { PresentFace } from './presence'
@@ -68,7 +69,10 @@ export function OwnRow({ me }: { me: Person }) {
             description={
               me.status ? (
                 <span className="tc-own__status">
-                  <span aria-hidden>{me.status.emoji}</span> {me.status.text}
+                  <span aria-hidden>
+                    <Glyph emoji={me.status.emoji} />
+                  </span>{' '}
+                  {me.status.text}
                 </span>
               ) : (
                 (paused ?? (known ? (me.active_now ? 'Active' : 'Away') : status.machine))
