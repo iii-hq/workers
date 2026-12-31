@@ -1,21 +1,21 @@
 //! The forms in memory and on disk. One lock covers the file; the worker
 //! that tries a value is asked without it.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::book::{Book, FORMS_FILE, FormRecord, Values, keep_options};
-use super::marks::{CUT, Marks};
+use super::marks::{CUT, Found, Marks};
 use super::readers::{self, Reader};
 use super::{
     AskRequest, Field, FieldKind, FillResponse, FormChanged, FormState, FormView, GoneBy, Keep,
-    MAX_REFUSAL, MAX_TITLE, MAX_WHY, Refusal, form_codes, plain, read_value, unseen,
-    validate_fields,
+    MAX_REFUSAL, MAX_TITLE, MAX_WHY, Newcomer, Refusal, asked_fields, form_codes, plain, quotable,
+    read_value, unseen, validate_fields,
 };
 use crate::backend::Caller;
 use crate::error::{SecretsError, codes};
@@ -28,6 +28,8 @@ use crate::store::Store;
 const CHECK_TIMEOUT_MS: u64 = 30_000;
 /// Forms one conversation, or the person in Settings, may leave waiting.
 const MAX_WAITING: usize = 20;
+/// Deleted conversations this process remembers.
+const MAX_DELETED: usize = 1_000;
 
 pub struct Forms {
     store: Arc<Store>,
@@ -46,6 +48,8 @@ struct State {
     book: Option<Book>,
     /// Whether every stored value has its marks.
     marked: bool,
+    /// Conversations that were deleted: a form asked in one would outlive it.
+    deleted: VecDeque<String>,
 }
 
 /// What changed: for `secrets::form::on-changed`, and for
@@ -79,6 +83,13 @@ struct CheckAnswer {
     message: Option<String>,
     #[serde(default)]
     field: Option<String>,
+}
+
+/// The engine's milliseconds as the forms write a moment.
+fn moment(at_ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(at_ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 fn now() -> String {
@@ -196,22 +207,30 @@ impl Forms {
             return Err(SecretsError::invalid_request("missing field `session_id`"));
         }
         let title = plain("title", &request.title, MAX_TITLE)?;
-        let why = plain("why", &request.why, MAX_WHY)?;
-        let fields = validate_fields(request.fields)?;
+        let why = quotable(plain("why", &request.why, MAX_WHY)?);
         let reader = readers::find(&*self.caller, &request.reader).await?;
+        let fields = asked_fields(&reader.fields, request.fields)?;
         let check = match request.check {
             None => reader.check.clone(),
-            Some(check) if reader.functions.contains(&check) => Some(check),
+            Some(check) if reader.checks.contains(&check) => Some(check),
+            // Any other function would be handed the values too.
+            Some(_) if reader.checks.is_empty() => {
+                return Err(SecretsError::invalid_request(format!(
+                    "`{}` declares no function that tries values; leave `check` out",
+                    reader.worker
+                )));
+            }
             Some(_) => {
                 return Err(SecretsError::invalid_request(format!(
-                    "`check` must be a function of `{}` that declares it reads private values: {}",
+                    "`check` must be a function `{}` declares it tries values with: {}",
                     reader.worker,
-                    reader.functions.join(", ")
+                    reader.checks.join(", ")
                 )));
             }
         };
         self.open(Opened {
             session_id: Some(request.session_id),
+            since_ms: request.session_created_at_ms,
             title,
             why,
             fields,
@@ -233,7 +252,7 @@ impl Forms {
             None => request.name.chars().take(MAX_TITLE).collect(),
         };
         let wants = (!reader.fields.is_empty()).then(|| reader.fields.clone());
-        let fields = validate_fields(request.fields.or(wants).unwrap_or_else(|| {
+        let fields = validate_fields(wants.or(request.fields).unwrap_or_else(|| {
             vec![Field {
                 id: "key".into(),
                 label: "Key or password".into(),
@@ -241,6 +260,7 @@ impl Forms {
                 hint: None,
                 find_at: None,
                 suggested: None,
+                destination: false,
             }]
         }))?;
         let keep = [Keep::UntilRemoved, Keep::Once]
@@ -249,6 +269,7 @@ impl Forms {
             .unwrap_or(Keep::UntilRemoved);
         self.open(Opened {
             session_id: None,
+            since_ms: None,
             title,
             why: String::new(),
             fields,
@@ -267,8 +288,24 @@ impl Forms {
                 SecretsError::invalid_request(format!("`{}` {takes}", asked.reader.worker))
             })?;
         self.name_is_free(&asked.name).await?;
+        let connections = readers::connections(&*self.caller, &asked.reader.worker).await?;
         let mut state = self.state.lock().await;
+        let gone = |id: &String| state.deleted.contains(id);
+        if asked.session_id.as_ref().is_some_and(gone) {
+            return Err(SecretsError::invalid_request(
+                "this conversation was deleted",
+            ));
+        }
         let mut next = self.load(&mut state).await?.clone();
+        // The last one answers for the worker's functions.
+        let last = connections.iter().map(|one| one.at_ms).max();
+        let known = next.known.contains_key(&asked.reader.worker);
+        let newcomer = last
+            .filter(|at| !known || asked.since_ms.is_some_and(|since| *at > since))
+            .map(|at| Newcomer {
+                connected_at: moment(at),
+                known,
+            });
         if let Some(kept) = next.kept(&asked.name)
             && kept.reader != asked.reader.worker
         {
@@ -311,6 +348,9 @@ impl Forms {
             keep: asked.keep,
             keep_options,
             commands: asked.commands,
+            connections: connections.into_iter().map(|one| one.id).collect(),
+            newcomer,
+            replaced: false,
             state: FormState::Waiting,
             tried: false,
             checked: false,
@@ -322,7 +362,7 @@ impl Forms {
             gone_by: None,
             sealed: None,
         };
-        let view = form.view();
+        let view = next.view(&form);
         notices.push(notice(&form, None, &at));
         next.forms.insert(form.form_id.clone(), form);
         Self::commit(&mut state, next)?;
@@ -338,10 +378,58 @@ impl Forms {
         }
     }
 
-    pub async fn get(&self, form_id: &str) -> Result<Option<FormView>, SecretsError> {
+    /// The form as it is drawn. One that waits for a worker whose name
+    /// another connection took is closed here, before anybody types in it.
+    pub async fn get(
+        &self,
+        form_id: &str,
+    ) -> Result<(Option<FormView>, Vec<Notice>), SecretsError> {
+        let form = {
+            let mut state = self.state.lock().await;
+            self.load(&mut state).await?.forms.get(form_id).cloned()
+        };
+        let mut notices = Vec::new();
+        if let Some(form) = form.filter(|form| form.state == FormState::Waiting)
+            // The engine not answering says nothing of the worker.
+            && matches!(self.is_another(&form).await, Ok(true))
+        {
+            notices = self.lapse(&form).await?;
+        }
         let mut state = self.state.lock().await;
         let book = self.load(&mut state).await?;
-        Ok(book.forms.get(form_id).map(FormRecord::view))
+        let view = book.forms.get(form_id).map(|form| book.view(form));
+        Ok((view, notices))
+    }
+
+    /// Whether the worker's name has a connection it had not when the form
+    /// was asked. Values already stored stay the worker's, whose name is all
+    /// that says who it is; so does the form that replaces them.
+    async fn is_another(&self, form: &FormRecord) -> Result<bool, SecretsError> {
+        if form.state == FormState::Filled {
+            return Ok(false);
+        }
+        let now = readers::connections(&*self.caller, &form.reader).await?;
+        Ok(now.iter().any(|one| !form.connections.contains(&one.id)))
+    }
+
+    async fn lapse(&self, asked: &FormRecord) -> Result<Vec<Notice>, SecretsError> {
+        let mut state = self.state.lock().await;
+        let mut next = self.load(&mut state).await?.clone();
+        let at = now();
+        let mut notices = Vec::new();
+        if let Some(form) = next.forms.get_mut(&asked.form_id)
+            && form.state == asked.state
+        {
+            form.state = FormState::Lapsed;
+            form.settled_at = Some(at.clone());
+            notices.push(notice(form, None, &at));
+            // One the person started has no card to draw later.
+            if form.session_id.is_none() {
+                next.forms.remove(&asked.form_id);
+            }
+            Self::commit(&mut state, next)?;
+        }
+        Ok(notices)
     }
 
     pub async fn list(&self, all: bool) -> Result<Vec<FormView>, SecretsError> {
@@ -351,7 +439,7 @@ impl Forms {
             .forms
             .values()
             .filter(|form| all || form.sealed.is_some())
-            .map(FormRecord::view)
+            .map(|form| book.view(form))
             .collect();
         forms.sort_unstable_by(|a, b| {
             let at = |form: &FormView| form.filled_at.clone().unwrap_or(form.asked_at.clone());
@@ -450,6 +538,15 @@ impl Forms {
         self.name_is_free(&form.name).await?;
         // The worker may have been replaced since the form was asked.
         let reader = readers::find(&*self.caller, &form.reader).await?;
+        if self.is_another(form).await? {
+            return Ok((
+                FillResponse {
+                    state: FormState::Lapsed,
+                    refused: None,
+                },
+                self.lapse(form).await?,
+            ));
+        }
         if !reader.keep.contains(&keep) {
             return Err(SecretsError::invalid_request(format!(
                 "`{}` does not take that `keep` any more",
@@ -459,10 +556,10 @@ impl Forms {
         // From here on the worker has seen it, whatever it answers.
         self.recognise(form, &values);
         if let Some(check) = &form.check {
-            if !reader.functions.contains(check) {
+            if !reader.checks.contains(check) {
                 return Err(SecretsError::new(
                     form_codes::READER_NOT_READY,
-                    format!("`{check}` does not declare that it reads private values any more"),
+                    format!("`{check}` does not declare that it tries private values any more"),
                 ));
             }
             if let Some(refused) = self.check(form, check, &values).await? {
@@ -531,7 +628,7 @@ impl Forms {
             .marks
             .read()
             .unwrap_or_else(|p| p.into_inner())
-            .text(text, &mut 0);
+            .text(text);
         let line = text
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -579,9 +676,17 @@ impl Forms {
         if (current.state, &current.gone_at) != (asked.state, &asked.gone_at) {
             return Err(closed());
         }
+        // Its conversation may be gone while its values stayed: nothing
+        // would erase one that is to stay as long as it.
+        if !current.keep_options.contains(&keep) {
+            return Err(SecretsError::invalid_request(
+                "this form does not offer that `keep` any more; nothing was stored",
+            ));
+        }
         let at = now();
         let mut notices = Vec::new();
         let mut action = ChangeAction::Created;
+        let mut replaced = false;
         let previous = next.kept(&asked.name).map(|form| form.form_id.clone());
         if let Some(previous) = previous {
             action = ChangeAction::Rotated;
@@ -593,6 +698,7 @@ impl Forms {
                         &format!("was given to `{}` alone", form.reader),
                     ));
                 }
+                replaced = form.session_id != asked.session_id;
                 form.erase(GoneBy::Replaced, &at);
                 notices.push(notice(form, None, &at));
             }
@@ -601,6 +707,7 @@ impl Forms {
         form.seal(&key, values)?;
         form.keep = keep;
         form.checked = form.check.is_some();
+        form.replaced = replaced;
         form.filled_at = Some(at.clone());
         form.last_used_at = None;
         form.gone_at = None;
@@ -610,6 +717,7 @@ impl Forms {
             form.settled_at = Some(at.clone());
         }
         notices.push(notice(form, Some(action), &at));
+        next.known.entry(asked.reader.clone()).or_insert(at);
         Self::commit(&mut state, next)?;
         Ok(notices)
     }
@@ -634,7 +742,8 @@ impl Forms {
         };
         form.settled_at = Some(at.clone());
         let notices = vec![notice(form, None, &at)];
-        let view = form.view();
+        let form = form.clone();
+        let view = next.view(&form);
         // One the person started has no card to draw later.
         if form.session_id.is_none() {
             next.forms.remove(form_id);
@@ -667,6 +776,9 @@ impl Forms {
         session_ids: &[String],
     ) -> Result<(usize, Vec<Notice>), SecretsError> {
         let mut state = self.state.lock().await;
+        state.deleted.extend(session_ids.iter().cloned());
+        let old = state.deleted.len().saturating_sub(MAX_DELETED);
+        state.deleted.drain(..old);
         self.mark_before_erasing(&mut state).await;
         let mut next = self.load(&mut state).await?.clone();
         let at = now();
@@ -754,15 +866,15 @@ impl Forms {
 
     /// `value` without anything a person typed in a form. An error means
     /// that nobody can tell.
-    pub async fn scrub(&self, value: Value) -> Result<(Value, usize, bool), SecretsError> {
+    pub async fn scrub(&self, value: Value) -> Result<(Value, Found, bool), SecretsError> {
         {
             let mut state = self.state.lock().await;
             self.mark_all(&mut state).await?;
         }
         let marks = self.marks.read().unwrap_or_else(|p| p.into_inner());
         let any = !marks.is_empty();
-        let (value, cut) = marks.scrub(value);
-        Ok((value, cut, any))
+        let (value, found) = marks.scrub(value);
+        Ok((value, found, any))
     }
 }
 
@@ -794,6 +906,8 @@ impl Drop for Busy<'_> {
 
 struct Opened {
     session_id: Option<String>,
+    /// When the conversation began.
+    since_ms: Option<i64>,
     title: String,
     why: String,
     fields: Vec<Field>,
@@ -810,7 +924,7 @@ fn open_to_values(form: &FormRecord) -> bool {
     match form.state {
         FormState::Waiting | FormState::NotNow | FormState::Refused => true,
         FormState::Filled => form.sealed.is_some() || form.gone_by == Some(GoneBy::Removed),
-        FormState::Withdrawn => false,
+        FormState::Withdrawn | FormState::Lapsed => false,
     }
 }
 

@@ -46,9 +46,11 @@ pub fn checks(keep: &[&str]) -> Value {
     json!({ PRIVATE_VALUES: { "check": true, "keep": keep } })
 }
 
-/// [`checks`] with the fields the worker wants in a form, as
-/// `secrets::form::ask` takes them. An agent reads them in
-/// `secrets::form::readers`, and a form started in Settings has them.
+/// [`checks`] with the fields of a form of this worker: `{ id, label, kind }`,
+/// and `hint`, `where`. Every form has these and no others, so the words on
+/// it are the worker's; an agent can only suggest what to write in one that
+/// is not `secret`. The field that says where the secret goes, a server, has
+/// `destination: true`: the form names it before anything is sent.
 pub fn wants(mut checks: Value, fields: Value) -> Value {
     checks[PRIVATE_VALUES]["fields"] = fields;
     checks

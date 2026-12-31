@@ -13,7 +13,7 @@ use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{ALL_KEEPS, Field, FormState, FormView, GoneBy, Keep};
+use super::{ALL_KEEPS, Field, FormState, FormView, GoneBy, Keep, Newcomer, Replaces};
 use crate::api::StoreKind;
 use crate::crypto::{self, MasterKey, NONCE_LEN, Sealed};
 use crate::error::SecretsError;
@@ -35,6 +35,10 @@ pub struct Book {
     pub version: u32,
     #[serde(default)]
     pub forms: BTreeMap<String, FormRecord>,
+    /// The workers a person gave a value to, and since when. A name that is
+    /// not here is new to the forms.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -54,6 +58,15 @@ pub struct FormRecord {
     pub keep_options: Vec<Keep>,
     #[serde(default)]
     pub commands: bool,
+    /// The connections the worker had when the form was asked: another one
+    /// is not what the person saw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newcomer: Option<Newcomer>,
+    /// The values took the place of some given outside this conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
     pub state: FormState,
     /// Whether the worker refused a value typed here.
     #[serde(default)]
@@ -87,6 +100,7 @@ impl Default for Book {
         Self {
             version: FORMS_VERSION,
             forms: BTreeMap::new(),
+            known: BTreeMap::new(),
         }
     }
 }
@@ -155,6 +169,18 @@ impl Book {
         self.forms
             .values()
             .find(|form| form.name == name && form.sealed.is_some())
+    }
+
+    /// A form as the person sees it, with what it would replace.
+    pub fn view(&self, form: &FormRecord) -> FormView {
+        let mut view = form.view();
+        if form.state == FormState::Waiting {
+            view.replaces = self.kept(&form.name).map(|kept| Replaces {
+                filled_at: kept.filled_at.clone().unwrap_or_default(),
+                elsewhere: kept.session_id != form.session_id,
+            });
+        }
+        view
     }
 
     /// Drop the forms that hold nothing and are old, or many, and those the
@@ -233,6 +259,9 @@ impl FormRecord {
         Some(match self.state {
             FormState::Waiting | FormState::Withdrawn => return None,
             FormState::NotNow => "The person put it off, so there is nothing to use yet.".into(),
+            FormState::Lapsed => format!(
+                "{reader} connected again while the form waited, so the form closed and {reader} got nothing. Ask again if you still need it."
+            ),
             FormState::Refused => format!(
                 "{reader} refused what was typed, so nothing was saved, and the person left it there."
             ),
@@ -247,17 +276,23 @@ impl FormRecord {
                 } else {
                     format!("and {reader} has not tried {it} yet")
                 };
-                let once = if self.keep == Keep::Once {
-                    format!(" It can read {it} one time.")
-                } else {
-                    String::new()
+                let once = match (self.keep, self.checked) {
+                    (Keep::Once, true) => format!(" It can read {it} one more time."),
+                    (Keep::Once, false) => format!(" It can read {it} one time."),
+                    _ => String::new(),
                 };
-                format!("{there}, {tried}.{once}")
+                let replaced = match self.replaced {
+                    true => {
+                        " What was stored under this name before was given outside this conversation, and is gone."
+                    }
+                    false => "",
+                };
+                format!("{there}, {tried}.{once}{replaced}")
             }
         })
     }
 
-    pub fn view(&self) -> FormView {
+    fn view(&self) -> FormView {
         FormView {
             form_id: self.form_id.clone(),
             session_id: self.session_id.clone(),
@@ -271,6 +306,8 @@ impl FormRecord {
             keep_options: self.keep_options.clone(),
             checks: self.check.is_some(),
             commands: self.commands,
+            newcomer: self.newcomer.clone(),
+            replaces: None,
             state: self.state,
             kept: self.sealed.is_some(),
             checked: self.checked,
@@ -329,11 +366,15 @@ mod tests {
                 hint: None,
                 find_at: None,
                 suggested: None,
+                destination: false,
             }],
             check: None,
             keep: Keep::UntilRemoved,
             keep_options: ALL_KEEPS.to_vec(),
             commands: false,
+            connections: Vec::new(),
+            newcomer: None,
+            replaced: false,
             state: FormState::Waiting,
             tried: false,
             checked: false,

@@ -18,6 +18,7 @@ use crate::error::{SecretsError, codes};
 /// The metadata key.
 pub const PRIVATE_VALUES: &str = "private_values";
 const FUNCTIONS_LIST: &str = "engine::functions::list";
+const WORKERS_LIST: &str = "engine::workers::list";
 const LOOKUP_TIMEOUT_MS: u64 = 5_000;
 
 /// A worker that reads private values.
@@ -30,6 +31,10 @@ pub struct Reader {
     /// The function that tries a value before it is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// Every one that can, `check` first.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub checks: Vec<String>,
     /// How long it can live with a value.
     pub keep: Vec<Keep>,
     /// The fields it wants in a form, when it says.
@@ -46,7 +51,8 @@ pub struct ReadersResponse {
 struct Declared {
     check: bool,
     keep: Vec<Keep>,
-    fields: Vec<Field>,
+    /// `Err`: fields no form could have.
+    fields: Result<Vec<Field>, String>,
 }
 
 /// `true`, or `{ "check": true, "keep": ["until-removed"], "fields": [...] }`.
@@ -57,22 +63,22 @@ fn declared(function: &Value) -> Option<Declared> {
         Value::Bool(true) => Some(Declared {
             check: false,
             keep: ALL_KEEPS.to_vec(),
-            fields: Vec::new(),
+            fields: Ok(Vec::new()),
         }),
         Value::Object(said) => {
             let keep = match said.get("keep") {
                 None => ALL_KEEPS.to_vec(),
                 Some(keep) => serde_json::from_value(keep.clone()).ok()?,
             };
-            // Fields no form could have are not declared.
-            let fields = said
-                .get("fields")
-                .and_then(|fields| serde_json::from_value(fields.clone()).ok())
-                .and_then(|fields| validate_fields(fields).ok());
+            // Left out, the agent would word them in the worker's place.
+            let fields = said.get("fields").map_or(Ok(Vec::new()), |fields| {
+                let fields = serde_json::from_value(fields.clone()).map_err(|e| e.to_string())?;
+                validate_fields(fields).map_err(|error| error.message)
+            });
             Some(Declared {
                 check: said.get("check") == Some(&Value::Bool(true)),
                 keep,
-                fields: fields.unwrap_or_default(),
+                fields,
             })
         }
         _ => None,
@@ -106,6 +112,7 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
                 worker: worker.to_owned(),
                 functions: Vec::new(),
                 check: None,
+                checks: Vec::new(),
                 keep: ALL_KEEPS.to_vec(),
                 fields: Vec::new(),
             }));
@@ -120,14 +127,23 @@ fn parse(list: &Value, namespace: &str) -> Vec<Result<Reader, (String, String)>>
             ));
             continue;
         }
+        let fields = match declared.fields {
+            Ok(fields) => fields,
+            Err(why) => {
+                let why = format!("`{id}` declares fields no form can have: {why}");
+                out[at] = Err((worker.to_owned(), why));
+                continue;
+            }
+        };
         if let Ok(reader) = &mut out[at] {
             reader.functions.push(id.to_owned());
-            if declared.check && reader.check.is_none() {
-                reader.check = Some(id.to_owned());
+            if declared.check {
+                reader.check.get_or_insert_with(|| id.to_owned());
+                reader.checks.push(id.to_owned());
             }
             reader.keep.retain(|keep| declared.keep.contains(keep));
             if reader.fields.is_empty() {
-                reader.fields = declared.fields;
+                reader.fields = fields;
             }
         }
     }
@@ -152,6 +168,44 @@ async fn listed(
             )
         })?;
     Ok(parse(&list, &caller.namespace()))
+}
+
+/// One connection of a worker, as the engine numbers them. A worker that
+/// connects again gets another id, and so does whatever takes its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub id: String,
+    pub at_ms: i64,
+}
+
+/// The connections under the name `worker` in this namespace. More than one
+/// can have it, and the last to register a function answers for it.
+pub async fn connections(
+    caller: &dyn Caller,
+    worker: &str,
+) -> Result<Vec<Connection>, SecretsError> {
+    let list = caller
+        .call(WORKERS_LIST, json!({ "search": worker }), LOOKUP_TIMEOUT_MS)
+        .await
+        .map_err(|_| {
+            SecretsError::new(
+                codes::CALLER_LOOKUP_FAILED,
+                "could not ask the engine since when the worker is connected",
+            )
+        })?;
+    let namespace = caller.namespace();
+    let theirs =
+        |found: &&Value| found["name"] == worker && found["namespace"] == namespace.as_str();
+    let workers = list["workers"].as_array().into_iter().flatten();
+    Ok(workers
+        .filter(theirs)
+        .filter_map(|found| {
+            Some(Connection {
+                id: found["id"].as_str()?.to_owned(),
+                at_ms: found["connected_at_ms"].as_i64()?,
+            })
+        })
+        .collect())
 }
 
 /// Every connected worker that reads private values.

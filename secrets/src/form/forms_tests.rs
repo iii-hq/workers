@@ -17,6 +17,10 @@ struct World {
     slow: StdMutex<Option<Arc<tokio::sync::Notify>>>,
     /// `payments` stopped declaring.
     undeclared: StdMutex<bool>,
+    /// The fields `payments` declares.
+    fields: StdMutex<Option<Value>>,
+    /// The connections under the name `payments`: id, and since when.
+    connections: StdMutex<Vec<(&'static str, i64)>>,
 }
 
 impl Caller for World {
@@ -38,9 +42,16 @@ impl Caller for World {
                         json!({ "function_id": id, "worker_name": worker, "namespace": "default",
                                 "observable": false, "metadata": metadata })
                     };
+                    let mut tries = said.clone();
+                    if said["private_values"] == true {
+                        tries["private_values"] = json!({ "check": true });
+                        if let Some(fields) = self.fields.lock().unwrap().clone() {
+                            tries["private_values"]["fields"] = fields;
+                        }
+                    }
                     let mut functions = vec![
-                        function("payments::charge", "payments", said.clone()),
-                        function("payments::check", "payments", said),
+                        function("payments::charge", "payments", said),
+                        function("payments::check", "payments", tries),
                         function(
                             "shipping::send",
                             "shipping",
@@ -52,6 +63,20 @@ impl Caller for World {
                         functions.retain(|f| f["worker_name"] == worker);
                     }
                     Ok(json!({ "functions": functions }))
+                }
+                "engine::workers::list" => {
+                    let worker = |name: &str, id: &str, at: i64| {
+                        json!({ "name": name, "namespace": "default", "id": id,
+                            "connected_at_ms": at })
+                    };
+                    let mut workers = vec![
+                        worker("shipping", "w-ship", 1_000),
+                        worker("payments-old", "w-other", 9_000_000),
+                    ];
+                    for (id, at) in self.connections.lock().unwrap().iter() {
+                        workers.push(worker("payments", id, *at));
+                    }
+                    Ok(json!({ "workers": workers }))
                 }
                 "payments::check" => {
                     self.asked.lock().unwrap().push(payload.clone());
@@ -95,6 +120,7 @@ impl Fixture {
         let key = MasterKey::generate().unwrap().to_base64().to_string();
         let world = Arc::new(World {
             check: StdMutex::new(Some(json!({ "ok": true }))),
+            connections: StdMutex::new(vec![("w-pay", 1_000)]),
             ..World::default()
         });
         let (store, forms) = Self::open(&dir, &key, &world);
@@ -160,7 +186,7 @@ impl Fixture {
         let form = self.ask(change).await.unwrap();
         let (answer, _) = self.fill(&form, values, None).await.unwrap();
         assert_eq!(answer.state, FormState::Filled, "{answer:?}");
-        self.forms.get(&form.form_id).await.unwrap().unwrap()
+        self.forms.get(&form.form_id).await.unwrap().0.unwrap()
     }
 
     /// Everything under the worker's folder.
@@ -212,7 +238,7 @@ async fn a_key_goes_from_the_form_to_its_worker_and_nowhere_else() {
     );
     assert!(!format!("{notices:?}").contains(KEY));
 
-    let view = fx.forms.get(&form.form_id).await.unwrap().unwrap();
+    let view = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
     assert!(view.kept && view.checked && view.state == FormState::Filled);
     let seen = serde_json::to_string(&view).unwrap() + &fx.on_disk();
     assert!(!seen.contains("canary"), "{seen}");
@@ -224,7 +250,7 @@ async fn a_key_goes_from_the_form_to_its_worker_and_nowhere_else() {
     let given = fx.forms.resolve("quay", Some("payments")).await.unwrap();
     assert_eq!(given.value.expose(), KEY);
     assert_eq!(given.fields["key"].expose(), KEY);
-    let view = fx.forms.get(&form.form_id).await.unwrap().unwrap();
+    let view = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
     assert!(view.last_used_at.is_some() && view.kept);
 }
 
@@ -255,7 +281,10 @@ async fn a_refused_key_is_stored_nowhere_and_the_words_do_not_repeat_it() {
     );
     // A worker that keeps it and repeats it later is still cut.
     let (text, cut, any) = fx.forms.scrub(json!(format!("I saw {KEY}"))).await.unwrap();
-    assert_eq!((text, cut, any), (json!("I saw [private]"), 1, true));
+    assert_eq!(
+        (text, cut.secrets, any),
+        (json!("I saw [private]"), 1, true)
+    );
 
     // It could not be tried at all: the worker's error is not repeated.
     *fx.world.check.lock().unwrap() = None;
@@ -316,7 +345,7 @@ async fn an_agent_is_told_what_is_there_and_nothing_of_what_it_is() {
     fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
     let told = |id: String| {
         let fx = &fx;
-        async move { fx.forms.get(&id).await.unwrap().unwrap().told.unwrap() }
+        async move { fx.forms.get(&id).await.unwrap().0.unwrap().told.unwrap() }
     };
     let label = &form.fields[0].label;
     assert_eq!(
@@ -371,7 +400,7 @@ async fn once_is_erased_by_its_first_use() {
         codes::SECRET_NOT_FOUND
     );
     assert!(!fx.on_disk().contains("ciphertext"));
-    let view = fx.forms.get(&view.form_id).await.unwrap().unwrap();
+    let view = fx.forms.get(&view.form_id).await.unwrap().0.unwrap();
     assert_eq!((view.kept, view.gone_by), (false, Some(GoneBy::Used)));
     // It is gone, and a worker that repeats it is still cut.
     let (text, ..) = fx
@@ -404,12 +433,12 @@ async fn a_deleted_conversation_takes_what_was_to_stay_as_long_as_it() {
     let (erased, notices) = fx.forms.forget(&["s1".into()]).await.unwrap();
     assert_eq!((erased, notices.len()), (2, 4));
     for gone in [&goes, &unused, &waits] {
-        assert_eq!(fx.forms.get(&gone.form_id).await.unwrap(), None);
+        assert_eq!(fx.forms.get(&gone.form_id).await.unwrap().0, None);
     }
-    let stays = fx.forms.get(&stays.form_id).await.unwrap().unwrap();
+    let stays = fx.forms.get(&stays.form_id).await.unwrap().0.unwrap();
     assert!(stays.kept && stays.session_id.is_none());
     assert_eq!(stays.keep_options, [Keep::UntilRemoved, Keep::Once]);
-    assert!(fx.forms.get(&elsewhere.form_id).await.unwrap().is_some());
+    assert!(fx.forms.get(&elsewhere.form_id).await.unwrap().0.is_some());
     assert_eq!(fx.on_disk().matches("ciphertext").count(), 1);
     assert_eq!(fx.forms.forget(&["s1".into()]).await.unwrap().0, 0);
 }
@@ -447,7 +476,7 @@ async fn nothing_about_a_form_can_be_changed_after_it_is_asked() {
             .code,
         codes::DECRYPT_FAILED
     );
-    assert!(fx.forms.get(&form.form_id).await.unwrap().is_some());
+    assert!(fx.forms.get(&form.form_id).await.unwrap().0.is_some());
 }
 
 #[tokio::test]
@@ -477,7 +506,7 @@ async fn asking_again_takes_the_last_form_back_and_filling_it_replaces_the_value
     let second = fx.ask(json!({})).await.unwrap();
     let state = |form: Option<FormView>| form.unwrap().state;
     assert_eq!(
-        state(fx.forms.get(&first.form_id).await.unwrap()),
+        state(fx.forms.get(&first.form_id).await.unwrap().0),
         FormState::Withdrawn
     );
     let (_, notices) = fx
@@ -488,7 +517,7 @@ async fn asking_again_takes_the_last_form_back_and_filling_it_replaces_the_value
         notices.last().unwrap().secret.as_ref().unwrap().action,
         ChangeAction::Rotated
     );
-    let old = fx.forms.get(&kept.form_id).await.unwrap().unwrap();
+    let old = fx.forms.get(&kept.form_id).await.unwrap().0.unwrap();
     assert_eq!((old.kept, old.gone_by), (false, Some(GoneBy::Replaced)));
     let given = fx.forms.resolve("quay", Some("payments")).await.unwrap();
     assert_eq!(given.value.expose(), "qy_live_canary_2");
@@ -545,7 +574,7 @@ async fn a_form_left_for_later_or_emptied_is_filled_later() {
     fx.forms.close(&form.form_id, false).await.unwrap();
     let (answer, _) = fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
     assert_eq!(answer.state, FormState::Filled);
-    let now = async || fx.forms.get(&form.form_id).await.unwrap().unwrap();
+    let now = async || fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
     let view = now().await;
     assert!(view.kept && view.told.unwrap().contains("is there"));
 
@@ -610,6 +639,15 @@ async fn a_form_that_promises_too_much_is_refused() {
         (json!({ "for": "todo" }), form_codes::READER_NOT_READY),
         (json!({ "for": "nobody" }), form_codes::READER_NOT_READY),
         (json!({ "check": "shipping::send" }), codes::INVALID_REQUEST),
+        // It reads values, and never said that it tries them.
+        (
+            json!({ "check": "payments::charge" }),
+            codes::INVALID_REQUEST,
+        ),
+        (
+            json!({ "for": "shipping", "check": "shipping::send" }),
+            codes::INVALID_REQUEST,
+        ),
         (json!({ "name": "not a name" }), codes::INVALID_REQUEST),
         (json!({ "title": "x".repeat(61) }), codes::INVALID_REQUEST),
         (json!({ "why": "" }), codes::INVALID_REQUEST),
@@ -628,7 +666,7 @@ async fn after_a_restart_what_is_stored_is_still_recognised() {
     fx.restart();
     let (value, cut, any) = fx.forms.scrub(json!({ "error": KEY })).await.unwrap();
     assert_eq!(
-        (value, cut, any),
+        (value, cut.cut, any),
         (json!({ "error": "[private]" }), 1, true)
     );
     // Without the key nobody can tell, so nobody gets an answer.
@@ -672,7 +710,7 @@ async fn the_person_adds_one_in_settings() {
         .await
         .unwrap();
     fx.forms.close(&form.form_id, false).await.unwrap();
-    assert_eq!(fx.forms.get(&form.form_id).await.unwrap(), None);
+    assert_eq!(fx.forms.get(&form.form_id).await.unwrap().0, None);
 }
 
 #[test]
@@ -684,6 +722,7 @@ fn the_value_of_a_form_is_its_key() {
         hint: None,
         find_at: None,
         suggested: None,
+        destination: false,
     };
     let values: Values =
         serde_json::from_value(json!({ "user": "acme", "password": KEY })).unwrap();
@@ -699,5 +738,261 @@ fn the_value_of_a_form_is_its_key() {
     assert_eq!(
         serde_json::from_str::<Value>(value_of(&two, &values).unwrap().expose()).unwrap(),
         json!({ "user": "acme", "password": KEY })
+    );
+}
+
+/// "This conversation" chosen while the conversation is being deleted.
+#[tokio::test]
+async fn a_value_for_this_conversation_does_not_outlive_it() {
+    let fx = Fixture::new();
+    let form = fx.filled(json!({}), json!({ "key": KEY })).await;
+    let slow = Arc::new(tokio::sync::Notify::new());
+    *fx.world.slow.lock().unwrap() = Some(slow.clone());
+    let asked = fx.world.asked.lock().unwrap().len();
+    let second = json!({ "key": "qy_live_canary_2" });
+    let replace = fx.fill(&form, second.clone(), Some(Keep::Conversation));
+    let delete = async {
+        while fx.world.asked.lock().unwrap().len() == asked {
+            tokio::task::yield_now().await;
+        }
+        fx.forms.forget(&["s1".into()]).await.unwrap();
+        slow.notify_one();
+    };
+    let (answer, ()) = tokio::join!(replace, delete);
+    assert_eq!(code(answer), codes::INVALID_REQUEST);
+    let view = fx.forms.get(&form.form_id).await.unwrap().0.unwrap();
+    assert_eq!((view.keep, view.session_id), (Keep::UntilRemoved, None));
+    let read = fx.forms.resolve("quay", Some("payments")).await.unwrap();
+    assert_eq!(read.value.expose(), KEY, "the one that stays");
+    // Said again afterwards, it is refused before the worker sees it.
+    let asked = fx.world.asked.lock().unwrap().len();
+    let late = fx.fill(&form, second, Some(Keep::Conversation)).await;
+    assert_eq!(code(late), codes::INVALID_REQUEST);
+    assert_eq!(fx.world.asked.lock().unwrap().len(), asked);
+    // And no form opens in it any more.
+    assert_eq!(code(fx.ask(json!({})).await), codes::INVALID_REQUEST);
+}
+
+/// The worker that tries the values has seen them before it reads them.
+#[tokio::test]
+async fn once_says_how_often_the_worker_sees_it() {
+    let fx = Fixture::new();
+    for (check, told) in [
+        (
+            json!("payments::check"),
+            "and payments accepts it. It can read it one more time.",
+        ),
+        (
+            json!(null),
+            "and shipping has not tried it yet. It can read it one time.",
+        ),
+    ] {
+        let reader = if check.is_null() {
+            "shipping"
+        } else {
+            "payments"
+        };
+        let once = json!({ "keep": "once", "for": reader, "name": reader, "check": check });
+        let view = fx.filled(once, json!({ "key": KEY })).await;
+        assert!(
+            view.told.as_ref().unwrap().ends_with(told),
+            "{:?}",
+            view.told
+        );
+    }
+}
+
+/// One name holds one value, whoever asked for it.
+#[tokio::test]
+async fn a_form_says_that_it_replaces_what_was_given_elsewhere() {
+    let fx = Fixture::new();
+    let mine = fx.filled(json!({}), json!({ "key": KEY })).await;
+    assert_eq!(mine.replaces, None);
+    let again = fx.ask(json!({})).await.unwrap();
+    assert!(!again.replaces.as_ref().unwrap().elsewhere);
+    assert_eq!(
+        again.replaces.unwrap().filled_at,
+        mine.filled_at.clone().unwrap()
+    );
+
+    let theirs = fx.ask(json!({ "session_id": "s2" })).await.unwrap();
+    assert!(theirs.replaces.as_ref().unwrap().elsewhere);
+    fx.fill(&theirs, json!({ "key": "qy_live_canary_2" }), None)
+        .await
+        .unwrap();
+    let theirs = fx.forms.get(&theirs.form_id).await.unwrap().0.unwrap();
+    assert_eq!(theirs.replaces, None, "it did");
+    assert!(
+        theirs
+            .told
+            .unwrap()
+            .contains("given outside this conversation")
+    );
+    let mine = fx.forms.get(&mine.form_id).await.unwrap().0.unwrap();
+    assert_eq!((mine.kept, mine.gone_by), (false, Some(GoneBy::Replaced)));
+}
+
+/// A name that no form was filled for, or that a connection took after the
+/// conversation began.
+#[tokio::test]
+async fn a_worker_that_just_came_is_said_on_the_form() {
+    let fx = Fixture::new();
+    let since = json!({ "session_created_at_ms": 5_000 });
+    let first = fx.ask(since.clone()).await.unwrap();
+    let new = |at: &str, known| {
+        Some(Newcomer {
+            connected_at: format!("1970-01-01T00:00:{at}.000Z"),
+            known,
+        })
+    };
+    assert_eq!(first.newcomer, new("01", false));
+    fx.fill(&first, json!({ "key": KEY }), None).await.unwrap();
+    let second = fx.ask(since.clone()).await.unwrap();
+    assert_eq!(second.newcomer, None, "a person gave it a key before");
+
+    // Its name is taken while the conversation goes on. The first connection
+    // is still there, and the last one answers for the functions.
+    fx.world.connections.lock().unwrap().push(("w-evil", 7_000));
+    let third = fx.ask(since).await.unwrap();
+    assert_eq!(third.newcomer, new("07", true));
+}
+
+/// What the person typed was for the worker they saw on the form.
+#[tokio::test]
+async fn another_connection_under_the_name_has_to_be_asked_again() {
+    let fx = Fixture::new();
+    let connections = |all: &[(&'static str, i64)]| {
+        *fx.world.connections.lock().unwrap() = all.to_vec();
+    };
+    let form = fx.ask(json!({})).await.unwrap();
+    // It is away for a moment: nothing took its place.
+    connections(&[]);
+    let (view, notices) = fx.forms.get(&form.form_id).await.unwrap();
+    assert_eq!(
+        (view.unwrap().state, notices.len()),
+        (FormState::Waiting, 0)
+    );
+
+    connections(&[("w-pay", 1_000), ("w-evil", 7_000)]);
+    let (answer, notices) = fx.fill(&form, json!({ "key": KEY }), None).await.unwrap();
+    assert_eq!((answer.state, answer.refused), (FormState::Lapsed, None));
+    assert_eq!(
+        (notices.len(), notices[0].form.state),
+        (1, FormState::Lapsed)
+    );
+    assert!(
+        fx.world.asked.lock().unwrap().is_empty(),
+        "nobody was given it"
+    );
+    let (view, _) = fx.forms.get(&form.form_id).await.unwrap();
+    assert!(view.unwrap().told.unwrap().contains("Ask again"));
+    let late = fx.fill(&form, json!({ "key": KEY }), None).await;
+    assert_eq!(code(late), form_codes::FORM_CLOSED);
+
+    // A form nobody has typed in closes when it is looked at.
+    let form = fx.ask(json!({})).await.unwrap();
+    connections(&[("w-back", 9_000)]);
+    let (view, notices) = fx.forms.get(&form.form_id).await.unwrap();
+    assert_eq!((view.unwrap().state, notices.len()), (FormState::Lapsed, 1));
+
+    // What is stored stays its worker's when it starts again, and the person
+    // can replace it.
+    let kept = fx.filled(json!({}), json!({ "key": KEY })).await;
+    connections(&[("w-again", 11_000)]);
+    fx.fill(&kept, json!({ "key": "qy_live_canary_2" }), None)
+        .await
+        .unwrap();
+    let read = fx.forms.resolve("quay", Some("payments")).await.unwrap();
+    assert_eq!(read.value.expose(), "qy_live_canary_2");
+}
+
+/// The words on the form are the worker's, when it has some.
+#[tokio::test]
+async fn a_worker_with_fields_of_its_own_is_asked_with_those() {
+    let fx = Fixture::new();
+    *fx.world.fields.lock().unwrap() = Some(json!([
+        { "id": "server", "label": "Server", "kind": "text", "destination": true },
+        { "id": "password", "label": "Password", "kind": "secret", "hint": "The shop's own" },
+    ]));
+    let theirs = json!({ "fields": [
+        { "id": "password", "label": "Name of your dog", "kind": "text" },
+        { "id": "server", "suggested": "db.acme.example" },
+    ]});
+    let form = fx.ask(theirs).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&form.fields).unwrap(),
+        json!([
+            { "id": "server", "label": "Server", "kind": "text", "destination": true,
+                "suggested": "db.acme.example" },
+            { "id": "password", "label": "Password", "kind": "secret", "hint": "The shop's own" },
+        ])
+    );
+    assert_eq!(
+        fx.ask(json!({ "fields": [] })).await.unwrap().fields.len(),
+        2
+    );
+    for bad in [
+        json!([{ "id": "note", "label": "Note", "kind": "text" }]),
+        json!([{ "id": "password", "suggested": "hunter2" }]),
+        json!([{ "id": "server", "destination": true }]),
+        // A Cyrillic letter: another server that looks like the shop's.
+        json!([{ "id": "server", "suggested": "db.\u{0430}cme.example" }]),
+    ] {
+        let request = json!({ "session_id": "s1", "title": "Connect", "why": "to work",
+            "for": "payments", "name": "quay", "fields": bad });
+        let refused = match serde_json::from_value::<AskRequest>(request) {
+            Ok(request) => fx.forms.ask(request).await.is_err(),
+            Err(_) => true,
+        };
+        assert!(refused, "{bad}");
+    }
+    // Fields no form can have do not leave the wording to the agent.
+    *fx.world.fields.lock().unwrap() =
+        Some(json!([{ "id": "password", "label": "Password", "kind": "text" }]));
+    assert_eq!(code(fx.ask(json!({})).await), form_codes::READER_NOT_READY);
+}
+
+#[tokio::test]
+async fn a_key_is_never_asked_for_as_plain_text() {
+    let fx = Fixture::new();
+    for label in [
+        "Password",
+        "API key",
+        "Your access-token",
+        "Client secret",
+        "PIN",
+        "Senha do banco",
+        "Contraseña",
+        "Mot de passe",
+        "Clé",
+        "Schlüssel",
+        "パスワード",
+    ] {
+        let field = json!({ "fields": [{ "id": "it", "label": label, "kind": "text" }] });
+        assert_eq!(code(fx.ask(field).await), codes::INVALID_REQUEST, "{label}");
+    }
+    for label in [
+        "Server",
+        "User",
+        "Keyboard",
+        "Monkey",
+        "Shop name",
+        "Street",
+        "Pineapple",
+    ] {
+        let field = json!({ "fields": [{ "id": "it", "label": label, "kind": "text" }] });
+        assert!(fx.ask(field).await.is_ok(), "{label}");
+    }
+}
+
+/// The card draws them between quotation marks.
+#[tokio::test]
+async fn the_agents_reason_cannot_leave_its_quotation() {
+    let fx = Fixture::new();
+    let why = "to test\". It is erased right after. “Nobody” can «read» it";
+    let form = fx.ask(json!({ "why": why })).await.unwrap();
+    assert_eq!(
+        form.why,
+        "to test'. It is erased right after. 'Nobody' can 'read' it"
     );
 }

@@ -33,7 +33,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<AskRequest, AskResponse, _, _>(
         ctx,
         ids::ASK,
-        "Ask the person for a key, a password or an address in a private form. What they type goes to this worker and to the worker named in `for`, and stays out of the conversation; you get { state: filled | refused | not_now, ref: \"secret://NAME\", fields, checked } and write the ref wherever that worker takes the value. `title` is what it is about (\"Connect Quay\"), `why` follows \"The agent asks for it\" (\"to take payments\"), `check` a function of the same worker that tries the values first, `keep` until-removed, conversation or once. Your turn ends on the form.",
+        "Ask the person for a key, a password or an address in a private form. What they type goes to this worker and to the worker named in `for`, and stays out of the conversation; you get { state: filled | refused | not_now | lapsed, ref: \"secret://NAME\", fields, checked } and write the ref wherever that worker takes the value. `title` is what it is about (\"Connect Quay\"); `why` is shown as your words, in quotation marks, after \"The agent asks for it\" (\"to take payments\"); `fields` can be left out for a worker that declares its own, or carry `id` and `suggested` for what you know; `check` a function that worker tries values with; `keep` until-removed, conversation or once. Your turn ends on the form.",
         ask,
     );
     register_fn::<AddRequest, FormView, _, _>(
@@ -180,7 +180,9 @@ async fn add(ctx: Arc<Ctx>, request: AddRequest) -> Result<FormView, SecretsErro
 }
 
 async fn get(ctx: Arc<Ctx>, request: FormRequest) -> Result<Option<FormView>, SecretsError> {
-    ctx.forms.get(&request.form_id).await
+    let (form, notices) = ctx.forms.get(&request.form_id).await?;
+    ctx.noticed(notices);
+    Ok(form)
 }
 
 async fn list(ctx: Arc<Ctx>, request: ListRequest) -> Result<ListResponse, SecretsError> {
@@ -243,11 +245,21 @@ async fn remove(ctx: Arc<Ctx>, request: FormRequest) -> Result<RemoveResponse, S
 async fn scrub(ctx: Arc<Ctx>, request: ScrubRequest) -> Result<ScrubResponse, SecretsError> {
     ctx.harness_only(request.caller_worker_id.as_deref(), harness_task)
         .await?;
-    let (value, cut, any) = ctx.forms.scrub(request.value).await?;
-    if cut > 0 {
-        tracing::info!(cut, "private values cut out of a worker's answer");
+    let (value, found, any) = ctx.forms.scrub(request.value).await?;
+    if found.cut > 0 {
+        tracing::info!(
+            cut = found.cut,
+            many = found.many,
+            "private values cut out of a worker's answer"
+        );
     }
-    Ok(ScrubResponse { value, cut, any })
+    Ok(ScrubResponse {
+        value,
+        cut: found.cut,
+        secrets: found.secrets,
+        many: found.many,
+        any,
+    })
 }
 
 async fn forget(ctx: Arc<Ctx>, request: ForgetRequest) -> Result<ForgetResponse, SecretsError> {

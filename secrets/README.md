@@ -231,13 +231,27 @@ was typed.
 ```
 
 `secrets::form::ask` opens it. `for` is one worker and `name` is what the
-agent calls the value: `secret://quay`. A field's `kind` is `secret`, `text`,
-`email`, `phone` or `address`; a `suggested` text is allowed for all but
-`secret`. `keep` is `until-removed`, `conversation` (erased when it is
-deleted) or `once` (erased when its worker reads it), and the person may
-choose another one that the worker allows. A form never changes after it is
-asked, so what the person saw is what is stored: another worker, name or field
-takes another form. A name that is in use is refused (`NAME_TAKEN`).
+agent calls the value: `secret://quay`. `why` is drawn between quotation marks,
+as the agent's own words. A field's `kind` is `secret`, `text`, `email`,
+`phone` or `address`; one whose label names a key or a password has to be a
+`secret`. A `suggested` text is allowed for all but `secret`, and drawn as the
+agent's. When the worker declares its own fields the form has those, in the
+worker's words, and `fields` only carries `{ id, suggested }`, or is left out.
+
+`keep` is `until-removed`, `conversation` (erased when it is deleted) or
+`once` (erased when its worker reads it; one that tries the values first has
+seen them that time too), and the person may choose another one that the worker
+allows. A form never changes after it is asked, so what the person saw is what
+is stored: another worker, name or field takes another form. A name that is in
+use is refused (`NAME_TAKEN`), unless it is the same worker's: then the new
+value takes the place of the old one, in whatever conversation that was given,
+and the form (`replaces`) and the agent's answer say so.
+
+A form belongs to the connections its worker had when it was asked. When
+another one takes that name the form closes (`lapsed`), nothing typed in it is
+sent, and the agent may ask again. `newcomer` says when a worker connected
+that no form was filled for before, or that came after the conversation began:
+the app shows it.
 
 | Function | Purpose | Who |
 |---|---|---|
@@ -263,16 +277,19 @@ A person can only be asked for a value for a worker that says it reads them.
 Saying so is a promise: the value stays out of its traces, its logs and its
 error texts, which nobody else can keep for it. It puts `private_values` in
 the metadata of the functions that take a `secret://NAME`, and may offer one
-that tries the values before they are stored:
+that tries the values before they are stored. An agent can name another
+function as the `check` only if it declares `check: true` too:
 
 - `private_values: true` on a function that takes a reference;
 - `private_values: { check: true, keep: [...] }` on the function that tries
   them. It gets `{ name, values: { <field>: "…" } }` and answers `{ ok: true }`,
   or `{ ok: false, message, field? }` with a short `message` for the person. It
   has 30 seconds. `keep` lists how long the worker can live with a value
-  (absent: any). `fields`, as a form takes them, says what it wants to be
-  asked: the agent reads it in `secrets::form::readers`, and so does the form
-  a person starts in Settings.
+  (absent: any). `fields`, `{ id, label, kind, hint?, where? }` each, are the
+  fields of every form of this worker. Declare them when you can: otherwise the
+  agent words them. When the secret goes to a server that one of them names,
+  give that field `destination: true`: the form then says "The password goes to
+  db.example.com" beside the button, whoever wrote it there.
 
 A function that says it and can be observed does not count
 (`READER_NOT_READY`).
@@ -341,11 +358,21 @@ has the metadata (`reads()`, `checks(&["conversation"])`) and `quiet_traces`.
 - The worker the form names has the value. What it does with it, and what its
   own service keeps, is its own.
 - An agent that can run commands on the computer runs them as you do, so it
-  could look for the vault and its key there. The form says so when it can.
+  could look for the vault and its key there. The form says so when it may.
+- A worker is its name on this engine, here as for every secret in the vault. A
+  program that takes the name of a connected or absent worker after the person
+  gave a value can read it. While a form waits it cannot, and the form says
+  when a worker is new.
 - `scrub` recognises a value as it is and in the spellings programs give it
-  (another case, base64, hex, URL and JSON escapes). One that was cut in
-  pieces, rearranged or encrypted is not recognised, and neither is one under
-  4 characters or a common word (`postgres`, `password`). The marks of erased values are in memory and go when
+  (another case, base64, hex, URL, HTML and JSON escapes, also two of them, a
+  list of its bytes, broken by a new line). One that was cut in pieces, turned
+  around, compressed or encrypted is not recognised, and neither is one under
+  4 characters or a common word (`postgres`, `password`).
+- What is cut is missing, and an agent that guesses can see that. An answer
+  where one key stands among ten like it, or one number among a hundred, comes
+  back marked `many`, and the harness holds the whole of it back; it also stops
+  showing answers of a conversation after a few that had a key in them. An
+  agent that is patient, or that guesses a name or a street, still can. The marks of erased values are in memory and go when
   this worker restarts; those of kept ones come back.
 - A person who types a key in the conversation itself has put it there.
 
