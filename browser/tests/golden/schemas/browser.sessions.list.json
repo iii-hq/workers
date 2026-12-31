@@ -1,6 +1,6 @@
 {
   "function_id": "browser::sessions::list",
-  "description": "List every browser tab, live or asleep, with its current URL, title, and activity.",
+  "description": "List every browser tab, live or asleep, with its current URL, title, activity, and who has its page now (`holder`): an agent that acts in it, or a person who uses it themselves.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ListInput",
@@ -22,10 +22,124 @@
       }
     },
     "definitions": {
+      "Asked": {
+        "type": "object",
+        "required": [
+          "confirm_label",
+          "handoff_id",
+          "instructions"
+        ],
+        "properties": {
+          "confirm_label": {
+            "description": "The words on the button that says it is done.",
+            "type": "string"
+          },
+          "handoff_id": {
+            "description": "For `browser::handoff::confirm`.",
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          }
+        }
+      },
+      "Conversation": {
+        "description": "A conversation as a person knows it.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "description": "The one a person can open: for a sub-agent or a side chat, the one it is part of.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Not there when it has none, or none is known yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Holder": {
+        "description": "`holder` in `browser::sessions::list` and `browser::on-session-updated`.",
+        "type": "object",
+        "required": [
+          "kind",
+          "since"
+        ],
+        "properties": {
+          "conversation": {
+            "description": "The agent's. For `asked` and `person`, that of the agent that asked, or that had the page before. Not there when no agent named one.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/HolderKind"
+          },
+          "request": {
+            "description": "What the person was asked for, the oldest of it. Always there for `asked`.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Asked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "description": "Since when, in ms.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "viewer_id": {
+            "description": "`person`: the screen the page was taken on.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HolderKind": {
+        "oneOf": [
+          {
+            "description": "An agent acts in the page, until two minutes after its last act.",
+            "type": "string",
+            "enum": [
+              "agent"
+            ]
+          },
+          {
+            "description": "An agent asked for something that only a person can do (`browser::handoff`). No agent acts until it is done.",
+            "type": "string",
+            "enum": [
+              "asked"
+            ]
+          },
+          {
+            "description": "A person took it (`browser::sessions::take`). No agent acts until they give it back.",
+            "type": "string",
+            "enum": [
+              "person"
+            ]
+          }
+        ]
+      },
       "SessionInfo": {
         "type": "object",
         "required": [
           "active",
+          "asks",
           "console_entries",
           "created_ms",
           "handoffs",
@@ -34,18 +148,43 @@
           "last_used_ms",
           "read_only",
           "session_id",
-          "url"
+          "url",
+          "wrong"
         ],
         "properties": {
           "active": {
             "description": "True while the tab has its page open. A sleeping tab (false) is listed and usable; the next call on it reopens the page at `url`.",
             "type": "boolean"
           },
+          "asks": {
+            "description": "How many questions of the page wait for the person who watches it (`browser::ask::get`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
           "console_entries": {
             "description": "Console entries captured since the page opened; 0 while asleep.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0.0
+          },
+          "conversation": {
+            "description": "The same as a person knows it.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conversation_id": {
+            "description": "The conversation the tab was opened for, if any. Not a permission: any caller can use any tab.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_ms": {
             "type": "integer",
@@ -67,6 +206,17 @@
           },
           "headless": {
             "type": "boolean"
+          },
+          "holder": {
+            "description": "Who has the page now: the agent that acts in it, or the person who took it or was asked for something there. Null: nobody.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Holder"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "incognito": {
             "description": "Private tab: nothing persisted, closes instead of sleeping.",
@@ -106,6 +256,12 @@
           },
           "url": {
             "type": "string"
+          },
+          "wrong": {
+            "description": "Things that went wrong on the page since it was opened, each counted once however often it happened (`browser::wrong::read`); 0 while asleep.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
           }
         }
       },

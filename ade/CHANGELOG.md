@@ -17,6 +17,18 @@
 
 ### Changed
 
+- **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
+  It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
+  are not available inside a story; one that uses them without a guard shows an error or stays
+  empty. A picture, sound, video or font of a type the stories worker does not know (`.bmp`, `.wav`,
+  `.ogg`, `.mov`, `.eot` and the like) no longer loads inside a story. If you opened
+  stories before, clear the browser's cache once after the update: files it kept can leave a preview
+  empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
+  and clearing the cache does not help there.
+- **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
+  conversations, and the sub-agents and side chats beside them no longer count, a workflow's
+  included. Older ones come with "Load more" at the end of the list, and the number on a group counts
+  its conversations only.
 - **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
@@ -26,6 +38,8 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -33,6 +47,15 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
+  that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
+  default mode, Auto review, sends none. Where
+  something else decides, acp-client's settings or a mode picked in the agent's list, the composer
+  shows that ("Allows all", "Allows edits" or "Shows requests") in place of a permission mode that
+  would not count. The acp-client form has the choice "Follow the chat's
+  permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
+  to a shield before. An older acp-client with no `auto_allow` set still allows every
+  request, though the form then shows the new default: update acp-client with the ADE.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -61,6 +84,11 @@
   ADE's own settings work as before.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **A closed call shows its command without the passwords and tokens in it.** Its row reads
+  `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
+  chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
+  out, not every possible one. Open the call to see the whole command. A call that waits for your
+  approval looks as before.
 
 ### Added
 
@@ -77,6 +105,9 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
 - **A chat whose agent goes on beside its question reads as working.** A card with
   `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
@@ -129,6 +160,15 @@
 
 ### Fixed
 
+- **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
+  lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
+  with the whole address. An address that can't be read, or has an `@` after its host, is shown as
+  "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
+  its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
+  the ADE's lines at the start name the engine.
+- **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
+  approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
+  trust, and saving the default mode or the allowlist leaves it as it was written.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
@@ -144,8 +184,18 @@
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
-  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
-  keeps waiting. A call of the open chat was approved once and announced as approved always.
+  It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
+  can't be stored, the chat says so: the call was approved, and the function asks again.
+- **An answer to an approval is for the request on the card.** The console sends which request it
+  shows, so an answer that comes late, when the call was answered elsewhere or waits for something
+  else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
+  confirmation closes when another request takes its place.
+- The approve, deny and always commands answer the row of the chat you last clicked or focused, also
+  when it is in a group of calls. While that row waits for no answer, because it is a message, a
+  group's header or an answered call, they are off: click or focus the waiting call first. When you
+  used no row yet, they answer the only waiting call.
+- "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
+  "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -251,3 +301,7 @@
   arguments are left alone. The transcript does not say which exposure a turn ran in, so in
   native exposure a function whose own arguments are exactly `{payload}` or `{description,
   payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.
+- **An attached file stays one block in the message.** A file whose text holds the console's own
+  `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
+  backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
+  and the stored original are as before.
