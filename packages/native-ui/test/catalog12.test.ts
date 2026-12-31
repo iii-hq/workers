@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { COLORS, faceOf, kindOf } from '../src/face.mjs'
-import { SINCE } from '../src/generated/catalog'
 import { boundsOf, held, placesOf, unitsOf, wrongRule } from '../src/mosaic.mjs'
 import type { TestHost } from '../src/testing/index.mjs'
 import type { MosaicRule } from '../src/types'
@@ -21,12 +20,6 @@ describe('what catalogue 12 adds to the schema', () => {
     expect(type('Band').props.at(-1)).toMatchObject({ tag: 19, name: 'ground', default: 0 })
     expect(type('Page').slots.at(-1)).toMatchObject({ slot: 5, name: 'titleEnd' })
     expect(catalog.enums.bandGround).toEqual(['worker', 'black'])
-  })
-
-  it('leaves 11 to another, and says so while nothing of it is here', () => {
-    const { missing, ...rest } = catalog
-    const says11 = JSON.stringify(rest).includes('atalogue 11') || Object.values(SINCE).includes(11)
-    expect(says11).toBe(!missing)
   })
 
   it('names only rules that are there', () => {

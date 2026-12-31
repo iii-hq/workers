@@ -377,6 +377,7 @@ export const ENUMS = {
   waveSource: ['peaks', 'mic'],
   holdPhase: ['start', 'out', 'back', 'release', 'cancel'],
   micEnd: ['stopped', 'limit', 'left', 'interrupted', 'failed'],
+  fileRefused: ['too_many', 'type', 'too_big', 'unreadable'],
   boardState: ['ready', 'planned', 'drawing'],
   pinState: ['draft', 'waiting', 'doing', 'done'],
   labelPlace: ['above', 'below'],
@@ -432,6 +433,7 @@ export type SnapAlign = (typeof ENUMS)['snapAlign'][number]
 export type WaveSource = (typeof ENUMS)['waveSource'][number]
 export type HoldPhase = (typeof ENUMS)['holdPhase'][number]
 export type MicEnd = (typeof ENUMS)['micEnd'][number]
+export type FileRefused = (typeof ENUMS)['fileRefused'][number]
 export type BoardState = (typeof ENUMS)['boardState'][number]
 export type PinState = (typeof ENUMS)['pinState'][number]
 export type LabelPlace = (typeof ENUMS)['labelPlace'][number]
@@ -501,6 +503,9 @@ export const METHOD = {
   storageSet: 41,
   storageRemove: 42,
   storageKeys: 43,
+  filesPick: 44,
+  filesSend: 45,
+  filesDrop: 46,
   reportError: 50,
 } as const
 
@@ -519,6 +524,7 @@ export const ERROR_CODES = [
   'not_found',
   'too_big',
   'bad_answer',
+  'unreadable',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]
