@@ -1,4 +1,5 @@
 import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
+import { field } from '@/lib/pull-request-task'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -117,7 +118,7 @@ export function autoFixNews(seen: AutoFixSeen, now: PrActivity): string[] {
   const failing = now.failing.filter((name) => !seen.failing.includes(name))
   if (failing.length > 0) {
     news.push(
-      `${failing.length === 1 ? 'a check fails' : `${failing.length} checks fail`}: ${failing.join(', ')}`,
+      `${failing.length === 1 ? 'a check fails' : `${failing.length} checks fail`}: ${failing.map((name) => `\`${field(name)}\``).join(', ')}`,
     )
   }
   const reviews = now.reviews - seen.reviews

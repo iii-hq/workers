@@ -76,7 +76,7 @@ describe('autoFixNews', () => {
   const now = { open: true, failing: ['test'], reviews: 0, conflict: false }
 
   it('reports only what changed since the last report', () => {
-    expect(autoFixNews(seen(), now)).toEqual(['a check fails: test'])
+    expect(autoFixNews(seen(), now)).toEqual(['a check fails: `test`'])
     expect(autoFixNews(seen({ failing: ['test'] }), now)).toEqual([])
     expect(
       autoFixNews(seen({ failing: ['test'], reviews: 1 }), {
@@ -86,7 +86,7 @@ describe('autoFixNews', () => {
         conflict: true,
       }),
     ).toEqual([
-      'a check fails: lint',
+      'a check fails: `lint`',
       '2 new reviews',
       'it conflicts with its base',
     ])
@@ -124,7 +124,7 @@ describe('autoFixRound', () => {
       'o/r#9': seen({ failing: ['test'], reports: 1 }),
     })
     expect(message).toContain('Auto-fix for https://github.com/o/r/pull/9')
-    expect(message).toContain('a check fails: test')
+    expect(message).toContain('a check fails: `test`')
   })
 
   it('keeps the last state when gh cannot read, and stops at the cap', async () => {

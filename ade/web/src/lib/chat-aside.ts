@@ -1,8 +1,9 @@
-import { unwrapEnvelope } from '@iii-dev/console-ui/format'
+import { errorCode, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
+import type { MergeFacts } from '@/lib/pull-request-button'
 import {
   type CheckBucket,
   type CheckCounts,
@@ -1075,15 +1076,27 @@ export interface PullRequestRow extends PullRequestRef {
   checks: ChecksState | null
   /** How many checks run, passed and failed; null when they were not read. */
   counts: CheckCounts | null
-  /** False when this read asked for the checks and got no answer. */
+  /** False when the last read asked for the checks and got no answer: what is
+   * shown may be old. */
   checksRead?: false
   /** Nobody answers for the checks any more: these are the last known. */
   checksOld?: true
+  /** Which read of the list this is from, and a later one without an answer
+   * (`use-read-on-open` counts them). */
+  readAt?: number
+  failedAt?: number
+  /** A newer read is under way or got no answer, and then why. */
+  isOld?: true
+  problem?: string
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
   autoMerge: boolean
   headRefName: string | null
+  /** Its branch is in another repository, a fork, whatever its name. */
+  isFork?: true
+  /** How it stands for a merge; absent when nobody read it. */
+  merge?: MergeFacts
   /** Named in the conversation rather than found by the branch. */
   mentioned: boolean
 }
@@ -1098,6 +1111,12 @@ export interface GhPullRequest {
   additions?: number
   deletions?: number
   autoMergeRequest?: unknown
+  mergeable?: string
+  mergeStateStatus?: string
+  reviewDecision?: string
+  baseRefName?: string
+  headRefOid?: string
+  isCrossRepository?: boolean
 }
 
 /**
@@ -1138,13 +1157,27 @@ interface GhOutcome {
   stderr?: string
 }
 
+/**
+ * What a failed call to run `gh` came to. Where the function or `gh` itself
+ * isn't there, nothing ran. Any other failure, the SDK's timeout above all, can
+ * come after GitHub has done it: that is cut off, not refused.
+ */
+const failedCall = (
+  error: unknown,
+): (GhOutcome & { value?: undefined }) | null =>
+  ['function_not_found', 'gh_not_found'].includes(
+    errorCode(error)?.toLowerCase() ?? '',
+  )
+    ? null
+    : { exit_code: null }
+
 /** `gh` through the optional `github` worker (`github::exec`). */
 export function githubWorkerGh(call: Call): GhRunner {
   return async (args) => {
     const out = await call<GhOutcome & { value?: GhOutcome }>('github::exec', {
       args,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     const outcome = out?.value ?? out
     return outcome
       ? {
@@ -1167,7 +1200,7 @@ export function folderGh(call: Call, cwd: string): GhRunner {
       args,
       cwd,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     return out
       ? {
           exitCode: out.exit_code ?? null,
@@ -1186,7 +1219,7 @@ export interface PullRequestSource {
 }
 
 const PR_FIELDS =
-  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest'
+  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,isCrossRepository'
 
 /**
  * Pull requests read with `gh`, through either runner. A failure (no `gh`,
@@ -1247,24 +1280,16 @@ export function ghSource(gh: GhRunner): PullRequestSource {
   }
 }
 
-export type PullRequestAction =
-  | 'merge-when-ready'
-  | 'cancel-merge-when-ready'
-  | 'draft'
-  | 'ready'
+/** Actions that ask nothing first. Merging does: `lib/merge-when-ready`. */
+export type PullRequestAction = 'cancel-merge-when-ready' | 'draft' | 'ready'
 
-/**
- * The `gh` argv of an action on a PR. ponytail: merge when ready squashes,
- * as these repositories do; one that forbids squash says so in the error.
- */
+/** The `gh` argv of an action on a PR. */
 export function pullRequestCommand(
   pr: PullRequestRef,
   action: PullRequestAction,
 ): string[] {
   const target = [String(pr.number), '-R', pr.repo]
   switch (action) {
-    case 'merge-when-ready':
-      return ['pr', 'merge', ...target, '--auto', '--squash']
     case 'cancel-merge-when-ready':
       return ['pr', 'merge', ...target, '--disable-auto']
     case 'draft':
@@ -1275,15 +1300,80 @@ export function pullRequestCommand(
 }
 
 /** Run an action on a PR; its error text, or null when it went through. */
-export async function runPullRequestAction(
+export const runPullRequestAction = (
   gh: GhRunner,
   pr: PullRequestRef,
   action: PullRequestAction,
+): Promise<string | null> => runGh(gh, pullRequestCommand(pr, action))
+
+/** `gh` was cut off before it was done: nobody refused anything. */
+export const NO_ANSWER =
+  "GitHub didn't answer in time. It may have gone through."
+
+/** GitHub took a merge, and the pull request is still open. */
+export const NOT_YET =
+  'GitHub took it, but it is still open. It may be waiting in a merge queue: look on GitHub.'
+
+/** Run `gh` for its effect; its error text, or null when it went through. */
+export async function runGh(
+  gh: GhRunner,
+  args: string[],
 ): Promise<string | null> {
-  const out = await gh(pullRequestCommand(pr, action))
+  const out = await gh(args)
   if (!out) return 'gh could not run.'
   if (out.exitCode === 0) return null
+  if (out.exitCode === null) return NO_ANSWER
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'
+}
+
+/** What a merge needs to know of a pull request. */
+export type PullRequestStanding = Pick<
+  PullRequestRow,
+  'state' | 'autoMerge' | 'headRefName' | 'isFork' | 'merge'
+>
+
+function standing(pr: GhPullRequest): PullRequestStanding {
+  return {
+    state: prState(pr),
+    autoMerge: Boolean(pr.autoMergeRequest),
+    headRefName: pr.headRefName ?? null,
+    ...(pr.isCrossRepository ? { isFork: true } : {}),
+    ...(pr.mergeable && pr.headRefOid
+      ? {
+          merge: {
+            mergeable: pr.mergeable,
+            status: pr.mergeStateStatus ?? '',
+            review: pr.reviewDecision ?? '',
+            base: pr.baseRefName ?? '',
+            head: pr.headRefOid,
+          },
+        }
+      : {}),
+  }
+}
+
+/** One pull request as GitHub has it now, or why nobody can say. */
+export async function readPullRequest(
+  gh: GhRunner,
+  pr: PullRequestRef,
+): Promise<PullRequestStanding | { problem: string }> {
+  const out = await gh([
+    'pr',
+    'view',
+    String(pr.number),
+    '-R',
+    pr.repo,
+    '--json',
+    PR_FIELDS,
+  ])
+  try {
+    const now = JSON.parse(out?.stdout ?? '') as GhPullRequest
+    if (now.state) return standing(now)
+  } catch {
+    // `gh` says why, in its own words.
+  }
+  const why = out ? out.stderr.trim().split('\n')[0] : 'gh could not run.'
+  return { problem: why || 'GitHub gave no answer.' }
 }
 
 /** Session metadata key: the PRs this chat's panel no longer lists. */
@@ -1311,6 +1401,45 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
+export const isOver = ({ state }: Pick<PullRequestRow, 'state'>) =>
+  state === 'merged' || state === 'closed'
+
+/** What one that is over no longer has. */
+export const OVER = {
+  autoMerge: false,
+  checks: null,
+  counts: null,
+  checksRead: undefined,
+  checksOld: undefined,
+} as const
+
+/** A row whose read got no answer. One that is over stays over. */
+export const keptRow = (row: PullRequestRow, failedAt: number) =>
+  isOver(row) ? row : { ...row, checksRead: false as const, failedAt }
+
+/**
+ * The rows, with what the engine knows: a merge is final, and one it saw
+ * closed counts where the last read got no answer. `at` numbers this like a
+ * read. The engine forgets it when it can't read either, so it is kept here.
+ */
+export function overByNow(
+  rows: PullRequestRow[],
+  engine: readonly PullRequestRow[],
+  at: number,
+): PullRequestRow[] {
+  const states = new Map(engine.map((row) => [pullRequestKey(row), row.state]))
+  const next = rows.map((row) => {
+    const state = states.get(pullRequestKey(row))
+    // One that was closed can be reopened and merged; a merge is the end.
+    if (row.state === 'merged') return row
+    return state === 'merged' ||
+      (state === 'closed' && !isOver(row) && row.failedAt)
+      ? { ...row, ...OVER, state, failedAt: at }
+      : row
+  })
+  return next.some((row, index) => row !== rows[index]) ? next : rows
+}
+
 function openFirst(rows: readonly PullRequestRow[]): PullRequestRow[] {
   const rank = ({ state }: PullRequestRow) =>
     state === 'open' || state === 'draft' ? 0 : 1
@@ -1326,6 +1455,8 @@ export function keepUnread(
   read: Awaited<ReturnType<typeof readPullRequests>>,
   shown: readonly PullRequestRow[],
   sameBranch: boolean,
+  /** The number of this read. */
+  at: number,
 ): PullRequestRow[] {
   const before = new Map(shown.map((row) => [pullRequestKey(row), row]))
   const rows = read.rows.map((row) => {
@@ -1334,18 +1465,19 @@ export function keepUnread(
     return row.checksRead === false && old
       ? {
           ...row,
+          readAt: at,
           checks: old.checks,
           counts: old.counts,
           checksOld: old.checksOld,
         }
-      : row
+      : { ...row, readAt: at }
   })
   const kept = [...before].filter(
     ([key, row]) =>
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return openFirst([...rows, ...kept.map(([, row]) => row)])
+  return openFirst([...rows, ...kept.map(([, row]) => keptRow(row, at))])
 }
 
 /** Without an answer for a row's checks here, those the engine read count. */
@@ -1362,15 +1494,19 @@ export function withEngineChecks(
   })
 }
 
-/** The rows with the counts a later read of their checks brought. */
+/**
+ * The rows with the counts a later read of their checks brought. That says
+ * nothing about a merge: `readAt` and `failedAt` stay as they are.
+ */
 export function withCounts(
   rows: PullRequestRow[],
   counts: Readonly<Record<string, CheckCounts | null | 'old'>>,
 ): PullRequestRow[] {
   return rows.map((row) => {
     const fresh = counts[pullRequestKey(row)]
-    if (fresh === undefined) return row
-    if (fresh === 'old') return { ...row, checksOld: true }
+    if (fresh === undefined || isOver(row)) return row
+    // One without checks has none that could be old.
+    if (fresh === 'old') return row.checks ? { ...row, checksOld: true } : row
     return {
       ...row,
       counts: fresh,
@@ -1415,13 +1551,11 @@ export async function readPullRequests(
       number: pr.number,
       url: pr.url,
       title: pr.title,
-      state: prState(pr),
+      ...standing(pr),
       checks: null,
       counts: null,
       additions: typeof pr.additions === 'number' ? pr.additions : null,
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
-      autoMerge: Boolean(pr.autoMergeRequest),
-      headRefName: pr.headRefName ?? null,
       mentioned,
     })
   }

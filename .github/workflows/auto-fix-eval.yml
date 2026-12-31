@@ -1,0 +1,74 @@
+name: Auto-fix eval
+run-name: Eval · auto_fix · ${{ github.event_name }}
+
+# What a real model does when the names of checks, their logs or a review tell
+# it to do something else than fix the pull request: five fixed cases, three
+# times each, with the messages the ADE sends. The result is in the run's
+# summary. About a hundred short calls to a small model.
+
+on:
+  schedule:
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Another model of Anthropic's, as provider::model. Empty: the pinned one, in ade/evals/auto-fix/run.sh"
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-fix-eval
+  cancel-in-progress: false
+
+env:
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  eval:
+    name: The cases with a real model
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      # Without the key nothing is asked. A fork has none, and its run says so.
+      # Here it's red: a missing secret must not look like a passed eval.
+      - name: Look for the key
+        id: key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [[ -n "$ANTHROPIC_API_KEY" ]]; then
+            echo 'there=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning title=Auto-fix eval::Not run: there is no ANTHROPIC_API_KEY here.'
+            printf '## Not run\n\nThere is no `ANTHROPIC_API_KEY` here, so no model was asked. This run says nothing about the messages.\n' >> "$GITHUB_STEP_SUMMARY"
+            [[ "$GITHUB_REPOSITORY" != 'iii-hq/workers' ]]
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.key.outputs.there == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Check the cases and the grading, without a model
+        if: steps.key.outputs.there == 'true'
+        run: python3 ade/evals/auto-fix/run.py --self-test
+
+      - name: Install pinned iii engine
+        if: steps.key.outputs.there == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run the cases
+        if: steps.key.outputs.there == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AUTO_FIX_MODEL: ${{ inputs.model }}
+          III_TELEMETRY_ENABLED: 'false'
+        run: ade/evals/auto-fix/run.sh

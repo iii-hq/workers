@@ -17,6 +17,8 @@ import {
   type KanbanBoard,
   keepUnread,
   lastSpokenEntry,
+  NO_ANSWER,
+  overByNow,
   type PullRequestRow,
   parseNumstat,
   parseNumstatFiles,
@@ -43,6 +45,8 @@ import {
   withEngineChecks,
   withSideChatQuote,
 } from './chat-aside'
+
+type Call = Parameters<typeof githubWorkerGh>[0]
 
 const chat = (
   id: string,
@@ -399,8 +403,16 @@ describe('pull requests', () => {
             : [{ bucket: 'pending' }]
       return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
     })
-    const read = async (last: PullRequestRow[], sameBranch = true) =>
-      keepUnread(await readPullRequests(source, opts), last, sameBranch)
+    let at = 0
+    const read = async (last: PullRequestRow[], sameBranch = true) => {
+      at += 1
+      return keepUnread(
+        await readPullRequests(source, opts),
+        last,
+        sameBranch,
+        at,
+      )
+    }
     const first = await read([])
     expect(first.map((row) => [row.number, row.checks])).toEqual([
       [9, 'pending'],
@@ -409,7 +421,18 @@ describe('pull requests', () => {
     down = ['checks']
     expect((await read(first))[0].counts?.running).toBe(1)
     down = ['list', 'view', 'checks']
-    expect(await read(first)).toEqual(first)
+    // Nobody knows how the open one stands now; the merged one stays merged.
+    const kept = await read(first)
+    expect(kept).toEqual([
+      { ...first[0], checksRead: false, readAt: 1, failedAt: 3 },
+      first[1],
+    ])
+    // Its checks alone say nothing about a merge: that is as old as before.
+    const passed = { total: 1, passed: 1, failed: 0, running: 0 }
+    expect(withCounts(kept, { 'o/r#9': passed, 'o/r#4': passed })).toEqual([
+      { ...first[0], checks: 'pass', counts: passed, readAt: 1, failedAt: 3 },
+      first[1],
+    ])
     // Only the branch's list is down: its open one still comes first.
     down = ['list']
     expect((await read(first)).map((row) => row.number)).toEqual([9, 4])
@@ -456,6 +479,59 @@ describe('pull requests', () => {
     ])
   })
 
+  it('keeps what the engine knew of one that is over', async () => {
+    const open: PullRequestRow = {
+      repo: 'o/r',
+      number: 9,
+      url: 'u9',
+      title: 'Ours',
+      state: 'open',
+      checks: 'pending',
+      counts: { total: 1, passed: 0, failed: 0, running: 1 },
+      additions: 1,
+      deletions: 2,
+      autoMerge: true,
+      headRefName: 'feat/x',
+      mentioned: false,
+      readAt: 1,
+    }
+    const engine = (state: PullRequestRow['state']) => [
+      { ...open, title: 'Theirs', state },
+    ]
+    const old: PullRequestRow = {
+      ...open,
+      checksRead: false,
+      checksOld: true,
+      failedAt: 2,
+    }
+    const merged = overByNow([old], engine('merged'), 3)
+    expect(merged[0]).toMatchObject({
+      title: 'Ours',
+      state: 'merged',
+      autoMerge: false,
+      checks: null,
+      counts: null,
+      checksRead: undefined,
+      checksOld: undefined,
+    })
+    // The engine can no longer say.
+    expect(overByNow(merged, engine('open'), 4)).toBe(merged)
+    // Its news is up to two minutes old: a later answer may have reopened it.
+    const rows = [open]
+    expect(overByNow(rows, engine('closed'), 5)).toBe(rows)
+    expect(overByNow([old], engine('closed'), 5)[0]).toMatchObject({
+      state: 'closed',
+      failedAt: 5,
+    })
+    expect(overByNow(rows, engine('merged'), 6)[0].state).toBe('merged')
+    // Reopened and merged since this one was read as closed.
+    const closed = overByNow([old], engine('closed'), 7)
+    expect(overByNow(closed, engine('merged'), 8)[0]).toMatchObject({
+      state: 'merged',
+      failedAt: 8,
+    })
+  })
+
   it('tells no checks from no answer', async () => {
     const source = (stderr: string) =>
       ghSource(async () => ({ exitCode: 1, stdout: '', stderr }))
@@ -478,6 +554,10 @@ describe('pull requests', () => {
             additions: 447,
             deletions: 50,
             autoMergeRequest: { enabledAt: 'x' },
+            mergeable: 'MERGEABLE',
+            mergeStateStatus: 'BLOCKED',
+            baseRefName: 'main',
+            headRefOid: 'c0ffee',
           },
         ]
       if (verb === 'view')
@@ -505,6 +585,16 @@ describe('pull requests', () => {
     ).toEqual([
       [9, 'open', 'fail', 2, 447, true, false],
       [4, 'merged', null, undefined, null, false, true],
+    ])
+    expect(rows.map((r) => r.merge)).toEqual([
+      {
+        mergeable: 'MERGEABLE',
+        status: 'BLOCKED',
+        review: '',
+        base: 'main',
+        head: 'c0ffee',
+      },
+      undefined,
     ])
     expect(calls).toEqual(['list feat/x', 'view 4', 'checks 9'])
   })
@@ -807,7 +897,7 @@ describe('pull requests through gh in the folder', () => {
       '--limit',
       '5',
       '--json',
-      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest',
+      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid,isCrossRepository',
     ])
   })
 
@@ -1009,15 +1099,6 @@ describe('pull request actions', () => {
   const pr = { repo: 'o/r', number: 7, url: 'https://github.com/o/r/pull/7' }
 
   it('spells each action as gh does', () => {
-    expect(pullRequestCommand(pr, 'merge-when-ready')).toEqual([
-      'pr',
-      'merge',
-      '7',
-      '-R',
-      'o/r',
-      '--auto',
-      '--squash',
-    ])
     expect(pullRequestCommand(pr, 'cancel-merge-when-ready')).toEqual([
       'pr',
       'merge',
@@ -1051,12 +1132,38 @@ describe('pull request actions', () => {
       stderr: 'Pull request is in clean status\n',
     })
     expect(await runPullRequestAction(ok, pr, 'ready')).toBeNull()
-    expect(await runPullRequestAction(refused, pr, 'merge-when-ready')).toBe(
+    expect(await runPullRequestAction(refused, pr, 'ready')).toBe(
       'Pull request is in clean status',
     )
     expect(await runPullRequestAction(async () => null, pr, 'draft')).toBe(
       'gh could not run.',
     )
+    // Cut off: it may have gone through, so nobody says that it failed.
+    const cutOff = async () => ({ exitCode: null, stdout: '', stderr: '' })
+    expect(await runPullRequestAction(cutOff, pr, 'ready')).toBe(NO_ANSWER)
+  })
+
+  it.each([
+    ['the github worker', githubWorkerGh],
+    ['the folder', (call: Call) => folderGh(call, '/repo')],
+  ])('knows whether gh in %s ran when the call fails', async (_, ghOver) => {
+    const failing = (error: unknown) =>
+      runPullRequestAction(
+        ghOver(async () => {
+          throw error
+        }),
+        pr,
+        'ready',
+      )
+    // The SDK gave up waiting: GitHub may have done it.
+    expect(await failing(new Error('Invocation timeout'))).toBe(NO_ANSWER)
+    expect(await failing({ code: 'spawn_failed', message: 'wait' })).toBe(
+      NO_ANSWER,
+    )
+    for (const code of ['function_not_found', 'gh_not_found'])
+      expect(await failing({ code, message: 'not here' })).toBe(
+        'gh could not run.',
+      )
   })
 
   it('reads the dismissed PRs off the session metadata', () => {

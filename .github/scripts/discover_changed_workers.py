@@ -243,6 +243,8 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
+    # Their messages and grading are tested with the console.
+    "ade/evals/",
     "packages/traces-ui/",
     "packages/console-ui/",
     "packages/editor-prefs/",

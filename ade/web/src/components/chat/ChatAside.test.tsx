@@ -61,9 +61,11 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     active,
+    onRestorePullRequest,
     onShowInConversation,
   }: {
     active?: boolean
+    onRestorePullRequest?: (key: string) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -72,6 +74,9 @@ vi.mock('./ChatContextPanel', () => ({
         onClick={() => onShowInConversation?.({ entryId: 'e-482' })}
       >
         show target
+      </button>
+      <button type="button" onClick={() => onRestorePullRequest?.('o/r#9')}>
+        restore
       </button>
     </div>
   ),
@@ -635,6 +640,21 @@ describe('ChatAside context', () => {
   })
 })
 
+it('takes one dismissed pull request off the list of dismissed ones', () => {
+  const ctx = makeCtx([main])
+  mocks.ctx = ctx
+  render(
+    null,
+    chat('main', {
+      sessionMetadata: { context_dismissed_prs: ['o/r#9', 'o/r#3'] },
+    }),
+  )
+  act(() => button('restore')?.click())
+  expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
+    context_dismissed_prs: ['o/r#3'],
+  })
+})
+
 describe('ChatAside auto-fix rounds', () => {
   it('tells the agent what is new on a watched PR, once, and keeps the state', async () => {
     const gh: string[] = []
@@ -685,7 +705,7 @@ describe('ChatAside auto-fix rounds', () => {
     await settle()
     expect(ask).toHaveBeenCalledTimes(1)
     expect(ask.mock.calls[0][0]).toContain('https://github.com/o/r/pull/9')
-    expect(ask.mock.calls[0][0]).toContain('a check fails: lint')
+    expect(ask.mock.calls[0][0]).toContain('a check fails: `lint`')
     expect(ask.mock.calls[0][0]).toContain('a new review')
     expect(ask.mock.calls[0][1]).toBe(true)
     expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
