@@ -20,6 +20,11 @@
       "count": 5
     }
   },
+  "src/components/chat/AgentProfilePicker.tsx": {
+    "shadcn/no-restyle": {
+      "count": 14
+    }
+  },
   "src/components/chat/AttachmentChip.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -174,6 +179,11 @@
       "count": 3
     }
   },
+  "src/components/chat/coder/ListFolderView.tsx": {
+    "shadcn/no-restyle": {
+      "count": 8
+    }
+  },
   "src/components/chat/coder/ReadFileView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -275,6 +285,11 @@
     },
     "shadcn/no-restyle": {
       "count": 3
+    }
+  },
+  "src/components/observer-activity/ObserverActivityCard.tsx": {
+    "shadcn/no-restyle": {
+      "count": 6
     }
   },
   "src/components/onboarding/BrowserStep.tsx": {
@@ -446,6 +461,16 @@
   "src/pages/Configuration/tabs/ConsoleSettingsTab.tsx": {
     "shadcn/no-restyle": {
       "count": 16
+    }
+  },
+  "src/pages/Workers/components/WorkerConfigurationPanel.tsx": {
+    "shadcn/no-restyle": {
+      "count": 1
+    }
+  },
+  "src/pages/Workers/source.tsx": {
+    "shadcn/no-restyle": {
+      "count": 15
     }
   },
   "src/stories/playground/EventLog.tsx": {

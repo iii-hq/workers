@@ -20,12 +20,10 @@ import { Badge } from '@/components/ui/Badge'
 import { CollapsibleCardContent } from '@/components/ui/CollapsibleCard'
 import {
   ObserverActivitySurface,
-  ObserverActivityTabs,
-  ObserverActivityTabsContent,
   ObserverActivityTrigger,
   ObserverStateIcon,
 } from '@/components/ui/ObserverParts'
-import { TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
 import { timestampMilliseconds } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
@@ -271,9 +269,10 @@ export function ObserverActivityCard({
               {expandedSummary}
             </div>
           ) : null}
-          <ObserverActivityTabs
+          <Tabs
             value={tab}
             onValueChange={(value) => setTab(value as 'terminal' | 'json')}
+            className="border-t border-edge"
           >
             <div className="overflow-x-auto px-4 sm:px-3">
               <TabsList>
@@ -281,12 +280,12 @@ export function ObserverActivityCard({
                 <TabsTrigger value="json">Raw JSON</TabsTrigger>
               </TabsList>
             </div>
-            <ObserverActivityTabsContent value="terminal">
+            <TabsContent value="terminal" className="p-4 sm:p-3">
               {details?.node ?? (
                 <ObserverActivityTerminal activity={activity} />
               )}
-            </ObserverActivityTabsContent>
-            <ObserverActivityTabsContent value="json">
+            </TabsContent>
+            <TabsContent value="json" className="p-4 sm:p-3">
               <div className="flex min-w-0 flex-col gap-3">
                 {registration ? (
                   <ObserverJsonPane
@@ -304,8 +303,8 @@ export function ObserverActivityCard({
                   <ObserverJsonPane label="Fire" value={raw.fire} />
                 ) : null}
               </div>
-            </ObserverActivityTabsContent>
-          </ObserverActivityTabs>
+            </TabsContent>
+          </Tabs>
         </CollapsibleCardContent>
       </ObserverActivitySurface>
     </article>

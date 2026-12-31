@@ -109,13 +109,6 @@ export function WorkersResults(
   return <List {...props} className="wk-results" />
 }
 
-/** Opens the checkouts whose folder has another name. */
-export function CheckoutGroupButton(
-  props: Omit<ComponentProps<typeof Button>, 'className'>,
-) {
-  return <Button {...props} className="wk-picker-group" />
-}
-
 /** The first field with an error, in words that wrap. */
 export function ValidationJump(
   props: Omit<ComponentProps<typeof Button>, 'className'>,
@@ -128,13 +121,6 @@ export function CommandSuggestion(
   props: Omit<ComponentProps<typeof Button>, 'className'>,
 ) {
   return <Button {...props} className="wk-suggestion" />
-}
-
-/** A button that gives a little under the press. */
-export function PressButton(
-  props: Omit<ComponentProps<typeof Button>, 'className'>,
-) {
-  return <Button {...props} className="wk-press" />
 }
 
 /** The run command's row: tighter while the worker's context is compact. */

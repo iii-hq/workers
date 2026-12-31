@@ -13,13 +13,6 @@ export function ToolTableFrame(
   return <TableFrame {...props} className="px-3" />
 }
 
-/** The narrow column with the entry's icon. */
-export function ToolIconCell(
-  props: Omit<ComponentProps<typeof TableCell>, 'className'>,
-) {
-  return <TableCell {...props} className="w-6 pr-1.5" />
-}
-
 /** A name, a path or an edit; `faint` beside the one that leads the row. */
 export function ToolCodeCell({
   faint = false,
@@ -38,22 +31,6 @@ export function ToolCodeCell({
         faint ? 'text-ink-faint' : 'text-ink',
         className,
       )}
-    />
-  )
-}
-
-/** A size or a time. */
-export function ToolFigureCell({
-  className,
-  ...props
-}: ComponentProps<typeof TableCell> & {
-  /** Layout only (its side of the column). */
-  className?: string
-}) {
-  return (
-    <TableCell
-      {...props}
-      className={cn('text-ink-faint tabular-nums', className)}
     />
   )
 }
