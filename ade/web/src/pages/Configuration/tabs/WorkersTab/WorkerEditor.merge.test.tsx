@@ -19,43 +19,71 @@ const engine = vi.hoisted(() => ({
   beforeWrite: undefined as undefined | (() => void | Promise<void>),
   /** The next read answers with the value of now, but only then. */
   lateAnswer: undefined as undefined | Promise<void>,
+  /** The next write waits for this. */
+  lateWrite: undefined as undefined | Promise<void>,
+  /** Calls under way, without those a test holds back. */
+  open: 0,
 }))
+
+/** Waits for what a test lets go later; it doesn't count as under way. */
+const held = async (until: Promise<void> | undefined) => {
+  engine.open -= 1
+  await until
+  engine.open += 1
+}
+const counted = async <T,>(call: () => Promise<T>): Promise<T> => {
+  engine.open += 1
+  try {
+    return await call()
+  } finally {
+    engine.open -= 1
+  }
+}
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
-    call: async (id: string, payload: { value?: never; expected?: never }) => {
-      if (id === 'configuration::get') {
-        if (engine.failRead) throw new Error('the engine did not answer')
-        const hold = engine.beforeRead
-        engine.beforeRead = undefined
-        await hold?.()
-        const value = structuredClone(engine.value)
-        const late = engine.lateAnswer
-        engine.lateAnswer = undefined
-        await late
-        return { id: 'demo', value }
-      }
-      if (id === 'configuration::set') {
-        await engine.beforeWrite?.()
-        if (engine.failWrite) throw new Error('the disk is full')
-        if (engine.unsupported && 'expected' in payload) {
-          throw Object.assign(new Error('no'), { code: 'EXPECTED_UNSUPPORTED' })
-        }
-        if (
-          engine.compares &&
-          JSON.stringify(payload.expected) !== JSON.stringify(engine.value)
-        ) {
-          throw Object.assign(new Error('changed'), { code: 'VALUE_CHANGED' })
-        }
-        const old_value = engine.value
-        engine.value = structuredClone(payload.value) as never
-        engine.writes.push(payload.value)
-        return { old_value, new_value: structuredClone(engine.value) }
-      }
-      throw new Error(`unexpected call ${id}`)
-    },
+    call: (id: string, payload: { value?: never; expected?: never }) =>
+      counted(() => answer(id, payload)),
   }),
 }))
+
+const answer = async (
+  id: string,
+  payload: { value?: never; expected?: never },
+) => {
+  if (id === 'configuration::get') {
+    if (engine.failRead) throw new Error('the engine did not answer')
+    const hold = engine.beforeRead
+    engine.beforeRead = undefined
+    await hold?.()
+    const value = structuredClone(engine.value)
+    const late = engine.lateAnswer
+    engine.lateAnswer = undefined
+    await held(late)
+    return { id: 'demo', value }
+  }
+  if (id === 'configuration::set') {
+    await engine.beforeWrite?.()
+    const late = engine.lateWrite
+    engine.lateWrite = undefined
+    await held(late)
+    if (engine.failWrite) throw new Error('the disk is full')
+    if (engine.unsupported && 'expected' in payload) {
+      throw Object.assign(new Error('no'), { code: 'EXPECTED_UNSUPPORTED' })
+    }
+    if (
+      engine.compares &&
+      JSON.stringify(payload.expected) !== JSON.stringify(engine.value)
+    ) {
+      throw Object.assign(new Error('changed'), { code: 'VALUE_CHANGED' })
+    }
+    const old_value = engine.value
+    engine.value = structuredClone(payload.value) as never
+    engine.writes.push(payload.value)
+    return { old_value, new_value: structuredClone(engine.value) }
+  }
+  throw new Error(`unexpected call ${id}`)
+}
 
 let form: ConfigFormProps
 vi.mock('@/lib/ui-slots', () => ({
@@ -90,9 +118,15 @@ let container: HTMLDivElement
 let root: Root
 let queries: QueryClient
 
-/** Calls answer, and the query client tells the page in a timer of its own. */
-const settle = () =>
-  act(async () => void (await new Promise((done) => setTimeout(done, 20))))
+/**
+ * Until no call is under way and the page has taken in every answer: the query
+ * client passes those on in a timer of its own, a turn after the call.
+ */
+const settle = async () => {
+  for (let quiet = 0; quiet < 3; quiet = engine.open > 0 ? 0 : quiet + 1) {
+    await act(async () => void (await new Promise((next) => setTimeout(next))))
+  }
+}
 const button = (name: string) =>
   [...container.querySelectorAll('button')].find(
     (item) => (item.getAttribute('aria-label') ?? item.textContent) === name,
@@ -136,6 +170,8 @@ beforeEach(async () => {
   engine.beforeRead = undefined
   engine.beforeWrite = undefined
   engine.lateAnswer = undefined
+  engine.lateWrite = undefined
+  engine.open = 0
   queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   container = document.createElement('div')
   document.body.append(container)
@@ -249,14 +285,16 @@ describe('WorkerEditor when the entry changes while it is open', () => {
   it('takes a change it was told of during a write that failed', async () => {
     edit({ limit: 5 })
     engine.failWrite = true
-    engine.beforeWrite = async () => {
-      engine.value = { ...engine.value, mode: 'slow' }
-      queries.setQueryData(configurationKeys.rawValue('demo'), engine.value)
-      // Long enough for the page to have looked at it.
-      await new Promise((done) => setTimeout(done, 10))
-      expect(form.value).toMatchObject({ mode: 'fast' })
-    }
+    let refuse = () => {}
+    engine.lateWrite = new Promise((done) => {
+      refuse = done
+    })
     await press('Save changes')
+    engine.value = { ...engine.value, mode: 'slow' }
+    await readAgain()
+    // Not while the write is under way.
+    expect(form.value).toMatchObject({ mode: 'fast' })
+    refuse()
     await settle()
     expect(container.textContent).toContain('the disk is full')
     expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
