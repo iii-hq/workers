@@ -1752,24 +1752,14 @@ export function Composer({
       />
     ) : null
   const permissionPicker = permissionNote ? (
-    <span
-      className="composer-fold flex shrink-0 items-center"
-      data-fold="permission-note"
-    >
-      <PermissionNotePill note={permissionNote} />
-    </span>
+    <PermissionNotePill note={permissionNote} />
   ) : permissionModeDecides ? (
-    <span
-      className="composer-fold flex shrink-0 items-center"
-      data-fold="permissions"
-    >
-      <PermissionModePicker
-        value={permissionMode}
-        onChange={onPermissionModeChange}
-        disabled={optionsDisabled}
-        loading={permissionModeLoading}
-      />
-    </span>
+    <PermissionModePicker
+      value={permissionMode}
+      onChange={onPermissionModeChange}
+      disabled={optionsDisabled}
+      loading={permissionModeLoading}
+    />
   ) : null
 
   /* The strip on top of the card, at every width: the folder, the branch and,
@@ -2049,7 +2039,15 @@ export function Composer({
                   />
                 </span>
               ) : null}
-              {below ? null : permissionPicker}
+              {/* It folds only here: the row under a new chat's box has room. */}
+              {permissionPicker && !below ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold={permissionNote ? 'permission-note' : 'permissions'}
+                >
+                  {permissionPicker}
+                </span>
+              ) : null}
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
               {showTray && !below ? null : harnessPicker}

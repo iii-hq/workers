@@ -406,7 +406,10 @@ describe('the composer', () => {
       container.querySelector(
         '.composer-context-row [aria-label="approval mode"]',
       )
-    expect(row(await composer(fresh))).toBeTruthy()
+    const decides = row(await composer(fresh))
+    expect(decides).toBeTruthy()
+    // It folds in the box's crowded line only; the row has room for it whole.
+    expect(decides?.closest('.composer-fold')).toBeNull()
     const agentOptions = handle({ ...codex, autoAllow: true })
     const other = await composer({ ...fresh, agentOptions })
     expect(other.querySelector('.composer-context-row')).toBeTruthy()
