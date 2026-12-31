@@ -211,7 +211,9 @@ pub(super) fn linked_in(text: &str) -> Vec<PullRequest> {
             .into(),
         false => Cow::Borrowed(text),
     };
-    links_in(&text).map(|(pull_request, _)| pull_request).collect()
+    links_in(&text)
+        .map(|(pull_request, _)| pull_request)
+        .collect()
 }
 
 /// The ids of the calls in `content` that create a pull request, also through
