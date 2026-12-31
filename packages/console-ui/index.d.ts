@@ -851,8 +851,8 @@ export interface LookParts {
 }
 
 /** One mode of a theme: some of the design system's colors by their names
- *  (`background`, `primary`, `sidebar` …), each `#rrggbb` or `oklch(L C H)`.
- *  What it leaves out is worked out from the others. */
+ *  (`background`, `primary`, `sidebar` …), each as hex, `rgb()`, `hsl()` or
+ *  `oklch()`. What it leaves out is worked out from the others. */
 export interface LookColors {
   colors: Record<string, string>
   /** Colors of code (`keyword`, `string` …). Left out: the console's own. */
