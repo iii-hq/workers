@@ -130,6 +130,14 @@ const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 /** The requests that ask the person something, which no widget may: some host asks before each. */
 const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
 
+/** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
+function badChatText(value) {
+  const text = typeof value === 'string' ? value : ''
+  const most = catalog.limits.maxChatTextChars
+  if (/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) && text.length <= most) return null
+  return `text is a string of 1 to ${most} characters`
+}
+
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
 
@@ -939,19 +947,18 @@ class TestHost {
         return this._respond(reqId, true, saved)
       }
       case 'chatStart': {
-        const text = typeof args.text === 'string' ? args.text : ''
-        const most = catalog.limits.maxChatTextChars
-        // Control characters and U+FFFC go: a text of nothing else is an empty one.
-        if (!/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) || text.length > most) {
-          return this._error(reqId, 'invalid', `text is a string of 1 to ${most} characters`)
-        }
-        return this._openChat(reqId, args)
+        const why = badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
       }
-      case 'chatOpen':
+      case 'chatOpen': {
         if (typeof args.session !== 'string' || !args.session) {
           return this._error(reqId, 'invalid', 'session is the id of a conversation')
         }
-        return this._openChat(reqId, args)
+        // An app of an older catalogue doesn't know the text: it opens the conversation without it.
+        if (this.catalog < 9) return this._openChat(reqId, { session: args.session })
+        const why = args.text === undefined || args.text === null ? null : badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
+      }
       case 'micStart':
         return this._startMic(reqId, args)
       case 'micSend': {
@@ -1937,6 +1944,17 @@ class TestHost {
     const node = this.find(target)
     this._movable(node, region)
     await this.emit(node.id, 'region', region.slice())
+  }
+
+  /** One finger scrolls the page of a RemoteScreen (catalogue 9), `up` or `down`: once per gesture, and at each turn in it. */
+  async drag(target, way) {
+    const { id, type, props } = this.find(target)
+    if (type !== 'RemoteScreen') throw new Error(`drag: node ${id} is a ${type}`)
+    if (!catalog.enums.dragWay.includes(way)) throw new Error(`drag: ${JSON.stringify(way)} is not up or down`)
+    if (props?.mode === 'view')
+      throw new Error(`drag: RemoteScreen ${id} is only shown (mode view): no finger scrolls it`)
+    this._touchable('drag', id)
+    await this.emit(id, 'drag', [way])
   }
 
   /** Throws when the person could not bring `region` of the picture of `node` (of a `row`) in view. */
