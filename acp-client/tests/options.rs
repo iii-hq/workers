@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
@@ -11,6 +13,7 @@ use acp_client::configuration::reload;
 use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
+use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
 use support::{FakeHost, Started, boot, boot_with, eventually, fast_run, options};
 
@@ -1960,4 +1963,110 @@ async fn a_reset_the_agent_lists_no_mode_for_waits_until_it_does() {
     assert_eq!(given(&s), ["auto", "default"]);
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
+}
+
+/// The chat "s1" as an earlier worker left it: its agent session is in `now`,
+/// which nobody picked, and its row has what `row` says.
+async fn left_in(s: &Started, now: &str, row: Value) {
+    run(s, "s0", "t0").await;
+    let mut stored = s.host.state_value(SESSION_SCOPE, "s0").unwrap();
+    stored["session_id"] = json!("s1");
+    stored.as_object_mut().unwrap().remove("start_mode");
+    for (key, value) in row.as_object().unwrap() {
+        stored[key] = value.clone();
+    }
+    s.host.set_state_value(SESSION_SCOPE, "s1", stored);
+    let record = json!({"session_id": "s1", "agent": "fake", "rev": 1,
+        "values": {"mode": now}, "waiting": [], "picks": []});
+    s.host.set_state_value(SCOPE, "s1", record);
+}
+
+/// `codex(start)`, whose session is in `now` when it is resumed.
+fn resumed_in(start: &str, now: &str) -> Value {
+    let mut script = codex(start);
+    script["answers"]["session/resume"] =
+        json!({"result": {"configOptions": [select("mode", now, &CODEX)]}});
+    script
+}
+
+/// Prevents: a session from before its start mode was kept that leaves
+/// `read-only` once the chat's permission mode sets the agent's.
+#[tokio::test]
+async fn an_older_session_in_read_only_stays_there() {
+    for (now, wanted) in [
+        ("read-only", vec![]),
+        // Any other doesn't say how strict it was meant to be.
+        ("agent-full-access", vec!["workspace-write"]),
+    ] {
+        let script = resumed_in("agent-full-access", now);
+        let s = following(script, json!({}), "full").await;
+        left_in(&s, now, json!({})).await;
+        on(&s, "manual");
+        let shown = wanted.first().copied().unwrap_or(now);
+        assert_eq!(value(&get(&s, "s1").await, "mode"), shown);
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), wanted, "{now}");
+    }
+}
+
+/// Prevents: an agent that stays in the mode the chat had set, because the
+/// worker took its going back for done.
+#[tokio::test]
+async fn a_start_mode_the_agent_does_not_take_is_set_again_with_the_next_turn() {
+    let now = |mode: &str| json!({"result": {"configOptions": [select("mode", mode, &CODEX)]}});
+    let mut script = codex("agent");
+    let answers = ["workspace-write", "workspace-write", "agent"];
+    script["answers"]["session/set_config_option"] = answers.map(now).into_iter().collect();
+    let s = following(script, json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    on(&s, "full");
+    for turn in ["t2", "t3", "t4"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed");
+    }
+    assert_eq!(given(&s), ["workspace-write", "agent", "agent"]);
+}
+
+/// Prevents: a value nobody picked that is back in force one turn later,
+/// because it could not be dropped and nobody tried again.
+#[tokio::test]
+async fn a_value_nobody_picked_is_dropped_before_the_chats_mode_counts_as_left() {
+    let script = resumed_in("agent", "workspace-write");
+    let s = following(script, json!({}), "full").await;
+    let set_by_chat = json!({"mode_by_chat": true, "start_mode": "agent"});
+    left_in(&s, "workspace-write", set_by_chat).await;
+    // The harness doesn't say where the chat runs, so nothing is written.
+    let away = Arc::new(AtomicBool::new(true));
+    let gone = away.clone();
+    s.host
+        .answer_with("session::get", move |_| match gone.load(Ordering::SeqCst) {
+            true => Err("timeout".into()),
+            false => Ok(json!({"meta": {"harness": "acp-fake"}})),
+        });
+    let state = || {
+        let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+        let record = s.host.state_value(SCOPE, "s1").unwrap();
+        (
+            row["mode_by_chat"] == true,
+            record["values"]["mode"].clone(),
+        )
+    };
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(state(), (true, json!("workspace-write")));
+    away.store(false, Ordering::SeqCst);
+    run(&s, "s1", "t2").await;
+    assert_eq!(state(), (false, Value::Null));
+    run(&s, "s1", "t3").await;
+    assert_eq!(given(&s), ["agent"]);
+}
+
+/// Prevents: windows told a permission mode the chat had before, as something
+/// else was still read after it.
+#[tokio::test]
+async fn the_chats_mode_is_read_last_before_it_is_told() {
+    let s = following(codex("agent"), json!({}), "manual").await;
+    run(&s, "s1", "t1").await;
+    let before = s.host.calls().len();
+    get(&s, "s1").await;
+    let calls = s.host.calls();
+    assert_eq!(calls.last().unwrap().0, GATE, "{:?}", &calls[before..]);
 }
