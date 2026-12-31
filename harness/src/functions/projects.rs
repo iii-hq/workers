@@ -35,7 +35,10 @@ pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of f
      skip_permissions, worktree, scripts?, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
-     counts, as off). Without `version: 2` it answers the old saved-folder \
+     counts, as off); worktree is { mode: \"inherit\" | \"on\" | \"off\", base?, from_remote? }, whether new \
+     chats there are to get a git worktree of their own (inherit: the Chat settings' worktrees.new_chats). \
+     The client that starts the chat makes it and runs the scripts; the harness only stores both. \
+     Without `version: 2` it answers the old saved-folder \
      list, kept for apps released before projects.";
 pub const CREATE_ID: &str = "harness::projects::create";
 pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { name, color, folders, account?, \
@@ -45,8 +48,10 @@ pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { n
      (bad_setting, bad_tokens otherwise); skip_permissions is { mode: \"inherit\" } (the default: the \
      global Chat setting), { mode: \"on\" } (Claude Code runs with --dangerously-skip-permissions in the \
      project's conversations) or { mode: \"off\" } (it always asks), bad_setting with field \
-     \"skip_permissions\" otherwise; bring_existing stamps the root conversations already in its \
-     folders. Answers { project, moved }.";
+     \"skip_permissions\" otherwise; worktree is { mode: \"inherit\" } (the default: the Chat settings' \
+     worktrees.new_chats), { mode: \"on\" } or { mode: \"off\" }, with base? and from_remote?: the client \
+     that starts a chat makes its git worktree and runs the scripts, the harness only stores both; \
+     bring_existing stamps the root conversations already in its folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
      worktree and scripts (the whole list) are checked as on create (bad_setting); \

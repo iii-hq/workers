@@ -31,8 +31,10 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
-     `worktrees.new_chats` (false by default) gives a new chat a git worktree of its own in every \
-     project that inherits it, from the remote's newest commit unless `from_remote` is false. \
+     `worktrees.new_chats` (false by default) asks for a git worktree of its own for each new chat, in every \
+     project that inherits it, from the remote's newest commit unless `from_remote` is false; the client \
+     that starts the chat makes it (the harness does not apply it to sends: a chat that an agent, a script \
+     or another worker starts with one gets none). \
      `worktrees.tidy_after_days` (null by default: never) removes worktrees made for chats that nobody \
      used for that many days, when nothing gets lost with them.";
 pub const SET_ID: &str = "harness::chat-settings::set";

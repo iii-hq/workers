@@ -1624,7 +1624,8 @@ naming it (`claude_code`, `claude_code.<key>` or
 
 `worktrees` is `{ new_chats, from_remote, tidy_after_days }`: whether new
 chats get a git worktree of their own in the projects that inherit it (`false`
-until someone turns it on), whether its base branch is fetched first (`true`),
+until someone turns it on; the client that starts the chat makes it, the
+harness does not apply it to sends), whether its base branch is fetched first (`true`),
 and after how many days without use a worktree is removed (a whole number from
 1 to 365; `null`, the default: never). It is stored in `harness-chat` and
 always in the answer, like `claude_code`.
