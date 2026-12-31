@@ -129,7 +129,11 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
     setChosen((now) => (now.includes(to) ? now.filter((x) => x !== to) : now.length < MOST ? [...now, to] : now))
   const step = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('input:not(:disabled), [role="checkbox"]')]
+    const stops = [
+      ...e.currentTarget.querySelectorAll<HTMLElement>(
+        'input:not([aria-hidden]), [role="checkbox"]:not([aria-disabled="true"])',
+      ),
+    ]
     const next = stops[stops.indexOf(e.target as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)]
     if (!next) return
     e.preventDefault()

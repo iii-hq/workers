@@ -81,7 +81,8 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
         })
         focus()
       },
-      forward: setForwarding,
+      // Once the menu is away: it would take the focus back.
+      forward: (m) => void setTimeout(() => setForwarding(m)),
     }
     if (thread) return both
     return {
@@ -293,7 +294,7 @@ export function Conversation({
       element.scrollTop = v.top + (element.scrollHeight - v.height)
     } else if (v.last !== last?.id) {
       if (v.stick) toEnd()
-      else if (last && !last.happened) setBelow((n) => n + 1)
+      else if (last && !last.happened && !last.mine) setBelow((n) => n + 1)
     }
     v.first = first
     v.last = last?.id
@@ -474,26 +475,26 @@ export function Conversation({
           {body}
         </div>
       </div>
-      {!atEnd && loaded && messages.length > 0 ? (
-        <Button
-          className="tc-to-end"
-          onClick={() => {
-            kept.current = false
-            setBelow(0)
-            if (talk?.moreAfter) {
-              view.current.placed = false
-              void model.latest(c.id)
-            } else toEnd(true)
-          }}
-          size="sm"
-          type="button"
-          variant={below > 0 ? 'primary' : 'secondary'}
-        >
-          <ArrowDown size={16} />
-          {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
-        </Button>
-      ) : null}
       <div className="tc-foot">
+        {!atEnd && loaded && messages.length > 0 ? (
+          <Button
+            className="tc-to-end"
+            onClick={() => {
+              kept.current = false
+              setBelow(0)
+              if (talk?.moreAfter) {
+                view.current.placed = false
+                void model.latest(c.id)
+              } else toEnd(true)
+            }}
+            size="sm"
+            type="button"
+            variant={below > 0 ? 'primary' : 'secondary'}
+          >
+            <ArrowDown size={16} />
+            {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
+          </Button>
+        ) : null}
         {canWrite ? (
           <>
             <Composer

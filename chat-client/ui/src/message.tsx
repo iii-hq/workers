@@ -24,6 +24,7 @@ import { Files } from './files'
 import { ForwardCard } from './forward'
 import { Smile } from './icons'
 import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
+import { sameDay } from './order'
 import { Previews } from './previews'
 import { Line, Text } from './rich'
 import { useScreen } from './screen'
@@ -99,7 +100,10 @@ export const MessageRow = memo(function MessageRow({
       {m.saved ? <Bookmark aria-label="Saved for later" className="tc-message__mark" size={16} /> : null}
       {m.reminder === null ? null : (
         <span className="tc-message__due" title={when.full(m.reminder)}>
-          <Clock aria-label="Reminder" size={16} /> {when.short(m.reminder)}
+          <Clock aria-label="Reminder" size={16} />{' '}
+          {sameDay(m.reminder, Date.now())
+            ? when.time(m.reminder)
+            : `${when.short(m.reminder)}, ${when.time(m.reminder)}`}
         </span>
       )}
     </>
