@@ -84,7 +84,6 @@ pub const READ: &[&str] = &[
     "database::listTables",
     "database::describeTable",
     "database::describeSchema",
-    "database::health",
     // Problems.
     "sentinel::status",
     "sentinel::groups::list",
@@ -97,7 +96,6 @@ pub const READ: &[&str] = &[
     "workflow::list",
     "workflow::status",
     "eval::status",
-    "eval::result",
     // Work.
     "github::info",
     "github::pending",
@@ -151,7 +149,6 @@ pub const READ: &[&str] = &[
     "widgets::list",
     "widgets::read",
     "iii-cloud::alerts",
-    "iii-cloud::handoffs",
     "iii-cloud::check::get",
     "iii-cloud::environments::options",
     // Machines.
@@ -226,11 +223,17 @@ pub const READ_AND_MORE: &[&str] = &[
     "iii-cloud::status",
     // Fetches a commit into the person's folder.
     "iii-cloud::version::changes",
+    // Runs git in each folder that has one.
+    "iii-cloud::handoffs",
+    // Shows the statements that run now, with the values in them, whoever sent them.
+    "database::health",
+    // Has every question and answer of the run, whole.
+    "eval::result",
 ];
 
-/// What some of [`READ`] may be given that makes more of it than a read. An answer
-/// that was kept is asked for anew, which takes from the calls GitHub gives the
-/// person in an hour.
+/// What some of [`READ`] may be given that makes more of it than a read. For GitHub,
+/// an answer that was kept is asked for anew, which takes from the calls it gives the
+/// person in an hour. For Sentinel, each problem comes with what an agent wrote of it.
 const MORE_WITH: &[(&str, &[&str])] = &[
     ("github::item", &["fresh"]),
     ("github::pending", &["fresh"]),
@@ -238,12 +241,14 @@ const MORE_WITH: &[(&str, &[&str])] = &[
     ("github::pr::artifacts", &["fresh"]),
     ("github::pr::files", &["fresh"]),
     ("github::repo::overview", &["fresh"]),
+    ("sentinel::groups::list", &["with_diagnosis"]),
 ];
 
 /// Called when something happened, and observing them does nothing but hear it.
 /// Not here, and so in no widget: what makes something as it is observed (a route,
 /// a trigger on a table, a schedule, a webhook, a place in a queue), what waits for
-/// its observers' answers, and what tells what was said, run or logged
+/// its observers' answers, what makes its worker work harder while it is observed
+/// (`system::on-sample`, once a second instead of every ten), and what tells what was said, run or logged
 /// (`session`, `harness`, `shell`, `iii-cloud::on-change` with the log of a run).
 pub const TELLS: &[&str] = &[
     "engine::on-functions-changed",
@@ -272,7 +277,6 @@ pub const TELLS: &[&str] = &[
     "kanban::on-comment",
     "canvas::on-change",
     "canvas::on-notes",
-    "system::on-sample",
 ];
 
 /// Whether the metadata a function was registered with says that it only reads.
@@ -380,6 +384,7 @@ mod tests {
             "tmux::on-changed",
             "iii-cloud::on-change",
             "shell::on-job-finished",
+            "system::on-sample",
         ] {
             assert!(!TELLS.contains(&id), "{id}");
         }
@@ -403,6 +408,8 @@ mod tests {
             "storage::getObject",
             "web::fetch",
             "shell::fs::read",
+            "database::health",
+            "eval::result",
         ] {
             assert!(!READ.contains(&id), "{id}");
         }
@@ -430,6 +437,10 @@ mod tests {
                 json!({ "options": " {\"fresh\": true}" }),
             ),
             ("github::pending", json!({ "fresh": { "fresh": false } })),
+            (
+                "sentinel::groups::list",
+                json!({ "status": ["open"], "withDiagnosis": true }),
+            ),
             ("orders::list", json!({ "noCache": true })),
             ("orders::list", json!({ "no-cache": {} })),
         ] {
@@ -438,6 +449,7 @@ mod tests {
         for (id, given) in [
             ("github::pending", json!({ "repo": "acme/shop" })),
             ("github::pending", json!({ "fresh": false })),
+            ("sentinel::groups::list", json!({ "status": ["open"] })),
             ("github::pending", json!({ "fresh": null })),
             ("github::pending", json!({ "state": "fresh" })),
             ("github::search::issues", json!({ "query": "{fresh" })),
