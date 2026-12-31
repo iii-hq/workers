@@ -405,7 +405,8 @@ async fn a_place_before_what_is_not_on_the_line_is_refused() {
                 there,
             });
             assert!(!bench.showing.take(&change.id, showing::Seen::Rows(refuses)));
-            // Nor does a window with other rows show what the agent hears was refused.
+            // No window gets it again, nor shows what the agent hears was refused.
+            assert!(changes(&bench.showing).is_empty());
             let other = showing::Seen::Rows(seen(true, false));
             assert!(!bench.showing.take(&change.id, other));
         };

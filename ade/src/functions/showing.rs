@@ -152,8 +152,10 @@ impl Showing {
     /// The changes windows can still take, oldest first.
     pub(super) fn open(&self) -> Vec<Change> {
         let open = held(&self.open);
-        let in_time = open.iter().filter(|one| one.is_in_time());
-        in_time.map(|one| one.change.clone()).collect()
+        let can_be_taken =
+            |one: &&Open| one.is_in_time() && !one.seen.as_ref().is_some_and(Seen::refuses);
+        let still = open.iter().filter(can_be_taken);
+        still.map(|one| one.change.clone()).collect()
     }
 
     /// Only with the turn: nobody waits for what this drops.

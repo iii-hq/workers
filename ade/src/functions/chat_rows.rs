@@ -37,7 +37,7 @@ pub const ARRANGE_DOES: &str = "Arrange what a row of the chat list shows, and w
     person, done) always stands at the end of the top line and can't be moved or hidden. What \
     comes after a `spacer` stands on the right; a `spacer` you name replaces the ones on its line. \
     A row with no project on top names the harness there by itself, or the model. `reset` is iii's \
-    own arrangement, not what the person had; for that they press Undo, which you can't. It shows \
+    own arrangement, not what the person had; for that there is Undo on the screen. It shows \
     where this chat is open, over what the person arranged, with Undo and Keep. `arrangement` in \
     the answer is what the rows have now, in the form this function takes. Tell the person what \
     `note` says. At most 4 changes a minute, counted together with `ade::themes::set`.";
