@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.1
+
+- **`native-ui`** and **`iii-native-ui`** settle where the person opens the screen before writing it. The ADE doesn't draw a
+  native screen and the iii app doesn't show an ADE page, and neither skill said so: a person in the ADE got a screen they
+  couldn't see there. `native-ui` reads where the conversation comes from (`session::get`, `metadata.surface`): in the iii
+  app it goes on and says where the screen opens, and in the ADE it lets the person choose between it and an ADE page.
+  Claude Code can't tell where its user is, so it asks when they didn't say.
+
+## 0.4.0
+
+- The kit brings the **`ui-simulator`** worker, which shows and uses a worker's screen on a phone, a tablet and a computer,
+  and at every width between them, before a person opens it. Installing the kit adds it to the compose file.
+- **`native-ui`**, a skill for iii's own agents: the same screen as `iii-native-ui` makes, with function calls only.
+  `iii-native-ui` runs the `iii` CLI in a shell, which the harness doesn't let its agents do.
+- **`iii-native-ui`** looks at the screen with `ui-simulator` before the worker starts, and says how a page follows its
+  width. It said "no layout per device", which gave a computer the phone's page, stretched.
+
+## 0.3.3
+
+- **`iii-native-ui`** takes the SDK from npm. It copied it from one commit of `iii-hq/workers` written in the skill,
+  which had catalogues 1 and 2 while the skill taught up to 5: the components from 3 on weren't there. The worker's
+  workspace also exempts the SDK from pnpm's minimum release age, which takes an older version without a word, and the
+  build block says when npm has a newer one. `git` is no longer needed. A worker that holds a copy keeps it until the
+  user says otherwise.
+
 ## 0.3.2
 
 - **`iii-backend`** follows `iii/base` 0.1.3: one worker per domain, in the language of the domain's ready library. It

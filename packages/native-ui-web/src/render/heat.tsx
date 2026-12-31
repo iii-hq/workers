@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { catalog } from '../host/catalog'
 import { common, hueColor, ItemContext, subscribed, useFire } from './core'
-import { useBox } from './files'
+import { pointIn, useBox } from './files'
 import { useTextWidth } from './measure'
 import type { NodeComponent, NodeProps } from './node'
 import { isTap, Readout, say, toneOf, useReadout } from './parts'
@@ -164,9 +164,9 @@ function HeatGrid({ p, parent }: NodeProps): ReactNode {
     return say(rows[r], columns[i % columns.length], what)
   }
   const under = (e: MouseEvent | PointerEvent): number | null => {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const x = e.clientX - box.left - labels + (scroller.current?.scrollLeft ?? 0)
-    const y = e.clientY - box.top - head
+    const at = pointIn(e, e.currentTarget as HTMLElement)
+    const x = at.x - labels + (scroller.current?.scrollLeft ?? 0)
+    const y = at.y - head
     if (x < -24 || y < -24 || x > across + 24 || y > rows.length * stepY + 24 || !shown || !rows.length) return null
     const c = Math.min(shown - 1, Math.max(0, Math.floor(x / stepX))) + from
     return Math.min(rows.length - 1, Math.max(0, Math.floor(y / stepY))) * columns.length + c

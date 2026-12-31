@@ -106,6 +106,9 @@ pub enum RunStatus {
     /// No usable judge (not deployed, no provider, or failing). Drive with
     /// `browser::elements` + `browser::act`; `page` is the current table.
     JudgeUnavailable,
+    /// A person has the page: nothing more was done, and `reason` says how to go
+    /// on.
+    Held,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -534,6 +537,7 @@ mod tests {
             checked: None,
             selected: None,
             expanded: None,
+            written: false,
             operations: ops.iter().map(|s| s.to_string()).collect(),
             input_type: None,
             name: None,

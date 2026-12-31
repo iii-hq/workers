@@ -1,8 +1,9 @@
 /* Generate's options, beside the button: a shadcn popover naming the model
-   and reasoning effort that write the message (each a row that opens its
-   own list, and a pick saves at once into the worker's `commit_messages`
-   settings) and the repository instructions, with the full settings a
-   click away. */
+   that writes the message and, when one is picked here, its reasoning effort
+   (each a row that opens its own list, and a pick saves at once into the
+   worker's `commit_messages` settings) and the repository instructions, with
+   the full settings a click away. With no pick the router's small model
+   writes, with an effort of its own. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { IconButton, List, Popover, PopoverContent, PopoverTrigger, SearchField, Separator } from '@iii-dev/console-ui'
@@ -70,20 +71,12 @@ type Page = 'main' | 'model' | 'thinking'
 export function GenerateOptions({
   host,
   config: read,
-  model: readModel,
-  usesChatDefault: readUsesChat,
-  chatModel,
   onReload,
   onOpenSettings,
 }: {
   host: Host
   /** The worker's settings; null on a worker without them (only Settings then). */
   config: CommitMessageConfig | null
-  /** The model Generate will use. */
-  model: string | null
-  usesChatDefault: boolean
-  /** The chat composer's model, used when none is set here. */
-  chatModel: string | null
   onReload: () => void
   onOpenSettings: () => void
 }) {
@@ -103,9 +96,6 @@ export function GenerateOptions({
     if (caughtUp) setSaved(null)
   }, [read, saved])
   const config = read && saved ? { ...read, ...saved } : read
-  const pickedModel = saved !== null && 'model' in saved
-  const model = pickedModel ? (saved.model ?? chatModel) : readModel
-  const usesChatDefault = pickedModel ? saved.model === null : readUsesChat
 
   // The catalog, read once a popover opens on it.
   useEffect(() => {
@@ -148,13 +138,13 @@ export function GenerateOptions({
 
   const stored = config?.model ?? null
   // The catalog's name for it (Claude Sonnet 5.5) once read, else the id.
-  const modelName = model ? (models?.find((choice) => choice.id === model)?.label ?? modelLabel(model)) : 'None'
+  const modelName = stored ? (models?.find((choice) => choice.id === stored)?.label ?? modelLabel(stored)) : 'Default'
   const levelsOfModel = (id: string | null) => models?.find((choice) => choice.id === id)?.levels
-  const levels = levelsOfModel(model)
+  const levels = levelsOfModel(stored)
   /** Saves the model, and the level only where the model does not have it. */
-  const saveModel = (next: string | null) => {
+  const saveModel = (next: string) => {
     const thinking = config?.thinking ?? 'low'
-    const kept = levelFor(thinking, levelsOfModel(next ?? chatModel))
+    const kept = levelFor(thinking, levelsOfModel(next))
     void save({ model: next, ...(kept === thinking ? {} : { thinking: kept }) })
   }
   const lowered = query.trim().toLowerCase()
@@ -200,27 +190,27 @@ export function GenerateOptions({
           type="button"
           className="shui-gen-row"
           disabled={config === null}
-          aria-label={`Model: ${modelName}${usesChatDefault && model ? ', chat default' : ''}. Change`}
+          aria-label={`Model: ${modelName}. Change`}
           onClick={() => setPage('model')}
         >
           <span className="shui-gen-row-label">Model</span>
-          <span className="shui-gen-row-value" data-stacked={(usesChatDefault && model) || undefined}>
+          <span className="shui-gen-row-value">
             <span className="shui-gen-row-model">{modelName}</span>
-            {usesChatDefault && model ? <span className="shui-gen-row-hint">Chat default</span> : null}
           </span>
           <ChevronRight aria-hidden className="shui-gen-row-caret" />
         </button>
-        <button
-          type="button"
-          className="shui-gen-row"
-          disabled={config === null}
-          aria-label={`Thinking: ${levelLabel(config?.thinking, levels)}. Change`}
-          onClick={() => setPage('thinking')}
-        >
-          <span className="shui-gen-row-label">Thinking</span>
-          <span className="shui-gen-row-value">{levelLabel(config?.thinking, levels)}</span>
-          <ChevronRight aria-hidden className="shui-gen-row-caret" />
-        </button>
+        {stored === null ? null : (
+          <button
+            type="button"
+            className="shui-gen-row"
+            aria-label={`Thinking: ${levelLabel(config?.thinking, levels)}. Change`}
+            onClick={() => setPage('thinking')}
+          >
+            <span className="shui-gen-row-label">Thinking</span>
+            <span className="shui-gen-row-value">{levelLabel(config?.thinking, levels)}</span>
+            <ChevronRight aria-hidden className="shui-gen-row-caret" />
+          </button>
+        )}
       </div>
       <Separator className="shui-gen-sep" />
       <div className="shui-gen-section">
@@ -283,11 +273,11 @@ export function GenerateOptions({
       <List className="shui-gen-list" aria-label="Models">
         {lowered === ''
           ? choiceRow(
-              'chat-default',
+              'default',
               stored === null,
-              'Chat default',
-              chatModel ? `Follows the chat · ${modelLabel(chatModel)}` : 'Follows the chat’s model',
-              () => saveModel(null),
+              'Default',
+              'Router’s small model, else the chat’s',
+              () => void save({ model: null }),
             )
           : null}
         {lowered === '' && shownModels.length > 0 ? <Separator className="shui-gen-sep" /> : null}
