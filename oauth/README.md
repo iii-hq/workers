@@ -116,7 +116,9 @@ iii call oauth::tokens::list
 `unreachable` means that the provider did not answer; the sign-in is kept.
 `blocked` comes with a `reason`, such as `app_secret_missing`. To sign out, call
 `oauth::tokens::remove token=email::support`: it ends the token at the provider,
-where that is possible, and deletes it.
+where that is possible, and deletes it. Google then ends every token this account
+has for the same Google Cloud project, so other tokens of yours may need a new
+sign-in too.
 
 ## Configuration
 
@@ -239,5 +241,9 @@ iii.observe(
 - **The code of a sign-in, its `state` and its cookie may end up in traces of the
   `http` worker.** Each works once, and the code only together with a value that
   never leaves `oauth` (PKCE).
+- **Signing in again doesn't end the earlier sign-in at the provider.** `oauth`
+  replaces its tokens and keeps none of them, but the provider may go on listing it.
+  Ending it could end the new one too, as it does at Google. To have it ended, remove
+  the token before you sign in again, or end it later in your account at the provider.
 - **A sign-in under way is lost when `oauth` restarts.** Start it again. Stored
   tokens are not affected.
