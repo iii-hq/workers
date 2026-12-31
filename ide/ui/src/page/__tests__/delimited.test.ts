@@ -71,6 +71,8 @@ describe('detectDelimiter', () => {
     expect(detectDelimiter('1,5;2,5\n3,5;4,5\n')).toBe(';')
     expect(detectDelimiter('Report\nname;price\napple;1\n')).toBe(';')
     expect(detectDelimiter('1,2\n3,4\n')).toBe(',')
+    expect(detectDelimiter('Name, First;Age;City\nDoe, Jane;5;Bern\nRoe, Al;6;Ulm\n')).toBe(';')
+    expect(detectDelimiter('a,b;c,d\n1,x;y,2\n')).toBe(',')
   })
 
   it('is not misled by a delimiter inside quotes, and falls back to a comma', () => {

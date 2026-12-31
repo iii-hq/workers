@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@iii-dev/console-ui', () => ({
-  ErrorBoundary: ({ children }: { children?: ReactNode }) => <>{children}</>,
   Button: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>,
   Markdown: ({ children }: { children: string }) => <div>{children}</div>,
 }))

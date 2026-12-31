@@ -150,3 +150,7 @@ export function binaryFileOf(path: string): { kind: BinaryKind; mime: string } |
   if (DOCUMENT.test(path)) return { kind: 'document', mime: 'application/octet-stream' }
   return MEDIA_FILES.get(path.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? '') ?? null
 }
+
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown)$/i.test(path)
+}

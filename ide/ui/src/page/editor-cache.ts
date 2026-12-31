@@ -1,3 +1,4 @@
+import type { ReadFileResponse } from './coder'
 import type { EditorCache, EditorCacheEntry } from './EditorPane'
 import { createPaneMemory, paneFolderKey } from './pane-memory'
 import { fileTabId, fileTarget, type TabsState } from './tabs'
@@ -13,12 +14,29 @@ export function refreshCleanEditorCacheEntry(
   entry: EditorCacheEntry,
   content: string,
   revision?: string,
+  read?: ReadFacts,
 ): boolean {
-  if (entry.draft !== entry.savedContent || entry.savedContent === content) return false
+  if (entry.draft !== entry.savedContent) return false
+  const isSame = entry.savedContent === content && (!read || entry.readOnly === read.readOnly)
+  // Also when only its permissions changed: a save writes them back.
+  Object.assign(entry, read)
+  if (isSame) return false
   entry.savedContent = content
   entry.draft = content
   entry.revision = revision ?? entry.revision
   return true
+}
+
+type ReadFacts = Pick<EditorCacheEntry, 'readOnly' | 'mode' | 'size'>
+
+/** What a whole read says about a file besides its text. A write can change it
+    too: a file that was no UTF-8 may be saved as UTF-8. */
+export function readFacts(out: ReadFileResponse): ReadFacts {
+  return {
+    readOnly: readOnlyReason(out),
+    mode: out.mode ?? null,
+    size: out.size ?? null,
+  }
 }
 
 /* ── surviving a remount ──

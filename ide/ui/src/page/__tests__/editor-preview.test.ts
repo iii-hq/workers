@@ -13,7 +13,6 @@ vi.mock('react', async (original) => ({
 vi.mock('@iii-dev/console-ui', () => ({
   Button: () => null,
   CodeEditor: () => null,
-  ErrorBoundary: () => null,
   IconButton: () => null,
   Markdown: () => null,
   Tooltip: () => null,
@@ -30,19 +29,22 @@ vi.mock('../editor-prefs', async (original) => {
 
 type Props = Record<string, unknown>
 
-/** The props of the first element in `node` that `test` accepts. */
-function find(node: unknown, test: (props: Props, type: unknown) => boolean): Props | null {
+/** The first element in `node` whose props and type `test` accepts. */
+function findElement(node: unknown, test: (props: Props, type: unknown) => boolean): { props: Props; key: string | null } | null {
   if (Array.isArray(node)) {
     for (const child of node) {
-      const hit = find(child, test)
+      const hit = findElement(child, test)
       if (hit) return hit
     }
     return null
   }
-  const { props, type } = (node ?? {}) as { props?: Props; type?: unknown }
-  if (typeof node !== 'object' || props === undefined) return null
-  return test(props, type) ? props : find(props.children, test)
+  const element = node as { props?: Props; type?: unknown; key: string | null } | null
+  if (typeof element !== 'object' || element?.props === undefined) return null
+  const { props, key } = element
+  return test(props, element.type) ? { props, key } : findElement(props.children, test)
 }
+
+const find = (node: unknown, test: (props: Props, type: unknown) => boolean) => findElement(node, test)?.props ?? null
 
 function open(relPath: string, file: object, more: Props = {}, windowed?: object) {
   const cache: EditorCache = new Map()
@@ -69,6 +71,7 @@ function open(relPath: string, file: object, more: Props = {}, windowed?: object
     cache,
     call,
     preview: () => find(pane.result, (p) => 'onShowSource' in p),
+    previewKey: () => findElement(pane.result, (p) => 'onShowSource' in p)?.key,
     guard: () => find(pane.result, (_, type) => type === PreviewGuard),
     editor: () => find(pane.result, (p) => 'onViewStateChange' in p),
     toggle: () => find(pane.result, (p) => p.label === 'Show source' || p.label === 'Show preview'),
@@ -263,9 +266,36 @@ describe('a file with a preview in the editor', () => {
     await vi.waitFor(() => expect(table.preview()).not.toBeNull())
     const entry = table.cache.get('a.csv')
     if (entry) entry.savedContent = entry.draft = 'b\n'
+    const key = table.previewKey()
     table.again({ cacheEpoch: 1 })
     expect(table.preview()).toMatchObject({ contents: 'b\n' })
+    // Another key would mount it again, and the keyboard would be gone.
+    expect(table.previewKey()).toBe(key)
     expect(table.call).toHaveBeenCalledTimes(1)
+  })
+
+  it('changes a picture in place when it is written again, and starts a film over', async () => {
+    const bytes = { size: 6, offset: 0, length: 6, content: btoa('\0\0ftyp'), mtime: 1, eof: true }
+    for (const [path, stays] of [['a.png', true], ['a.mp4', false]] as const) {
+      const pane = open(path, bytes)
+      const shown = () => findElement(pane.guard()?.children, (p) => 'file' in p)
+      await vi.waitFor(() => expect(shown()).not.toBeNull())
+      const { key } = shown() ?? {}
+      const entry = pane.cache.get(path)
+      if (entry?.file) entry.file = { ...entry.file, url: 'blob:y' }
+      pane.again({ cacheEpoch: 1 })
+      expect(shown()?.props.file).toMatchObject({ url: 'blob:y' })
+      expect(shown()?.key === key).toBe(stays)
+    }
+  })
+
+  it('opens the preview again for a table that is no UTF-8', async () => {
+    const table = open('a.csv', { ...text('caf\ufffd\n'), is_utf8: false })
+    await vi.waitFor(() => expect(table.preview()).toMatchObject({ lossy: true }))
+    ;(table.toggle()?.onClick as () => void)()
+    expect(table.preview()).toBeNull()
+    table.again({ previewRequest: { seq: 1 } })
+    expect(table.preview()).not.toBeNull()
   })
 
   it('says how much of a large file was read, and how well', async () => {

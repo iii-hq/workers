@@ -47,6 +47,17 @@ function isLowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff
 }
 
+/**
+ * The line under a hit's title that says why it was found: the message, else
+ * the pull request or the branch. A title hit marks its title instead.
+ */
+function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
+  if (hit.snippet) return focusSnippet(hit.snippet.text, hit.snippet.ranges)
+  const pr = hit.pull_request
+  const text = pr ? `${pr.repo}#${pr.number}` : hit.branch
+  return text ? { text, ranges: [] } : undefined
+}
+
 export interface SearchableChat {
   id: string
   title: string
@@ -55,9 +66,10 @@ export interface SearchableChat {
 }
 
 /**
- * Rows for the hits that name a chat the sidebar shows, in the server's
- * order. A hit outside that list (a side chat, a sub-agent, an old chat the
- * sidebar never paged in) has nowhere to open, so it is left out.
+ * Rows for the hits among `chats`, in the server's order: the chats the
+ * sidebar shows and the older ones it has not loaded (`withUnlistedChats`).
+ * Any other hit has no row of its own: a side chat shows in its
+ * conversation's side panel.
  */
 export function chatSearchEntries(
   hits: readonly SessionSearchHit[],
@@ -78,9 +90,7 @@ export function chatSearchEntries(
       // The sidebar may show a title the server has not stored yet; its
       // ranges only fit the title they were measured on.
       titleRanges: title === hit.title ? hit.title_ranges : undefined,
-      snippet: hit.snippet
-        ? focusSnippet(hit.snippet.text, hit.snippet.ranges)
-        : undefined,
+      snippet: reason(hit),
       run: () => open(chat.id),
     })
   }
