@@ -1304,7 +1304,7 @@ const OFF: &[Builtin] = &[Builtin {
 async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
     let agent = Scripted::new(says_ok());
     let dir = tempfile::tempdir().unwrap();
-    agent.wrapper(dir.path(), "fake-adapter");
+    agent.wrapper(dir.path(), "fake-cli");
     let options = ManagerOptions {
         builtins: OFF,
         ..options(path_of(&[dir.path()]))
@@ -1314,7 +1314,7 @@ async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
     assert_eq!(list["agents"], json!([]));
     assert_eq!(
         list["off"],
-        json!([{"agent": "amp", "name": "Amp", "command": "fake-adapter"}])
+        json!([{"agent": "amp", "name": "Amp", "command": "fake-cli"}])
     );
     // It was looked for, never started.
     assert!(agent.log().is_empty());
@@ -1330,7 +1330,7 @@ async fn an_unchecked_new_agent_is_off_until_the_person_turns_it_on() {
     assert_eq!((&list["off"], &list["issues"]), (&json!([]), &json!([])));
 
     // Its file goes and it is turned off in one: it doesn't stay for that.
-    std::fs::remove_file(dir.path().join("fake-adapter")).unwrap();
+    std::fs::remove_file(dir.path().join("fake-cli")).unwrap();
     lab.apply(json!({"agents": {}})).await;
     assert_eq!(json!(lab.manager.list().await)["agents"], json!([]));
     // Turned on with nothing to run: that is said.
@@ -1355,7 +1355,7 @@ const UNCHECKED: &[Builtin] = &[Builtin {
 async fn a_chat_says_once_that_its_agent_was_not_checked_for_asking() {
     let agent = Scripted::new(says_ok());
     let dir = tempfile::tempdir().unwrap();
-    agent.wrapper(dir.path(), "fake-adapter");
+    agent.wrapper(dir.path(), "fake-cli");
     let options = ManagerOptions {
         builtins: UNCHECKED,
         ..options(path_of(&[dir.path()]))
