@@ -258,7 +258,7 @@ export function ConversationRow({
           render={
             <TreeItemAction
               data-pointer="fine"
-              {...(archived ? {} : { [SWEEP_HANDLE]: '' })}
+              {...(archived ? {} : { [SWEEP_HANDLE]: 'archive' })}
               aria-label={`${archiveLabel.toLowerCase()} ${conversation.title}`}
               onClick={onToggleArchive}
             >

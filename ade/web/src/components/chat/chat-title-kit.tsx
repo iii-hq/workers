@@ -73,6 +73,7 @@ export async function render(
     connectionState: 'connected',
     missingConversationIds: new Set<string>(),
     select,
+    createNew: vi.fn(() => 'new'),
     pinning: { available: true, ids: [], now: () => [], set: pin },
     snoozing: { available: true, now: () => ({ at: 1 }), set: snooze },
     settling: { available: true, now: () => ({ at: 1 }), set: settle },

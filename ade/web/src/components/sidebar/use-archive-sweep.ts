@@ -7,8 +7,9 @@ import {
   useState,
 } from 'react'
 
-/** Marks the button a sweep starts from. */
-export const SWEEP_HANDLE = 'data-archive-sweep'
+/** Marks the button a sweep starts from, with what it does. */
+export const SWEEP_HANDLE = 'data-sweep'
+export type SweepKind = 'archive' | 'settle'
 /** Less is a hand that shook on a click. */
 const STARTS_AFTER = 6
 /** How close to its end the list begins to scroll under the pointer. */
@@ -30,33 +31,35 @@ function rowAt(list: HTMLElement, y: number): string | undefined {
 }
 
 /**
- * Press the archive button of one chat and drag along the list: the chats in
- * between go with it, as in T3 Code. Letting go outside the list, Escape or
+ * Press the settle or archive button of one chat and drag along the list: the
+ * chats in between go with it, as in T3 Code. Letting go outside the list, Escape or
  * leaving the window does nothing. With a mouse or a pen: a finger scrolls.
  */
-export function useArchiveSweep({
+export function useSweep({
   listRef,
   takes,
-  archive,
+  run,
 }: {
   listRef: RefObject<HTMLElement | null>
   /** The chats that go along from `from` to `to`, both counted in. */
-  takes: (from: string, to: string) => readonly string[]
-  archive: (ids: readonly string[]) => void
+  takes: (kind: SweepKind, from: string, to: string) => readonly string[]
+  run: (kind: SweepKind, ids: readonly string[]) => void
 }) {
   const [swept, setSwept] = useState<ReadonlySet<string>>(NONE)
-  const latest = useRef({ takes, archive })
+  const latest = useRef({ takes, run })
   useEffect(() => {
-    latest.current = { takes, archive }
+    latest.current = { takes, run }
   })
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])
 
   const start = useCallback(
     (event: ReactPointerEvent) => {
-      const from = (event.target as Element)
-        .closest?.(`[${SWEEP_HANDLE}]`)
-        ?.closest<HTMLElement>('[data-conversation-id]')?.dataset.conversationId
+      const button = (event.target as Element).closest?.(`[${SWEEP_HANDLE}]`)
+      const kind: SweepKind =
+        button?.getAttribute(SWEEP_HANDLE) === 'settle' ? 'settle' : 'archive'
+      const from = button?.closest<HTMLElement>('[data-conversation-id]')
+        ?.dataset.conversationId
       const list = listRef.current
       if (
         !from ||
@@ -83,7 +86,7 @@ export function useArchiveSweep({
       }
       const reach = () => {
         const to = rowAt(list, y)
-        show(to === undefined ? [] : latest.current.takes(from, to))
+        show(to === undefined ? [] : latest.current.takes(kind, from, to))
       }
       const scroll = () => {
         const { top, bottom } = list.getBoundingClientRect()
@@ -103,7 +106,7 @@ export function useArchiveSweep({
       }
       const move = (e: PointerEvent) => {
         if (e.pointerId !== pointerId) return
-        // The release was never heard: nothing is archived for it.
+        // The release was never heard: nothing is done for it.
         if ((e.buttons & 1) === 0) return end()
         if (!began) {
           if (
@@ -122,7 +125,7 @@ export function useArchiveSweep({
         if (e.pointerId !== pointerId) return
         const ids = began && over(e) ? taken : []
         end()
-        if (ids.length > 0) latest.current.archive(ids)
+        if (ids.length > 0) latest.current.run(kind, ids)
       }
       const key = (e: KeyboardEvent) => {
         if (e.key !== 'Escape' || !began) return
