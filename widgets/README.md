@@ -318,6 +318,10 @@ card, two VMs) is for the tests of each host.
 - The app scrolls a page and gives it its ground and a margin. What the app says
   of it (a question, why it stopped) stands under it, and what the person may do
   with it over it, both always in sight and never in the page.
+- A `Band` and a `Places` have the colour that a worker named as the widget's id
+  would have: the same in the conversation, in the page and in each version. Never
+  that of a place in the app, which is another one after a restart. A `Band` that
+  stands on the page itself has the corners of a `Card`.
 - The app draws the title, the frame with a margin of its own, and the menu
   ("What it can do", from `can`). A widget draws none of them.
 - `not_found`: it was removed, or its conversation was deleted. Draw the `text`

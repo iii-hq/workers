@@ -12,6 +12,8 @@ how a sale went. For one answer write a widget in the conversation, and never bo
   the other or side by side by the room there is, or with a `Column` with `gap={12}`. No `Scroll` around it.
 - A block is a `Card` or a `Band`, says one thing, and has it in its title: "Friday sold most", not "Sales by day". What
   the person asked comes first and is the largest.
+- A `Band` has a colour of the widget's own, which you don't choose and which may be the blue of a chart. A bar `Chart` on
+  it has `tones` with `'accent'` for each bar, which is the Band's ink there.
 - Give each block a `testTag` of its own, like `testTag="steps"`. It is the name of the block, and it stays the same in the
   versions after.
 - A page stays open for days: `useObserve` what it shows, so that it is never old.
