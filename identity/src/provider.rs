@@ -9,6 +9,13 @@
 //!   server: whose token that is. It has to refuse one made for another server
 //!   (`audience`) or for somebody the server's owner did not let in.
 //!
+//! And one more on a member's machine, when it knows where its accounts lead:
+//!
+//! - `identity-<provider>::servers {}` -> `{ servers: [{ url, name }] }`: the
+//!   engines whose door this account opens, so that a team there is found by
+//!   itself. None behind an rbac-proxy that asks `identity::authenticate`:
+//!   that one puts whoever connects on the team.
+//!
 //! `audience` is the `host[:port]` the members reach the server at. A refusal
 //! is [`REFUSED`] or [`SIGN_IN_REQUIRED`]; any other error means that nobody
 //! can say now.
@@ -27,6 +34,8 @@ use crate::team::Account;
 pub const REFUSED: &str = "NOT_A_MEMBER";
 /// The person of this machine has to sign in with the provider.
 pub const SIGN_IN_REQUIRED: &str = "SIGN_IN_REQUIRED";
+/// No worker here has accounts.
+pub const NO_ACCOUNT: &str = "NO_ACCOUNT";
 /// Nobody can say now; the same call may work later.
 pub const UNAVAILABLE: &str = "IDENTITY_UNAVAILABLE";
 
@@ -110,9 +119,9 @@ pub async fn only_one(iii: &IIIClient) -> Result<String, Error> {
             "this machine has more than one kind of account ({}, {last}): set `provider` in the identity settings",
             here.join(", ")
         ))),
-        (None, _) => Err(Error::Handler(
-            "this machine has no account to come with: add the worker of one, such as iii-cloud, or ask for an invite"
-                .into(),
+        (None, _) => Err(coded(
+            NO_ACCOUNT,
+            "this machine has no account to come with: add the worker of one, such as iii-cloud, or ask for an invite",
         )),
     }
 }
@@ -142,6 +151,23 @@ pub fn same_namespace(one: &str, other: &str) -> bool {
         namespace => namespace.to_string(),
     };
     named(one) == named(other)
+}
+
+/// An engine that an account opens.
+#[derive(Debug, Deserialize)]
+pub struct Place {
+    pub url: String,
+    /// What the provider calls that computer.
+    pub name: String,
+}
+
+pub async fn servers(iii: &IIIClient, provider: &str) -> Result<Vec<Place>, Error> {
+    #[derive(Deserialize)]
+    struct Places {
+        servers: Vec<Place>,
+    }
+    let answer: Places = ask(iii, provider, "servers", json!({})).await?;
+    Ok(answer.servers)
 }
 
 pub async fn token(iii: &IIIClient, provider: &str, audience: &str) -> Result<Token, Error> {
