@@ -204,6 +204,7 @@ mod sandbox_kill_tests {
                 child: None,
                 host_pid: None,
                 background: None,
+                origin: Default::default(),
             })),
         );
 
@@ -425,6 +426,7 @@ mod host_kill_tests {
                 child: Some(child),
                 host_pid: Some(pid),
                 background: None,
+                origin: Default::default(),
             })),
         );
 

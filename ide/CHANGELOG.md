@@ -20,7 +20,12 @@
   from the harness alone (1.13.0 or later, by the call's metadata). With an older
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
-
+- **A command that a restart of this worker ends or loses says so.** Its chat gets a
+  line with the program's name, an observer of `shell::on-job-finished` for that job
+  is notified, and `shell::status` answers instead of not knowing the job. Such a job
+  has `stopped_by: "restart"`: `killed` when it ended with the worker, also after a
+  crash, `failed` when it was lost sight of; the line then says that it may still be
+  running, or that nobody saw how it ended. Host commands of a chat only.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -91,6 +96,13 @@
   buttons, and the menu shows only the outcomes of what was asked from it. Clicking a branch
   row still opens its worktree. A stopped rebase or merge says how to
   continue or abort.
+- **A command carries the chat it was started from.** `shell::exec`
+  and `shell::exec_bg` set `III_STARTED_FROM_SESSION` to the iii session id of
+  their chat, and everything they start inherits it: a server that outlives the
+  command can still be shown with its chat. A page that starts a job for a person
+  names the chat in the new `started_for` of `shell::exec_bg`. The worker alone
+  sets the variable; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out, as is an `III_SESSION_ID`.
 - **Remove several worktrees at once.** In the Git window's Worktrees tab,
   ⌘-click (Ctrl-click off a Mac) and Shift-click pick several worktrees, as
   in a file manager, and the rail's Remove (or Delete) removes them all
@@ -165,6 +177,23 @@
   the last commit, showing the working copy, absent at the revision) is the
   console's status row, warn-tinted when the diff shows more than the
   source promises.
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes. The answer names the `localhost` the ports are on, for
+  a worker that may run elsewhere.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never iii, a terminal or an agent that iii started; of
+  agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only, and refused when a program of another chat or of none would end with
+  one. A background job stopped by either says so as after a stop in the Chat
+  (`stopped_by`: `user` or `agent`). Linux and macOS.
 - **The chat composer's folder picker, in the header and the empty pane.**
   The console now shares `DirectoryPicker` (remembered projects first, a
   level-by-level browse to add one, every pick validated by this worker),
@@ -372,6 +401,12 @@
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.
+- **Background jobs no longer outlive a crash of the worker.** When the worker
+  was killed or crashed, the commands `shell::exec_bg` had started ran on with
+  nobody to list or stop them, and held their memory and their ports. They now
+  end with the worker, as they do when it is stopped. A second process,
+  `ide job-guard`, sees to it, and names them on the worker's stderr. A server whose
+  command had already ended stays, as before. Linux and macOS.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

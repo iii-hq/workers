@@ -116,20 +116,38 @@
       },
       "ItemKind": {
         "description": "What waits on the person. A `message` is another session's, held until the person delivers or declines it: always high risk, read before it is answered.",
-        "enum": [
-          "permission",
-          "question",
-          "trust",
-          "terminal",
-          "message",
-          "relay_failed",
-          "approval"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "permission",
+              "question",
+              "trust",
+              "terminal",
+              "message",
+              "relay_failed",
+              "approval"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent waits for something only the person can do (`harness::waiting::needs-person`). Nothing to answer or to allow.",
+            "enum": [
+              "action"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "ItemRef": {
         "description": "The card or held call an item stands for.",
         "properties": {
+          "entry_ids": {
+            "description": "The entries of `harness::waiting::list` that an `action` hangs on.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "function_call_id": {
             "type": [
               "string",

@@ -34,6 +34,7 @@ pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
+pub mod waiting;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -449,6 +450,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observe::UNOBSERVE_DIRECT_DESC,
         |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
+    register(
+        iii,
+        deps,
+        waiting::NEEDS_PERSON_ID,
+        waiting::NEEDS_PERSON_DESC,
+        |d, r| async move { waiting::needs_person(&d, r).await },
+    );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
     // and never call this themselves. It receives the Observed envelope from
@@ -534,6 +542,28 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_WAITING_ID,
         observers_list::OBSERVERS_WAITING_DESC,
         |d, r| async move { observers_list::waiting(&d, r).await },
+    );
+    // What a chat waits for: a client's row, and the person's Stop on one entry.
+    register_internal(
+        iii,
+        deps,
+        waiting::LIST_ID,
+        waiting::LIST_DESC,
+        |d, r| async move { waiting::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::STOP_ID,
+        waiting::STOP_DESC,
+        |d, r| async move { waiting::stop(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::ON_WORK_CHANGED_ID,
+        waiting::ON_WORK_CHANGED_DESC,
+        |d, r| async move { waiting::on_work_changed(&d, r).await },
     );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
@@ -1122,6 +1152,9 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::waiting::list",
+            "harness::waiting::stop",
+            "harness::waiting::on-work-changed",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",
@@ -1178,6 +1211,7 @@ mod tests {
                 "harness::status",
                 "harness::todo",
                 "harness::unobserve",
+                "harness::waiting::needs-person",
             ]
         );
     }

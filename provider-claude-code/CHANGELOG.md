@@ -42,6 +42,14 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **A background task that is lost says so in the Chat.** One line with its
+  description, never its command, when it ended with a crash of Claude Code, when
+  Claude Code was stopped to forget removed permission rules, or when nobody saw how
+  it ended. Before, it only left the list.
+- **A background command names its process groups.** An item of
+  `claude-code::background::list` has `groups`, the same names
+  `shell::servers::list` gives, so that a dev server Claude Code started is
+  told from a command that ends. Found once per command and kept.
 - **Claude Code links the chats it names.** The note on iii says to write
   `@session(id="…")` for another chat, which the console draws as its title and
   opens on a click. A conversation that already runs keeps the note it began

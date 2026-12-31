@@ -560,6 +560,170 @@ async fn a_sub_agent_s_items_belong_to_its_conversation() {
     assert_eq!(list("elsewhere"), 0);
 }
 
+// Prevents: a background task that vanishes from its chat without a word, a line about it
+// at every look, and a password from its command in the chat.
+#[tokio::test]
+async fn a_lost_task_is_said_once_in_its_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = worker(dir.path());
+    let mut t = running(Kind::Monitor, "m1", None);
+    t.items.extend(running(Kind::Monitor, "m2", None).items);
+    for item in &mut t.items {
+        item.deadline_ms = Some(1);
+        item.command = Some("watch --token=secret".into());
+        item.description = None;
+    }
+    t.items[0].description = Some("Wait for the build".into());
+    with_conversation(&w, "s1", t);
+    crate::cli::worker::tests_support::record_calls(&w);
+
+    w.bg_tick("s1").await;
+    w.bg_tick("s1").await;
+
+    assert_eq!(
+        crate::cli::worker::tests_support::notices(&w),
+        [
+            "Claude Code lost track of “Wait for the build” and a monitor in the background. \
+          How they ended is not known."
+        ]
+    );
+}
+
+/// The notes Claude Code writes as it starts again, one for each task.
+fn left_behind(w: &Arc<Worker>) {
+    for (id, kind) in [("b1", "shell command"), ("m1", "monitor")] {
+        let text = format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>stopped</status>\n<summary>Background {kind} \"x\" didn't finish before the previous session ended</summary>\n</task-notification>"
+        );
+        let entry = json!({ "type": "user", "message": { "role": "user", "content": text } });
+        w.bg_entry("s1", &entry);
+    }
+}
+
+/// A conversation with a command and a monitor that run.
+fn two_tasks(dir: &Path) -> Arc<Worker> {
+    let w = worker(dir);
+    let mut t = running(Kind::Shell, "b1", None);
+    t.items.extend(running(Kind::Monitor, "m1", None).items);
+    t.items[0].description = Some("Wait for the build".into());
+    with_conversation(&w, "s1", t);
+    crate::cli::worker::tests_support::record_calls(&w);
+    w
+}
+
+const LEFT: &str = "Claude Code was started again. Ended with its last process: “Wait for the build” and a monitor.";
+
+// Prevents: a task that ended with a crash of Claude Code gone without a word, because the
+// person wrote before it counted as lost.
+#[tokio::test]
+async fn what_ended_with_the_last_process_is_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+
+    left_behind(&w);
+    assert_eq!(w.bg_due(), ["s1"]);
+    w.bg_tick("s1").await;
+    w.bg_tick("s1").await;
+
+    assert_eq!(crate::cli::worker::tests_support::notices(&w), [LEFT]);
+}
+
+/// What `w` said of tasks in the chat.
+fn said(w: &Worker) -> Vec<String> {
+    crate::cli::worker::tests_support::notices(w)
+}
+
+// Prevents: a task said again that the notice of a restart named, and one never said
+// because that restart broke off before its notice; either also over a restart of the
+// worker.
+#[tokio::test]
+async fn a_planned_stop_speaks_for_what_it_ended_only_when_it_spoke() {
+    for (named, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = two_tasks(dir.path());
+        let restart = || {
+            if restarts {
+                w.with("s1", |s| {
+                    let saved = serde_json::to_value(s.background.stored()).unwrap();
+                    s.background = serde_json::from_value(saved).unwrap();
+                    s.background.restore(now_ms());
+                });
+            }
+        };
+        w.with("s1", |s| s.background.stopping(now_ms()));
+        restart();
+        left_behind(&w);
+        w.bg_tick("s1").await;
+        assert!(said(&w).is_empty(), "the notice of the stop comes first");
+
+        w.with("s1", |s| s.background.stop_named(named));
+        restart();
+        w.bg_tick("s1").await;
+
+        let expected: &[&str] = if named { &[] } else { &[LEFT] };
+        assert_eq!(said(&w), expected, "restarts: {restarts}");
+    }
+}
+
+// Prevents: a task said for itself just before the notice of a second stop names it, because
+// the first stop's time ran out.
+#[test]
+fn each_stop_waits_for_its_own_notice() {
+    let mut t = running(Kind::Shell, "b1", None);
+    t.stopping(1_000);
+    t.stopping(200_000);
+    assert_eq!(t.items[0].stop_until_ms, 200_000 + STOP_NOTICE_MS);
+}
+
+// Prevents: the notice of a stop, which names what ran then, silencing a task that ended
+// with an earlier stop nobody spoke for.
+#[tokio::test]
+async fn a_stop_does_not_speak_for_an_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+    w.with("s1", |s| s.background.stopping(now_ms()));
+    left_behind(&w);
+    w.with("s1", |s| {
+        s.background
+            .items
+            .extend(running(Kind::Shell, "b2", None).items);
+        s.background.stopping(now_ms());
+        s.background.stop_named(true);
+    });
+
+    w.bg_tick("s1").await;
+
+    assert_eq!(said(&w), [LEFT]);
+}
+
+// Prevents: a line lost, or in the chat twice, because the chat could not be written to
+// when it was due.
+#[tokio::test]
+async fn a_line_goes_again_until_the_chat_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = two_tasks(dir.path());
+    crate::cli::worker::tests_support::reply(
+        &w,
+        "session::append",
+        |_| json!({ "__error": "function_not_found" }),
+    );
+    left_behind(&w);
+    w.bg_tick("s1").await;
+    let kept = || w.with("s1", |s| s.due.clone()).unwrap();
+    assert_eq!(kept().len(), 1);
+    let line = kept().remove(0);
+    assert_eq!(line.payload["custom"]["data"]["message"], LEFT);
+
+    crate::cli::worker::tests_support::reply(&w, "session::append", |_| json!({}));
+    record_calls(&w);
+    w.bg_tick("s1").await;
+    assert!(said(&w).is_empty(), "not a second line");
+    assert!(w.send_due("s1", &line).await);
+
+    assert_eq!(said(&w), [LEFT]);
+    assert!(kept().is_empty());
+}
+
 fn read(id: &str, after: Option<u64>, limit: Option<u64>) -> BackgroundReadRequest {
     BackgroundReadRequest {
         session_id: "s1".into(),
@@ -646,6 +810,35 @@ async fn until(mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
+// Prevents: a dev server said to be waited for for good, because the command started it in
+// a process group of its own after the first look.
+#[test]
+fn a_process_group_found_later_joins_the_first() {
+    let mut item = Item::new("b1", Kind::Shell, 1, "toolu_1", "s1", "s1");
+    item.output = Some("/nowhere/b1.output".into());
+    let found = |group: &str| Done {
+        id: "b1".into(),
+        read: false,
+        offset: 0,
+        found: None,
+        chunk: None,
+        writer: None,
+        groups: Some(vec![group.into()]),
+    };
+    let start = now_ms();
+    item.apply(found("1-1"), start, 0);
+    let asked = |item: &Item, after: u64| {
+        let job = item.job(start + after, &[], "/w", None);
+        job.is_some_and(|job| job.unnamed.is_some())
+    };
+    assert!(!asked(&item, WRITER_CHECK_EVERY_MS), "not all the time");
+    assert!(asked(&item, MORE_GROUPS_EVERY_MS));
+
+    item.apply(found("2-1"), start + MORE_GROUPS_EVERY_MS, 0);
+
+    assert_eq!(item.json()["groups"], json!(["1-1", "2-1"]));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn stop_ends_a_real_shell_and_says_who_stopped_it() {
@@ -683,6 +876,16 @@ async fn stop_ends_a_real_shell_and_says_who_stopped_it() {
     let w = worker(dir.path());
     record_calls(&w);
     with_conversation(&w, "s1", running(Kind::Shell, "bstop1", Some(&path)));
+    // A server the command opened is told by its group.
+    w.bg_tick("s1").await;
+    let listed = w.bg_list(BackgroundListRequest {
+        session_id: "s1".into(),
+        all: false,
+    });
+    let key = iii_processes::group_key(pid as u32).unwrap();
+    assert_eq!(listed["items"][0]["groups"], json!([key]));
+    // From here on, only what the stop tells.
+    record_calls(&w);
     let stop = || BackgroundStopRequest {
         session_id: "s1".into(),
         id: "bstop1".into(),

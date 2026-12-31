@@ -10,6 +10,7 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
 mod background;
+mod calling;
 mod calls;
 mod code;
 mod config;
@@ -22,12 +23,15 @@ mod fs;
 mod functions;
 mod git_events;
 mod job_events;
+mod job_guard;
 mod jobs;
+mod lost_jobs;
 mod observed;
 mod path;
 mod pty;
 mod quiet_git;
 mod scode;
+mod servers;
 mod target;
 mod telemetry;
 mod turn_events;
@@ -199,8 +203,16 @@ fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
         .with(no_websocket)
 }
 
+fn main() -> Result<()> {
+    if job_guard::requested() {
+        job_guard::run();
+        return Ok(());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     log_subscriber(filter).init();
 
@@ -208,6 +220,8 @@ async fn main() -> Result<()> {
     raise_nofile_limit();
 
     let cli = Cli::parse();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    job_guard::start();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 
@@ -293,6 +307,9 @@ async fn main() -> Result<()> {
              evadable — the security boundary is the sandbox backend, not this denylist"
         );
     }
+
+    // Before any function is there that could start a job.
+    let lost = lost_jobs::open(&cfg.turns.resolved_data_dir().join("jobs")).await;
 
     // coder::* follows the same policy switch as shell::fs::*: with the
     // explicit unjailed opt-in (fs.allow_unjailed + empty fs.host_roots) the
@@ -500,6 +517,11 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    // The programs that listen on a port, by the chat they were started from.
+    servers::register(
+        &iii,
+        servers::Servers::new(Some(iii.clone()), Some(pty_manager.clone())),
+    );
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
 
@@ -534,6 +556,7 @@ async fn main() -> Result<()> {
 
     // The background-job completion feed: observers name a job_id in their
     // args and are notified once, without polling shell::status.
+    lost_jobs::restore(&lost).await;
     job_events::register_job_finished(&iii);
 
     // The jobs a harness session owns, for the person's Chat (H26).
@@ -552,6 +575,11 @@ async fn main() -> Result<()> {
     // job_retention_secs is honored. It is detached and does not block
     // shutdown: the process exits on signal regardless of where this loop is.
     spawn_job_reaper(state.clone());
+
+    if !lost.is_empty() {
+        let calls = std::sync::Arc::new(calls::IiiCallFwd::new(iii.clone()));
+        tokio::spawn(lost_jobs::tell(calls, lost));
+    }
 
     tracing::info!("shell registered all functions, ready");
     wait_for_shutdown_signal().await?;

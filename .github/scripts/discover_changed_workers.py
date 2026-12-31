@@ -59,6 +59,7 @@ INTEGRATION_WORKERS = {
     "context-manager",
     "iii-directory",
     "state",
+    "ide",
     "ade",
 }
 INTEGRATION_DOC_GLOBS = (
@@ -144,6 +145,7 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    "harness/tests/fixtures/shell_work.json": ("ide",),
     # The rules ide brings for its texts, as the router's weekly run has them.
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that

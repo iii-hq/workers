@@ -869,6 +869,23 @@ pub(crate) async fn cas_value(
     }
 }
 
+/// As [`list_bindings`], and how many of the stored records could not be read.
+pub async fn list_bindings_counted(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<(Vec<crate::bindings::Binding>, usize), HarnessError> {
+    let stored = state_list(iii, BINDING_SCOPE, timeout_ms).await?;
+    Ok(bindings_counted(&stored))
+}
+
+fn bindings_counted(stored: &Value) -> (Vec<crate::bindings::Binding>, usize) {
+    let bindings = parse_list(stored);
+    // An older state worker keeps a deleted record's key, with `null` in it.
+    let rows = list_rows(stored).into_iter().filter(|row| !row.is_null());
+    let unread = rows.count() - bindings.len();
+    (bindings, unread)
+}
+
 /// Every live binding — the owner-gone sweep and the per-owner cap read this.
 pub async fn list_bindings(
     iii: &IIIClient,
@@ -1000,7 +1017,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 16] = [
+const PRIVATE_SCOPES: [&str; 17] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1018,6 +1035,9 @@ const PRIVATE_SCOPES: [&str; 16] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // What an agent says the person has to do is shown as it is: only what
+    // `harness::waiting::needs-person` took gets there.
+    crate::functions::waiting::PERSON_SCOPE,
     // A public write could point a key at another chat.
     crate::chat_key::SCOPE,
     crate::chat_key::FINGERPRINT_SCOPE,
@@ -1043,6 +1063,7 @@ fn is_written_whole(scope: &str) -> bool {
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
+                | crate::functions::waiting::PERSON_SCOPE
                 | crate::chat_key::SCOPE
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
@@ -1063,7 +1084,14 @@ fn is_deletion_scope(scope: &str) -> bool {
 /// Tolerate the two `state::list` shapes seen across engines: a bare array of
 /// values, or `{ "values": [...] }` / `{ "items": [...] }` / a key→value map.
 pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
-    let candidates: Vec<&Value> = match v {
+    list_rows(v)
+        .into_iter()
+        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
+        .collect()
+}
+
+fn list_rows(v: &Value) -> Vec<&Value> {
+    match v {
         Value::Array(items) => items.iter().collect(),
         Value::Object(map) => {
             if let Some(Value::Array(items)) = map.get("values").or_else(|| map.get("items")) {
@@ -1072,12 +1100,8 @@ pub(crate) fn parse_list<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
                 map.values().collect()
             }
         }
-        _ => return Vec::new(),
-    };
-    candidates
-        .into_iter()
-        .filter_map(|c| serde_json::from_value::<T>(c.clone()).ok())
-        .collect()
+        _ => Vec::new(),
+    }
 }
 
 /// Every key of `scope` (`state::list_keys`).
@@ -1303,6 +1327,20 @@ pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: "couldn't check what it observes" for good, in every chat, once one observer
+    // was deleted.
+    #[test]
+    fn a_deleted_binding_is_not_one_that_cannot_be_read() {
+        let binding = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
+            "target": { "function_id": "harness::send" } });
+        let counted = |stored: Value| {
+            let (bindings, unread) = bindings_counted(&stored);
+            (bindings.len(), unread)
+        };
+        assert_eq!(counted(json!([binding, null, null])), (1, 0));
+        assert_eq!(counted(json!([binding, null, { "id": 7 }])), (1, 1));
+    }
 
     #[test]
     fn parse_list_handles_array_and_object_shapes() {
@@ -1921,6 +1959,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::functions::waiting::PERSON_SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,

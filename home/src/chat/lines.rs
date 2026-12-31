@@ -249,6 +249,8 @@ const ACT: &[&str] = &[
     "cron::schedules::pause",
     "cron::schedules::skip",
     "harness::unobserve",
+    // A line of text on the chat it is said in, for the person; it goes away by itself.
+    "harness::waiting::needs-person",
     "github::run::cancel",
     "github::pr::viewed",
 ];

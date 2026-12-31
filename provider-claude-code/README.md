@@ -1042,7 +1042,8 @@ file Claude Code writes for each task on this host
   the file's ending after a blank line (`[exited with code N]`; `[killed]`:
   `stopped`, by `timeout` near a monitor's deadline). `lost`: a shell whose
   file nobody writes any more, or which is gone, with no ending; a monitor
-  past its deadline, or whose process is gone, with no ending.
+  past its deadline, or whose process is gone, with no ending. The Chat gets
+  one line about it, with the task's description.
 - **Output.** The file is read every 0.5 s, 256 KiB at a time, off the
   async runtime: a shell's bytes (`read` serves them, the last 256 KiB kept
   for when the file is gone), a monitor's lines as events (the last 500, a

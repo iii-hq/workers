@@ -27,6 +27,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- When you wait for something only the person can do (wake their computer, approve a sign-in in their browser), say so before you end your turn: `iii call harness::waiting::needs-person session_id=<this conversation's> what="Wake the Mac"`. It needs something you already wait for, such as a background command.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
@@ -879,6 +880,7 @@ impl Worker {
         if running && let Some(bg_id) = &bg_id {
             if !ended_commands.is_empty() {
                 tracing::info!(session = %id, count = ended_commands.len(), "the restart ends the session's background shells and monitors");
+                self.with(id, |s| s.background.stopping(now_ms()));
             }
             self.set_pane(id, None);
             // A Stop while Claude Code stops ends the turn cancelled at
@@ -936,6 +938,7 @@ impl Worker {
                         session = %id, %error, %still,
                         "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
                     );
+                    self.with(id, |s| s.background.stop_named(false));
                     if !fits_limits {
                         return Err(EnsureError::Failed(
                             crate::cli::limited::BEGAN_BEFORE.into(),
@@ -1291,6 +1294,8 @@ impl Worker {
                 commands: if running { ended_commands } else { Vec::new() },
                 ..Default::default()
             });
+        // Not when a stop before this start broke off: that one named nothing.
+        let names_tasks = !ended.commands.is_empty();
         // A move to another account says so, and what ended with it (D391).
         let moved_to = match (&claude, moving) {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
@@ -1316,7 +1321,7 @@ impl Worker {
         // A restart for a sign-in says so in words of its own, naming the
         // account it restarted on, what ended with it, and, for a turn
         // Claude Code started by itself, that it was asked to go on (D396).
-        match &sign_in_label {
+        let words = match &sign_in_label {
             Some(label) => {
                 let wake = restart.is_some_and(|r| {
                     self.with(id, |s| {
@@ -1331,9 +1336,16 @@ impl Worker {
                 } else {
                     crate::cli::accounts::running_again(label, moving)
                 };
-                self.notice(id, &format!("{words}{ended}")).await
+                format!("{words}{ended}")
             }
-            None => self.notice(id, &line).await,
+            None => line,
+        };
+        let notice = self.with(id, |s| {
+            s.background.stop_named(names_tasks);
+            s.keep_notice(&words)
+        });
+        if let Some(notice) = notice {
+            self.send_kept(id, &notice).await;
         }
         let pane = self
             .attach(id, &new_bg)

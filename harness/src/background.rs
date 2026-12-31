@@ -889,8 +889,13 @@ async fn announce(deps: &Deps) {
     loop {
         let next = deps.background.world().outbox.pop_front();
         let Some(notice) = next else { return };
+        let item = &notice.item;
+        let ended = (!item.state.is_live()).then(|| (item.id.clone(), item.started_at_ms));
         let payload = serde_json::to_value(notice).expect("a notice serializes");
         crate::events::emit_void(&deps.iii, ON_CHANGED_ID, payload).await;
+        if let Some((id, started_at_ms)) = ended {
+            crate::functions::waiting::run_ended(deps, &id, started_at_ms).await;
+        }
     }
 }
 

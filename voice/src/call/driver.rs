@@ -1288,7 +1288,9 @@ pub async fn waiting(iii: &IIIClient, session_id: &str) -> Result<Vec<Approval>,
     let items = list["items"]
         .as_array()
         .ok_or("harness::needs-you::list answered no items")?;
-    Ok(items.iter().filter_map(read_approval).collect())
+    // What the person has to do elsewhere takes no tap here.
+    let taps = items.iter().filter(|item| item["kind"] != "action");
+    Ok(taps.filter_map(read_approval).collect())
 }
 
 fn read_approval(item: &Value) -> Option<Approval> {

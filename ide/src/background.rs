@@ -90,6 +90,12 @@ pub struct BackgroundJob {
     pub tool_call_id: Option<String>,
     /// Cut to 2 KiB.
     pub command: String,
+    /// The program's name, without an argument: one can hold a password.
+    pub program: String,
+    /// Names its process group as `shell::servers::list` does: what it started in another
+    /// group doesn't end with it. Absent for a job in a sandbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Cut to 2 KiB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -215,7 +221,7 @@ pub struct Background {
     live: StdMutex<Live>,
     /// Wakes the job's notice task.
     changed: Notify,
-    /// The person asked it to stop: wakes the task that owns the process.
+    /// Somebody asked it to stop: wakes the task that owns the process.
     stop: Notify,
 }
 
@@ -291,6 +297,11 @@ impl Background {
         &self.owner.session_id
     }
 
+    /// Whether the harness says whose it is ([`Owner::vouched`]).
+    pub fn is_vouched(&self) -> bool {
+        self.owner.vouched
+    }
+
     fn live(&self) -> MutexGuard<'_, Live> {
         self.live
             .lock()
@@ -358,6 +369,15 @@ impl Background {
         });
     }
 
+    /// Asks the task that owns the job's process to end its group: SIGTERM, then
+    /// SIGKILL. Called with the job's lock held, `record` being the job's, once
+    /// something of it was seen to run.
+    pub fn ask_to_stop(&self, record: &mut JobRecord, by: StoppedBy) {
+        record.stopped_by = Some(by);
+        self.stopping();
+        self.stop.notify_one();
+    }
+
     /// Resolves when the person asks the job to stop, even if they did before
     /// this was called.
     pub async fn stop_asked(&self) {
@@ -379,6 +399,8 @@ impl Background {
             session_id: self.owner.session_id.clone(),
             tool_call_id: self.owner.function_call_id.clone(),
             command: self.command.clone(),
+            program: jobs::program(&record.argv),
+            group: handle.group_key(),
             description: self.owner.description.clone(),
             state,
             exit_code: (state == State::Exited)
@@ -779,10 +801,8 @@ pub async fn stop(req: StopRequest) -> Result<StopAnswer, ExecError> {
         background.stop.notify_one();
         return answer(Via::Pending);
     }
-    h.record.stopped_by = Some(StoppedBy::User);
-    background.stopping();
+    background.ask_to_stop(&mut h.record, StoppedBy::User);
     drop(h);
-    background.stop.notify_one();
     answer(Via::Signal)
 }
 

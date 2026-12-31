@@ -266,9 +266,9 @@ pub struct FailedRelay {
 /// The most kept of [`Due`] in a conversation.
 const DUE_KEPT: usize = 256;
 
-/// A call of the harness about a message from another session, kept until it
-/// is taken, over a restart too: how the message's card went, or the entry of
-/// one Claude read. Each says the same however often it is sent.
+/// A call of the harness kept until it is taken, over a restart too: how the card
+/// of a message from another session went, the entry of one Claude read, or a
+/// notice of what ended ([`Sess::keep_notice`]). Each says the same however often it is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Due {
     pub function: String,
@@ -762,6 +762,19 @@ impl Sess {
 
     pub fn turn_id(&self) -> Option<String> {
         self.turn.as_ref().map(|t| t.id.clone())
+    }
+
+    /// A notice kept until the Chat has it, over a restart too. Whoever makes it sends
+    /// it ([`Worker::send_kept`]).
+    ///
+    /// [`Worker::send_kept`]: crate::cli::worker::Worker::send_kept
+    pub fn keep_notice(&mut self, message: &str) -> Due {
+        let turn = self.turn_id();
+        let entry =
+            crate::cli::chat::notice_entry(&self.session_id, turn.as_deref(), message, None);
+        let due = Due::new("session::append", entry);
+        self.keep_due(due.clone());
+        due
     }
 
     /// Keeps `due` until the harness takes it.

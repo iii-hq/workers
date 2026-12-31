@@ -3021,6 +3021,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
+| `harness::on-waiting-changed` | none | `input.session_id` | `{ session_id, timestamp }`: what the session waits for may have changed; read `harness::waiting::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
@@ -3081,7 +3082,7 @@ An older shell worker, or none, is an empty list.
 `{ items, revision }`: everything that waits on a person across this
 harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
-ref: { question_id? | function_call_id? }, since_ms, harness, title?,
+ref: { question_id? | function_call_id? | entry_ids? }, since_ms, harness, title?,
 summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
@@ -3093,10 +3094,11 @@ summary, risk, subagent?, quick? }`:
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |
+| `action` | an agent's `harness::waiting::needs-person`, until what it waits for is over or the person writes | what the person has to do, in the agent's words | `normal`, none: there is nothing to answer or to allow, and it holds back no spoken message |
 
 Ids are `ny_q_<n>_<session_id>.<question_id>` for a card (shared by its
-`relay_failed` item) and `ny_a_<n>_<session_id>.<function_call_id>` for a held
-call, `<n>` being the session id's length in bytes, so no two items share an
+`relay_failed` item), `ny_a_<n>_<session_id>.<function_call_id>` for a held
+call and `ny_w_<n>_<session_id>.waits` for a conversation's `action`, `<n>` being the session id's length in bytes, so no two items share an
 id. `title` is the root session's title, `harness` the session's stored
 harness (else the card's worker namespace, else `iii`), and `subagent` the
 card's `permission.subagent`, else the asking session when it is not the root;
@@ -3385,6 +3387,73 @@ lists every session a live observer will notify (the chat list's "waiting on an
 observer" mark); new transcript records use the
 custom type `observer_fired`.
 
+`harness::waiting::list { session_id }` (internal) is what a chat waits for, in one
+list for every client: `{ waiting, now_ms, turn_started_ms?, items, unknown? }`. An item is a sub-agent,
+a command, an observer, a timer or a card that needs a person, a sub-agent's card also
+in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
+session_id?, server_id?, can_stop, ask_first?, stop_error? }`. `state` is `waiting` (the agent goes on by itself
+after it; `waiting` at the top says whether there is one), `running` (nobody waits for
+it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
+there). `unknown` names what could not be read, so that a client never takes a failed
+read for "nothing": `subagents`, `commands`, `observers`, or `servers`: which commands are
+servers, and the servers whose command has ended.
+
+The commands come from the workers that run them: `shell::background::list` for iii's
+own agent (`running`, or `waiting` once an observer is on the job's end, which it then
+stands for; its `id` is `command:` and that of `iii::background::list`) and `<harness>::background::list` for another harness's (`waiting`, because
+its agent goes on when one ends; a monitor is `running`). One that listens on a port in
+`shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
+unless an observer is on its job's end. A server of the chat whose command has ended
+(started with `&`, say), that runs in another process group than its command and so doesn't
+end with it (`timeout 1h npm run dev`), or whose command a page started for the chat, is
+listed by itself (`server:<id>`).
+`title` is the agent's words for the command or the program's name, never the command
+line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
+when the list may have changed; one that comes while you read means read again. For the
+commands the harness observes `shell::on-job-finished`, `shell::background::on-changed`
+(what a command left running has ended) and each harness's `background::on-changed`, for the sub-agents another harness's agent runs itself
+`session::on-status-changed`, each once a list of such a chat was read, and
+`shell::servers::on-changed` while a client shows a list that changes with the servers
+(`harness::waiting::on-work-changed`). Whether one still does is asked with a ring every ten
+minutes. Without a shell worker that can name a chat's
+commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
+(internal) ends one item that says `can_stop`, and answers `{ stopped }`: `false` when the
+list doesn't name it any more. If the part it would be in could not be read, the call is
+refused as `unread` instead. One with
+`ask_first` ends something iii did not start as well: the person is asked, and the
+call says `asked: true`, else it is refused (`ask_first`). So does every command while
+`servers` is in `unknown`, because it can be one. An observer or timer stopped this way does not tell
+the agent, which would start it: with nothing left to wait for, the chat ends as
+stopped. A turn that runs is told. `turn_started_ms` is when the running turn began;
+what is younger is that turn's own work.
+
+**What only the person can do.** `harness::waiting::needs-person { what, ids?, waiting? }` is the
+agent's: what it waits for goes on once the person does something, and `what` says what, as they
+read it in their chat list ("Unlock the Mac"). It hangs on entries of the list that notify the
+agent (an observer, a timer, a monitor, a command that is waited for): those named in `ids` by the id of
+the observer, job or command, or without `ids` all that is waited for. The answer is `{ waiting,
+matched, unmatched }`; when nothing matches it is refused as `nothing_waits`, or as `unread` when
+the list could not be read. There is one per conversation, and a new one replaces it.
+
+[`tests/needs_person_prompt/run.sh`](tests/needs_person_prompt/run.sh) checks with a real
+model whether an agent says it from the note alone that Claude Code and ACP agents get: for
+tests that wait for a sleeping Mac it has to, for a build that ends by itself and for a plain
+question it must not. Each case must pass at least 9 of 10 times. It is run by hand, with Cargo,
+Node, the iii CLI and `ANTHROPIC_API_KEY`. Only the recorded answers run in ordinary tests.
+
+It is an `action` in the [Needs-you index](#needs-you-index) and in the list, whose entries it
+hangs on say `needs_person`. It goes when none of them is there any more, though not while a turn
+runs, which can say it again (the same words keep their `since_ms` and ring nobody twice). A
+standing observer or a monitor is there for good: a mark on it goes once a turn that began after
+it was said ends without saying it again. It also goes when the person writes, with the
+conversation, with `waiting: false`, and when nobody could read for ten minutes what it hangs on.
+It is kept in the harness's own state (`harness_needs_person`), which no agent writes, and looked at on each ring and every minute.
+
+`what` is one line of at most 80 characters without a link. It is text and nothing else: no
+client offers a yes or a field beside it. So that an honest agent finds the right way, it is
+refused as `use_approval` when it asks for a yes that belongs to the call itself, and as
+`use_secret_card` when it names a secret.
+
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under
 `observers` (`observer_id`, `function_id`, `args`, `filters`, `created_at`,
@@ -3415,7 +3484,8 @@ The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
 `configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+and `ade::ui::asset` for its console UI. For `harness::waiting::list` it observes
+what is named there.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

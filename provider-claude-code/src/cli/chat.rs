@@ -255,43 +255,45 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
-        let entry = format!("cc_n_{}_{}", now_ms(), random_hex(3));
-        self.write_notice(id, entry, message, question).await
+        let turn = self.with(id, |s| s.turn_id()).flatten();
+        let entry = notice_entry(id, turn.as_deref(), message, question);
+        self.write("session::append", entry).await;
     }
 
     /// A notice under an id of its own: written once, however often what it is
     /// about is read.
     pub async fn notice_as(&self, id: &str, entry_id: String, message: &str) {
-        self.write_notice(id, entry_id, message, None).await
+        let turn = self.with(id, |s| s.turn_id()).flatten();
+        let mut entry = notice_entry(id, turn.as_deref(), message, None);
+        entry["entry_id"] = json!(entry_id);
+        self.write("session::append", entry).await;
     }
 
-    async fn write_notice(
-        &self,
-        id: &str,
-        entry_id: String,
-        message: &str,
-        question: Option<&str>,
-    ) {
-        // A notice may quote a tool's input or the terminal: no hidden text,
-        // and none of Claude Code's sign-in words (`accounts.rs`).
-        let message = crate::cli::labels::sanitize(
-            &crate::cli::accounts::without_sign_in_words(message),
-            true,
-        );
-        let mut data = json!({ "reason": "info", "message": message });
-        if let Some(question) = question {
-            data["question_id"] = json!(question);
+    /// Sends a notice the conversation keeps until the Chat has it
+    /// ([`crate::cli::sess::Sess::keep_notice`]). On disk first: a worker that ends right
+    /// after it was sent would write another one for the same. So one that can't be saved
+    /// waits until it can.
+    pub(crate) async fn send_kept(self: &Arc<Self>, id: &str, notice: &Due) {
+        if let Err(error) = self.save_now().await {
+            tracing::warn!(session = %id, %error, "a notice waits until it can be saved");
+            let (me, id, notice) = (self.clone(), id.to_string(), notice.clone());
+            tokio::spawn(async move {
+                loop {
+                    sleep_ms(DUE_AFTER_MS).await;
+                    // Deleted with its conversation, or let go of.
+                    let kept = me.with(&id, |s| s.due.iter().any(|due| due.is(&notice)));
+                    if kept != Some(true) {
+                        return;
+                    }
+                    if me.save_now().await.is_ok() {
+                        me.send_due(&id, &notice).await;
+                        return;
+                    }
+                }
+            });
+            return;
         }
-        let mut payload = json!({
-            "session_id": id,
-            "entry_id": entry_id,
-            "custom": { "custom_type": "notice", "data": data },
-        });
-        let origin = self.origin_of(id);
-        if !origin.is_null() {
-            payload["origin"] = origin;
-        }
-        self.write("session::append", payload).await;
+        self.send_due(id, notice).await;
     }
 
     /// What a slash command printed: one short line as a notice, more as a
@@ -323,6 +325,32 @@ impl Worker {
         )
         .await;
     }
+}
+
+/// The entry of a notice in the conversation `id`, whose turn `turn` runs.
+pub(crate) fn notice_entry(
+    id: &str,
+    turn: Option<&str>,
+    message: &str,
+    question: Option<&str>,
+) -> Value {
+    // A notice may quote a tool's input or the terminal: no hidden text,
+    // and none of Claude Code's sign-in words (`accounts.rs`).
+    let message =
+        crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
+    let mut data = json!({ "reason": "info", "message": message });
+    if let Some(question) = question {
+        data["question_id"] = json!(question);
+    }
+    let mut entry = json!({
+        "session_id": id,
+        "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
+        "custom": { "custom_type": "notice", "data": data },
+    });
+    if let Some(turn) = turn {
+        entry["origin"] = json!({ "turn_id": turn });
+    }
+    entry
 }
 
 /// Text without terminal colours and styles, and nothing around it.

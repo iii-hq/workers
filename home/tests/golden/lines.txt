@@ -428,6 +428,7 @@ harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
 harness::unobserve  act
+harness::waiting::needs-person  act
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time

@@ -308,6 +308,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Ends any chat's running server. Its click is the person's.
+        || function_id == "shell::servers::stop"
+        || function_id.ends_with("::shell::servers::stop")
+        // What any chat waits for, its cards included, the person's Stop on it, and an
+        // agent's own word on what the person has to do.
+        || function_id.starts_with("harness::waiting::")
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
