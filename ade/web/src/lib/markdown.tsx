@@ -47,12 +47,12 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
-import { chatFromLink } from '@/lib/chat-link'
 import {
   CHIP_MARK_CLASS,
   OPEN,
   rehypeChipMarks,
 } from '@/lib/attachments/chip-marks'
+import { chatFromLink } from '@/lib/chat-link'
 import {
   type FileMentionRef,
   parseFileMentionInner,
