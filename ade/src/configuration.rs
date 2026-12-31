@@ -317,7 +317,7 @@ mod date_time;
 pub use date_time::register_date_time;
 mod parts;
 pub use parts::register_parts;
-mod personal;
+pub(crate) mod personal;
 pub use personal::register_personal;
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.

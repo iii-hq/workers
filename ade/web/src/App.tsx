@@ -26,7 +26,7 @@ import { EngineHost } from '@/components/engine/EngineHost'
 import { InstalledThemes } from '@/components/InstalledThemes'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
-import { SettingsDifferNotice } from '@/components/SettingsDifferNotice'
+import { PersonalNotices } from '@/components/PersonalNotices'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import {
   Dialog,
@@ -677,7 +677,7 @@ export function App({
           }}
         />
         <AgentLookNotice hasBar />
-        <SettingsDifferNotice />
+        <PersonalNotices />
         <InstalledThemes />
         <ExtOverlays />
         <EngineDisconnectOverlay />

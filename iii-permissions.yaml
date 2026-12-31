@@ -573,6 +573,12 @@ rules:
   # made or kept, a few changes a minute, with Undo on the screen.
   - ade::themes::list
   - ade::themes::set
+  # ade::settings::list reads the settings that follow the person, and
+  # ade::settings::set changes one: only those marked for agents in the ADE's
+  # own list, only to a value that list has, a few times a minute, with Undo on
+  # the screen. No other entry of `configuration`.
+  - ade::settings::list
+  - ade::settings::set
   # browser::chromium::status only reports which Chromium the worker would
   # launch (path, version, where it searched) and the latest install job:
   # read-only, never starts a browser. browser::chromium::install downloads

@@ -28,6 +28,7 @@ import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
 import { partKinds } from '@/lib/parts/kinds'
+import { changedByAgents } from '@/lib/personal/by-agent'
 import { settingsInUse } from '@/lib/personal/personal-setting'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -171,7 +172,9 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
-      <EngineChoices choices={[...partKinds, ...settingsInUse()]} />
+      <EngineChoices
+        choices={[...partKinds, ...settingsInUse(), changedByAgents]}
+      />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (

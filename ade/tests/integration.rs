@@ -598,10 +598,66 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
     // 7. A theme an agent sets, up to the window that shows it.
     themes(client).await;
 
-    // 8. Injectable UI.
+    // 8. A setting an agent changes, and what the person can undo.
+    settings(client).await;
+
+    // 9. Injectable UI.
     ui_assets(client, &rebound_base).await;
 
     harness.client.shutdown_async().await;
+}
+
+/// `ade::settings::*` against the engine: the change and what it was before are
+/// both in `configuration`, where every browser reads them.
+async fn settings(client: &IIIClient) {
+    let value = async |id: &str| {
+        configuration(client, "get", json!({ "id": id, "raw": true }))
+            .await
+            .unwrap_or_else(|error| panic!("{id}: {error}"))["value"]
+            .clone()
+    };
+    let set = |changes: Value| {
+        CallRequest::new("ade::settings::set", json!({ "changes": changes }))
+            .metadata(json!({ "__harness_session": "chat-1" }))
+            .timeout(Duration::from_secs(10))
+    };
+    let said = client
+        .call(set(json!({ "console-interface-theme": "dark" })))
+        .await
+        .expect("ade::settings::set failed");
+    assert_eq!(said["changed"], true, "{said}");
+    assert_eq!(value("console-interface-theme").await, "dark");
+    assert_eq!(
+        value("console-settings-by-agent").await,
+        json!([{
+            "id": "console-interface-theme", "was": null, "now": "dark", "session_id": "chat-1"
+        }])
+    );
+
+    let listed = client
+        .call(CallRequest::new("ade::settings::list", json!({})))
+        .await
+        .expect("ade::settings::list failed");
+    let listed = listed["settings"].as_array().expect("a list");
+    assert!(
+        listed
+            .iter()
+            .any(|one| one["id"] == "console-interface-theme" && one["value"] == "dark"),
+        "{listed:?}"
+    );
+
+    // One wrong value, and nothing of the call counts.
+    let wrong = json!({ "console-menu-opacity": 60, "console-style": "ade:calm" });
+    match client.call(set(wrong)).await {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "SETTINGS_INVALID"),
+        other => panic!("a setting that isn't for agents was taken: {other:?}"),
+    }
+    assert_eq!(value("console-menu-opacity").await, Value::Null);
+    for id in ["console-interface-theme", "console-settings-by-agent"] {
+        configuration(client, "set", json!({ "id": id, "value": null }))
+            .await
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
 }
 
 /// `ade::themes::*` against the engine: a window observes the doorbell, reads

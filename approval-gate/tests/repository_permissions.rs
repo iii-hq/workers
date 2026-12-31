@@ -133,6 +133,20 @@ fn an_agent_sets_a_theme_and_touches_no_persons() {
     }
 }
 
+/// A setting changes through the ADE's own list, never through the entry it is
+/// stored in.
+#[test]
+fn an_agent_changes_a_setting_of_the_list_and_no_other_entry() {
+    let decide = |id: &str| repository_permissions().check(id, &json!({}), PermissionMode::Manual);
+    for id in ["ade::settings::list", "ade::settings::set"] {
+        assert!(matches!(decide(id), Decision::Allow { .. }), "{id}");
+    }
+    for name in ["set", "register", "ensure"] {
+        let id = format!("configuration::{name}");
+        assert!(!matches!(decide(&id), Decision::Allow { .. }), "{id}");
+    }
+}
+
 /// The queue worker has its functions under two names. Its own give an agent no
 /// more than the engine's names for the same calls, whoever's rules are read.
 #[test]

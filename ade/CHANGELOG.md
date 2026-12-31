@@ -37,7 +37,8 @@
 - **Light or dark, contrast, panel animation and menu opacity follow you** to every browser on the same
   engine, the phone included. What a browser had chosen before is taken over; where another
   device had chosen something else, it asks once which one counts everywhere. The chat's width and
-  the picture behind it stay with the device.
+  the picture behind it stay with the device. Ask an agent for one of them ("make it dark") and it
+  counts at once in every browser, with a note that says what changed and in which chat, and Undo.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.

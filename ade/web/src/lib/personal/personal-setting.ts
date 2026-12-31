@@ -24,20 +24,29 @@ interface Listed {
   from?: number
   to?: number
   unit?: string
+  /** An agent may change it when the person asks. */
+  agent?: boolean
 }
 export const personalSettings: readonly Listed[] = list.settings
+
+/** What agents changed in them, until the person has seen it (`by-agent.ts`). */
+export const BY_AGENT_ENTRY = 'console-settings-by-agent'
 
 /** One of the entries above, and not a worker's of the same name. */
 export function isPersonalConfiguration(entry: {
   id: string
   metadata?: unknown
 }): boolean {
+  const mark =
+    entry.id === BY_AGENT_ENTRY
+      ? 'personal-by-agent'
+      : personalSettings.some(({ id }) => id === entry.id) && 'personal'
   return (
-    personalSettings.some(({ id }) => id === entry.id) &&
+    mark !== false &&
     entry.metadata !== null &&
     typeof entry.metadata === 'object' &&
     'iii_console' in entry.metadata &&
-    entry.metadata.iii_console === 'personal'
+    entry.metadata.iii_console === mark
   )
 }
 
@@ -57,9 +66,12 @@ export function readListed(
     : null
 }
 
-/** A value as a person reads it. */
-const inWords = ({ unit }: Listed, value: ChoiceValue): string => {
-  const text = String(value)
+/** A value as a person reads it, the default for nothing chosen. */
+export const inWords = (
+  { unit, default: standard }: Listed,
+  value: ChoiceValue | null,
+): string => {
+  const text = String(value ?? standard)
   return unit
     ? `${text} ${unit}`
     : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
@@ -86,6 +98,8 @@ export interface Difference {
   now: string
 }
 interface InUse extends EngineChoice {
+  chosen(): ChoiceValue | null
+  write(value: ChoiceValue | null): void
   subscribe(listener: () => void): () => void
   difference(): Difference | null
   settle(everywhere: boolean): void
@@ -93,7 +107,7 @@ interface InUse extends EngineChoice {
 
 const made: InUse[] = []
 /** Every setting that is in use on this page, for `EngineChoices`. */
-export const settingsInUse = (): readonly EngineChoice[] => made
+export const settingsInUse = (): readonly InUse[] => made
 
 let last: readonly Difference[] = []
 function differences(): readonly Difference[] {
@@ -101,14 +115,14 @@ function differences(): readonly Difference[] {
   if (JSON.stringify(next) !== JSON.stringify(last)) last = next
   return last
 }
-function subscribeAll(listener: () => void): () => void {
+export function subscribeSettings(listener: () => void): () => void {
   const offs = made.map((setting) => setting.subscribe(listener))
   return () => {
     for (const off of offs) off()
   }
 }
 export const useDifferences = (): readonly Difference[] =>
-  useSyncExternalStore(subscribeAll, differences, differences)
+  useSyncExternalStore(subscribeSettings, differences, differences)
 
 /** The person's answer to all of them: what this browser had counts
  *  everywhere, or it is forgotten. */

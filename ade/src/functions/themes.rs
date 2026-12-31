@@ -109,7 +109,7 @@ pub struct ListOutput {
 
 /// What `ade::themes::list` answers when these themes were added.
 pub fn listing(themes: &[Theme], input: ListInput) -> Result<ListOutput, Refused> {
-    no_others(&input.others, "`id`")?;
+    no_others(&input.others, "`id`").map_err(Refused::Invalid)?;
     if let Some(id) = &input.id {
         is_there(themes, id)?;
     }
@@ -175,7 +175,7 @@ pub struct AgentSetInput {
 /// Refuses a field that isn't there, so that `drak` is said and not left out
 /// without a word. Not `deny_unknown_fields`: the engine adds keys of its own
 /// to a call, such as `_caller_worker_id`, and that would refuse every one.
-fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), Refused> {
+pub(super) fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), String> {
     let unknown: Vec<_> = others
         .keys()
         .filter(|key| !key.starts_with('_'))
@@ -185,10 +185,10 @@ fn no_others(others: &Map<String, Value>, fields: &str) -> Result<(), Refused> {
     if unknown.is_empty() {
         return Ok(());
     }
-    Err(Refused::Invalid(format!(
+    Err(format!(
         "unknown fields: {}; the fields are {fields}. Nothing was changed",
         unknown.join(", ")
-    )))
+    ))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -224,7 +224,8 @@ async fn set(
     no_others(
         &input.others,
         "`id`, `name`, `light`, `dark` and `session_id`",
-    )?;
+    )
+    .map_err(Refused::Invalid)?;
     let offer = Offer {
         id: input.id.clone(),
         name: input.name.as_deref().map(agent_name).transpose()?,
@@ -241,8 +242,8 @@ async fn set(
     let _turn = showing.turn.lock().await;
     showing.room().map_err(|wait| {
         Refused::TooMany(format!(
-            "agents changed the look {MOST_CHANGES} times in the last minute, which is the most; \
-             nothing was changed, try again in {wait} s"
+            "agents changed the look or a setting {MOST_CHANGES} times in the last minute, which \
+             is the most; nothing was changed, try again in {wait} s"
         ))
     })?;
     let (id, saved) = match (input.id, changes) {
@@ -300,7 +301,7 @@ const SESSION_STAMP: &str = "__harness_session";
 
 /// The chat a call says it comes from: what the harness puts beside every call
 /// of a turn, else what the caller wrote.
-fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<String> {
+pub(super) fn asking_chat(metadata: Option<&Value>, written: Option<String>) -> Option<String> {
     metadata
         .and_then(|metadata| metadata.get(SESSION_STAMP))
         .and_then(Value::as_str)
@@ -356,10 +357,9 @@ fn known_names(adjusted: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
+pub(super) fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>, showing: Arc<Showing>) {
     let mut moved = place.subscribe_moves();
     let store = Arc::new(ThemeStore::new(place));
-    let showing = Arc::new(Showing::new());
 
     // Another directory holds other themes.
     let elsewhere = store.clone();

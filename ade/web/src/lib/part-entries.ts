@@ -1,8 +1,8 @@
-import type { ChoiceValue } from '@/lib/kept-choice'
 import { isPersonalConfiguration } from '@/lib/personal/personal-setting'
 import {
   getConfiguration,
   getConfigurationSchema,
+  type JsonValue,
   setConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 
@@ -50,10 +50,7 @@ export async function loadChoice(id: string): Promise<unknown> {
   return (await getConfiguration(id)) ?? null
 }
 
-export async function storeChoice(
-  id: string,
-  value: ChoiceValue | null,
-): Promise<void> {
+export async function storeChoice(id: string, value: JsonValue): Promise<void> {
   await checkEntry(id)
   await setConfiguration({ id, value })
 }
