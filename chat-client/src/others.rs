@@ -92,7 +92,7 @@ impl Chat {
     }
 
     /// Looks which functions of the others are there. True when it is not as before.
-    pub async fn look_around(&self) -> bool {
+    async fn look_around(&self) -> bool {
         let asked = PREFIXES.map(|prefix| {
             let payload = json!({ "prefix": prefix, "include_internal": true });
             ask(&self.iii, "engine::functions::list", payload, LOOK_MS)
@@ -110,7 +110,7 @@ impl Chat {
     }
 
     /// Looks again, and tells the pages when something else can be done here now.
-    async fn look_and_tell(&self) {
+    pub(crate) async fn look_and_tell(&self) {
         let before = self.status().can;
         if self.look_around().await {
             let status = self.status();

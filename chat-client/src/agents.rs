@@ -235,7 +235,7 @@ pub fn letter(core: &Core, message: &Message, agent: &str, say: &str) -> Res<Let
 
 impl Chat {
     pub async fn agent_list(&self) -> Agents {
-        self.look_around().await;
+        self.look_and_tell().await;
         if !can_run(&self.others) {
             return Agents {
                 why: "No agent runs on this machine: the harness worker is not here.".into(),

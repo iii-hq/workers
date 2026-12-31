@@ -615,7 +615,7 @@ fn no_such(what: &str) -> ChatError {
 impl Chat {
     /// What can be added, of the workers on this engine.
     pub async fn thing_kinds(&self) -> Vec<KindView> {
-        self.look_around().await;
+        self.look_and_tell().await;
         let there = KINDS
             .iter()
             .filter(|kind| self.others.has_any(kind.prefix))

@@ -1835,6 +1835,9 @@ async fn a_question_and_a_card_are_answered_and_seen_on_another_machine() {
         "status": "doing", "assignee": "bia", "description": "x", "board": "web",
     });
     let one = ticket.clone();
+    // Once nothing else comes on her engine, the chat looks 300 ms after something does. She opens the menu before that,
+    // and her page hears of it all the same.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     kanban.stand_in(&ana, "kanban::ticket::get", move |_| Ok(one.clone()));
     kanban.stand_in(&ana, "kanban::mention::search", |_| {
         Ok(json!({ "items": [{
@@ -1862,6 +1865,11 @@ async fn a_question_and_a_card_are_answered_and_seen_on_another_machine() {
         made["title"] = input["title"].clone();
         Ok(made)
     });
+    until("the menu has tickets", async || {
+        let kinds = ana.get("chat-client::thing::kinds", json!({})).await;
+        kinds["kinds"][0]["ready"] == true
+    })
+    .await;
     until("Ana's page can show cards", async || {
         let heard = ana.heard.lock().unwrap();
         let told = |e: &Value| e["type"] == "status" && e["status"]["can"]["things"] == true;
