@@ -88,7 +88,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'forward',
     label: 'Forward…',
-    icon: 'arrow-right',
+    icon: 'send',
     group: 'answer',
     when: () => !outside(),
     run: ({ message: m }) => forwardMessage(m),
@@ -128,7 +128,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'remind',
     label: (m) => (m.reminder === null ? 'Remind me…' : 'Remove the reminder'),
-    icon: 'timer',
+    icon: 'clock',
     group: 'keep',
     when: () => !outside(),
     run: (on) =>
@@ -147,7 +147,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'unread',
     label: 'Mark unread from here',
-    icon: 'eye-off',
+    icon: 'inbox',
     group: 'keep',
     when: (on) => !on.message.mine,
     run: ({ message: m }) =>

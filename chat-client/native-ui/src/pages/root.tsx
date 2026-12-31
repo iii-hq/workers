@@ -34,6 +34,7 @@ import {
 import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/src/lists'
 import { type Conversation, inside, lockedWords, type Status, silent } from '../api'
 import { useConversationMenu, useSectionMenu } from '../conversation-menu'
+import { askDays, isToday } from '../days'
 import { fold, listOptions, setListOptions } from '../list-options'
 import { named } from '../names'
 import { dot } from '../own'
@@ -106,6 +107,8 @@ interface Line extends Look, Counted {
   active: 'ok' | null
   at: number | null
   hasAt: boolean
+  /** Today the time, before that how long ago. */
+  atStyle: 'time' | 'short'
   /** Somebody named the person: what is counted are these. */
   called: boolean
   draft: boolean
@@ -133,6 +136,7 @@ const EMPTY: Line = {
   active: null,
   at: null,
   hasAt: false,
+  atStyle: 'short',
   called: false,
   draft: false,
   muted: false,
@@ -170,6 +174,7 @@ function line(c: Conversation, selected: boolean): Line {
     active: person?.active ? dot(person) : null,
     at: c.last?.at ?? null,
     hasAt: !!c.last,
+    atStyle: isToday(c.last?.at ?? 0) ? 'time' : 'short',
     called: fresh && called > 0,
     draft,
     muted: c.muted,
@@ -323,6 +328,9 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
   // Of the unread only, what was read a moment ago stays until the person goes elsewhere.
   const stays = createMemo<Stays>((before) => staying(before, open(), conversations()), { at: null, ids: new Set() })
   createEffect(() => list.set([...lines(stays()), ...lockedLines(status())]))
+  createEffect(() => {
+    if (conversations().length > 0 && iii.env.visible && !isWide()) void askDays([])
+  })
   const press = (key: string) => {
     if (key.startsWith(PART)) fold(key.slice(PART.length))
     else if (key === BROWSE) void iii.nav.push(BROWSE)
@@ -432,7 +440,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
                   <Timestamp
                     visible={row.hasAt}
                     at={row.at}
-                    style="short"
+                    style={row.atStyle}
                     role="codeSmall"
                     tone="faint"
                     padding={[2, 0, 0, 0]}

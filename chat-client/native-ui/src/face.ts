@@ -177,7 +177,7 @@ const initials = (name: string) => {
 }
 
 /** How tall the letters are on a face of so many points. A smaller one has none. */
-const TALL: Record<number, number> = { 28: 11, 32: 12, 36: 12, 40: 13 }
+const TALL: Record<number, number> = { 28: 11, 32: 12, 36: 12, 40: 13, 64: 22 }
 
 /** Somebody's face at this size, for `Avatar`. Null: the app draws its own, for a name in other letters. */
 export function faceOf({ name, display_name }: PersonRef, size: number): string | null {

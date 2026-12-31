@@ -76,6 +76,8 @@ export interface Row {
   /** "Pinned by Ana", "app, for Ana" */
   tag: string
   hasTag: boolean
+  /** In a line of its own: beside the name there is no room for it. */
+  hasLongTag: boolean
   at: number
   saved: boolean
   remind: number
@@ -308,6 +310,8 @@ export interface Around {
   people: readonly Person[]
   /** How large the faces are. */
   face: number
+  /** So many letters have room beside a face, before the time. */
+  letters: number
   /** The message that somebody looked for: it is told from the others. */
   found: string | null
 }
@@ -410,7 +414,10 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const beside = also(m, around)
   // A robot says no more than the two eyes do.
   const status = m.app ? m.app.icon.replace('🤖', '') : around.status(m.person.name)
-  const tag = [m.app ? `app, for ${name(m.person, around.me)}` : m.agent ? 'agent' : '', pinned].filter(Boolean)
+  const tag = [m.app ? `app, for ${name(m.person, around.me)}` : m.agent ? 'agent' : '', pinned]
+    .filter(Boolean)
+    .join(' · ')
+  const isLong = !does && who.length + tag.length > around.letters
   const [first0, first1] = answered?.people ?? []
   return {
     key: m.id,
@@ -421,8 +428,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     face: m.agent || m.app || m.happened || !m.person.name ? null : faceOf(m.person, around.face),
     isBot: m.agent || !!m.app,
     isPerson: !m.agent && !m.app,
-    tag: tag.join(' · '),
-    hasTag: tag.length > 0,
+    tag,
+    hasTag: tag !== '' && !isLong,
+    hasLongTag: tag !== '' && isLong,
     at: m.at,
     saved: m.saved,
     remind: m.reminder ?? 0,
@@ -497,6 +505,7 @@ const NOWHERE: Around = {
   team: [],
   people: [],
   face: 0,
+  letters: 0,
   found: null,
 }
 

@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 import { HUES, hueOf } from '../../ui/src/hue'
 import { message, open, person, world } from './fake'
 
+const BIA = { name: 'bia', display_name: 'Bia Ramos' }
 type Host = Awaited<ReturnType<typeof open>>['host']
 
 /** The points of a picture as the page makes them: each one's colour, and how full it is. */
@@ -94,6 +95,50 @@ test('a count is its digits as a picture, and words for who hears it', async () 
   expect(points(row.digits)(1, 1)[1]).toBe(0)
 })
 
+test('a row says at what time of today something was said, and of what is older how long ago that is', async () => {
+  const w = world()
+  // What the test's device has for now.
+  const now = 1_798_000_100_000
+  const [today, before] = [now, now - 3 * 86_400_000]
+  const { host, say } = await open(
+    w,
+    {},
+    { 'when::days': () => ({ days: [{ from: today - 1000, to: today + 80_000_000, label: 'Today' }] }) },
+  )
+  w.conversations[0].last = { at: today, text: 'now', mine: false, person: BIA } as never
+  w.conversations[1].last = { at: before, text: 'then', mine: false, person: BIA } as never
+  await say({ type: 'lists' })
+  await host.tick(50)
+  const [, a, b] = host.items('conversations') as { atStyle: number }[]
+  // An item carries an enum's place in the catalogue: these are `time` and `short`.
+  expect([a.atStyle, b.atStyle]).toEqual([4, 1])
+})
+
+test('who pinned a message stands beside the name, or under it where there is no room for both', async () => {
+  const w = world()
+  const long = { name: 'bia', display_name: 'Beatriz Ramos de Oliveira' }
+  w.messages = [
+    message('a', 1, 'words', { pinned: BIA } as never),
+    message('b', 2, 'words', { person: long, pinned: BIA } as never),
+  ]
+  const { host } = await open(w)
+  await host.env({ width: 390 })
+  await into(host)
+  const where = () =>
+    (host.items('messages') as Record<string, unknown>[])
+      .filter((r) => String(r.tag).startsWith('Pinned by'))
+      .map((r) => [r.key, r.hasTag, r.hasLongTag])
+  expect(where()).toEqual([
+    ['a', true, false],
+    ['b', false, true],
+  ])
+  await wide(host)
+  expect(where()).toEqual([
+    ['a', true, false],
+    ['b', true, false],
+  ])
+})
+
 describe('on a wide window', () => {
   test('the list has names only, and what is new stands out', async () => {
     const w = world()
@@ -149,7 +194,6 @@ describe('a thread beside its conversation', () => {
     ]
     return w
   }
-  const BIA = { name: 'bia', display_name: 'Bia Ramos' }
   const opened = async () => {
     const app = await open(answered())
     await wide(app.host)

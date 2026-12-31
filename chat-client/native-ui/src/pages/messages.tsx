@@ -39,7 +39,7 @@ import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, Tile } from '../parts'
+import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, THREAD, Tile } from '../parts'
 import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
@@ -113,6 +113,8 @@ export function Messages(props: {
       team: emoji(),
       people: people(),
       face: face(),
+      // The face, the time and the menu take some 190, and a letter 7.
+      letters: isWide() && !props.narrow ? 99 : ((props.narrow ? THREAD : iii.env.width || 360) - 190) / 7,
       found: props.talk.found(),
     }),
   )
@@ -304,10 +306,26 @@ export function Messages(props: {
   )
   /** What was passed on, as it was said there. */
   const PassedOn = (p: { of: Bound<Passed> }) => (
-    <Card testTag="passed" visible={p.of.on} selected gap={6} padding={[7, 11]} onPress={original} onLongPress={menu}>
+    <Card
+      testTag="passed"
+      visible={p.of.on}
+      selected
+      gap={6}
+      padding={[7, 11]}
+      alignSelf={isWide() ? 'start' : 'stretch'}
+      onPress={original}
+      onLongPress={menu}
+    >
       <Row gap={8} align="center">
         <Text role="smallStrong" maxLines={1} text={p.of.by} />
-        <Text visible={p.of.isBrief} role="small" tone="muted" weight={1} maxLines={1} text={p.of.brief} />
+        <Text
+          visible={p.of.isBrief}
+          role="small"
+          tone="muted"
+          weight={isWide() ? 0 : 1}
+          maxLines={1}
+          text={p.of.brief}
+        />
         <Timestamp visible={p.of.isLong} at={p.of.at} style="dateTime" role="codeSmall" tone="faint" />
       </Row>
       <Column visible={p.of.isLong}>
@@ -486,6 +504,7 @@ export function Messages(props: {
                     <Spacer weight={1} />
                     <More />
                   </Row>
+                  <Text visible={row.hasLongTag} role="small" tone="muted" text={row.tag} />
                   <Body row={row} />
                 </Column>
               </Row>
@@ -548,17 +567,22 @@ export function Messages(props: {
               <Row gap={6} padding={[0, 0, 8, 0]}>
                 <For each={FEW}>
                   {(emoji) => (
-                    <Button
+                    // A `Button` has more room at its sides than a narrow phone has for five.
+                    <Card
                       testTag={`quick-${emoji}`}
                       weight={1}
                       height={48}
-                      kind={mine(m(), emoji) ? 'primary' : 'soft'}
-                      text={emoji}
+                      padding={[10, 0]}
+                      selected
+                      tone={mine(m(), emoji) ? 'accent' : 'default'}
+                      a11yLabel={`${mine(m(), emoji) ? 'Take back' : 'React with'} ${emoji}`}
                       onPress={() => {
                         react(m(), emoji)
                         setChosen(null)
                       }}
-                    />
+                    >
+                      <Text size={20} align="center" text={emoji} />
+                    </Card>
                   )}
                 </For>
                 <IconButton
