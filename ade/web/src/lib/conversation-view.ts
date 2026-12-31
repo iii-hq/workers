@@ -44,7 +44,7 @@ export function isConversationRows(value: unknown): value is ConversationRows {
 }
 
 /** Whether the Working section is on until somebody turns it on or off. */
-export const WORKING_SECTION_AT_FIRST = false
+export const WORKING_SECTION_AT_FIRST = true
 
 export interface ConversationListView {
   /** Kinds shown, in `CONVERSATION_KINDS` order. Empty hides every chat. */
@@ -197,7 +197,7 @@ export function describeConversationListView(
   const rows =
     CONVERSATION_ROWS_OPTIONS.find((o) => o.value === view.rows)?.label ??
     view.rows
-  const working = view.workingSection ? ' · Working section' : ''
+  const working = view.workingSection ? '' : ' · No Working section'
   return `${kindsLabel(view.kinds)} · ${grouping} · ${sort} · ${rows} rows${working}`
 }
 

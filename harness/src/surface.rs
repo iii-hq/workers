@@ -106,6 +106,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
+            crate::chat_key::REGISTER_ID,
+        ),
+        spec::<crate::chat_key::RevokeRequest, crate::chat_key::RevokeResponse>(
+            crate::chat_key::REVOKE_ID,
+        ),
+        spec::<crate::chat_key::CheckRequest, crate::chat_key::CheckResponse>(
+            crate::chat_key::CHECK_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
@@ -141,6 +150,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<projects::ProjectsListRequest, projects::ProjectsListResponse>(projects::LIST_ID),
         spec::<projects::ProjectCreateRequest, projects::ProjectWriteResponse>(projects::CREATE_ID),
         spec::<projects::ProjectUpdateRequest, projects::ProjectWriteResponse>(projects::UPDATE_ID),
+        spec::<projects::ProjectIconRequest, projects::ProjectIconResponse>(projects::ICON_ID),
         spec::<projects::ProjectDeleteRequest, projects::ProjectDeleteResponse>(
             projects::DELETE_ID,
         ),

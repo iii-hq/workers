@@ -118,9 +118,20 @@ describe('capProjectRoots: the 3 newest, then "N more"', () => {
       ...roots.slice(0, 4),
       node('e', 1, {}, [node('e-child', 1, { parentId: 'e' })]),
     ]
-    const { shown, hidden } = capProjectRoots(nested, false, 'e-child')
+    const more = [...nested, node('f', 0)]
+    const { shown, hidden } = capProjectRoots(more, false, 'e-child')
     expect(shown.map((n) => n.conversation.id)).toEqual(['a', 'b', 'c', 'e'])
-    expect(hidden).toBe(1)
+    expect(hidden).toBe(2)
+  })
+
+  // Prevents: "1 more", as tall as the one row it hides.
+  it('shows a single one that would be left, in its place', () => {
+    const four = roots.slice(0, 4)
+    expect(capProjectRoots(four, false)).toEqual({ shown: four, hidden: 0 })
+    expect(capProjectRoots(roots, false, 'e')).toEqual({
+      shown: roots,
+      hidden: 0,
+    })
   })
 
   it('has nothing to fold at three or fewer', () => {

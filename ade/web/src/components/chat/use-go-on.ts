@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { settledChats } from '@/lib/chat-settled'
 import { asleepChats, mainChatOf } from '@/lib/chat-snooze'
 import { nextAwakeChat } from '@/lib/next-chat'
 import type { Conversation } from '@/types/chat'
@@ -63,11 +64,12 @@ export function useGoOn({
     const there = new Set(listed.map((c) => c.id))
     const at = Math.max(order.indexOf(main), 0)
     const asleep = asleepChats(listed, Date.now())
+    const settled = settledChats(listed)
     const next = nextAwakeChat(
       // From the open one on, not from the first that went.
       [...order.slice(at), ...order.slice(0, at)],
       new Set(leaving.keys()),
-      (next) => there.has(next) && !asleep.has(next),
+      (next) => there.has(next) && !asleep.has(next) && !settled.has(next),
     )
     const mine = { to: onLeave(next), shown: false }
     move.current = mine

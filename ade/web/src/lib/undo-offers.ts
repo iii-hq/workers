@@ -10,7 +10,7 @@ export const UNDO_MS = 5_000
 
 export interface UndoOffer {
   /** Actions of one kind in a row are one notice, undone together. */
-  kind: string
+  kind: string | symbol
   /** What was done, for that many of them: "2 chats archived". */
   summary: (count: number) => string
   undo: () => void

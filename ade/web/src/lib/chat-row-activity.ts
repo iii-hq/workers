@@ -29,6 +29,8 @@ export type RowActivity =
   | 'approval'
   /** The agent asked a question and waits on the reader. */
   | 'question'
+  /** It goes on once the reader has done something elsewhere (`needsYou`). */
+  | 'action'
   /** Done: a live observer will notify it. */
   | 'observer'
   /** The last turn ended on a used-up usage limit: it can go on later. */
@@ -65,7 +67,8 @@ function workingActivity(reason: string | undefined): RowActivity {
 /**
  * The row's activity, strongest first: what the turn holds for (it still
  * reads as working), then a live turn, then an error, then a question that is
- * still open, then an observer's pending notification, then a stop, then an
+ * still open, then what only the reader can do elsewhere, then an observer's
+ * pending notification, then a stop, then an
  * unread finish; otherwise at rest (a sub-agent reads as inactive). iii's own
  * agent goes on after a question, so there the turn comes first, unless it is
  * parked with nothing else to do.
@@ -85,6 +88,8 @@ export function rowActivity(
   const { status, statusReason, needsYou } = conversation
   if (needsYou === 'approval') return 'approval'
   if (status === 'working') {
+    // As soon as the agent says it: the sooner they know, the sooner it goes on.
+    if (needsYou === 'action') return 'action'
     const activity = workingActivity(statusReason)
     const holds =
       needsYou === 'input' ||
@@ -92,7 +97,8 @@ export function rowActivity(
     return holds ? 'question' : activity
   }
   if (status === 'error') return isLimited(conversation) ? 'limited' : 'error'
-  if (needsYou || isAwaitingAnswer(conversation)) return 'question'
+  if (isAwaitingAnswer(conversation)) return 'question'
+  if (needsYou) return needsYou === 'action' ? 'action' : 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
   if (options.finishedUnseen) return 'finished'
@@ -118,6 +124,7 @@ const STANCE_OF_ACTIVITY: Readonly<
   stopping: 'works',
   approval: 'asks',
   question: 'asks',
+  action: 'asks',
   limited: 'failed',
   error: 'failed',
   observer: 'rest',
@@ -153,6 +160,8 @@ export function rowActivityLabel(
       return 'Needs your approval'
     case 'question':
       return 'Waiting for your answer'
+    case 'action':
+      return 'Needs you: it waits for something only you can do'
     case 'observer': {
       const waitingOn = conversation.waitingOn
       const head = waitingOnObserverText(waitingOn?.observers ?? 1)

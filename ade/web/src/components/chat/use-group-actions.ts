@@ -25,7 +25,12 @@ export interface GroupActions {
   join: (chats: Chats, group: ChatGroup) => Promise<{ error?: unknown }>
   /** The same with a group that is new. */
   create: (chats: Chats, look: ChatGroupLook) => Promise<{ error?: unknown }>
-  leave: (chats: Chats, keyboard?: boolean) => void
+  /** `partOf`: the undo that takes this back too, and what it says. */
+  leave: (
+    chats: Chats,
+    keyboard?: boolean,
+    partOf?: { kind: string; said: string },
+  ) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>
   move: (id: string, targetId: string, place: 'before' | 'after') => void
@@ -102,6 +107,8 @@ export function useGroupActions(
       done: string,
       focus: boolean | undefined,
       run: () => Promise<{ error?: unknown }>,
+      /** In place of `done`, for one of several steps. */
+      said?: string,
     ) => {
       tellListFailure(null)
       const before = new Map(ids.map((id) => [id, groupOf(id)]))
@@ -123,7 +130,7 @@ export function useGroupActions(
         offerUndo({
           kind,
           focus,
-          summary: (count) => chats(count, done),
+          summary: (count) => said ?? chats(count, done),
           undo: () => undo(id),
         }),
       )
@@ -157,18 +164,19 @@ export function useGroupActions(
           () => bringInto(listOf(chats), group),
         )
       },
-      leave: (chats, keyboard) =>
+      leave: (list, keyboard, partOf) =>
         void move(
-          listOf(chats),
+          listOf(list),
           undefined,
-          'leave-group',
+          partOf?.kind ?? 'leave-group',
           'taken out of the group',
           keyboard,
-          () => grouping.assign(listOf(chats), undefined),
+          () => grouping.assign(listOf(list), undefined),
+          partOf?.said,
         ).then(({ error }) => {
           if (error !== undefined)
             tellListFailure(
-              `${listOf(chats).length === 1 ? 'The chat was not taken out of its group' : 'The chats were not taken out of their groups'}: ${groupErrorText(error)}`,
+              `${listOf(list).length === 1 ? 'The chat was not taken out of its group' : 'The chats were not taken out of their groups'}: ${groupErrorText(error)}`,
             )
         }),
       edit: (over, { name, icon, color }) => {

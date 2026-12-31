@@ -11,6 +11,8 @@ export type RowStatus =
   | 'waiting'
   | 'approval'
   | 'input'
+  /** It waits for something only the reader can do, somewhere else. */
+  | 'action'
   /** At its usage limit; `failed` when the engine does not say the code. */
   | 'limited'
   | 'failed'
@@ -22,6 +24,7 @@ export const ROW_STATUS_WORDS: Readonly<Record<RowStatus, string>> = {
   waiting: 'Waiting',
   approval: 'Approval',
   input: 'Input',
+  action: 'Needs you',
   limited: 'Limited',
   failed: 'Failed',
   done: 'Done',
@@ -37,6 +40,7 @@ const STATUS_OF_ACTIVITY: Readonly<Record<RowActivity, RowStatus | null>> = {
   observer: 'waiting',
   approval: 'approval',
   question: 'input',
+  action: 'action',
   limited: 'limited',
   error: 'failed',
   finished: 'done',

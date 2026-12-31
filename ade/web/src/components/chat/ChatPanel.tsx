@@ -7,23 +7,27 @@ import {
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import { ArchiveQuestion } from '@/components/sidebar/ArchiveQuestion'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
 import { OpenChatFiling } from '@/components/sidebar/OpenChatFiling'
+import { SettledLine } from '@/components/sidebar/RowSettle'
 import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
+import { useUndoableList } from '@/components/sidebar/use-undoable-list'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { NO_GROUPING } from '@/hooks/use-chat-grouping'
-import { NO_SNOOZING } from '@/hooks/use-chat-placement'
+import { NO_SETTLING, NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { NO_READING } from '@/hooks/use-chat-reading'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { NO_DRAFT_GROUPS } from '@/hooks/use-draft-groups'
+import { useConversationsWithLinkReadings } from '@/hooks/use-link-readings'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   needsAreKnown,
@@ -35,6 +39,7 @@ import {
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
 import { useWakeTime } from '@/hooks/use-wake-time'
+import { isChildSession } from '@/lib/archive-calls'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -49,6 +54,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
+import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -59,6 +65,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { type SettleView, settleViews } from '@/lib/chat-settled'
 import { asleepChats } from '@/lib/chat-snooze'
 import {
   attachToChat,
@@ -73,7 +80,7 @@ import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { orderWithoutList, type SeenOrder } from '@/lib/list-order'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
-import { loadPinnedConversationIds } from '@/lib/pinned-conversations'
+import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { useSeenFailures } from '@/lib/seen-failures'
 import { useWokenChats } from '@/lib/seen-wakes'
 import {
@@ -96,6 +103,8 @@ import { useGroupActions } from './use-group-actions'
 import { useLeaveArchived } from './use-leave-archived'
 import { useMarkUnread } from './use-mark-unread'
 import { useRemoveSeveral } from './use-remove-several'
+import { useSettleActions } from './use-settle-actions'
+import { useSettleCommands } from './use-settle-commands'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -179,6 +188,7 @@ export function ChatPanel({
     setThinkingLevel,
     setSpeed,
     setWorkingDir,
+    shellAvailable,
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
@@ -194,8 +204,11 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
-    olderConversations,
+    conversationsHasMore,
+    loadMoreConversations,
+    singleConversations,
     archivedConversations,
+    settling = NO_SETTLING,
     snoozing = NO_SNOOZING,
     grouping = NO_GROUPING,
     reading = NO_READING,
@@ -726,17 +739,32 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
-  // Snoozing has to know what waits on the person with the list out of sight too.
+  // The title needs the same approval and archive checks with the list away.
+  const hasTitleMenu =
+    displayedConversation !== null &&
+    !displayedConversation.draft &&
+    !isChildSession(displayedConversation) &&
+    displayedConversation.sessionMetadata?.read_only !== true
   const needs = useNeedsYou(
     backend,
-    showList || (!pinned && snoozing.available),
+    showList ||
+      (hasTitleMenu &&
+        (!realBackend || chatCaps.needsYou) &&
+        (snoozing.available ||
+          settling.available ||
+          archivedConversations.available === true)),
+  )
+  const withLinks = useConversationsWithLinkReadings(
+    conversations,
+    archivedConversations.chats,
+    realBackend && showList,
   )
   const listedConversations = useConversationsWithNeeds(
-    useConversationsWithWaiting(conversations, observerWaiting),
+    useConversationsWithWaiting(withLinks.listed, observerWaiting),
     needs,
   )
   const archivedChats = useConversationsWithNeeds(
-    useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
+    useConversationsWithWaiting(withLinks.archived, observerWaiting),
     needs,
   )
   const belowArchived = useConversationsWithNeeds(
@@ -771,6 +799,16 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
+  const pins = usePinnedConversations(pinning)
+  const { pinned: pinnedChats } = pins
+  const settleOf = useMemo(
+    () => settleViews(listedConversations, pinnedChats),
+    [listedConversations, pinnedChats],
+  )
+  const openChat = listedConversations.find((c) => c.id === displayedId) ?? null
+  const openSettle: SettleView = openChat
+    ? settleOf(openChat)
+    : { state: 'open' }
   /** The open chat was put aside: on to this one, or to a new one. */
   const goOnTo = (next: string | undefined) => {
     // A phone stays on its list, as after a discarded draft.
@@ -793,18 +831,37 @@ export function ChatPanel({
   const seenOrder = useRef<SeenOrder>({ read: null, last: null })
   const listOrder = () =>
     seenOrder.current.read?.() ??
-    orderWithoutList(
-      seenOrder.current.last,
-      listedConversations,
-      pinning?.available ? pinning.now() : loadPinnedConversationIds(),
-    )
+    orderWithoutList(seenOrder.current.last, listedConversations, [
+      ...pinnedChats,
+    ])
   const snooze = useSnoozeActions({
     snoozing,
     conversations: listedConversations,
     listOrder,
     goOn,
   })
-  const onArchiving = useLeaveArchived(goOn)
+  const settle = useSettleActions({
+    pinning,
+    settling,
+    snoozing,
+    conversations: listedConversations,
+    listOrder,
+    goOn,
+  })
+  const leaveArchived = useLeaveArchived(goOn)
+  const filing = useChatListArrangement()
+  const undoable = useUndoableList(
+    pins,
+    filing,
+    archive.available === false ? undefined : archive,
+    settle,
+    (id, refused) => leaveArchived(id, refused, listOrder()),
+  )
+  const [askArchive, setAskArchive] = useState<{
+    id: string
+    title: string
+  } | null>(null)
+  const archived = !openChat || filing.archivedChats.has(openChat.id)
   const groupedChats = useMemo(
     () => [...listedConversations, ...archivedChats],
     [listedConversations, archivedChats],
@@ -827,8 +884,14 @@ export function ChatPanel({
     commands: pinned ? undefined : commands,
     snooze,
     // Not one in the archive, which is put aside already.
-    chat: listedConversations.find((c) => c.id === displayedId) ?? null,
+    chat: archived ? null : openChat,
     asleep: openSnooze !== undefined,
+  })
+  useSettleCommands({
+    commands: pinned ? undefined : commands,
+    settle,
+    chat: archived ? null : openChat,
+    view: openSettle,
   })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen, reading)
   const markUnread = useMarkUnread(reading, listedConversations)
@@ -871,6 +934,15 @@ export function ChatPanel({
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
       <CustomSnoozeDialogHost />
+      <ArchiveQuestion
+        waiting={askArchive && [askArchive]}
+        count={1}
+        onClose={() => setAskArchive(null)}
+        onConfirm={() => {
+          if (askArchive && askArchive.id === displayedId && !archived)
+            undoable.archive(askArchive.id)
+        }}
+      />
       <NewChatDialog
         open={newChatOpen}
         onOpenChange={setNewChatOpen}
@@ -937,12 +1009,12 @@ export function ChatPanel({
             <ConversationSidebar
               conversations={listedConversations}
               modelOptions={modelOptions}
-              older={olderConversations}
               archive={archive}
               commands={commands}
-              onArchiving={onArchiving}
+              onArchiving={leaveArchived}
               seenOrder={seenOrder}
               snooze={snooze}
+              settle={settle}
               woken={woken}
               needsKnown={needsAreKnown(needs)}
               groups={groups}
@@ -970,6 +1042,10 @@ export function ChatPanel({
                 // here would not.
                 if (!attachToChat(id, files)) handleSelect(id)
               }}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
+              single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onRemoveSeveral={several.ask}
@@ -982,6 +1058,7 @@ export function ChatPanel({
               defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
+              workingDirEnabled={realBackend && shellAvailable}
               agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>
@@ -997,9 +1074,9 @@ export function ChatPanel({
             openId={displayedId}
             conversations={listedConversations}
             archive={archive}
-            pinning={pinning}
-            order={listOrder}
-            onArchiving={onArchiving}
+            filed={filing.archivedChats}
+            pinned={pinnedChats}
+            undoable={undoable}
           />
         ) : null}
         {showChat && displayedConversation ? (
@@ -1013,6 +1090,30 @@ export function ChatPanel({
             // The header is the chat's title: no tab row. Chats switch from
             // the sidebar or the palette (⌘K), so the title gets the room.
             panelTitle={displayedConversation.title || 'New chat'}
+            titleActions={
+              hasTitleMenu &&
+              (openChat || archivedChats.some((c) => c.id === displayedId))
+                ? {
+                    conversations: listedConversations,
+                    pinned: pinnedChats.has(displayedConversation.id),
+                    archived,
+                    archiveInEngine: archive.available !== false,
+                    onTogglePin: undoable.pin,
+                    onArchive: (id, hold) => {
+                      if (hold === 'asks')
+                        setAskArchive({
+                          id,
+                          title: displayedConversation.title,
+                        })
+                      else undoable.archive(id)
+                    },
+                    snooze,
+                    asleep: openSnooze !== undefined,
+                    settle,
+                    view: openSettle,
+                  }
+                : undefined
+            }
             onRequestClose={onRequestClose}
             commands={commands}
             onBack={narrow && !pinned ? handleBack : undefined}
@@ -1039,6 +1140,17 @@ export function ChatPanel({
                     snooze={openSnooze}
                     onWake={(keyboard) => {
                       snooze.wake([displayedId])
+                      if (keyboard)
+                        requestComposerFocus(composerForSession(displayedId))
+                    }}
+                  />
+                ) : (openSettle.state === 'settled' ||
+                    openSettle.state === 'soon') &&
+                  displayedId ? (
+                  <SettledLine
+                    {...openSettle}
+                    onReopen={(keyboard) => {
+                      settle.reopen([displayedId])
                       if (keyboard)
                         requestComposerFocus(composerForSession(displayedId))
                     }}

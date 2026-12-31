@@ -10,6 +10,7 @@ import {
   setChatCapabilitiesForTests,
 } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import type { Conversation } from '@/types/chat'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -138,6 +139,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
   setChatCapabilitiesForTests(null)
@@ -149,6 +151,18 @@ describe('what a chat is linked to, in the Context panel', () => {
     const section = await render([issue])
     expect(section?.textContent).toContain('#7The till is stuck')
     expect(section?.textContent).toContain('GitLab · acme/shop')
+    expect(section?.textContent).toContain('In review')
+  })
+
+  it('shows how an item stands where only the harness says it', async () => {
+    const { title, state, ...named } = issue
+    mocks.call.mockImplementation((fn: string) =>
+      fn === 'harness::links'
+        ? Promise.resolve({ items: [{ ...named, title, state }] })
+        : new Promise(() => {}),
+    )
+    const section = await render([named])
+    expect(section?.textContent).toContain('#7The till is stuck')
     expect(section?.textContent).toContain('In review')
   })
 
@@ -194,6 +208,28 @@ describe('what a chat is linked to, in the Context panel', () => {
     const section = container?.querySelector('section[aria-label="Links"]')
     expect(section?.textContent).toContain(`${issue.url}1`)
     expect(section?.textContent).not.toContain('#note_1')
+  })
+
+  it('shows how the checks of an item stand, and follows what is read', async () => {
+    const checks = { total: 22, passed: 13, failed: 0, running: 9 }
+    const section = await render([
+      { ...issue, id: 'pull_request:gitlab.com/acme/shop!7', checks },
+      { ...pull, title: 'Retry', state: { category: 'open' } },
+    ])
+    const names = () =>
+      [...(section?.querySelectorAll('[aria-label]') ?? [])]
+        .map((row) => row.getAttribute('aria-label') ?? '')
+        .filter((name) => name.includes('checks'))
+    expect(section?.textContent).toContain('9/22')
+    expect(names()).toEqual([
+      '#7 The till is stuck, In review, checks, last known: 9 of 22 running',
+    ])
+    const pr = { repo: 'acme/web', number: 482 }
+    await act(async () =>
+      noteChecks(pr, { total: 3, passed: 1, failed: 0, running: 2 }),
+    )
+    expect(section?.textContent).toContain('2/3')
+    expect(names()).toContain('#482 Retry, Open, checks: 2 of 3 running')
   })
 
   it('says a pull request is linked where nobody read its state', async () => {

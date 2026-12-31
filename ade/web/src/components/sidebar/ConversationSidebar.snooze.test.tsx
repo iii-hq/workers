@@ -38,6 +38,7 @@ let refuses: boolean
 let answer: Promise<void> | undefined
 let left: (string | undefined)[]
 let failure: string | null
+let actions: ReturnType<typeof useSnoozeActions>
 
 const set = async (id: string, to: SnoozeWish) => {
   calls.push([id, to])
@@ -86,6 +87,7 @@ function List({
       },
     }),
   })
+  actions = snooze
   return (
     <>
       <CustomSnoozeDialogHost />
@@ -317,6 +319,17 @@ describe('the open chat', () => {
     expect(left).toEqual(['c'])
   })
 
+  it('goes past what is settled, also without the list’s order', async () => {
+    const done = chat('b', { settled: { at: 1 }, updatedAt: 9 })
+    render([chat('a'), done, chat('c')], { openId: 'a' })
+    // As the command palette asks for it.
+    await act(async () => {
+      actions.snooze(['a'], {})
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(left).toEqual(['c'])
+  })
+
   it('starts over at the top after the last one, and else opens a new one', async () => {
     render(three, { openId: 'c' })
     await pick('c', 'In 1 hour')
@@ -519,6 +532,18 @@ describe('waking', () => {
     expect(ids()).toEqual(['b'])
     act(() => show([{ ...sleeps, needsYou: 'approval' }, chat('b')]))
     expect(ids()).toEqual(['a', 'b'])
+  })
+
+  it('says "Woke" in a word on one line too', () => {
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], sort: 'activity', rows: 'compact' }),
+    )
+    render([chat('a')], { woken: new Set(['a']) })
+    const woke = row('a')?.querySelector('[data-status="woke"]')
+    expect(row('a')?.getAttribute('data-row-variant')).toBe('folder')
+    expect(woke?.textContent).toBe('Woke')
+    expect(woke?.querySelector('.sr-only')).toBeNull()
   })
 
   it('says "Woke" weaker than any other status', () => {

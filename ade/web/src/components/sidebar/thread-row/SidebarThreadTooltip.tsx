@@ -3,7 +3,7 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: a harness for a provider, the chat's folder, what the chat
- * does in a full sentence, when a used-up limit resets, and its agent. The lines iii has no data for yet
+ * does in a full sentence, when a used-up limit resets, its agent and its group. The lines iii has no data for yet
  * (branch, machine, host pressure) are left out.
  */
 import {
@@ -14,15 +14,16 @@ import {
   FolderGit2,
   type IconComponent,
   Info,
+  Layers,
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { useClockValue } from '@/hooks/use-clock-value'
 import { tildePath } from '@/lib/backend/projects'
 import { LIMIT_HAS_RESET, limitResetLine } from '@/lib/claude-accounts-words'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import {
   type SidebarProviderEntry,
   SidebarProviderStack,
@@ -88,6 +89,7 @@ export function SidebarThreadTooltip({
   providerEntryByInstanceId,
   modelLabel,
   agentName,
+  groupName,
   statusDetail,
   pullRequestList,
 }: {
@@ -96,6 +98,7 @@ export function SidebarThreadTooltip({
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>
   modelLabel?: string | null
   agentName?: string
+  groupName?: string
   statusDetail?: string
   pullRequestList?: ReactNode
 }) {
@@ -110,7 +113,7 @@ export function SidebarThreadTooltip({
     <ThreadHoverCard title={thread.title} footer={pullRequestList}>
       {project ? (
         <div className="flex min-w-0 items-center gap-2">
-          <ProjectDot color={project.color} />
+          <SidebarProjectMark project={project} />
           <div className="min-w-0 truncate" dir={textDirection(project.name)}>
             {project.name}
           </div>
@@ -119,6 +122,11 @@ export function SidebarThreadTooltip({
       {project?.path ? (
         <Line icon={FolderGit2}>
           <Path path={project.path} />
+        </Line>
+      ) : null}
+      {groupName ? (
+        <Line icon={Layers}>
+          <span dir={textDirection(groupName)}>{groupName}</span>
         </Line>
       ) : null}
       {running ? (

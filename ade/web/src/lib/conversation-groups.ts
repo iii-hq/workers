@@ -73,19 +73,19 @@ export interface ConversationGroup {
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
   /** What stands aside below the others, folded at first (`list-sections`). */
-  shelf?: 'working' | 'snoozed'
+  shelf?: 'working' | 'snoozed' | 'settled'
   /** A group of the person's (`chat-groups`). */
   chatGroup?: ChatGroup
   /** One of its chats is pinned, so the group stands under Pinned. */
   lifted?: boolean
-  /** Pinned: how many chats stand under it in groups. */
+  /** Pinned or Settled: how many chats stand under it in groups. */
   inGroups?: number
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string
 }
 
 /** How many roots a project shows before "N more" (§1.3.1). */
-export const PROJECT_ROOTS_SHOWN = 3
+const PROJECT_ROOTS_SHOWN = 3
 
 export const CHAT_PROJECT_KEY_PREFIX = 'chat-project:'
 export const CHAT_NO_PROJECT_GROUP_KEY = 'chat-project:none'
@@ -327,7 +327,8 @@ export function groupByChatProject(
 /**
  * The roots a project shows: the first 3, then "N more" until it is
  * expanded. The open conversation always shows, so the list never hides
- * where the reader is.
+ * where the reader is. "1 more" would be as tall as the row it hides, so
+ * that one shows instead.
  */
 export function capProjectRoots(
   roots: ConvNode[],
@@ -344,7 +345,8 @@ export function capProjectRoots(
         .find((node) => containsConversation(node, activeId))
     : undefined
   if (active) shown.push(active)
-  return { shown, hidden: roots.length - shown.length }
+  const hidden = roots.length - shown.length
+  return hidden > 1 ? { shown, hidden } : { shown: roots, hidden: 0 }
 }
 
 function containsConversation(node: ConvNode, id: string): boolean {
@@ -471,11 +473,4 @@ export function groupConversationRoots(
         ]
       : []
   return [...head, ...body, ...tail]
-}
-
-/** Every session a section holds, sub-agents included. */
-export function countConversations(nodes: ConvNode[]): number {
-  let total = 0
-  for (const node of nodes) total += 1 + countConversations(node.children)
-  return total
 }

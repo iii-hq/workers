@@ -5,6 +5,7 @@ import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { usePinnedConversations } from '@/lib/pinned-conversations'
 import { offerUndo } from '@/lib/undo-offers'
+import type { SettleActions } from '../chat/use-settle-actions'
 
 const said = (done: string, noun: string) => (count: number) =>
   count === 1
@@ -37,6 +38,7 @@ export function useUndoableList(
   >,
   /** The archive the engine keeps; without it chats are filed in this browser. */
   engine?: Pick<ArchivedConversations, 'chats' | 'set'>,
+  settling?: Pick<SettleActions, 'isSettled' | 'again'>,
   /** A chat is on its way into the archive; `refused`: it stays here. */
   onArchiving?: (id: string, refused: Promise<boolean>) => void,
 ) {
@@ -64,7 +66,8 @@ export function useUndoableList(
       // engine keeps stays with the chat, for when it comes back.
       const at = archived || pinsInEngine ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) void setPin(id, null)
-      /** Whether the engine refused. An undo that overtook it is no refusal. */
+      const wasSettled =
+        engine !== undefined && !archived && settling?.isSettled(id) === true
       const move = async (to: boolean) => {
         // On its way there or back it may be filed here as well.
         if (!to && inEngine) archiveChat(id, false)
@@ -79,21 +82,29 @@ export function useUndoableList(
             tellListFailure(
               `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
             )
-          return true
+          return 'refused'
         }
-        return false
+        // Neither, when an undo overtook it: that is no refusal.
+        return !result || result.archived === to ? 'done' : 'overtaken'
       }
       tellListFailure(null)
       const takeBack = offerUndo({
         kind: archived ? 'unarchive' : 'archive',
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
-          void move(archived)
+          // The engine opens a chat that it takes out of the archive.
+          void move(archived).then((outcome) => {
+            if (outcome === 'done' && wasSettled) settling?.again(id)
+          })
           if (at !== -1) void setPin(id, at)
         },
       })
-      const refusal = move(!archived)
-      if (!archived) onArchiving?.(id, refusal)
+      const moved = move(!archived)
+      if (!archived)
+        onArchiving?.(
+          id,
+          moved.then((outcome) => outcome === 'refused'),
+        )
     },
     [
       archivedChats,
@@ -102,6 +113,7 @@ export function useUndoableList(
       setPin,
       archiveChat,
       engine,
+      settling,
       onArchiving,
     ],
   )

@@ -8,35 +8,26 @@ import {
   Trash2,
   X,
 } from '@iii-workers/icons'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
-  DropdownMenuRadioGroup,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuSub,
 } from '@/components/shadcn/dropdown-menu'
-import {
-  ChatMenuItem,
-  ChatMenuRadioItem,
-  ChatMenuSubContent,
-  ChatMenuSubTrigger,
-} from '@/components/ui/ChatMenu'
-import { NO_PROJECT } from '@/lib/backend/projects'
+import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
+import { SettleMenuEntry } from './RowSettle'
 import { SnoozeMenuEntry } from './RowSnooze'
 import { keyLabel } from './use-list-commands'
 
-/** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
+/** The chat's menu, shared by its row and the title above the conversation. */
 export function ConversationRowMenu({
-  conversation,
   depth = 0,
-  pinned = false,
+  pinned,
   onTogglePin,
   onMarkUnread,
-  projects,
   onMoveToProject,
   snooze,
+  settle,
   group,
   reorder,
   archived = false,
@@ -48,14 +39,13 @@ export function ConversationRowMenu({
   onDetails,
 }: Pick<
   ConversationRowProps,
-  | 'conversation'
   | 'depth'
   | 'pinned'
   | 'onTogglePin'
   | 'onMarkUnread'
-  | 'projects'
   | 'onMoveToProject'
   | 'snooze'
+  | 'settle'
   | 'group'
   | 'reorder'
   | 'archived'
@@ -63,58 +53,36 @@ export function ConversationRowMenu({
   | 'archivedWith'
   /** Only for a row that has no button for it. */
   | 'onDiscardDraft'
-  | 'onRemove'
 > & {
   /** It is the open chat, which the keys are for. */
   keys?: boolean
-  /** Open the details dialog, which the row holds. */
+  /** Only the list offers deletion. */
+  onRemove?: () => void
   onDetails: () => void
 }) {
   const PinIcon = pinned ? PinOff : Pin
   const pinKey = keys && onTogglePin ? keyLabel('pin') : undefined
-  const currentProject = conversation.projectId ?? NO_PROJECT
   return (
     <>
       <ChatMenuItem onClick={onDetails}>
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
-      {projects && onMoveToProject && depth === 0 ? (
-        <DropdownMenuSub>
-          <ChatMenuSubTrigger>
-            <FolderInput aria-hidden />
-            Move to project
-          </ChatMenuSubTrigger>
-          <ChatMenuSubContent data-row-menu="" className="min-w-48">
-            <DropdownMenuRadioGroup
-              value={currentProject}
-              onValueChange={(value) => {
-                if (typeof value !== 'string') return
-                if (value !== currentProject) {
-                  void Promise.resolve(onMoveToProject(value)).catch(
-                    () => undefined,
-                  )
-                }
-              }}
-            >
-              {projects.map((project) => (
-                <ChatMenuRadioItem key={project.id} value={project.id}>
-                  <ProjectDot color={project.color} />
-                  <span className="truncate">{project.name}</span>
-                </ChatMenuRadioItem>
-              ))}
-              <ChatMenuRadioItem value={NO_PROJECT}>
-                No project
-              </ChatMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </ChatMenuSubContent>
-        </DropdownMenuSub>
+      {onMoveToProject && depth === 0 ? (
+        <ChatMenuItem onClick={onMoveToProject}>
+          <FolderInput aria-hidden />
+          Move to project…
+        </ChatMenuItem>
       ) : null}
-      <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-        <PinIcon aria-hidden />
-        {pinned ? 'Unpin' : 'Pin'}
-        {pinKey ? <DropdownMenuShortcut>{pinKey}</DropdownMenuShortcut> : null}
-      </ChatMenuItem>
+      {pinned !== undefined ? (
+        <ChatMenuItem disabled={!onTogglePin} onClick={onTogglePin}>
+          <PinIcon aria-hidden />
+          {pinned ? 'Unpin' : 'Pin'}
+          {pinKey ? (
+            <DropdownMenuShortcut>{pinKey}</DropdownMenuShortcut>
+          ) : null}
+        </ChatMenuItem>
+      ) : null}
       {onMarkUnread ? (
         <ChatMenuItem onClick={onMarkUnread}>
           <Mail aria-hidden />
@@ -122,6 +90,7 @@ export function ConversationRowMenu({
         </ChatMenuItem>
       ) : null}
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
+      {settle ? <SettleMenuEntry {...settle} /> : null}
       {group ? (
         <ChatMenuItem onClick={group.onAsk}>
           <Layers aria-hidden />
@@ -141,17 +110,19 @@ export function ConversationRowMenu({
         archivedWith={archivedWith}
         shortcut={keys ? keyLabel('archive') : undefined}
       />
-      <DropdownMenuSeparator className="my-1.5" />
+      {onRemove ? <DropdownMenuSeparator className="my-1.5" /> : null}
       {onDiscardDraft ? (
         <ChatMenuItem onClick={(event) => onDiscardDraft(event.detail === 0)}>
           <X aria-hidden />
           Discard draft
         </ChatMenuItem>
       ) : null}
-      <ChatMenuItem variant="destructive" onClick={onRemove}>
-        <Trash2 aria-hidden />
-        Delete
-      </ChatMenuItem>
+      {onRemove ? (
+        <ChatMenuItem variant="destructive" onClick={onRemove}>
+          <Trash2 aria-hidden />
+          Delete
+        </ChatMenuItem>
+      ) : null}
     </>
   )
 }

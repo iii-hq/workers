@@ -16,6 +16,7 @@ import {
   type SyntheticEvent,
   use,
 } from 'react'
+import { ChecksMark, checksWords } from '@/components/chat/ChecksMark'
 import {
   Popover,
   PopoverContent,
@@ -27,6 +28,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
+import { useChecks } from '@/hooks/use-checks'
 import { isPullRequest, type LinkedItem } from '@/lib/linked-items'
 import { cn } from '@/lib/utils'
 import type { ConversationBadges } from './conversation-thread'
@@ -42,6 +44,7 @@ import {
   type LinkBadge,
   pullRequestBadge,
   pullRequestChains,
+  pullRequestsWord,
 } from './linked-item-badge'
 import { CloseHoverCard } from './thread-row/ThreadHoverCard'
 
@@ -113,6 +116,7 @@ function LinkedItemsBadge({
   badge,
   look: { Icon, tone },
   wide = false,
+  items,
   sample,
   children,
 }: {
@@ -121,13 +125,20 @@ function LinkedItemsBadge({
   /** An issue's key takes the room its line has left, before it is cut: it
    *  is what tells neighbouring issues apart. */
   wide?: boolean
+  /** What it stands for: their checks are behind it. */
+  items: readonly LinkedItem[]
   sample: boolean
   children: ReactNode
 }) {
   const closeCard = use(CloseHoverCard)
+  // Asked here and not in the list, so a new count draws this badge alone.
+  const checks = useChecks(items)
+  const label = checks
+    ? `${badge.label}, ${checksWords(checks, isPullRequest(items[0]) ? pullRequestsWord(items[0], 2) : 'items')}${checks.of === 1 && items.length > 1 ? ', of the one still open' : ''}`
+    : badge.label
   const url = badge.item?.url
   const control = {
-    'aria-label': badge.label,
+    'aria-label': label,
     'data-linked-badge': '',
     onClick: stop,
     onDoubleClick: stop,
@@ -137,6 +148,17 @@ function LinkedItemsBadge({
     <>
       <Icon aria-hidden className="size-4 shrink-0" />
       <span className={cn('truncate', !wide && 'max-w-16')}>{badge.text}</span>
+      {checks ? (
+        <span className="ml-0.5 inline-flex shrink-0">
+          <ChecksMark
+            counts={checks.counts}
+            runningNow={checks.runningNow}
+            // An issue's key needs the room more.
+            dotOnly={wide}
+            shortClassName="linked-badge__checks text-ink-faint"
+          />
+        </span>
+      ) : null}
     </>
   )
   const className = cn(BADGE, wide ? SIZE.wide : SIZE.capped, tone)
@@ -144,7 +166,7 @@ function LinkedItemsBadge({
     return (
       <span
         role="img"
-        aria-label={badge.label}
+        aria-label={label}
         data-linked-badge=""
         className={className}
       >
@@ -169,7 +191,7 @@ function LinkedItemsBadge({
         <PopoverContent
           side="right"
           align="start"
-          aria-label={badge.label}
+          aria-label={label}
           className="w-80 max-w-[calc(100vw-2rem)]"
           {...APART_FROM_THE_ROW}
         >
@@ -212,7 +234,8 @@ function LinkedItemsBadge({
  * What a chat is linked to, on its row: a badge for the pull requests and one
  * for the issues, tickets and anything else. One item shows its number or
  * key, several show how many, and a stack its own symbol with how many of it
- * are linked. A `sample` only shows: it links nowhere and opens nothing.
+ * are linked. Behind it stand the checks of those still open, as they were last
+ * read. A `sample` only shows: it links nowhere and opens nothing.
  */
 export function linkedItemBadges(
   items: readonly LinkedItem[],
@@ -227,6 +250,7 @@ export function linkedItemBadges(
     pullRequests: pulls ? (
       <LinkedItemsBadge
         sample={sample}
+        items={pullRequests}
         badge={pulls}
         look={{
           ...pullRequestLook(pulls.state),
@@ -239,6 +263,7 @@ export function linkedItemBadges(
     issues: others ? (
       <LinkedItemsBadge
         sample={sample}
+        items={issues}
         badge={others}
         look={issueLook(others.state)}
         wide

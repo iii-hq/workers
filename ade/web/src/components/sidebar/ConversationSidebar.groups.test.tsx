@@ -205,6 +205,8 @@ describe('groups in the list', () => {
     render(with2({ status: 'working' }))
     await click(host.querySelector('.conversation-group-header'))
     expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[Red2]'])
+    act(() => engine.show(with2({ needsYou: 'action' })))
+    expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[BlueNeeds you]'])
     act(() => engine.show(with2({ needsYou: 'approval' })))
     expect(outline().slice(0, 2)).toEqual(['[Pinned2]', '[BlueApproval]'])
     const button = () => heading('Blue')?.querySelector('button')
@@ -535,6 +537,16 @@ describe('the heading’s menu', () => {
     expect(outline()[0]).toBe('[Red2]')
     expect(engine.calls).toEqual(['save Red', 'save Red'])
     await drag(heading('Red') ?? null, heading('Blue') ?? null)
+    expect(outline()[0]).toBe('[Blue1]')
+  })
+
+  it('shows the new place at once, with the pointer still in the list', async () => {
+    render(two)
+    act(() => {
+      row('b1')?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
+    })
+    await menuOf(heading('Red'))
+    await click(line('Move down'))
     expect(outline()[0]).toBe('[Blue1]')
   })
 })

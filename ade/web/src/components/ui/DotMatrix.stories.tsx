@@ -12,6 +12,7 @@ const ORDER: RowActivity[] = [
   'pending',
   'approval',
   'question',
+  'action',
   'observer',
   'limited',
   'error',

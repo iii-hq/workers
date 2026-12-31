@@ -1,11 +1,15 @@
+pub mod commit_draft;
 pub mod exec;
 pub mod exec_bg;
 pub mod kill;
 pub mod list;
+pub mod repository;
 pub mod scm;
 pub mod status;
+pub mod texts;
 pub mod types;
 pub mod workspace;
+pub mod workspace_icon;
 
 pub mod fs_chmod;
 pub mod fs_dispatch;

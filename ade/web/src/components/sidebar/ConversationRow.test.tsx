@@ -226,6 +226,16 @@ describe('ConversationRow row actions', () => {
     )
   })
 
+  it('names a group without a heading in its accessible description', () => {
+    const html = renderRow(
+      'Travel plans',
+      {},
+      { ...COMPACT_ROW_VIEW, groupName: 'Trip to Rome' },
+    )
+    expect(html).toContain('aria-description="in the group Trip to Rome"')
+    expect(renderRow('Travel plans')).not.toContain('in the group')
+  })
+
   it('is draggable only when it can be rearranged', () => {
     const reorder = {
       dragging: false,
@@ -645,6 +655,25 @@ describe('ConversationRow gestures', () => {
       'archive Mobile chat',
       'more actions for Mobile chat',
     ])
+  })
+
+  it("discards from the menu on touch, not from a card's middle", () => {
+    const onDiscardDraft = vi.fn()
+    const row = mount({
+      ...full,
+      view: { ...CARD, touch: true },
+      onDiscardDraft,
+    })
+    expect(row.querySelector('[aria-label^="discard the draft"]')).toBeNull()
+    send(
+      row,
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((entry) => entry.textContent === 'Discard draft')
+    act(() => item?.click())
+    expect(onDiscardDraft).toHaveBeenCalledTimes(1)
   })
 
   it('lets keys on its buttons reach the app, and does nothing with them', () => {

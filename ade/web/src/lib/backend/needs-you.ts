@@ -26,12 +26,15 @@ const NEED_OF_KIND: ReadonlyMap<unknown, ChatNeed> = new Map([
   ['approval', 'approval'],
   ['question', 'input'],
   ['terminal', 'input'],
+  ['action', 'action'],
 ])
 
 const STRENGTH: Record<ChatNeed, number> = {
-  question: 1,
-  input: 2,
-  approval: 3,
+  // Any question comes first, also iii's own, which leaves its agent at work.
+  action: 1,
+  question: 2,
+  input: 3,
+  approval: 4,
 }
 
 /** What each session waits for, and since when as far as the harness says it:
@@ -77,7 +80,8 @@ interface NeedsYouRow {
  * id, by the strongest one: its agent is held for an approval, then for an
  * input. iii's own agent asks a question and goes on working.
  * A call the gate holds for a sub-agent marks its root chat too, which shows
- * the request and can allow it; a card is answered only in its own chat.
+ * the request and can allow it; a card is answered only in its own chat. So
+ * does what only the person can do, which they do in no chat at all.
  */
 export async function listNeedsYou(
   client: Pick<IiiClient, 'call'>,
@@ -101,7 +105,9 @@ export async function listNeedsYou(
     const need = goesOn ? 'question' : NEED_OF_KIND.get(kind)
     if (!need) continue
     const chats =
-      kind === 'approval' ? [session_id, root_session_id] : [session_id]
+      kind === 'approval' || kind === 'action'
+        ? [session_id, root_session_id]
+        : [session_id]
     for (const id of chats) {
       if (typeof id !== 'string') continue
       const known = needs.get(id)
@@ -114,7 +120,8 @@ export async function listNeedsYou(
     const came =
       need === 'approval'
         ? Infinity
-        : need === 'input' && typeof item.since_ms === 'number'
+        : (need === 'input' || need === 'action') &&
+            typeof item.since_ms === 'number'
           ? item.since_ms
           : 0
     if (came > (below.get(root_session_id) ?? 0))

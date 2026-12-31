@@ -40,6 +40,7 @@ vi.mock('./ChatView', () => ({
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { setPageSidebarCollapsed } from '@/components/ui/PageSidebar'
+import { type ChatPinning, NO_PINNING } from '@/hooks/use-chat-pinning'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { tellListFailure } from '@/lib/list-failure'
 import { currentUndo } from '@/lib/undo-offers'
@@ -400,6 +401,7 @@ it('knows what waits on the person with the list out of sight too', async () => 
 })
 
 describe('archive and pin with the list out of sight', () => {
+  const pin = vi.fn<ChatPinning['set']>(async () => ({}))
   const archiveChat = vi.fn(async (_id: string, archived: boolean) => ({
     archived,
   }))
@@ -407,6 +409,7 @@ describe('archive and pin with the list out of sight', () => {
     conversations: Conversation[],
     activeId: string,
     needs: [string, string][] = [],
+    more: object = {},
   ) => {
     mocks.narrow = true
     return render(conversations, activeId, {
@@ -417,6 +420,7 @@ describe('archive and pin with the list out of sight', () => {
         below: [],
         set: archiveChat,
       },
+      ...more,
     })
   }
   const run = (title: string) =>
@@ -436,6 +440,15 @@ describe('archive and pin with the list out of sight', () => {
     await run('Archive chat')
     expect(archiveChat).toHaveBeenCalledExactlyOnceWith('a', true)
     expect(calls.select).toHaveBeenCalledExactlyOnceWith('b')
+  })
+
+  it('pins in the engine, where that keeps the pins', async () => {
+    const pinning = { ...NO_PINNING, available: true, set: pin }
+    await narrow([chat('a')], 'a', [], { pinning })
+    await run('Pin chat')
+    expect(pin).toHaveBeenCalledOnce()
+    expect(pin.mock.lastCall?.[0]).toBe('a')
+    expect(localStorage.getItem('iii-chat-pinned')).toBeNull()
   })
 
   it('goes on as the list would, not to a chat it hides', async () => {
@@ -499,4 +512,17 @@ it('tells the list once it is known what waits on the person', async () => {
   expect(list().needsKnown).toBe(false)
   await act(async () => answer(new Map()))
   expect(list().needsKnown).toBe(true)
+})
+
+it('checks engine pins again when a Settle action reaches the panel', async () => {
+  const ids = ['a']
+  const settle = vi.fn(async () => ({}))
+  await render([chat('a'), chat('b')], 'a', {
+    pinning: { available: true, ids, now: () => ids, set: vi.fn() },
+    settling: { available: true, set: settle, now: () => undefined },
+  })
+  // A command or selection can outlive the state that first allowed it.
+  await act(async () => list().settle?.settle(['a']))
+  expect(settle).not.toHaveBeenCalled()
+  expect(calls.select).not.toHaveBeenCalled()
 })

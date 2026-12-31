@@ -159,6 +159,19 @@ describe('a status and a title', () => {
 })
 
 describe('a title that may wrap', () => {
+  it('has one weight, so opening the chat never needs another line', () => {
+    const weight = (props: Partial<SidebarThreadRowProps>) => {
+      draw(props)
+      return host
+        .querySelector('[data-row-title]')
+        ?.className.match(/font-(?:normal|medium)/)?.[0]
+    }
+    expect(weight({ isActive: true })).toBe('font-medium')
+    for (const isActive of [false, true]) {
+      expect(weight({ layout: wrap(), isActive })).toBe('font-normal')
+    }
+  })
+
   const wrap = (keepLines: ('middle' | 'bottom')[] = []) => ({
     ...resolveSidebarRowLayout({
       top: ['projectIcon', 'projectName', 'spacer', 'time'],
@@ -271,6 +284,10 @@ describe('the status', () => {
       says({ runtime: runtime('running'), hasPendingApprovals: true }),
     ).toBe('Approval')
     expect(says({ hasPendingUserInput: true })).toBe('Input')
+    const action = { hasPendingUserAction: true }
+    expect(says({ ...action, runtime: runtime('running') })).toBe('Needs you')
+    expect(says({ ...action, hasPendingUserInput: true })).toBe('Input')
+    expect(says({ ...action, hasPendingApprovals: true })).toBe('Approval')
     expect(says({ runtime: runtime('failed') })).toBe('Failed')
     expect(
       says({

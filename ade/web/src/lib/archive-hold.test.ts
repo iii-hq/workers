@@ -62,3 +62,9 @@ it('ends where two chats name each other', () => {
   const a = chat('main', { parentId: 'b', status: 'working' })
   expect(hold(a, chat('b', { parentId: 'main' }))).toBe('work')
 })
+
+it('asks before archiving a chat that needs the person elsewhere', () => {
+  const action = { status: 'working', needsYou: 'action' } as const
+  expect(hold(chat('main', action))).toBe('asks')
+  expect(hold(chat('main'), under('main', action))).toBe('asks')
+})

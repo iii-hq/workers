@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
+import type { SettleView } from '@/lib/chat-settled'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { hasResult } from '@/lib/read-marks'
 import type { Conversation, ConversationKind } from '@/types/chat'
@@ -26,7 +27,7 @@ export type ConversationRowActions = {
   rename: (id: string, title: string) => void
   remove: (id: string) => void
   saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
-  moveToProject: (id: string, projectId: string) => Promise<void>
+  askProject: (id: string) => void
   discardDraft: (id: string, keyboard: boolean) => void
   dropFiles: (id: string, files: File[]) => void
   toggleTree: (id: string) => void
@@ -35,6 +36,7 @@ export type ConversationRowActions = {
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
   markUnread: (id: string) => void
+  settle: (id: string, to: boolean, keyboard: boolean) => void
   askGroup: (id: string) => void
   leaveGroup: (id: string, keyboard: boolean) => void
   dragStart: (id: string, event: DragEvent) => void
@@ -53,9 +55,9 @@ interface ListedConversationRowProps {
       | 'discardDraft'
       | 'dropFiles'
       | 'snooze'
+      | 'settle'
       | 'group'
-      | 'markUnread'
-      | 'dragToGroup',
+      | 'markUnread',
       boolean
     >
   >
@@ -85,8 +87,13 @@ interface ListedConversationRowProps {
   woke: boolean
   /** Why it can't be snoozed. */
   snoozeHold: string | undefined
+  /** Whether it is settled (`SettleView`). */
+  settleState: SettleView['state']
+  settleNote: string | undefined
   /** It can go into groups and out of them. */
   groupable: boolean
+  /** There is a group or a project to drag it to. */
+  draggable: boolean
   grouped: boolean
   /** The section it can be rearranged in. */
   reorderIn: string | undefined
@@ -110,7 +117,10 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   canPin,
   asleep,
   snoozeHold,
+  settleState,
+  settleNote,
   groupable,
+  draggable,
   grouped,
   reorderIn,
   dragging,
@@ -135,9 +145,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
         can.saveDetails ? (draft) => actions.saveDetails(id, draft) : undefined
       }
       onMoveToProject={
-        can.moveToProject
-          ? (projectId) => actions.moveToProject(id, projectId)
-          : undefined
+        can.moveToProject ? () => actions.askProject(id) : undefined
       }
       onDiscardDraft={
         can.discardDraft
@@ -176,17 +184,27 @@ export const ListedConversationRow = memo(function ListedConversationRow({
           ? () => actions.markUnread(id)
           : undefined
       }
+      settle={
+        can.settle && depth === 0 && !row.archived
+          ? {
+              state: settleState,
+              note: settleNote,
+              onToggle: (keyboard) =>
+                actions.settle(id, settleState === 'open', keyboard),
+            }
+          : undefined
+      }
       group={
         can.group && groupable
           ? {
               grouped,
               onAsk: () => actions.askGroup(id),
               onLeave: (keyboard) => actions.leaveGroup(id, keyboard),
-              onDragStart: can.dragToGroup
-                ? (event) => actions.dragStart(id, event)
-                : undefined,
             }
           : undefined
+      }
+      onDragStart={
+        draggable ? (event) => actions.dragStart(id, event) : undefined
       }
       reorder={
         reorderIn === undefined

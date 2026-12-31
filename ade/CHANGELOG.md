@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Changed
+- **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
+  It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
+  are not available inside a story; one that uses them without a guard shows an error or stays
+  empty. A picture, sound, video or font of a type the stories worker does not know (`.bmp`, `.wav`,
+  `.ogg`, `.mov`, `.eot` and the like) no longer loads inside a story. If you opened
+  stories before, clear the browser's cache once after the update: files it kept can leave a preview
+  empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
+  and clearing the cache does not help there.
+- **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
+  conversations, and the sub-agents and side chats beside them no longer count, a workflow's
+  included. Older ones come with "Load more" at the end of the list, and the number on a group counts
+  its conversations only.
 
 - **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
@@ -35,6 +47,20 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **A chat's row says how the checks stand.** Behind the badge of its pull requests stands a dot and,
+  where there is room, a count: `9/22` while nine of 22 run, `2/22` when two failed. The lists behind
+  the badges, the Context panel and links in a reply show it too, for every service whose worker says
+  it, not only GitHub. The list asks nobody by itself: it shows what was read last and says so when
+  you rest on it, and a grey dot means that checks ran then and nobody has looked since.
+- **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
+  that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
+  default mode, Auto review, sends none. Where
+  something else decides, acp-client's settings or a mode picked in the agent's list, the composer
+  shows that ("Allows all", "Allows edits" or "Shows requests") in place of a permission mode that
+  would not count. The acp-client form has the choice "Follow the chat's
+  permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
+  to a shield before. An older acp-client with no `auto_allow` set still allows every
+  request, though the form then shows the new default: update acp-client with the ADE.
 - **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
   "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
   the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
@@ -45,6 +71,8 @@
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
   "Working" until its next turn.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
   browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
   the Archived section shows what any device archived, the last one first. A chat that works, or whose
@@ -64,7 +92,8 @@
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
-  a draft there, so that a click on its middle always opens the chat.
+  a draft there, so that a click on its middle always opens the chat; on touch a card's draft is
+  discarded from the menu too.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"): the status stands beside
   the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
@@ -90,17 +119,43 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
+  something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
+  approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
+  `harness::waiting::needs-person`.
+- **The chat’s title opens its menu.** Pin, snooze, settle or archive a chat without going
+  back to the list. Double-click the title or choose Conversation details to change its name.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+
+- **A closed call shows its command without the passwords and tokens in it.** Its row reads
+  `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
+  chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
+  out, not every possible one. Open the call to see the whole command. A call that waits for your
+  approval looks as before.
 
 ### Added
 
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A project has an icon of its own**: the favicon or app icon in its repository, else one or two
+  letters from its name, in its colour. It takes the coloured folder's place in the sidebar and
+  its rows, the chat header, "Move to project", Settings and the dialogs that list projects. **Edit project** has
+  an Icon row to choose another: a symbol or letters in the project's colour, an emoji, a picture,
+  or "Only the colour" for the folder; "Automatic" takes the choice away. A picked file (PNG, JPEG,
+  WebP or SVG) is scaled to at most 128 by 128 pixels in the browser. The row shows only with a
+  harness that takes icons, and the repository's icon needs an `ide` with `shell::workspace::icon`.
+
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
+  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
+  next key saved that over the newer text.
 - **Pinned chats are the same on every device.** The engine keeps the pins and their order
   (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
   browser before go there when it opens the console, in their order. An archived chat keeps its pin
@@ -145,6 +200,28 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Settle a chat.** The check on its row, its menu or the command palette says that it is done. It goes to
+  "Settled" at the end of the list, folded, the last one on top, on every device; its files and its
+  history stay. Writing in it opens it again. One that still works stands in its place, "Settles when
+  it’s done" with "Keep open", and folds away after its turn. An open one says "Settled · Reopen" above
+  the message; looking at it changes nothing. Undo takes it back. A pinned chat has to be unpinned
+  first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
+  `session::settle`; with an older one nothing changes.
+- **A chat that will settle by itself says when.** After "settle this once the pull requests are merged"
+  a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
+  and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
+  need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
+- **Settle a group of chats.** Choose "Settle group" in its menu. Chats still at work settle when
+  they finish. Pinned chats, chats with drafts and chats that need you stay open, and the list says
+  how many and why. One Undo takes back the change. "Reopen group" brings back the settled chats
+  even if others stayed open. When the whole group is settled, find its menu under Settled.
+  A group's colour now shows lightly behind its heading and chats.
+- **A Working section.** It gathers the chats at work: a folded section below the others, the one
+  you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. "Working section" in the list's view options turns it off; needs a harness with the
+  Needs-you index.
 - **Several chats at once.** Ctrl-click (⌘-click on a Mac) picks chats in the list and Shift-click a
   range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
   menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.
@@ -174,8 +251,7 @@
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
-  five seconds to undo.
+  yellow tint. The open chat isn't marked.
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.
@@ -189,6 +265,17 @@
   a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
   ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
   and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
+  and "N more" for the chats it hides, show it, too. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
+- **Drag a chat onto another project.** Let go on the project's heading or between its chats, it moves
+  there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
+  back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
+  without accents. When a move fails, it says why; before, the chat went back without a word.
+  "Also work in the project’s folder" there opens the chat and changes its folder too, from the next
+  message on.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -202,6 +289,12 @@
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
 
 ### Fixed
+- **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
+  lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
+  with the whole address. An address that can't be read, or has an `@` after its host, is shown as
+  "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
+  its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
+  the ADE's lines at the start name the engine.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
@@ -218,9 +311,18 @@
   empty.
 
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
-  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
-  keeps waiting. A call of the open chat was approved once and announced as approved always.
-
+  It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
+  can't be stored, the chat says so: the call was approved, and the function asks again.
+- **An answer to an approval is for the request on the card.** The console sends which request it
+  shows, so an answer that comes late, when the call was answered elsewhere or waits for something
+  else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
+  confirmation closes when another request takes its place.
+- The approve, deny and always commands answer the row of the chat you last clicked or focused, also
+  when it is in a group of calls. While that row waits for no answer, because it is a message, a
+  group's header or an answered call, they are off: click or focus the waiting call first. When you
+  used no row yet, they answer the only waiting call.
+- "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
+  "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -238,6 +340,8 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
   had read, so a pinned chat left it once 200 newer ones were there.
+- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
+  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
@@ -245,6 +349,9 @@
   its source until a reload.
 - **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
   the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
   counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
   and "Show older chats" does where the list is too short to scroll. A project whose chats are all
@@ -263,8 +370,17 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
   pointer it went back to its old place.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
+- **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
+  approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
+  trust, and saving the default mode or the allowlist leaves it as it was written.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
+  itself. It shows now; from the fifth on it is "2 more".
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
@@ -323,6 +439,9 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A click in the chat list opens the chat you aimed at.** Sorted by activity, a row could move away
+  just before the click, which then opened its neighbor. The order now waits while the pointer moves in
+  the list or the keyboard walks through it.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as
@@ -336,3 +455,7 @@
   arguments are left alone. The transcript does not say which exposure a turn ran in, so in
   native exposure a function whose own arguments are exactly `{payload}` or `{description,
   payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.
+- **An attached file stays one block in the message.** A file whose text holds the console's own
+  `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
+  backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
+  and the stored original are as before.

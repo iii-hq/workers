@@ -14,11 +14,20 @@ import type { Conversation } from '@/types/chat'
 const RANK: Readonly<Record<RowStatus, number>> = {
   input: 0,
   approval: 1,
-  limited: 2,
-  failed: 3,
-  working: 4,
-  waiting: 5,
-  done: 6,
+  action: 2,
+  limited: 3,
+  failed: 4,
+  working: 5,
+  waiting: 6,
+  done: 7,
+}
+
+/** The chat with what a sub-agent of its asks, which may not be loaded. A
+ *  question an agent goes on after (`asksBelow` 0) holds nothing. */
+function withBelow(chat: Conversation): Conversation {
+  if (!chat.asksBelow || chat.needsYou === 'approval') return chat
+  const needsYou = chat.asksBelow === Infinity ? 'approval' : 'input'
+  return { ...chat, needsYou }
 }
 
 function mostUrgent(
@@ -28,7 +37,7 @@ function mostUrgent(
 ): { chat: Conversation; rank: number } | undefined {
   let best: { chat: Conversation; rank: number } | undefined
   const look = (node: ConvNode) => {
-    const chat = node.conversation
+    const chat = withBelow(node.conversation)
     const status = rowStatus(
       rowActivity(chat, {
         depth: node.depth,
