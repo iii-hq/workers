@@ -14,6 +14,7 @@
 //!   what a worker says, before it is stored or read ([`scrub`]).
 //! - [`forget`] tells `secrets` that a conversation was deleted.
 
+mod lists;
 mod scrub;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,9 +26,10 @@ use iii_sdk::{Capture, RegisterFunction, Source};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+pub(crate) use lists::SCOPE as LISTS_SCOPE;
 pub(crate) use scrub::{
-    Held, clean, clean_entry, clean_message, clean_outcome, clean_text, clean_value, for_the_log,
-    may_be_kept,
+    Held, clean, clean_call, clean_entry, clean_message, clean_outcome, clean_text, clean_value,
+    for_the_log, may_be_kept,
 };
 pub use scrub::{Known, Reader};
 
@@ -102,6 +104,9 @@ struct Inner {
     /// By the conversation a person is in, and who reads there: the answers
     /// that had a key in them.
     shown: BTreeMap<(String, scrub::Counted), scrub::Shown>,
+    /// By the conversation a person is in, as far as it was read: whether
+    /// lists are held back there.
+    lists: BTreeMap<String, bool>,
 }
 
 impl Forms {
@@ -120,6 +125,8 @@ enum Failed {
         message: String,
     },
     Unreachable(String),
+    /// It did not answer in time.
+    Late,
 }
 
 impl From<Failed> for HarnessError {
@@ -128,15 +135,25 @@ impl From<Failed> for HarnessError {
             Failed::Absent => NO_SECRETS.into(),
             Failed::Refused { code, message } => format!("secrets: {code}: {message}"),
             Failed::Unreachable(error) => format!("secrets: {error}"),
+            Failed::Late => "secrets: it did not answer in time".into(),
         })
     }
 }
 
 async fn call(deps: &Deps, function_id: &str, payload: Value) -> Result<Value, Failed> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    call_within(deps, function_id, payload, timeout_ms).await
+}
+
+async fn call_within(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, Failed> {
     if deps.function_known_absent(function_id).await {
         return Err(Failed::Absent);
     }
-    let timeout_ms = deps.cfg().await.session_timeout_ms;
     deps.iii
         .call(iii_sdk::protocol::CallRequest {
             function_id: function_id.into(),
@@ -151,6 +168,8 @@ async fn call(deps: &Deps, function_id: &str, payload: Value) -> Result<Value, F
             {
                 Failed::Absent
             }
+            Error::Timeout => Failed::Late,
+            Error::Remote { code, .. } if code.eq_ignore_ascii_case("timeout") => Failed::Late,
             Error::Remote { code, message, .. } => Failed::Refused { code, message },
             other => Failed::Unreachable(other.to_string()),
         })
@@ -608,6 +627,9 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
             filled.remove(session_id);
         }
     });
+    if let Err(error) = lists::forget(deps, session_id).await {
+        tracing::warn!(%session_id, %error, "that lists were held back in a deleted conversation is still kept");
+    }
 }
 
 /// Reconcile once now, then on every engine worker change and at least once

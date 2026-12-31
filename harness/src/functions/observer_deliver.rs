@@ -29,6 +29,8 @@
 //! exactly two shapes — notify the owner, or call a plain function — and never
 //! creates an agent.
 
+use std::time::Duration;
+
 use futures_util::future::BoxFuture;
 use iii_sdk::Observed;
 use iii_sdk::protocol::CallRequest;
@@ -39,11 +41,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
+use crate::bindings::filters::{self, Read};
 use crate::clients::engine::{SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
-use crate::private_form::{Held, Reader, clean_text, clean_value};
+use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value};
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
@@ -662,8 +665,9 @@ pub(crate) enum Readable {
     /// Its filters do not match what may be read of it: no event at all, and
     /// nobody is told that there was one.
     Unmatched,
-    /// Nobody could check it, or it would tell a value even with it cut out.
-    /// An agent reads why ([`Held::event`]); a widget hears nothing.
+    /// It would tell a value even with it cut out, or it has no filters and
+    /// nobody could check it. An agent reads why ([`Held::event`]); a widget
+    /// hears nothing.
     Held(Held),
 }
 
@@ -691,15 +695,51 @@ pub(crate) async fn readable(
         // what it returns.
         None => json!({ "output": event, "input": event }),
     };
-    match clean_value(deps, reader, call.clone()).await {
-        Ok(clean) if crate::bindings::filters::reads(filters, &call, &clean) => {
-            Readable::Event(event_of(clean))
+    let mut again = AGAIN_AFTER.iter();
+    let (clean, held) = loop {
+        match clean_call(deps, reader, call.clone()).await {
+            Ok(clean) => break (clean, None),
+            Err(kept) => match (kept.clean, kept.why) {
+                (Some(clean), why) => break (clean, Some(why)),
+                // Nobody looked. The engine compared it before, so that there
+                // is something to hold back would say that it matched.
+                (None, why) => match again.next().filter(|_| why == Held::Unchecked) {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => {
+                        tracing::warn!(
+                            ?why,
+                            "an event was dropped: nobody checked it for private values"
+                        );
+                        return Readable::Unmatched;
+                    }
+                },
+            },
         }
-        Ok(_) => Readable::Unmatched,
-        // Nobody could look: that there was something is all it says.
-        Err(held) => Readable::Held(held),
+    };
+    let matches = match filters::reads(filters, &call, &clean, origin.is_none()) {
+        Read::Matches => true,
+        Read::Differs => false,
+        Read::Unseen(asked) => clean_value(deps, reader, asked.clone())
+            .await
+            .is_ok_and(|clean| clean == asked),
+    };
+    match (matches, held) {
+        (false, _) => Readable::Unmatched,
+        (true, Some(held)) => Readable::Held(held),
+        (true, None) => Readable::Event(event_of(clean)),
     }
 }
+
+/// When an event with filters is checked again while `secrets` does not
+/// answer: nobody is told of one that is dropped.
+const AGAIN_AFTER: [Duration; 3] = match cfg!(test) {
+    true => [Duration::from_millis(1); 3],
+    false => [
+        Duration::from_secs(6),
+        Duration::from_secs(15),
+        Duration::from_secs(40),
+    ],
+};
 
 /// [`observed_event`] of a call as it is written.
 fn event_of(mut call: Value) -> Value {

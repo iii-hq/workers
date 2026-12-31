@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 16] = [
+const PRIVATE_SCOPES: [&str; 17] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1027,6 +1027,8 @@ const PRIVATE_SCOPES: [&str; 16] = [
     crate::said::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
+    // An agent that took its conversation out would have guesses repeated.
+    crate::private_form::LISTS_SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1048,6 +1050,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::background::SCOPE
+                | crate::private_form::LISTS_SCOPE
         )
 }
 
@@ -1926,6 +1929,7 @@ mod tests {
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,
+            crate::private_form::LISTS_SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

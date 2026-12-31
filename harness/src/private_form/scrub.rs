@@ -2,9 +2,10 @@
 //! shown to a hook or read by a model.
 //!
 //! `secrets` does the cutting: it alone knows the values. Here is when it is
-//! asked, and what happens when it cannot answer. In a conversation a person
-//! filled a form in, words that nobody could check are held back; in any other
-//! they go on, or a `secrets` that is being updated would stop every agent.
+//! asked, and what happens when it cannot answer. Words that nobody could check
+//! are held back while a private value is stored. Only while `secrets` is away,
+//! being updated, do they go on in a conversation where no person filled a form
+//! in, or it would stop every agent.
 //!
 //! A worker's words come into a conversation by many ways: the answer of a
 //! call, an observer's event, an error, the reason a validator gives, a row a
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{Failed, Inner, SCRUB_ID, call};
+use super::{Failed, Inner, SCRUB_ID, call, call_within, lists};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::hooks::runner::HookChainOutcome;
@@ -39,6 +40,8 @@ use crate::types::message::AgentMessage;
 /// harness ends it at once.
 const NONE_FOR: Duration = Duration::from_secs(30);
 const RETRY_AFTER: Duration = Duration::from_millis(400);
+/// How long `secrets` may take to say that it is there.
+const THERE_IN: Duration = Duration::from_secs(2);
 /// A `secrets` that hangs would hold up every line of every conversation, each
 /// for as long as a call may take.
 const SILENT_FOR: Duration = Duration::from_secs(5);
@@ -135,7 +138,9 @@ impl<'a> Reader<'a> {
 pub(crate) enum Held {
     /// `secrets` did not check them.
     Unchecked,
-    /// A private value stood among many like it.
+    /// `secrets` is there, and did not get to the end of them.
+    Late,
+    /// They may be a list of guesses ([`lists`]).
     Guesses,
     /// A key or a password was in the answers of this conversation before.
     Again,
@@ -146,15 +151,21 @@ impl Held {
     pub(crate) fn told(self) -> &'static str {
         match self {
             Self::Unchecked => {
-                "This answer was held back. A person gave a private value in this conversation, \
-                 and the `secrets` worker, which cuts such values out of what workers answer, did \
-                 not check this one. The call itself may have run. Tell the person that `secrets` \
+                "This answer was held back. A person gave this engine a private value, and the \
+                 `secrets` worker, which cuts such values out of what workers answer, did not \
+                 check this one. The call itself may have run. Tell the person that `secrets` \
                  does not answer."
             }
+            Self::Late => {
+                "This answer was held back: it could not be checked for private values in time. \
+                 The call itself ran. Ask for less at a time."
+            }
             Self::Guesses => {
-                "This answer was held back: it has a private value among many like it. The call \
-                 itself ran. Ask for less at a time, and use the value by its `secret://NAME`: \
-                 you never need to know it."
+                "This answer was held back: it has ten or more things in it that look like a \
+                 private value, so it could be a list of guesses. In this conversation such a \
+                 list is held back whether a private value is in it or not. The call itself ran. \
+                 Ask for fewer at a time, and use a value by its `secret://NAME`: you never need \
+                 to know it."
             }
             Self::Again => {
                 "This answer was held back. The answers in this conversation had a person's key \
@@ -168,6 +179,7 @@ impl Held {
     fn code(self) -> &'static str {
         match self {
             Self::Unchecked => "private_value_check_failed",
+            Self::Late => "private_value_check_late",
             Self::Guesses => "private_value_among_many",
             Self::Again => "private_value_repeated",
         }
@@ -181,10 +193,12 @@ impl Held {
     /// What the person reads in the conversation, the first time.
     fn notice(self, counted: Counted) -> Option<&'static str> {
         Some(match (self, counted) {
-            (Self::Unchecked, _) => return None,
+            (Self::Unchecked | Self::Late, _) => return None,
             (Self::Guesses, Counted::Agent) => {
                 "A worker's answer had something private of yours among many values like it. \
-                 That can be a long list, or an agent that guesses. The agent did not get it."
+                 That can be a long list, or an agent that guesses. The agent did not get it, \
+                 and from now on it gets no such list in this conversation. A new conversation \
+                 starts without this."
             }
             (Self::Again, Counted::Agent) => {
                 "Workers keep repeating a key or a password you gave. It was cut out each time. \
@@ -193,7 +207,8 @@ impl Held {
             (Self::Guesses, Counted::Widgets) => {
                 "A worker's answer to a widget had something private of yours among many values \
                  like it. That can be a long list, or a widget that guesses. The widget did not \
-                 get it."
+                 get it, and from now on this conversation and its widgets get no such list. A \
+                 new conversation starts without this."
             }
             (Self::Again, Counted::Widgets) => {
                 "Workers keep repeating a key or a password you gave to the widgets of this \
@@ -283,13 +298,21 @@ fn nothing_stored(deps: &Deps) -> bool {
     deps.private_forms.with(|inner| inner.known.none())
 }
 
+/// What is not given to its reader.
+pub(crate) struct Kept {
+    pub why: Held,
+    /// It without private values, for this harness alone. `None`: nobody
+    /// checked it.
+    pub clean: Option<Value>,
+}
+
 /// `value` without private values, or why it must be held back. Boxed: it is
 /// inside every write of a conversation.
 fn cut<'a>(deps: &'a Deps, reader: Reader<'a>, value: Value) -> BoxFuture<'a, Result<Value, Held>> {
-    Box::pin(cut_now(deps, reader, value))
+    Box::pin(async move { cut_now(deps, reader, value).await.map_err(|kept| kept.why) })
 }
 
-async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value, Held> {
+async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value, Kept> {
     let session_id = reader.session_id;
     if nothing_stored(deps) || value.is_null() {
         return Ok(value);
@@ -308,53 +331,105 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
     if !silent && matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
         tokio::time::sleep(RETRY_AFTER).await;
         answer = call(deps, SCRUB_ID, payload.clone()).await;
-        if matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
-            let until = Instant::now() + SILENT_FOR;
-            deps.private_forms
-                .with(|inner| inner.silent_until = Some(until));
-        }
     }
-    match answer {
+    let mut payload = payload;
+    let error = match answer {
         Ok(mut answer) if answer.get("value").is_some() => {
             learn(deps, &answer);
+            let clean = answer["value"].take();
             let secret = answer["secrets"].as_u64().is_some_and(|n| n > 0);
             let words = secret.then(|| APART.hash_one(payload["value"].to_string()));
-            let many = answer["many"] == json!(true);
-            match guessed(deps, reader, words, many).await {
-                Some(held) => Err(held),
-                None => Ok(answer["value"].take()),
-            }
+            let list = List {
+                has_a_value: answer["many"] == json!(true),
+                may_have: answer["list"] == json!(true),
+            };
+            return match guessed(deps, reader, words, list).await {
+                Some(why) => Err(Kept {
+                    why,
+                    clean: Some(clean),
+                }),
+                None => Ok(clean),
+            };
         }
-        answer => {
-            let mut payload = payload;
-            let held = given_here(deps, session_id).await;
-            if !matches!(answer, Err(Failed::Absent)) {
-                tracing::warn!(%session_id, held, "`secrets` did not check a worker's words for private values");
-            }
-            match held {
-                true => Err(Held::Unchecked),
-                false => Ok(payload["value"].take()),
-            }
-        }
+        Ok(_) => Failed::Unreachable("it answered without the value".into()),
+        Err(error) => error,
+    };
+    let why = match error {
+        // Away, or being updated.
+        Failed::Absent => given_here(deps, session_id)
+            .await
+            .then_some(Held::Unchecked),
+        _ => unanswered(deps, session_id, silent).await,
+    };
+    if !matches!(error, Failed::Absent) {
+        tracing::warn!(%session_id, held = ?why, "`secrets` did not check a worker's words for private values");
+    }
+    match why {
+        Some(why) => Err(Kept { why, clean: None }),
+        None => Ok(payload["value"].take()),
     }
 }
 
-/// Whether an answer that had a value in it tells too much even without it,
-/// counted over a conversation and its sub-agents. What is cut is missing,
-/// and an agent that has a worker repeat its guesses reads which one it is.
-/// `words`: which answer it is, when a key or a password was in it.
-async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, many: bool) -> Option<Held> {
+/// Whether words that `secrets` did not check are held back. While something
+/// is stored they are, in any conversation: an answer that takes it too long
+/// would be the way out of every other rule. Asked something short, `secrets`
+/// says whether it is there: an answer too long for it is no reason to stop
+/// asking about the others.
+async fn unanswered(deps: &Deps, session_id: &str, silent: bool) -> Option<Held> {
+    let there = match silent {
+        true => false,
+        false => {
+            let within = THERE_IN.as_millis() as u64;
+            match call_within(deps, SCRUB_ID, json!({ "value": null }), within).await {
+                Ok(answer) => {
+                    learn(deps, &answer);
+                    true
+                }
+                Err(_) => {
+                    let until = Instant::now() + SILENT_FOR;
+                    deps.private_forms
+                        .with(|inner| inner.silent_until = Some(until));
+                    false
+                }
+            }
+        }
+    };
+    let stored = deps
+        .private_forms
+        .with(|inner| matches!(inner.known, Known::Some));
+    match (there, stored) {
+        (true, true) => Some(Held::Late),
+        (true, false) => None,
+        (false, true) => Some(Held::Unchecked),
+        (false, false) => given_here(deps, session_id)
+            .await
+            .then_some(Held::Unchecked),
+    }
+}
+
+/// Whether an answer may be a list of guesses.
+struct List {
+    /// There is a value in it.
+    has_a_value: bool,
+    /// It looks like one, with a value or without.
+    may_have: bool,
+}
+
+/// Whether an answer tells too much even with every value cut out, counted over
+/// a conversation and its sub-agents. What is cut is missing, and an agent that
+/// has a worker repeat its guesses reads which one it is. `words`: which answer
+/// it is, when a key or a password was in it.
+async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, list: List) -> Option<Held> {
     let Reader {
         session_id,
         counted,
     } = reader;
-    if words.is_none() && !many {
+    if words.is_none() && !list.has_a_value && !list.may_have {
         return None;
     }
-    let root = crate::needs_you::tree(deps, session_id)
-        .await
-        .root_session_id;
-    let (held, first) = deps.private_forms.with(|inner| {
+    let tree = crate::needs_you::tree(deps, session_id).await;
+    let root = tree.root_session_id;
+    let again = deps.private_forms.with(|inner| {
         let shown = inner.shown.entry((root.clone(), counted)).or_default();
         if let Some(words) = words
             && shown.answers.len() <= SHOWN
@@ -362,20 +437,22 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, many: bool
         {
             shown.answers.push(words);
         }
-        let again = words.is_some() && shown.answers.len() > SHOWN;
-        let held = match (many, again) {
-            (true, _) => Held::Guesses,
-            (_, true) => Held::Again,
-            _ => return (None, false),
-        };
-        let first = !shown.told.contains(&held);
-        if first {
-            shown.told.push(held);
-        }
-        (Some(held), first)
+        words.is_some() && shown.answers.len() > SHOWN
     });
-    let held = held?;
-    tracing::warn!(%session_id, ?counted, why = held.code(), "a worker's words were held back: a private value was in them");
+    let (held, first) = if list.has_a_value {
+        (Held::Guesses, lists::close(deps, &root).await)
+    } else if list.may_have && (tree.failed || lists::closed(deps, &root).await) {
+        (Held::Guesses, false)
+    } else if again {
+        let first = deps.private_forms.with(|inner| {
+            let shown = inner.shown.entry((root.clone(), counted)).or_default();
+            !std::mem::replace(&mut shown.told, true)
+        });
+        (Held::Again, first)
+    } else {
+        return None;
+    };
+    tracing::warn!(%session_id, ?counted, why = held.code(), "a worker's words were held back: they may tell a private value");
     if first {
         tell_the_person(deps, reader, root, held);
     }
@@ -386,8 +463,8 @@ async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, many: bool
 #[derive(Default)]
 pub(super) struct Shown {
     answers: Vec<u64>,
-    /// What the person was told of.
-    told: Vec<Held>,
+    /// The person was told that they are held back now.
+    told: bool,
 }
 
 /// A row for the person, where it happened and in the conversation they are
@@ -605,6 +682,15 @@ pub(crate) async fn clean_value(
     value: Value,
 ) -> Result<Value, Held> {
     cut(deps, reader, value).await
+}
+
+/// The same, for who compares it before its reader hears of it.
+pub(crate) fn clean_call<'a>(
+    deps: &'a Deps,
+    reader: Reader<'a>,
+    value: Value,
+) -> BoxFuture<'a, Result<Value, Kept>> {
+    Box::pin(cut_now(deps, reader, value))
 }
 
 /// What a hook's chain gave back, without private values. A hook is a worker: its
