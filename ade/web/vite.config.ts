@@ -87,9 +87,9 @@ export default defineConfig({
   // /ws proxy contract, bound on 0.0.0.0 like the binary so the dev server
   // is reachable from containers/LAN. The binary's proxy additionally stamps
   // `metadata.internal = true` and `observable: false` on browser
-  // `registerfunction` frames, but only for STALE bundles: dev always serves
-  // the current bundle, which stamps its own registrations
-  // (src/lib/iii-client.ts), so this proxy stays a dumb pipe.
+  // `registerfunction` frames. This proxy stays a dumb pipe: the current
+  // bundle stamps `internal` itself (src/lib/iii-client.ts), and in dev a
+  // page's functions on this worker's engine stay observable by other workers.
   server: {
     host: '0.0.0.0',
     allowedHosts: true,

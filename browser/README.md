@@ -1376,7 +1376,8 @@ tells of its pages), `render-html`, `cookies::list`,
 `cookies::set`, `field::get`, `field::edit`, `field::step`, `ask::get`,
 `ask::answer` and `ask::file`. What those from `act` to `crawl` take and
 answer, their error texts, and the events of picks and frames are not in the
-engine's traces either.
+engine's traces either. A crawl's pages, as `on-crawl-item` and
+`crawl::items` give them, still are.
 
 ### What the worker observes
 

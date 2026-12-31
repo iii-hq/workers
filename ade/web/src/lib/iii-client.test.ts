@@ -131,9 +131,12 @@ describe('wrapSdk on() fan-out', () => {
     expect(seen).toEqual([{ session_id: 's4' }])
   })
 
-  it('registers a function nobody observes, whatever the caller asks', () => {
+  it('registers a function nobody observes on a saved engine, whatever the caller asks', () => {
     const { sdk, registered } = fakeSdk()
-    const client = wrapSdk(sdk, BROWSER_ID)
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://other.test/ws',
+      saved: { id: 'e1', name: 'Other', trusted: false },
+    })
 
     client.on(FN, () => {})
     client.on('iii::console::other', () => {}, {
@@ -143,6 +146,13 @@ describe('wrapSdk on() fan-out', () => {
 
     const plain = { metadata: { internal: true }, observable: false }
     expect(registered).toEqual([plain, { ...plain, description: 'd' }])
+  })
+
+  it("leaves that to the ADE's proxy on this worker's engine", () => {
+    const { sdk, registered } = fakeSdk()
+    wrapSdk(sdk, BROWSER_ID).on(FN, () => {})
+
+    expect(registered).toEqual([{ metadata: { internal: true } }])
   })
 })
 
