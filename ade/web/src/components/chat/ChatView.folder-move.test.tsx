@@ -12,6 +12,33 @@ import type { Conversation, Message } from '@/types/chat'
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
 }))
+// With the shell worker: without it no chat changes its folder.
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ({
+    conversations: [],
+    connectionState: 'connected',
+    harnessStatus: {
+      present: true,
+      loading: false,
+      installing: false,
+      error: null,
+    },
+    getDraftText: () => undefined,
+    getDraftAttachments: () => undefined,
+    setDraftText: () => {},
+    setDraftAttachments: () => {},
+    shellAvailable: true,
+    worktreeAvailable: false,
+    memoryAvailable: false,
+    approvalGateAvailable: false,
+  }),
+}))
+vi.mock('./Composer', () => ({ Composer: () => <textarea /> }))
+vi.mock('./ChatAside', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ChatAside: () => null,
+}))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: async (path: string) => ({ status: 'valid', path }),
@@ -112,6 +139,9 @@ it('is refused while the chat works or waits for an approval', async () => {
   await change({ messages: [...current.messages, waits] })
   expect(ask('/work/other', '/work/repo')).toBe(false)
   expect(picked).toEqual([])
+  // Only the turn was in the way.
+  await change({ status: 'idle' })
+  expect(ask('/work/other', '/work/repo')).toBe(true)
 })
 
 it('is refused once a turn has started, and so is its undo, until it is over', async () => {
