@@ -281,6 +281,10 @@
           "metadata": {
             "description": "Tracing passthrough."
           },
+          "model_follows": {
+            "description": "The model, provider, effort and provider options of this send are what the conversation is set to, not picked for this message. While it waits for a turn of its own, `harness::repick_queued` puts what is picked since in their place.",
+            "type": "boolean"
+          },
           "output": {
             "anyOf": [
               {

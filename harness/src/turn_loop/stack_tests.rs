@@ -2670,6 +2670,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         editors: Vec::new(),
                         alone: None,
                         after_turn: false,
+                        model_follows: false,
                         picks: None,
                     };
                     crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2717,6 +2718,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     editors: Vec::new(),
                     alone: None,
                     after_turn: false,
+                    model_follows: false,
                     picks: None,
                 };
                 crate::state::enqueue_message(&deps.iii, &row, timeout)
@@ -2749,6 +2751,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
             let notice = crate::state::QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: "q_notice".into(),
                 session_id: "s".into(),
@@ -3360,6 +3363,7 @@ async fn queue_three_messages(deps: &Deps) {
         let row = crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: format!("q_{queued_at}"),
             session_id: "s".into(),
@@ -3459,6 +3463,7 @@ async fn queue_notification_then_message(deps: &Deps) {
         let row = crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: id.into(),
             session_id: "s".into(),
@@ -4360,6 +4365,7 @@ async fn finalize_t1_after_queueing_a_notification(
     let notice = crate::state::QueuedMessage {
         alone: None,
         after_turn: false,
+        model_follows: false,
         picks: None,
         id: "q_notice".into(),
         session_id: "s".into(),

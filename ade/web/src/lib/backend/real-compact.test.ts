@@ -110,7 +110,7 @@ describe('realBackend.sendCompactCommand', () => {
       model: 'claude-x',
       provider: 'anthropic',
       idempotency_key: 'msg-1',
-      options: { hold_on_restart: true },
+      options: { hold_on_restart: true, model_follows: true },
     })
   })
 

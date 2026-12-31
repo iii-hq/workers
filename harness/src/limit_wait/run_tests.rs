@@ -1312,6 +1312,7 @@ async fn a_resume_tries_a_schedules_message_at_once() {
             editors: Vec::new(),
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             queued_at: AgentMessage::now_ms(),
         };

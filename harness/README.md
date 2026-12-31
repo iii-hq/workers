@@ -468,6 +468,19 @@ meanwhile. `editor` names the place it is open in, a tab say: a message that is 
 several goes on once each of them is done. Without it `held: false` lets it go for all. A
 client that goes away in between leaves it paused. It answers `{ held }`.
 
+`options.model_follows: true` says that the model, provider, effort and provider
+options of a send are what the conversation is set to, not picked for this message.
+Then another choice of the person counts for the message as well while it waits:
+`harness::repick_queued { session_id, harness?, model?, provider?, thinking_level?,
+provider_options? }` (internal) puts it into every message with that mark that gets
+a turn of its own, paused or not, and answers `{ changed }`, how many run on
+something else now. The fields mean what they mean at `harness::resume`. Folder,
+limits, functions and everything else stay as they were sent, and so does a message
+without the mark, which has a model of its own (`queued[].picks`, in another harness
+`queued[].turn_opts`). One that joins the running turn of iii's loop has none. With a
+`harness` the session doesn't run in it is refused (`harness_mismatch`), as is what a
+side chat is locked against, and nothing changes.
+
 `options.hold_on_restart: true` holds a person's own message instead of sending
 it when the harness starts again while the message still waits in the queue: it
 was written for the moment before the restart. A held message keeps its place

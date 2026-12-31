@@ -327,6 +327,9 @@ interface ComposerProps {
   modelPickerOpenRequest?: number
   /** Agent profile owns model + effort for this session. */
   modelLocked?: boolean
+  /** Messages wait that run on what is picked: model, effort and speed can be changed
+   *  while the agent works. */
+  picksForQueued?: boolean
   /**
    * A side chat's lock (chat-projects §2.3.2): the model label with a lock
    * instead of the picker, and what a tap on it says.
@@ -685,6 +688,7 @@ export function Composer({
   catalogLoading,
   modelPickerOpenRequest,
   modelLocked,
+  picksForQueued = false,
   lockedModel,
   permissionMode,
   permissionModeLoading,
@@ -1120,6 +1124,8 @@ export function Composer({
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
+  // Unless messages wait that run on what is picked now.
+  const pickDisabled = (isStreaming && !picksForQueued) || blocked
 
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
@@ -1618,7 +1624,7 @@ export function Composer({
   const permissionModeDecides =
     showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
   const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
+    if (!takesEffort || pickDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
       (option) => !option.disabled,
     )
@@ -1628,7 +1634,7 @@ export function Composer({
     if (next) onThinkingLevelChange(next.effort)
   }, [
     takesEffort,
-    optionsDisabled,
+    pickDisabled,
     modelLocked,
     lockedModel,
     selectedOption,
@@ -1643,7 +1649,7 @@ export function Composer({
   // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
   // True when it did: only then does the chord claim the key.
   const toggleFast = (): boolean => {
-    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+    if (pickDisabled || modelLocked || lockedModel || !onSpeedChange)
       return false
     const next = toggledSpeed(selectedOption, speed)
     if (!next) return false
@@ -2001,7 +2007,7 @@ export function Composer({
                     onThinkingLevelChange={onThinkingLevelChange}
                     speed={speed}
                     onSpeedChange={onSpeedChange}
-                    disabled={optionsDisabled || modelLocked}
+                    disabled={pickDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
                     showReasoningEffort={harnessControls.effort}
@@ -2135,7 +2141,7 @@ export function Composer({
                   onThinkingLevelChange={onThinkingLevelChange}
                   speed={speed}
                   onSpeedChange={onSpeedChange}
-                  disabled={optionsDisabled || modelLocked}
+                  disabled={pickDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
                   showReasoningEffort={harnessControls.effort}
@@ -2202,7 +2208,10 @@ export function Composer({
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
-          modelLocked || lockedModel !== undefined || !harnessControls.model
+          pickDisabled ||
+          modelLocked ||
+          lockedModel !== undefined ||
+          !harnessControls.model
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}

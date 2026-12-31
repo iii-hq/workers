@@ -125,6 +125,7 @@ const FORBIDDEN: &[&str] = &[
     "harness::resume_queued",
     "harness::send_queued",
     "harness::hold_queued",
+    "harness::repick_queued",
     "session::set-harness",
     "session::append",
     "session::append-many",

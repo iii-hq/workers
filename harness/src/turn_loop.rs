@@ -4066,6 +4066,10 @@ async fn drain_queued_best_effort(
         record.asked_now |= rows
             .iter()
             .any(|row| row.written_at.is_some() && !row.carry_on);
+        // Another model can have been picked for it since the queue was read.
+        if let Some(picks) = rows.first().and_then(|row| row.picks.as_ref()) {
+            picks.put_model(&mut record.options);
+        }
     }
     // Nobody sits in front of a turn that only news starts.
     let news = |row: &crate::state::QueuedMessage| {
@@ -9721,6 +9725,7 @@ mod tests {
         crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: "q".into(),
             session_id: "s_1".into(),

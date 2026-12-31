@@ -757,6 +757,11 @@
   { session_id, entry_id, held, editor? }`, internal, holds it at its place (`held_for:
   "edit"`) until the person is done, in every tab in which it is open (`editor`), so
   nothing reads it half-written and a client that goes away doesn't lose it.
+- **A queued message can run on the model picked since.** With `options.model_follows` on
+  `harness::send` its model and effort are the conversation's, and `harness::repick_queued
+  { session_id, model?, provider?, thinking_level?, provider_options? }`, internal, changes them
+  while it waits, paused or not, in iii's loop and in every other harness. Without the option a
+  message keeps the model it was sent with, as before.
 - A Needs-you permission item offered `quick` answers that could not work: a scalar `choice` on
   a multi-select question (refused by `harness::ask::answer`), and answers while the card's
   answer was already reserved (`answering`). `quick` is now only on an open card whose one

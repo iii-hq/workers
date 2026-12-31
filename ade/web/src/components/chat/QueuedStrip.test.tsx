@@ -72,6 +72,19 @@ it('says once which messages the running turn reads', async () => {
   expect(marks.slice(1)).toEqual(['', ''])
 })
 
+it('says what a message runs on, as part of its row', async () => {
+  await show({
+    rows: [
+      { id: 'a', text: 'one', model: 'Astra · High' },
+      { id: 'b', text: 'two' },
+    ],
+  })
+  const [own, joins] = [...host.querySelectorAll('li')]
+  expect(own.textContent).toContain('Runs on Astra · High')
+  expect(own.querySelector('.sr-only')?.textContent).toBe('Runs on ')
+  expect(joins.querySelector('[data-queued-model]')).toBeNull()
+})
+
 it('says nothing of a pause when nothing is held', async () => {
   await show({ rows: [{ id: 'a', text: 'waits' }], onResume: () => {} })
   expect(host.textContent).not.toContain('aused')

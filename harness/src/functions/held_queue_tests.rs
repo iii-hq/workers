@@ -1364,6 +1364,7 @@ async fn a_task_that_meets_the_limit_is_refused() {
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await;

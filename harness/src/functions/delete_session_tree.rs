@@ -920,6 +920,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     let row = state::QueuedMessage {
         alone: None,
         after_turn: false,
+        model_follows: false,
         picks: None,
         id: entry_id.clone(),
         session_id: parent.into(),

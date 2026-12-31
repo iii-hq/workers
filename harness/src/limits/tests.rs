@@ -503,6 +503,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 keyed: false,
                 hold_on_restart: false,
                 after_turn: false,
+                model_follows: false,
             },
         )
         .await

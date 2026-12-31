@@ -136,6 +136,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::resume_queued",
     "harness::send_queued",
     "harness::hold_queued",
+    "harness::repick_queued",
     // Goes on in any chat, also one the person stopped.
     "harness::resume",
     "harness::resume::get",

@@ -87,6 +87,11 @@ pub struct SendOptions {
     /// message, not one said aloud.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_turn: bool,
+    /// The model, provider, effort and provider options of this send are what the
+    /// conversation is set to, not picked for this message. While it waits for a turn of
+    /// its own, `harness::repick_queued` puts what is picked since in their place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_follows: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1037,6 +1042,7 @@ async fn queue_command(
         },
         alone: Some(command),
         after_turn: false,
+        model_follows: options.is_some_and(|options| options.model_follows),
         picks: command.compact.then(|| summariser(req)).flatten(),
         editors: Vec::new(),
         queued_at: AgentMessage::now_ms(),
@@ -1813,6 +1819,10 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.after_turn),
+                model_follows: req
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.model_follows),
                 inherits_prompt,
                 budget_ledger: req
                     .options
@@ -1953,6 +1963,7 @@ pub async fn inject(
             spoken: false,
             hold_on_restart: false,
             after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -2411,6 +2422,7 @@ async fn try_enqueue(
     let mut row = crate::state::QueuedMessage {
         alone: None,
         after_turn: d.after_turn,
+        model_follows: d.model_follows,
         picks: d
             .after_turn
             .then(|| crate::stands_alone::Picks::of(options)),
@@ -2788,6 +2800,8 @@ pub(crate) struct Delivery<'a> {
     pub hold_on_restart: bool,
     /// See [`SendOptions::after_turn`].
     pub after_turn: bool,
+    /// See [`SendOptions::model_follows`].
+    pub model_follows: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2990,6 +3004,7 @@ fn queue_behind_held<'a>(
             editors: Vec::new(),
             alone: None,
             after_turn,
+            model_follows: d.model_follows,
             picks: after_turn.then(|| crate::stands_alone::Picks::of(options)),
             queued_at: AgentMessage::now_ms(),
         };
@@ -5300,6 +5315,7 @@ mod tests {
             crate::state::QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
@@ -5330,6 +5346,7 @@ mod tests {
             crate::state::QueuedMessage {
                 alone: None,
                 after_turn: false,
+                model_follows: false,
                 picks: None,
                 id: format!("q_{entry}"),
                 session_id: "s_1".into(),
@@ -5381,6 +5398,7 @@ mod tests {
         let mut row = crate::state::QueuedMessage {
             alone: None,
             after_turn: false,
+            model_follows: false,
             picks: None,
             id: "q_x".into(),
             session_id: "s_1".into(),
