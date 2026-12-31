@@ -385,6 +385,8 @@ impl Worker {
     }
 
     fn snapshot(&self) -> SavedState {
+        // Before the world: neither lock is ever taken inside the other.
+        let terminals = self.terminals().clone();
         let w = self.world();
         let mut sessions = Vec::new();
         for s in w.sessions.values().filter(|s| s.parent.is_none()) {
@@ -451,7 +453,7 @@ impl Worker {
         SavedState {
             sessions,
             deleted: w.deleted.clone(),
-            terminals: self.terminals().clone(),
+            terminals,
         }
     }
 
