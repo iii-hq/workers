@@ -212,6 +212,7 @@ export async function changeAllowlist(
   } catch (err) {
     console.error('[approval-mode] the allowlist was not changed', err)
     if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    throw err
   }
 }
 

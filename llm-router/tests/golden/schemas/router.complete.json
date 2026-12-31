@@ -1,5 +1,5 @@
 {
-  "description": "Non-streaming convenience over router::chat: run the turn on an internal channel and return the final assistant message + usage.",
+  "description": "Non-streaming convenience over router::chat: run the turn on an internal channel and return the final assistant message + usage. The model \"small\" without a provider is the first model of small_models in the router's settings that can be asked now (with local_only, the first on this machine); only that one is asked, and without one the error is router/no_model.",
   "function_id": "router::complete",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

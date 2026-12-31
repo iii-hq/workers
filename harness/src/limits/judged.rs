@@ -10,13 +10,16 @@
 use serde_json::Value;
 
 use super::shell::{self, Reading};
-use super::{allowed_here, never, own_records};
+use super::{
+    allowed_here, function_of, never, never_called, persons_own, writes_files, writes_state,
+};
 use crate::call_card::function_name;
 use crate::functions::observe::{agents_never_call, is_harness_control};
 use crate::policy::{CompiledPolicy, Verdict};
 
 /// Calls inside calls. The workers refuse a pipe in a pipe.
 const DEEPEST: usize = 4;
+const TOO_DEEP: &str = "Too many calls inside one another.";
 
 const IN_A_SHELL: &str = "A shell command must not call a function with the iii command line: call \
 the function itself.";
@@ -76,8 +79,11 @@ pub(super) fn itself(
         itself,
         inside: Vec::new(),
     };
-    if agents_never_call(id) {
+    if never_called(id) {
         return Err(never(id));
+    }
+    if from_outside && let Some(reason) = links_a_card(id) {
+        return Err(reason);
     }
     match policy.verdict(namespace, id) {
         Verdict::Refuse => Err(format!(
@@ -107,8 +113,8 @@ fn at_depth(
         namespace,
         payload,
     } = call;
-    if let Some(reason) = own_records(id, payload) {
-        return Judged::Refused(reason.into());
+    if let Some(reason) = persons_own(id, payload) {
+        return Judged::Refused(reason);
     }
     let mut asks = match itself(policy, id, namespace, always, from_outside) {
         Ok(asks) => asks,
@@ -119,7 +125,7 @@ fn at_depth(
             Inside::Unread(what) => (what.to_string(), Judged::Asks(Asks::default())),
             Inside::Refused(reason) => return Judged::Refused(reason.into()),
             Inside::Call(_) if depth == DEEPEST => {
-                return Judged::Refused("Too many calls inside one another.".into());
+                return Judged::Refused(TOO_DEEP.into());
             }
             Inside::Call(inner) => {
                 let named = function_name(&inner.function_id, &inner.namespace);
@@ -131,9 +137,7 @@ fn at_depth(
                 let judged = match (inner.landing.as_deref(), inner.elsewhere) {
                     (Some(landing), _) if hides(&inner.function_id, landing) => {
                         match is_state(&inner.function_id) {
-                            true => Judged::Refused(format!(
-                                "The scope {named} writes must be written in its own payload."
-                            )),
+                            true => Judged::Refused(unwritten_scope(&named)),
                             false => Judged::Asks(Asks::default()),
                         }
                     }
@@ -165,6 +169,66 @@ fn at_depth(
         true => Judged::Asks(asks),
         false => Judged::Runs,
     }
+}
+
+/// [`persons_own`], of `call` and of what [`inside`] and [`among`] read of it,
+/// and what no agent calls among that. What can't be read is for the policy
+/// ([`judged`]), or for approval-gate. `in_folder`: the call carries the
+/// conversation's folder, without which none writes files.
+pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Option<String> {
+    let function_id = call.function_id;
+    if let Some(reason) = persons_own(function_id, call.payload) {
+        return Some(reason);
+    }
+    if !in_folder && writes_files(function_id) {
+        return Some(format!(
+            "{function_id} was not called: only a call of your own, or a step of your own \
+             fp::pipe or fp::batch, writes files in this conversation's folder. Call it yourself."
+        ));
+    }
+    let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
+    let made = inside(call).into_iter().flat_map(|inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    });
+    made.into_iter().find_map(|inner| {
+        if depth == DEEPEST {
+            return Some(TOO_DEEP.into());
+        }
+        let id = &inner.function_id;
+        if agents_never_call(id) {
+            return Some(never(id));
+        }
+        if let Some(reason) = links_a_card(id) {
+            return Some(reason);
+        }
+        let landing = inner.landing.as_deref();
+        if writes_state(id) && landing.is_some_and(|landing| hides(id, landing)) {
+            return Some(unwritten_scope(&function_name(id, &inner.namespace)));
+        }
+        let call = Called {
+            function_id: id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        persons_only(call, in_folder, depth + 1)
+    })
+}
+
+/// Why `id` is refused to a call that reaches it through another program, when
+/// it links a card: the harness writes the agent's own chat only into the
+/// agent's own call.
+pub(super) fn links_a_card(id: &str) -> Option<String> {
+    (function_of("harness::", id) == Some("link-card")).then(|| {
+        format!(
+            "{id} was not called: only a direct call of your own links a card, to your own chat, \
+             not a shell command or a call inside another."
+        )
+    })
+}
+
+fn unwritten_scope(named: &str) -> String {
+    format!("The scope {named} writes must be written in its own payload.")
 }
 
 enum Inside {
@@ -262,39 +326,55 @@ fn inside(call: Called) -> Vec<Inside> {
                 Some(Reading::Other) => {
                     let line = shell::written(payload).unwrap_or_default();
                     let mut never = shell::named(&line).into_iter();
-                    match never.any(|id| agents_never_call(&id)) {
+                    match never.any(|id| never_called(&id) || links_a_card(&id).is_some()) {
                         true => vec![Inside::Refused(IN_A_SHELL)],
                         false => vec![Inside::Unread(A_COMMAND)],
                     }
                 }
-                Some(Reading::Call(call)) => vec![Inside::Call(Inner {
-                    payload: call.payload(),
-                    namespace: call.namespace().to_string(),
-                    function_id: call.function_id,
-                    landing: None,
-                    elsewhere: false,
-                })],
+                Some(Reading::Call(call)) => vec![Inside::Call(typed(call))],
             }
         }
         _ => Vec::new(),
     }
 }
 
+/// The calls of a shell command that is not plainly one, as far as they can be
+/// read.
+fn among(call: Called) -> Vec<Inner> {
+    if !matches!(bare(call.function_id), "shell::exec" | "shell::exec_bg") {
+        return Vec::new();
+    }
+    let calls = shell::written(call.payload).map(|line| shell::calls(&line));
+    calls.into_iter().flatten().map(typed).collect()
+}
+
+fn typed(call: shell::Call) -> Inner {
+    Inner {
+        payload: call.payload(),
+        namespace: call.namespace().to_string(),
+        function_id: call.function_id,
+        landing: None,
+        elsewhere: false,
+    }
+}
+
+/// The functions that make other calls, which [`inside`] reads.
+pub(super) const CARRIERS: [&str; 9] = [
+    "bridge.invoke",
+    "bridge.invoke_async",
+    "queue::enqueue",
+    "fp::pipe",
+    "fp::batch",
+    "cron::schedules::create",
+    "cron::schedules::update",
+    "shell::exec",
+    "shell::exec_bg",
+];
+
 /// The function's own id, without the machine an old mesh writes before it
 /// (or the `engine::` of the engine's own `queue::enqueue`).
 fn bare(function_id: &str) -> &str {
-    const THESE: [&str; 9] = [
-        "bridge.invoke",
-        "bridge.invoke_async",
-        "queue::enqueue",
-        "fp::pipe",
-        "fp::batch",
-        "cron::schedules::create",
-        "cron::schedules::update",
-        "shell::exec",
-        "shell::exec_bg",
-    ];
-    let known = THESE.into_iter().find(|id| {
+    let known = CARRIERS.into_iter().find(|id| {
         let machine = function_id.strip_suffix(id);
         machine.is_some_and(|machine| machine.ends_with("::"))
     });
@@ -302,7 +382,31 @@ fn bare(function_id: &str) -> &str {
 }
 
 fn is_state(function_id: &str) -> bool {
-    super::state_function(function_id).is_some()
+    function_of("state::", function_id).is_some()
+}
+
+/// Whether what these limits read, or the harness adds, by the name of its
+/// field is given in a list instead. No agent needs that form.
+pub(super) fn by_place(function_id: &str, payload: &Value) -> bool {
+    let id = bare(function_id);
+    let families = ["configuration::", "state::", "coder::", "shell::"];
+    let named = CARRIERS.contains(&id)
+        || families
+            .iter()
+            .any(|family| function_of(family, id).is_some());
+    let holds_a_list = |calls: &Value| {
+        let mut calls = calls.as_array().into_iter().flatten();
+        calls.any(Value::is_array)
+    };
+    let inside = match id {
+        "fp::pipe" => holds_a_list(&payload["through"]),
+        "fp::batch" => holds_a_list(&payload["calls"]),
+        "cron::schedules::create" | "cron::schedules::update" => {
+            payload["target"].is_array() || payload["target"]["agent"].is_array()
+        }
+        _ => false,
+    };
+    inside || (named && !payload.is_object() && !payload.is_null())
 }
 
 /// Whether what lands at `landing` changes what these limits read in the
