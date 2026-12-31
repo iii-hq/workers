@@ -69,6 +69,7 @@ interface ExtPageProps {
   commands?: PageCommandsApi
   /** Where a panel's row can show the page's own tabs. */
   onLendTabs?: (pageTabId: string, tabs: LentTabs | null) => void
+  onBringToFront?: () => void
 }
 
 export function ExtPage({
@@ -84,6 +85,7 @@ export function ExtPage({
   setDirty,
   commands,
   onLendTabs,
+  onBringToFront,
 }: ExtPageProps) {
   const pages = useExtPages()
   const pagesOff = useWorkerPagesOff()
@@ -145,6 +147,7 @@ export function ExtPage({
         setDirty={setDirty}
         commands={commands}
         lendTabs={lendTabs}
+        bringToFront={onBringToFront}
       />
     </div>
   )

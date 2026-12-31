@@ -38,6 +38,7 @@ function shownTab(tab: LentTab): LentTab {
   return {
     ...tab,
     title: String(tab.title).slice(0, MAX_TITLE),
+    detail: tab.detail?.slice(0, MAX_TITLE),
     icon: isPicture ? icon : undefined,
   }
 }
@@ -125,6 +126,10 @@ const SHOWN = [
   'state',
   'mark',
   'hint',
+  'detail',
+  'unsaved',
+  'preview',
+  'tone',
 ] as const satisfies readonly (keyof LentTab)[]
 
 /** Whether the row looks the same with either. A page may lend again whenever
@@ -134,6 +139,9 @@ export function looksTheSame(a: LentTabs, b: LentTabs): boolean {
     a.activeId === b.activeId &&
     a.onNew?.label === b.onNew?.label &&
     !a.onMove === !b.onMove &&
+    !a.onKeep === !b.onKeep &&
+    !a.onRename === !b.onRename &&
+    !a.menu === !b.menu &&
     !a.tabs === !b.tabs &&
     a.tabs?.length === b.tabs?.length &&
     (a.tabs ?? []).every((tab, index) =>

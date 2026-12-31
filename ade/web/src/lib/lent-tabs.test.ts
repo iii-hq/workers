@@ -113,6 +113,13 @@ it('draws the row again only for what shows', () => {
     lend(['a']),
     lend(null, 'a'),
     lend([loading, 'b'], 'a'),
+    lend([{ id: 'a', title: 'a', unsaved: true }, 'b'], 'a'),
+    lend([{ id: 'a', title: 'a', preview: true }, 'b'], 'a'),
+    lend([{ id: 'a', title: 'a', detail: 'docs' }, 'b'], 'a'),
+    lend([{ id: 'a', title: 'a', tone: 'added' }, 'b'], 'a'),
+    { ...lend(['a', 'b'], 'a'), onKeep: () => {} },
+    { ...lend(['a', 'b'], 'a'), onRename: () => {} },
+    { ...lend(['a', 'b'], 'a'), menu: () => [] },
   ])
     expect(looksTheSame(lend(['a', 'b'], 'a'), other)).toBe(false)
 })

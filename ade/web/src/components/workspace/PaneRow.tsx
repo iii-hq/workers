@@ -42,6 +42,11 @@ export function useLentTabs(): {
           onMove:
             tabs.onMove &&
             ((...move) => latest.get(pageTabId)?.onMove?.(...move)),
+          onKeep: tabs.onKeep && ((id) => latest.get(pageTabId)?.onKeep?.(id)),
+          onRename:
+            tabs.onRename &&
+            ((...name) => latest.get(pageTabId)?.onRename?.(...name)),
+          menu: tabs.menu && ((id) => latest.get(pageTabId)?.menu?.(id) ?? []),
           onNew: tabs.onNew && {
             label: tabs.onNew.label,
             run: () => latest.get(pageTabId)?.onNew?.run(),
@@ -132,6 +137,22 @@ export function PaneRow({
       onActivate={activate}
       onClose={(key) => void close(key)}
       onMove={move}
+      onKeep={(key) => {
+        const tab = find(key)
+        if (tab?.lent?.preview) lent.get(tab.page)?.onKeep?.(tab.lent.id)
+      }}
+      canRename={(key) => {
+        const tab = find(key)
+        return !!tab?.lent && !!lent.get(tab.page)?.onRename
+      }}
+      onRename={(key, title) => {
+        const tab = find(key)
+        if (tab?.lent) lent.get(tab.page)?.onRename?.(tab.lent.id, title)
+      }}
+      menuOf={(key) => {
+        const tab = find(key)
+        return (tab?.lent && lent.get(tab.page)?.menu?.(tab.lent.id)) ?? []
+      }}
       end={
         // A page that lends its tabs has no header of its own for these.
         inFront ? (

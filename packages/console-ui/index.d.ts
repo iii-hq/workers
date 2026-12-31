@@ -190,15 +190,37 @@ export interface LentTab {
       ignored, and `glyph` shows. */
   icon?: string
   /** Shown without an `icon`. Default: the page's own icon. */
-  glyph?: 'globe' | 'private' | 'file' | 'terminal'
+  glyph?: 'globe' | 'private' | 'file' | 'diff' | 'branch' | 'terminal'
   /** In place of the icon: `loading` a circle, `waiting` a raised hand, for a
       tab that needs the person. `asleep` is drawn pale. */
   state?: 'loading' | 'waiting' | 'asleep'
   /** Who has it, beside the title until the pointer is on the tab. */
   mark?: 'agent' | 'agent-resting' | 'person'
-  /** What the tooltip and a screen reader add to the title, such as "An agent
-      works here". */
+  /** What the tooltip and a screen reader add to the title: "An agent works
+      here", a file's full path. */
   hint?: string
+  /** A small second text after the title, for tabs of the same name: "Staged".
+      Plain text. */
+  detail?: string
+  /** It has unsaved work: a dot where the close is, until one points at it. */
+  unsaved?: boolean
+  /** The next one opened takes its place, unless the person keeps it
+      (`onKeep`). The title is in italics. */
+  preview?: boolean
+  /** The title's colour, by what Git says of the file. `missing` is struck
+      through. */
+  tone?: 'added' | 'modified' | 'renamed' | 'deleted' | 'missing'
+}
+
+/** A row of a lent tab's right-click menu. */
+export interface LentMenuItem {
+  /** Unique in the menu. */
+  id: string
+  label: string
+  disabled?: boolean
+  /** A line above it. */
+  separated?: boolean
+  run(): void
 }
 
 export interface LentTabs {
@@ -216,6 +238,15 @@ export interface LentTabs {
   onClose(id: string): Promise<boolean>
   /** Dropped before `beforeId`, or last (`null`). Without it they stay put. */
   onMove?(id: string, beforeId: string | null): void
+  /** A double click on a tab with `preview`: it stays. */
+  onKeep?(id: string): void
+  /** The person gave a tab another name, never an empty one. The row draws the
+      field: on a double click (but for a tab with `preview`), and by "Rename"
+      in the right-click menu, which it adds. */
+  onRename?(id: string, title: string): void
+  /** The right-click menu of a tab, asked for when it opens. Without it, or
+      with no rows, there is none. */
+  menu?(id: string): readonly LentMenuItem[]
   /** What the row's + offers for this page. */
   onNew?: { label: string; run(): void }
 }
@@ -293,6 +324,12 @@ export interface PageRenderProps {
    * lends its tabs. Absent without a `configurationId` and on older consoles.
    */
   openConfiguration?: () => void
+  /**
+   * Bring this page to the front of its panel, before it asks the person
+   * something about one of its lent tabs. It takes no focus. Absent on older
+   * consoles and where no panel is around the page.
+   */
+  bringToFront?: () => void
   /**
    * Contribute commands while mounted: rows in the command palette, and keys
    * that fire only while focus is inside this pane. Register in an effect and

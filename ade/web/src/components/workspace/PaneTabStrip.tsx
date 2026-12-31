@@ -1,6 +1,8 @@
 import {
   Bot,
+  FileDiff,
   FileText,
+  GitBranch,
   Globe,
   Hand,
   HatGlasses,
@@ -12,6 +14,7 @@ import {
 } from '@iii-workers/icons'
 import {
   type CSSProperties,
+  Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useCallback,
@@ -20,10 +23,20 @@ import {
   useRef,
   useState,
 } from 'react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/shadcn/dropdown-menu'
 import { IconButton } from '@/components/ui/IconButton'
-import { TAB_LABEL, tabIndexForKey } from '@/components/workspace/TabStrip'
+import {
+  RenameInput,
+  TAB_LABEL,
+  tabIndexForKey,
+} from '@/components/workspace/TabStrip'
 import { cn } from '@/lib/utils'
-import type { LentTab } from '@/types/injectable-ui'
+import type { LentMenuItem, LentTab } from '@/types/injectable-ui'
 
 /** One tab as the strip draws it. */
 export interface PaneTabView {
@@ -42,6 +55,12 @@ interface PaneTabStripProps {
   onClose: (id: string) => void
   /** Move the tab at `from` to `to` (indexes into `tabs`). */
   onMove: (from: number, to: number) => void
+  /** A double click on a tab with `preview`. */
+  onKeep?: (id: string) => void
+  canRename?: (id: string) => boolean
+  onRename?: (id: string, title: string) => void
+  /** The right-click menu of a tab. */
+  menuOf?: (id: string) => readonly LentMenuItem[]
   /** At the end of the row, whatever scrolls. */
   end?: ReactNode
 }
@@ -75,6 +94,8 @@ const GLYPHS: Record<NonNullable<LentTab['glyph']>, LucideIcon> = {
   globe: Globe,
   private: HatGlasses,
   file: FileText,
+  diff: FileDiff,
+  branch: GitBranch,
   terminal: SquareTerminal,
 }
 
@@ -111,8 +132,79 @@ function TabIcon({ tab, active }: { tab: PaneTabView; active: boolean }) {
   )
 }
 
-/** Who has it. It gives its place to the close while one points at the tab. */
-function TabMark({ mark }: { mark: LentTab['mark'] }) {
+const TONES: Record<NonNullable<LentTab['tone']>, string> = {
+  added: 'text-ok',
+  modified: 'text-warn',
+  renamed: 'text-accent-ink',
+  deleted: 'text-alert',
+  missing: 'text-ink-ghost line-through',
+}
+
+interface TabMenu {
+  id: string
+  items: readonly LentMenuItem[]
+  x: number
+  y: number
+}
+
+/** The right-click menu a page gives for one of its tabs, at the pointer. */
+function TabContextMenu({
+  menu: { items, x, y },
+  onRename,
+  onClose,
+}: {
+  menu: TabMenu
+  /** Absent for a tab that can't be renamed. */
+  onRename?: () => void
+  onClose: () => void
+}) {
+  const anchor = {
+    getBoundingClientRect: () =>
+      DOMRect.fromRect({ x, y, width: 0, height: 0 }),
+  }
+  const renamesRef = useRef(false)
+  return (
+    <DropdownMenu open onOpenChange={(open) => !open && onClose()}>
+      <DropdownMenuContent
+        anchor={anchor}
+        sideOffset={2}
+        // The field that "Rename" opens takes the focus itself.
+        finalFocus={() => !renamesRef.current}
+      >
+        {onRename ? (
+          <DropdownMenuItem
+            onClick={() => {
+              renamesRef.current = true
+              onRename()
+            }}
+          >
+            Rename
+          </DropdownMenuItem>
+        ) : null}
+        {items.map((item) => (
+          <Fragment key={item.id}>
+            {item.separated ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem disabled={item.disabled} onClick={item.run}>
+              {item.label}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** Unsaved work, else who has it. It gives its place to the close while one
+    points at the tab. */
+function TabMark({ mark, unsaved }: Partial<LentTab>) {
+  if (unsaved)
+    return (
+      <span
+        aria-hidden
+        data-tab-mark="unsaved"
+        className="pointer-events-none absolute right-3.5 size-2 rounded-full bg-ink-faint group-hover/pane-tab:opacity-0 group-focus-within/pane-tab:opacity-0 pointer-coarse:static"
+      />
+    )
   if (!mark) return null
   const Icon = mark === 'person' ? User : Bot
   return (
@@ -152,8 +244,14 @@ export function PaneTabStrip({
   onActivate,
   onClose,
   onMove,
+  onKeep,
+  canRename,
+  onRename,
+  menuOf,
   end,
 }: PaneTabStripProps) {
+  const [menu, setMenu] = useState<TabMenu>()
+  const [renaming, setRenaming] = useState<string>()
   const stripRef = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState({ start: false, end: false })
   const [drag, setDrag] = useState<{ from: number; to: number; dx: number }>()
@@ -401,6 +499,10 @@ export function PaneTabStrip({
               event.preventDefault()
               onActivate(tab.id)
             }}
+            onDoubleClick={() => {
+              if (tab.lent?.preview) onKeep?.(tab.id)
+              else if (canRename?.(tab.id)) setRenaming(tab.id)
+            }}
             onAuxClick={(event) => {
               if (event.button !== 1) return
               event.preventDefault()
@@ -409,8 +511,8 @@ export function PaneTabStrip({
             onPointerDown={(event) => {
               if (event.button === 1) event.preventDefault()
               if (event.button !== 0 || dragRef.current) return
-              // A press on the close never picks the tab up.
-              if ((event.target as Element).closest('button')) return
+              // A press on the close or in the name's field never picks the tab up.
+              if ((event.target as Element).closest('button, input')) return
               suppressClickRef.current = false
               cancelPress()
               try {
@@ -472,8 +574,25 @@ export function PaneTabStrip({
             }}
             onContextMenu={(event) => {
               // A held finger is picking the tab up, not asking for a menu.
-              if (pressRef.current?.pointerType === 'touch' || dragRef.current)
+              if (
+                pressRef.current?.pointerType === 'touch' ||
+                dragRef.current
+              ) {
                 event.preventDefault()
+                return
+              }
+              // The name's field keeps the browser's own menu, with its paste.
+              if ((event.target as Element).closest('input')) return
+              const items = menuOf?.(tab.id) ?? []
+              if (items.length === 0 && !canRename?.(tab.id)) return
+              event.preventDefault()
+              cancelPress()
+              setMenu({
+                id: tab.id,
+                items,
+                x: event.clientX,
+                y: event.clientY,
+              })
             }}
             style={{ '--pane-tab-shift': `${shift}px` } as CSSProperties}
             className={cn(
@@ -488,25 +607,50 @@ export function PaneTabStrip({
             )}
           >
             <TabIcon tab={tab} active={active} />
-            <span
-              className={cn(
-                TAB_LABEL,
-                tab.lent?.state === 'asleep' && 'opacity-60',
-              )}
-            >
-              {/* A website's title may turn the text around it. */}
-              <bdi>{tab.label}</bdi>
-              {tab.lent?.hint ? (
-                <span className="sr-only">{`, ${tab.lent.hint}`}</span>
-              ) : null}
-            </span>
-            <TabMark mark={tab.lent?.mark} />
+            {renaming === tab.id ? (
+              <RenameInput
+                initial={tab.label}
+                label={`Rename ${tab.label}`}
+                className="min-w-0 flex-1 text-body text-ink"
+                onCommit={(name) => {
+                  setRenaming(undefined)
+                  const title = name.trim()
+                  if (title && title !== tab.label) onRename?.(tab.id, title)
+                }}
+                onCancel={() => setRenaming(undefined)}
+              />
+            ) : (
+              <span
+                className={cn(
+                  TAB_LABEL,
+                  tab.lent?.state === 'asleep' && 'opacity-60',
+                  tab.lent?.preview && 'italic',
+                )}
+              >
+                {/* A website's title may turn the text around it. */}
+                <bdi className={tab.lent?.tone && TONES[tab.lent.tone]}>
+                  {tab.label}
+                </bdi>
+                {tab.lent?.detail ? (
+                  <bdi className="ml-1.5 text-xs text-ink-ghost">
+                    {tab.lent.detail}
+                  </bdi>
+                ) : null}
+                {tab.lent?.unsaved ? (
+                  <span className="sr-only">, unsaved</span>
+                ) : null}
+                {tab.lent?.hint ? (
+                  <span className="sr-only">{`, ${tab.lent.hint}`}</span>
+                ) : null}
+              </span>
+            )}
+            <TabMark mark={tab.lent?.mark} unsaved={tab.lent?.unsaved} />
             {/* The close shows on the tab on show, and on a pointer over
                 (or focus in) any other; a finger always sees it. */}
             <span
               className={cn(
                 'flex shrink-0',
-                (!active || tab.lent?.mark) &&
+                (!active || tab.lent?.mark || tab.lent?.unsaved) &&
                   'opacity-0 group-hover/pane-tab:opacity-100 group-focus-within/pane-tab:opacity-100 pointer-coarse:opacity-100',
               )}
             >
@@ -528,10 +672,24 @@ export function PaneTabStrip({
       })}
     </div>
   )
-  if (!end) return strip
+  const row = (
+    <>
+      {strip}
+      {menu ? (
+        <TabContextMenu
+          menu={menu}
+          onRename={
+            canRename?.(menu.id) ? () => setRenaming(menu.id) : undefined
+          }
+          onClose={() => setMenu(undefined)}
+        />
+      ) : null}
+    </>
+  )
+  if (!end) return row
   return (
     <div className="flex shrink-0">
-      <div className="flex min-w-0 flex-1 flex-col">{strip}</div>
+      <div className="flex min-w-0 flex-1 flex-col">{row}</div>
       <div className="flex shrink-0 items-center gap-1 border-b border-edge bg-sidebar px-1.5">
         {end}
       </div>

@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { registerExtPage } from '@/lib/ui-slots'
 import { ExtPage } from '@/pages/Ext'
-import type { LentTab, PageRenderProps } from '@/types/injectable-ui'
+import type {
+  LentTab,
+  LentTabs,
+  PageRenderProps,
+} from '@/types/injectable-ui'
 import { PaneRow, useLentTabs } from './PaneRow'
 
 vi.mock('@/components/workspace/PaneSplitMenu', () => ({
@@ -29,6 +33,8 @@ let page: {
   /** What the person answers when the page asks before it closes a tab. */
   mayClose: boolean
   moved: unknown[]
+  /** What a page gives only when it needs it. */
+  more: Partial<LentTabs>
 }
 let redraw: () => void
 function Web({ lendTabs }: PageRenderProps) {
@@ -51,6 +57,7 @@ function Web({ lendTabs }: PageRenderProps) {
       },
       onMove: (...args) => page.moved.push(args),
       onNew: { label: 'New page', run: () => {} },
+      ...page.more,
     })
   })
   return lendTabs ? null : <header>Browser's own strip</header>
@@ -113,6 +120,7 @@ beforeEach(() => {
     active: 'a',
     mayClose: true,
     moved: [],
+    more: {},
   }
   unregister = registerExtPage({
     id: 'browser',
@@ -216,4 +224,123 @@ it('forgets what a page lent when its worker goes', async () => {
 it('leaves a page its own strip where there is no row', async () => {
   await act(async () => root.render(<ExtPage pageId="browser" />))
   expect(host.textContent).toContain('own strip')
+})
+
+const doubleClick = (target: Element) =>
+  act(async () => {
+    target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  })
+const rightClick = (target: Element) => {
+  const event = new MouseEvent('contextmenu', {
+    bubbles: true,
+    cancelable: true,
+    clientX: 40,
+    clientY: 12,
+  })
+  return act(async () => {
+    target.dispatchEvent(event)
+  }).then(() => event)
+}
+const menuItems = () => [
+  ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+]
+const field = () => host.querySelector<HTMLInputElement>('input')
+/** Writes a name into the field, then presses a key. */
+const write = async (name: string, key: string) => {
+  const input = field()
+  if (!input) throw new Error('no field')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(input, name)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    )
+  })
+}
+
+it('marks unsaved work before who has the tab, and says it in words', async () => {
+  page.tabs = [
+    { id: 'a', title: 'notes.md', detail: 'docs', unsaved: true, mark: 'agent' },
+  ]
+  await show([PAGES[1]])
+  expect(host.querySelector('[data-tab-mark="unsaved"]')).not.toBeNull()
+  expect(host.querySelector('[data-tab-mark="agent"]')).toBeNull()
+  expect(tabs()[0].textContent).toContain('docs')
+  expect(tabs()[0].textContent).toMatch(/unsaved/i)
+})
+
+it('keeps a preview tab at a double click, and only that', async () => {
+  const onKeep = vi.fn()
+  const onRename = vi.fn()
+  page.tabs = [
+    { id: 'a', title: 'notes.md', preview: true },
+    { id: 'b', title: 'tides.md' },
+  ]
+  page.more = { onKeep, onRename }
+  await show([PAGES[1]])
+  await doubleClick(tabs()[0])
+  expect(onKeep).toHaveBeenCalledExactlyOnceWith('a')
+  expect(field()).toBeNull()
+  await doubleClick(tabs()[1])
+  expect(onKeep).toHaveBeenCalledOnce()
+  expect(field()).not.toBeNull()
+})
+
+it('renames a tab at a double click', async () => {
+  const onRename = vi.fn()
+  page.more = { onRename }
+  await show()
+  await doubleClick(tabs()[1])
+  expect(field()?.value).toBe('Harbor tours')
+  expect(document.activeElement).toBe(field())
+  await write('  Boats ', 'Enter')
+  expect(onRename).toHaveBeenCalledExactlyOnceWith('a', 'Boats')
+  expect(field()).toBeNull()
+  // An empty name, the same one, and Escape change nothing.
+  for (const [name, key] of [
+    ['  ', 'Enter'],
+    ['Harbor tours', 'Enter'],
+    ['Boats', 'Escape'],
+  ]) {
+    await doubleClick(tabs()[1])
+    await write(name, key)
+    expect(field()).toBeNull()
+  }
+  expect(onRename).toHaveBeenCalledOnce()
+  // A tab for a whole page keeps its name.
+  await doubleClick(tabs()[0])
+  expect(field()).toBeNull()
+})
+
+it("opens a page's menu for a tab, with Rename first", async () => {
+  const run = vi.fn()
+  const menu = vi.fn(() => [
+    { id: 'copy', label: 'Copy path', run },
+    { id: 'others', label: 'Close others', disabled: true, run: () => {} },
+  ])
+  page.more = { menu, onRename: vi.fn() }
+  await show()
+  expect((await rightClick(tabs()[2])).defaultPrevented).toBe(true)
+  expect(menu).toHaveBeenCalledExactlyOnceWith('b')
+  expect(menuItems().map((item) => item.textContent)).toEqual([
+    'Rename',
+    'Copy path',
+    'Close others',
+  ])
+  await click(menuItems()[1])
+  expect(run).toHaveBeenCalledOnce()
+  await rightClick(tabs()[2])
+  await click(menuItems()[0])
+  expect(field()?.value).toBe('Tide tables')
+})
+
+it("leaves the browser's own menu to a tab whose page gives none", async () => {
+  await show()
+  expect((await rightClick(tabs()[1])).defaultPrevented).toBe(false)
+  expect(menuItems()).toEqual([])
 })

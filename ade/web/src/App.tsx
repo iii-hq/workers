@@ -2169,6 +2169,7 @@ interface ScreenBodyProps {
   onClose: () => void
   /** What the page lends to the row, by the id of its own tab. */
   onLendTabs: (pageTabId: string, tabs: LentTabs | null) => void
+  onBringToFront: () => void
 }
 
 /** One workspace-tab column: the page (or chat view) the screen names.
@@ -2182,6 +2183,7 @@ function ScreenBody({
   chatId,
   onClose,
   onLendTabs,
+  onBringToFront,
 }: ScreenBodyProps) {
   // The working dir of the page's chat (the active one when every chat shares
   // the page), forwarded live so ext pages (e.g. the shell explorer) can
@@ -2243,6 +2245,7 @@ function ScreenBody({
         conversationId={chatId ?? active?.id ?? null}
         ownedByChat={chatId !== null}
         onLendTabs={onLendTabs}
+        onBringToFront={onBringToFront}
       />
     )
   }
@@ -2344,6 +2347,9 @@ function PaneScreens({
                 chatId={tab.paneChats?.[paneId] ?? null}
                 onClose={() => closeEntry(entry.id)}
                 onLendTabs={lend}
+                onBringToFront={() => {
+                  if (!shown) onActivate(entry.id)
+                }}
               />
             </div>
           )
