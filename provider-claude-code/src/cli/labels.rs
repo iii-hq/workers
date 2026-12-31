@@ -1332,7 +1332,7 @@ mod tests {
         ("Glob", r#"{}"#, Some("Finding files")),
         ("Glob", r#"{"pattern":"**/*.rs"}"#, Some("Finding files")),
         ("Glob", r#"{"pattern":"**/*.rs","path":"/home/u/proj/src"}"#, Some("Finding files in src")),
-        ("Glob", r#"{"path":"/home/u/proj/src"}"#, Some("Finding files")),
+        ("Glob", r#"{"path":"/home/u/proj/src"}"#, Some("Finding files in src")),
         ("Grep", r#"{}"#, Some("Searching the code")),
         ("Grep", r#"{"pattern":"fn main"}"#, Some("Searching the code")),
         ("Grep", r#"{"pattern":"TODO","glob":"*.ts","path":"/home/u/proj/web"}"#, Some("Searching the code in *.ts in web")),
