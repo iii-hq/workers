@@ -103,6 +103,9 @@ where
         let why = format!("{} is for the iii app to call", about.id);
         return Err(refuse(codes::FORBIDDEN, why));
     }
+    if !caller.agent {
+        worker.is_the_persons().await?;
+    }
     let answer = serve(worker, caller, read(about.id, payload)?).await?;
     serde_json::to_value(answer).map_err(|error| refuse(codes::DISK, error.to_string()))
 }

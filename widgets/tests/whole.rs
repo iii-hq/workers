@@ -421,6 +421,50 @@ async fn an_agent_hears_whether_an_app_that_draws_widgets_is_here() {
     until("the app is gone", unseen).await;
 }
 
+/// Through a harness from before this worker an agent reaches it as the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
+    if std::env::var("WIDGETS_TEST_HARNESS").is_ok() {
+        return;
+    }
+    let Some(engine) = engine().await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let _widgets = widgets(&engine.url, &folder).await;
+    let app = connect(&engine.url, "app");
+    let list = async || match call(&app, "widgets::list", json!({})).await {
+        Ok(_) => "served".to_string(),
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(
+                code == "harness_outdated",
+                message.contains("compose::update")
+            );
+            code
+        }
+        Err(other) => panic!("{other:?}"),
+    };
+    assert_eq!(list().await, "offline", "no harness has been there");
+    let harness = connect(&engine.url, "harness");
+    let answers = || RegisterFunction::new(|_: Value| Ok::<_, Error>(Value::Null));
+    harness.register_function("harness::send", answers());
+    until("the older harness", async || {
+        list().await == "harness_outdated"
+    })
+    .await;
+    // An agent's own call says whose it is.
+    let own = json!({ "session_id": TALK });
+    assert!(call(&app, "widgets::list", own).await.is_ok());
+    harness.register_function("harness::outside::judge", answers());
+    until("the update", async || list().await == "served").await;
+    harness.shutdown_async().await;
+    assert_eq!(
+        list().await,
+        "served",
+        "it kept agents out while it was there"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_conversation_takes_its_widgets_and_the_kept_one_stays() {
     let Some(stack) = stack().await else {

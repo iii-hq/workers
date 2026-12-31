@@ -3,10 +3,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 use crate::broker::{Asked, Broker, No, Opened, codes as why, no, pass_gone};
 use crate::compiler::child::{Broken, Compiler};
@@ -14,7 +16,7 @@ use crate::compiler::{Built, Diag, Options};
 use crate::error::{Res, bad, codes, not_found, refuse};
 use crate::events::Changed;
 use crate::lists::{is_an_id, never, not_told, only_reads};
-use crate::others::{Called, Decision, Others};
+use crate::others::{Called, Decision, Harness, Others};
 use crate::sdk::TABLE;
 use crate::shelf::{Draft, Place, Shelf, Widget, Wrote, now_ms};
 
@@ -26,6 +28,8 @@ const CALLS: usize = 24;
 const OBSERVES: usize = 8;
 /// Mistakes told at once: the first ones often make the rest.
 const MISTAKES: usize = 20;
+/// How long the harness is taken for the one it was.
+const SAME_HARNESS: Duration = Duration::from_secs(10);
 /// Of what a script threw: its words and the first lines of its stack.
 const LONGEST_ERROR: usize = 2_000;
 
@@ -38,6 +42,8 @@ pub struct Worker {
     /// The apps on the engine that draw widgets, by their observer, and the
     /// catalogue each draws.
     apps: Mutex<HashMap<String, u32>>,
+    /// When a harness that keeps agents out was last there.
+    kept_out: Mutex<Option<Instant>>,
 }
 
 /// What `widgets::write` was asked for. What is left out of a widget written
@@ -101,7 +107,38 @@ impl Worker {
             others,
             changes: broadcast::channel(256).0,
             apps: Mutex::default(),
+            kept_out: Mutex::default(),
         }))
+    }
+
+    /// Whether a call that names no conversation is the person's. Beside an older
+    /// harness it may be an agent's: a queue calls this worker for it, and says
+    /// nothing of who asked. One that kept agents out and is away now did so for
+    /// whatever is still in a queue.
+    pub async fn is_the_persons(&self) -> Res<()> {
+        let kept_out = || self.kept_out.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = *kept_out();
+        if seen.is_some_and(|at| at.elapsed() < SAME_HARNESS) {
+            return Ok(());
+        }
+        let why = match (self.others.harness().await?, seen) {
+            (Harness::KeepsAgentsOut, _) => {
+                *kept_out() = Some(Instant::now());
+                return Ok(());
+            }
+            (Harness::Away, Some(_)) => return Ok(()),
+            (Harness::Away, None) => {
+                let why = "this needs the harness worker, and this engine doesn't have it now";
+                return Err(refuse(codes::OFFLINE, why));
+            }
+            (Harness::Older, _) => {
+                "the harness of this engine is older than the widgets worker, and may let an agent's call come here as \
+yours: update it (`iii call compose::update worker=harness`)"
+            }
+        };
+        *kept_out() = None;
+        tracing::warn!("{why}");
+        Err(refuse(codes::HARNESS_OUTDATED, why))
     }
 
     fn apps(&self) -> MutexGuard<'_, HashMap<String, u32>> {

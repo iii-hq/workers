@@ -114,6 +114,17 @@ pub struct Function {
     pub more_with: Vec<String>,
 }
 
+/// The harness of this engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Harness {
+    /// It lets no agent have a queue, or another worker, call `widgets::*` for it.
+    /// `harness::outside::judge` came with that.
+    KeepsAgentsOut,
+    Older,
+    /// None is connected now.
+    Away,
+}
+
 /// A conversation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Talk {
@@ -125,6 +136,7 @@ pub struct Talk {
 
 #[async_trait]
 pub trait Others: Send + Sync {
+    async fn harness(&self) -> Res<Harness>;
     /// `None`: there is no such conversation.
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>>;
     /// What its rules say of `function_id`, called with nothing or observed.
@@ -206,6 +218,23 @@ fn text(value: &Value) -> Option<String> {
 
 #[async_trait]
 impl Others for Engine {
+    async fn harness(&self) -> Res<Harness> {
+        let ids = ["harness::outside::judge", "harness::send"];
+        let ask = json!({ "function_ids": ids });
+        let answer = self.ask("engine::functions::info", ask, ASK_MS).await?;
+        let rows = answer["functions"].as_array();
+        let there = |id: &str| {
+            rows.into_iter()
+                .flatten()
+                .any(|row| row["function_id"] == id && row.get("error").is_none())
+        };
+        Ok(match ids.map(there) {
+            [true, _] => Harness::KeepsAgentsOut,
+            [false, true] => Harness::Older,
+            [false, false] => Harness::Away,
+        })
+    }
+
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {
         let mut talk: Option<Talk> = None;
         let mut next = Some(session_id.to_string());

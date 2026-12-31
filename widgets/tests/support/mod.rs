@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use iii_widgets::compiler::child::Compiler;
 use iii_widgets::error::{Res, codes, refuse};
-use iii_widgets::others::{Called, Decision, Function, Judged, Made, Others, Outcome, Talk};
+use iii_widgets::others::{
+    Called, Decision, Function, Harness, Judged, Made, Others, Outcome, Talk,
+};
 use iii_widgets::worker::{Worker, Writing};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -30,6 +32,7 @@ pub struct Said {
     /// What the rules say. Allowed, unless said here.
     pub rules: HashMap<String, Judged>,
     pub harness_away: bool,
+    pub harness_older: bool,
     /// What a call answers. Done, with what it was given, unless said here.
     pub answers: HashMap<String, Called>,
     pub made: Vec<Made>,
@@ -131,6 +134,16 @@ pub fn done(value: Value) -> Called {
 
 #[async_trait]
 impl Others for Fake {
+    async fn harness(&self) -> Res<Harness> {
+        self.say(|said| {
+            Ok(match (said.harness_away, said.harness_older) {
+                (true, _) => Harness::Away,
+                (false, true) => Harness::Older,
+                (false, false) => Harness::KeepsAgentsOut,
+            })
+        })
+    }
+
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {
         self.say(|said| match &said.talks {
             Some(talks) => Ok(talks.get(session_id).copied()),

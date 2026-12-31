@@ -329,3 +329,31 @@ async fn a_deleted_conversation_takes_its_widgets() {
     assert!(changed.removed && changed.widget_id == id);
     assert!(bench.worker.open(id).await.is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_person_is_taken_for_one_only_while_the_harness_keeps_agents_out() {
+    let bench = bench();
+    let after = async |seconds: u64, away: bool, older: bool| {
+        bench.fake.say(|said| {
+            said.harness_away = away;
+            said.harness_older = older;
+        });
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        let is = bench.worker.is_the_persons().await;
+        is.map_or_else(|refusal| refusal.code, |()| "served")
+    };
+    assert_eq!(after(0, true, false).await, codes::OFFLINE);
+    assert_eq!(after(0, false, true).await, codes::HARNESS_OUTDATED);
+    assert_eq!(after(0, false, false).await, "served", "updated: at once");
+    assert_eq!(
+        after(11, true, false).await,
+        "served",
+        "it did until it left"
+    );
+    assert_eq!(after(11, false, true).await, codes::HARNESS_OUTDATED);
+    assert_eq!(
+        after(11, true, false).await,
+        codes::OFFLINE,
+        "the last was older"
+    );
+}

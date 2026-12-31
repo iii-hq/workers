@@ -31,8 +31,14 @@ iii call compose::add worker=widgets
 ```
 
 `harness` and `session-manager` come with it: the rules of a conversation are the
-harness's to say. Without them a widget is still drawn, and each of its calls is
-refused with `gate_away`.
+harness's to say. While they are away a widget is still drawn, and each of its
+calls is refused with `gate_away`.
+
+The harness must be the one that came out with this worker, or newer. An older one
+lets an agent have a queue call `widgets::*` for it, and the call arrives as if it
+were the person's. Beside it, and until a harness has been there, whatever names no
+conversation is refused: `harness_outdated` says to update it, `offline` that there
+is none.
 
 ## Quickstart
 
@@ -153,7 +159,7 @@ of this engine has it now.
 
 Codes: `wont_compile`, `changed_meanwhile` (somebody wrote it since: read it
 again), `not_yours`, `not_found`, `not_here`, `too_big`, `bad_request`,
-`offline`, `disk`.
+`offline`, `harness_outdated`, `disk`.
 
 The iii app's are in [the wire contract](#the-wire-contract).
 

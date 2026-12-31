@@ -32,6 +32,8 @@ pub mod codes {
     pub const NOT_HERE: &str = "not_here";
     /// Another worker this needs isn't here, or failed.
     pub const OFFLINE: &str = "offline";
+    /// The harness there lets an agent's call come here as the person's.
+    pub const HARNESS_OUTDATED: &str = "harness_outdated";
     /// The machine's disk said no.
     pub const DISK: &str = "disk";
 }
