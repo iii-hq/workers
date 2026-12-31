@@ -161,10 +161,10 @@ async function readConversations(
 
 /**
  * The sidebar's list, newest first: the latest sessions of every sort, which
- * bring the recent sub-agents and side chats, then as many conversations as
- * were loaded so far (one page, until Load more). Two reads because sub-agents
- * share the store with chats: a run of 200 of them would fill a page on its
- * own.
+ * bring the recent sub-agents and side chats, then as many conversations of
+ * each part as were loaded so far (one page, until Load more). Read apart
+ * because sub-agents share the store with chats: a run of 200 of them would
+ * fill a page on its own.
  *
  * Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
