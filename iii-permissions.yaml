@@ -876,6 +876,17 @@ rules:
   # palette: what the person chose in a palette is theirs to say. Its search
   # shows titles and lines of chats, and asks as session::search does.
   - '!palette::picked'
+  # usage: agents read the sums, and only a person throws them away. A report
+  # names no chat and not who called. The rows as State keeps them are its own.
+  - '!usage::forget'
+  # An export is for the person: the page has it.
+  - '!usage::export'
+  # What a person used outside iii too is for them: the page shows it. A worker
+  # that knows it is asked by the usage worker alone.
+  - '!usage::everywhere'
+  - '!*::usage::source'
+  - '!usage::state::*'
+  - usage::report
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

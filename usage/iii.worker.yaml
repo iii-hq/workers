@@ -1,0 +1,12 @@
+iii: v1
+name: usage
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: usage
+tags: [usage, cost, tokens, statistics, calls]
+description: Counts on this engine how often each function is called, day by day, and answers with `usage::report` what was used, with the tokens and the cost of the models. It sends nothing anywhere.
+dependencies:
+  state: "latest"

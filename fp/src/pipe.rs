@@ -805,6 +805,7 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("usage::state::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -823,6 +824,14 @@ fn forbidden_unprefixed_step(
                 | "tmux::usage::claude_outside"
                 // What the person picked leads the next palette they open.
                 | "palette::picked"
+                // What was counted is the person's to throw away and to hand
+                // over.
+                | "usage::forget"
+                | "usage::export"
+                // What they used outside iii is theirs to see. `usage::source`
+                // is the end of `<worker>::usage::source`.
+                | "usage::everywhere"
+                | "usage::source"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.

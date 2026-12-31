@@ -262,7 +262,7 @@ jobs:
               | sort -u
           )
           # Its end-to-end tests run State, whose build embeds its frontends.
-          if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          if [[ "$WORKER" == home || "$WORKER" == usage ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -312,9 +312,9 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer. Installed by the pre-build.
+      # renderer; usage: its numbers. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'usage'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 
@@ -481,8 +481,8 @@ jobs:
 
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, home)
-        if: matrix.worker == 'cron' || matrix.worker == 'home'
+      - name: Install pinned iii engine and build State (cron, home, usage)
+        if: matrix.worker == 'cron' || matrix.worker == 'home' || matrix.worker == 'usage'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -536,8 +536,8 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_secrets
 
-      - name: End to end (home)
-        if: matrix.worker == 'home'
+      - name: End to end (home, usage)
+        if: matrix.worker == 'home' || matrix.worker == 'usage'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e

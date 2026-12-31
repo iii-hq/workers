@@ -292,6 +292,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::options::set",
             "::harness::options::reset",
             "::harness::options::on-changed",
+            // What a person used outside iii: the usage worker asks for it.
+            "::usage::source",
             // A worker's private state (`state::claim-namespace`): its
             // accessors do not ask who calls.
             "::state::get",
@@ -312,6 +314,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // What was counted is the person's to throw away and to hand over, and
+        // what they used outside iii is theirs to see.
+        || ["usage::forget", "usage::export", "usage::everywhere"].contains(&function_id)
         || [
             // What waits for the person, their decision about it, how much is
             // asked at all, and the events that carry the waiting calls.
@@ -354,6 +359,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::limits::",
             "home::chat::",
             "home::state::",
+            "usage::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
             "provider-openai-codex::state::",

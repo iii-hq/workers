@@ -146,10 +146,10 @@ SHARED_TEST_SUPPORT = {
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
     # The rules ide brings for its texts, as the router's weekly run has them.
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
-    # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
+    # approval-gate, fp, opengantry (a Node test), usage and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
-    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "workflow"),
+    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "usage", "workflow"),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
     # workflow's orchestration tests run function nodes through fp's transforms,
@@ -166,6 +166,10 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # usage compiles in which models may be named, and holds its stand-in's answer
+    # against the harness's schema.
+    "packages/public-models/": ("usage",),
+    "harness/tests/golden/schemas/harness.metrics.usage.json": ("usage",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
