@@ -808,6 +808,8 @@ export function Composer({
   const browseTokenRef = useRef(0)
   // The browsed message as it was put into the editor.
   const loadedRef = useRef<HistoryTarget | null>(null)
+  // Its editor: `lexicalEditorRef` is empty by the time this box is gone.
+  const browsedEditorRef = useRef<LexicalEditor | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
@@ -862,9 +864,14 @@ export function Composer({
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const text = textRef.current.trim()
       onAbandonQueuedRef.current?.(id, {
-        text: textRef.current.trim(),
-        attachments: attachmentsRef.current,
+        text,
+        attachments: chipsPlacedIn(
+          browsedEditorRef.current,
+          attachmentsRef.current,
+          text,
+        ),
       })
     },
     [],
@@ -895,17 +902,23 @@ export function Composer({
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
       setBrowse(target)
       loadedRef.current = next
+      browsedEditorRef.current = lexicalEditorRef.current
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
       setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // it, each at its place, or at the head of a message without places.
       const chips = next.attachments
       if (chips.length > 0) {
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (next.text && chips.some((a) => a.offset !== undefined)) {
+              $fillPromptWithChips(next.text, chips)
+            } else {
+              $insertAttachmentNodes(chips, 'start')
+            }
+            $getRoot().getLastChild()?.selectEnd()
           })
         })
       }
