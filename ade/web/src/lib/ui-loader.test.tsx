@@ -40,6 +40,7 @@ import {
   getWorkerPagesOff,
   setUiAssetsStatus,
 } from './ui-slots'
+import { workerThemes } from './theme/colors'
 
 const wakeLockMocks = vi.hoisted(() => ({ acquire: vi.fn() }))
 vi.mock('./screen-wake-lock', () => ({
@@ -954,6 +955,39 @@ describe('injectable UI script updates', () => {
     harness.stop()
     offerLate()
     expect(offeredChatLists()).toEqual([])
+  })
+
+  it('offers colors as data, and a wrong one says so', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const offer = (background: string): UiModule => ({
+      default(host) {
+        host.looks.offer('colors', {
+          id: 'dusk',
+          title: 'Dusk',
+          look: { dark: { colors: { background } } },
+        })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(offer('#101820'))
+      .mockResolvedValueOnce(offer('url(//x.y)'))
+    const harness = createHarness({ importModule })
+    const set = (hash: string) =>
+      harness.emit({
+        op: 'set',
+        asset: { path: 'mywork/page.js', kind: 'script', hash },
+      })
+    const names = () => workerThemes().map(({ id, from }) => `${id} ${from}`)
+    set('one')
+    await vi.waitFor(() =>
+      expect(names()).toEqual(['mywork/dusk mywork/page.js']),
+    )
+    set('two')
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(names()).toEqual(['mywork/dusk mywork/page.js'])
+    harness.stop()
+    expect(names()).toEqual([])
   })
 
   it('takes looks from any number of workers, and leaves out a part it has not got', async () => {

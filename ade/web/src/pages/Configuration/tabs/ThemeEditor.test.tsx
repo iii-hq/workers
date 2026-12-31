@@ -10,10 +10,14 @@ import {
 } from '@/hooks/use-theme'
 import {
   DEFAULT_APPEARANCE,
-  readAppearance,
   startAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import {
+  chooseThemes,
+  chosenTheme,
+  subscribeColors,
+} from '@/lib/theme/colors'
 import { addedThemes, deleteHere } from '@/lib/theme/library'
 import { PAINT_KEY } from '@/lib/theme/paint'
 import { ThemeRows } from './ThemeRows'
@@ -30,7 +34,8 @@ const background = () => page.style.getPropertyValue('--background')
 beforeEach(() => {
   applyThemePreference('dark')
   applyDocumentTheme('dark')
-  stop = startAppearance(repaintTheme)
+  const stops = [startAppearance(repaintTheme), subscribeColors(repaintTheme)]
+  stop = () => stops.forEach((off) => off())
   host = document.createElement('ul')
   document.body.append(host)
   root = createRoot(host)
@@ -47,6 +52,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
+    chooseThemes({ light: 'iii', dark: 'iii' })
     for (const { id } of addedThemes()) deleteHere(id)
   })
   stop()
@@ -89,16 +95,14 @@ it('shows a new theme on the page at once, and chooses it when saved', async () 
   type('Name', 'Deep Sea')
   await press('Save theme')
   expect(addedThemes().map(({ name }) => name)).toEqual(['Deep Sea'])
-  expect(readAppearance()).toMatchObject({
-    darkTheme: 'deep-sea',
-    lightTheme: 'iii',
-  })
+  expect(chosenTheme('dark')).toBe('deep-sea')
+  expect(chosenTheme('light')).toBe('iii')
   expect(background()).toBe(shown)
   expect(localStorage.getItem(PAINT_KEY)).toContain('deep-sea')
 })
 
 it('puts everything back when it is left', async () => {
-  act(() => void writeAppearance({ darkTheme: 'grove' }))
+  act(() => void chooseThemes({ dark: 'grove' }))
   const before = background()
   await press('Make a theme')
   type('Page', '#400000')
@@ -143,7 +147,7 @@ it('stays chosen under a new name', async () => {
   await press('Save theme')
   // Another device that has chosen it still has it.
   expect(addedThemes()).toMatchObject([{ id: 'my-theme', name: 'Better' }])
-  expect(readAppearance().darkTheme).toBe('my-theme')
+  expect(chosenTheme('dark')).toBe('my-theme')
 })
 
 it('shows a theme the mouse points at, and only as long as it does', async () => {
@@ -159,7 +163,7 @@ it('shows a theme the mouse points at, and only as long as it does', async () =>
     })
   point(card, 'pointerover')
   expect(page.dataset.themeId).toBe('iris')
-  expect(readAppearance().darkTheme).toBe('iii')
+  expect(chosenTheme('dark')).toBe('iii')
   point(group, 'pointerout')
   expect(page.hasAttribute('data-theme-id')).toBe(false)
 })
@@ -260,23 +264,6 @@ it('keeps the focus in the editor when a button goes away', async () => {
   await press('Work out buttons again')
   await nextFrame()
   expect(document.activeElement?.getAttribute('aria-label')).toBe('Buttons')
-})
-
-it('saves nothing when the choice can not be kept', async () => {
-  act(() => void writeAppearance({ darkTheme: 'grove' }))
-  await press('Make a theme')
-  const set = Storage.prototype.setItem
-  const full = vi
-    .spyOn(Storage.prototype, 'setItem')
-    .mockImplementation(function (this: Storage, key, value) {
-      if (key === 'iii-appearance') throw new Error('full')
-      set.call(this, key, value)
-    })
-  await press('Save theme')
-  full.mockRestore()
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('no room')
-  expect(addedThemes()).toEqual([])
-  expect(readAppearance().darkTheme).toBe('grove')
 })
 
 it("marks a theme that isn't one of iii's", async () => {

@@ -21,6 +21,8 @@ export interface PartView<T extends PartOffer> {
   choice: string | null
   /** What should be drawn, offered right now or not. */
   wanted: string
+  /** What was asked for, also where another one stands in for it. */
+  asked: string
   /** Chosen elsewhere: drawn here once the person says so. */
   question?: T
 }
@@ -108,12 +110,20 @@ export function createPartKind<T extends PartOffer>({
   entry,
   standard,
   standIn = standard,
+  plain = false,
+  keptBefore,
   onChoose,
 }: {
   entry: string
   /** Drawn while nothing was chosen. */
   standard: string
   standIn?: string
+  /** Its looks are values and bring no code: nobody has to agree to one that
+   *  was chosen elsewhere. */
+  plain?: boolean
+  /** A choice this browser made before it had an entry, or `null`. It goes up
+   *  where the engine has none yet. */
+  keptBefore?: () => string | null
   /** Before a choice of the person's counts, wherever it was made. */
   onChoose?: (key: string, before: string) => void
 }): PartKind<T> {
@@ -133,7 +143,10 @@ export function createPartKind<T extends PartOffer>({
   const kept = (): Kept => {
     if (unsaved) return unsaved
     try {
-      return readKept(localStorage.getItem(storageKey))
+      const raw = localStorage.getItem(storageKey)
+      const older = raw === null ? (keptBefore?.() ?? null) : null
+      if (older !== null) return { ...NOTHING, choice: older, sent: false }
+      return readKept(raw)
     } catch {
       return NOTHING
     }
@@ -163,8 +176,13 @@ export function createPartKind<T extends PartOffer>({
       inUse: before.inUse === wanted ? wanted : null,
     }
     const part = offers.find((offer) => offer.key === wanted)
-    let view: PartView<T> = { offers, choice: now.choice, wanted }
-    if (isOwn(wanted)) {
+    let view: PartView<T> = {
+      offers,
+      choice: now.choice,
+      wanted,
+      asked: wanted,
+    }
+    if (plain || isOwn(wanted)) {
       if (!part) view = { ...view, wanted: standIn }
     } else {
       const agreed = now.yes[wanted]

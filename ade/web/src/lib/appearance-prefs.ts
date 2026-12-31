@@ -1,7 +1,7 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
 import { changeColorsAtOnce } from './at-once'
 import { type AddedTheme, isBuiltIn, parseTheme } from './theme/library'
-import { isThemeId, OWN_LOOK } from './theme/themes'
+import { isThemeId } from './theme/themes'
 
 /**
  * How the console looks on this device, beside light and dark
@@ -27,11 +27,8 @@ export interface AppearancePrefs {
   panelMs: number
   /** How solid a menu is, in percent; 100 lets nothing through. */
   menuOpacity: number
-  /** The theme for light and the one for dark, by id. */
-  lightTheme: string
-  darkTheme: string
   /**
-   * What an agent shows, over the two above, until the person undoes it, keeps
+   * What an agent shows, over the themes chosen (`theme/colors.ts`), until the person undoes it, keeps
    * it or chooses something. What they had is never touched, so undoing is
    * taking this away, however often the agent changed it.
    */
@@ -59,8 +56,6 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   contrast: 'system',
   panelMs: 220,
   menuOpacity: 100,
-  lightTheme: OWN_LOOK,
-  darkTheme: OWN_LOOK,
   agentLook: null,
   agentChange: null,
   chatPicture: null,
@@ -136,9 +131,6 @@ const store = createPrefStore<AppearancePrefs>({
       DEFAULT_APPEARANCE.panelMs,
     ),
     menuOpacity: parseMenuOpacity(value.menuOpacity),
-    // One this browser doesn't know stays chosen: it may come back.
-    lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
-    darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
     agentLook: parseAgentLook(value.agentLook),
     agentChange:
       typeof value.agentChange === 'string' ? value.agentChange : null,
@@ -156,21 +148,6 @@ export const readAppearance = store.read
 export const writeAppearance = store.write
 export const useAppearance = store.use
 export const subscribeAppearance = store.subscribe
-
-/** Whether the browser keeps the choices for the next opening. */
-export function appearanceIsKept(): boolean {
-  try {
-    const stored = localStorage.getItem(APPEARANCE_KEY) ?? '{}'
-    const { lightTheme, darkTheme } = store.read()
-    const kept = JSON.parse(stored)
-    return (
-      (kept.lightTheme ?? OWN_LOOK) === lightTheme &&
-      (kept.darkTheme ?? OWN_LOOK) === darkTheme
-    )
-  } catch {
-    return false
-  }
-}
 
 /** The contrast to draw: what was chosen, or what the device asks for. Over a
  *  picture it is always more, so that more of the picture can show. */

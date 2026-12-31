@@ -878,6 +878,21 @@ export interface LookParts {
   'chat-list': {
     load(): Promise<{ default: React.ComponentType<ChatListProps> }>
   }
+  /**
+   * A theme: colors for light, for dark or for both. Values alone, so there is
+   * nothing to load. It stands among the themes in Settings, and the console
+   * draws it through the same guard as any other: text stays readable.
+   */
+  colors: { look: { light?: LookColors; dark?: LookColors } }
+}
+
+/** One mode of a theme: some of the design system's colors by their names
+ *  (`background`, `primary`, `sidebar` …), each a plain CSS color. What it
+ *  leaves out is worked out from the others. */
+export interface LookColors {
+  colors: Record<string, string>
+  /** Colors of code (`keyword`, `string` …). Left out: the console's own. */
+  code?: Record<string, string>
 }
 
 /**

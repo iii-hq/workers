@@ -68,7 +68,7 @@
           const paint = JSON.parse(localStorage.getItem('iii-theme-paint'))?.[
             theme
           ];
-          if (paint && /^[a-z0-9-]{1,48}$/.test(paint.id)) {
+          if (paint && /^[\w.@/-]{1,200}$/.test(paint.id)) {
             const plain = NAMES.filter((name) =>
               PLAIN.test(paint.colors?.[name]),
             );

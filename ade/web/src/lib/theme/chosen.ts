@@ -6,11 +6,10 @@ import {
 } from '../appearance-prefs'
 import { bootEngineId } from '../engine-storage'
 import { saveTheme } from './installation'
+import { type ChosenThemes, chooseThemes, chosenTheme } from './colors'
 import { type AddedTheme, findTheme, type NotKept } from './library'
 import type { Mode } from './palette'
 import { OWN_LOOK } from './themes'
-
-const FIELD = { light: 'lightTheme', dark: 'darkTheme' } as const
 
 /** What is painted for `mode`: an agent's look where it has colours for it,
  *  else what the person chose. No theme is iii's own look. */
@@ -25,7 +24,7 @@ export function onScreen(
       return { id: look.id, theme, byAgent: true }
     }
   }
-  const id = prefs[FIELD[mode]]
+  const id = chosenTheme(mode)
   return { id, theme: findTheme(id), byAgent: false }
 }
 
@@ -34,21 +33,19 @@ export function onScreen(
 const latest: Record<Mode, number> = { light: 0, dark: 0 }
 const MODES = ['light', 'dark'] as const
 
-type Ids = Partial<Record<Mode, string>>
-
-function count(ids: Ids): void {
+function count(ids: ChosenThemes): void {
   for (const mode of MODES) if (ids[mode]) latest[mode] += 1
 }
 
 /** The person's choice, for one mode or for both. An agent's look ends here,
  *  but for `newer`: one that came while they waited. */
-export function choose(ids: Ids, newer: AgentLook | null = null): void {
+export function choose(
+  ids: ChosenThemes,
+  newer: AgentLook | null = null,
+): void {
   count(ids)
-  writeAppearance({
-    ...(ids.light && { lightTheme: ids.light }),
-    ...(ids.dark && { darkTheme: ids.dark }),
-    agentLook: newer,
-  })
+  chooseThemes(ids)
+  writeAppearance({ agentLook: newer })
 }
 
 /**
@@ -61,12 +58,13 @@ export function choose(ids: Ids, newer: AgentLook | null = null): void {
  */
 export async function chooseOffered(
   theme: AddedTheme,
-  ids: Ids,
+  ids: ChosenThemes,
   kept = false,
 ): Promise<NotKept | null> {
   count(ids)
   const mine = { ...latest }
   const before = readAppearance()
+  const chosen = { light: chosenTheme('light'), dark: chosenTheme('dark') }
   // Kept in another browser meanwhile, and maybe changed there: that one stays.
   const there = findTheme(theme.id)
   if (!there || there.offered) {
@@ -77,7 +75,7 @@ export async function chooseOffered(
   const now = readAppearance()
   if (kept && !now.agentLook) return null
   const still = (mode: Mode) =>
-    latest[mode] === mine[mode] && now[FIELD[mode]] === before[FIELD[mode]]
+    latest[mode] === mine[mode] && chosenTheme(mode) === chosen[mode]
       ? ids[mode]
       : undefined
   const [light, dark] = [still('light'), still('dark')]

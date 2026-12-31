@@ -7,6 +7,8 @@ import {
 /** The entries that say which look of a part is drawn (parts.rs). */
 export const partEntries = {
   chatList: 'console-chat-list',
+  colorsLight: 'console-colors-light',
+  colorsDark: 'console-colors-dark',
 } as const
 
 export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {
@@ -25,11 +27,12 @@ async function checkEntry(id: string) {
     throw new Error(`The entry ${id} belongs to another worker.`)
 }
 
-/** `ade:NAME` or `WORKER/ID`; anything else counts as nothing chosen. */
+/** `ade:NAME`, `WORKER/ID`, or `saved:ID` for one a person or an agent made
+ *  here; anything else counts as nothing chosen. */
 export function readPartChoice(value: unknown): string | null {
   return typeof value === 'string' &&
     value.length <= 200 &&
-    /^(ade:|[^\s/:]+\/)[a-z][a-z0-9-]*$/.test(value)
+    /^(saved:[a-z0-9]|(ade:|[^\s/:]+\/)[a-z])[a-z0-9-]*$/.test(value)
     ? value
     : null
 }

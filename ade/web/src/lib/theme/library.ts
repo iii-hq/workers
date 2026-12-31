@@ -1,6 +1,7 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
 import { CODE_TONE_NAMES } from './code'
 import { plainColor } from './color'
+import { copiedTheme, isWorkerTheme, workerThemes } from './colors'
 import { isRole, type Mode } from './palette'
 import { LONGEST, themeIdFrom, themeName } from './theme-name'
 import {
@@ -22,6 +23,8 @@ export interface AddedTheme extends Theme {
   by_agent?: true
   /** An agent made it and nobody has kept it yet, so an agent can change it. */
   offered?: true
+  /** A worker offers it: the script it came from. */
+  from?: string
 }
 
 export const THEMES_KEY = 'iii-themes'
@@ -73,6 +76,21 @@ export function parseTheme(value: unknown): AddedTheme | null {
   }
 }
 
+/** The copy of a worker's theme. Its id is not one of a theme added here. */
+function parseCopy(value: unknown): AddedTheme | null {
+  if (!isData(value) || typeof value.id !== 'string') return null
+  const light = parseSide(value.light)
+  const dark = parseSide(value.dark)
+  if (!light && !dark) return null
+  return {
+    id: value.id,
+    name: themeName(value.name, value.id),
+    ...(typeof value.from === 'string' && { from: value.from }),
+    ...(light && { light }),
+    ...(dark && { dark }),
+  }
+}
+
 export function parseThemes(value: unknown): AddedTheme[] {
   if (!Array.isArray(value)) return []
   const themes = new Map<string, AddedTheme>()
@@ -108,6 +126,11 @@ export function takeOver(themes: readonly AddedTheme[]): void {
 }
 
 export function findTheme(id: string): AddedTheme | undefined {
+  if (isWorkerTheme(id))
+    return (
+      workerThemes().find((theme) => theme.id === id) ??
+      copiedTheme(id, parseCopy)
+    )
   return [...BUILT_IN_THEMES, ...addedThemes()].find((theme) => theme.id === id)
 }
 
@@ -116,7 +139,9 @@ export function themesFor(
   mode: Mode,
   added: readonly AddedTheme[],
 ): readonly AddedTheme[] {
-  return [...BUILT_IN_THEMES, ...added].filter((theme) => theme[mode])
+  return [...BUILT_IN_THEMES, ...added, ...workerThemes()].filter(
+    (theme) => theme[mode],
+  )
 }
 
 /** Why a theme wasn't kept: the browser has no room, there are too many, or

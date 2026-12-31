@@ -995,6 +995,21 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
     configuration(client, "set", set(Value::Null))
         .await
         .expect("take the choice back");
+
+    // A theme made here has a key of its own; a worker's name can't be it.
+    let theme = |value: &str| json!({ "id": "console-colors-dark", "value": value });
+    for right in ["ade:grove", "saved:2077-night", "looks/dusk"] {
+        configuration(client, "set", theme(right))
+            .await
+            .unwrap_or_else(|error| panic!("{right} was refused: {error}"));
+    }
+    for wrong in ["grove", "saved:a/b", "saved:"] {
+        let answer = configuration(client, "set", theme(wrong)).await;
+        assert!(answer.is_err(), "{wrong} was stored");
+    }
+    configuration(client, "set", json!({ "id": "console-colors-dark", "value": null }))
+        .await
+        .expect("take the theme back");
 }
 
 /// iii decision 52 against the engine: the call the console makes for one

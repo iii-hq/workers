@@ -7,6 +7,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import { chooseThemes, chosenTheme, offerColors } from '@/lib/theme/colors'
 import {
   addedThemes,
   deleteHere,
@@ -32,6 +33,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
+    chooseThemes({ light: 'iii', dark: 'iii' })
     for (const { id } of addedThemes()) deleteHere(id)
   })
   host.remove()
@@ -50,10 +52,8 @@ it("starts with iii's own look in both", () => {
 it('chooses for one mode and leaves the other', () => {
   const cards = [...(group('Dark theme')?.querySelectorAll('button') ?? [])]
   act(() => cards.find((card) => card.textContent === 'Ember')?.click())
-  expect(readAppearance()).toMatchObject({
-    lightTheme: 'iii',
-    darkTheme: 'ember',
-  })
+  expect(chosenTheme('light')).toBe('iii')
+  expect(chosenTheme('dark')).toBe('ember')
   expect(chosen('Dark theme')).toBe('Ember')
 })
 
@@ -76,7 +76,7 @@ it('moves with the arrow keys, round at the ends, and keeps the focus', () => {
 })
 
 it("shows iii's own look for a theme that is gone", () => {
-  act(() => void writeAppearance({ darkTheme: 'deleted-one' }))
+  act(() => void chooseThemes({ dark: 'deleted-one' }))
   expect(chosen('Dark theme')).toBe('iii')
 })
 
@@ -90,7 +90,8 @@ it("shows an agent's look as what is painted, and a choice ends it", async () =>
   }
   act(() => {
     saveHere(theme)
-    writeAppearance({ darkTheme: 'ocean', agentLook: { id: theme.id, theme } })
+    chooseThemes({ dark: 'ocean' })
+    writeAppearance({ agentLook: { id: theme.id, theme } })
   })
   expect(chosen('Dark theme')).toBe('Forestby an agent')
   expect(chosen('Light theme')).toBe('iii')
@@ -101,10 +102,8 @@ it("shows an agent's look as what is painted, and a choice ends it", async () =>
       ?.click(),
   )
   // Used by the person: no agent changes it any more.
-  expect(readAppearance()).toMatchObject({
-    darkTheme: 'agent-1',
-    agentLook: null,
-  })
+  expect(chosenTheme('dark')).toBe('agent-1')
+  expect(readAppearance().agentLook).toBeNull()
   expect(addedThemes()).toEqual([{ ...theme, offered: undefined }])
   expect(host.textContent).not.toContain('Look by an agent')
 
@@ -134,7 +133,7 @@ it("doesn't choose an agent's theme that couldn't be made the person's", async (
       .at(-1)
       ?.click(),
   )
-  expect(readAppearance().darkTheme).toBe('iii')
+  expect(chosenTheme('dark')).toBe('iii')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(
     'It wasn’t chosen.',
   )
@@ -154,4 +153,28 @@ it("doesn't choose an agent's theme that couldn't be made the person's", async (
   expect(document.activeElement?.textContent).toContain('Forest')
   await right()
   expect(document.activeElement?.textContent).toBe('iii')
+})
+
+it('has the colors of a worker beside the others, and says whose they are', () => {
+  const theme = {
+    id: 'looks/dusk',
+    name: 'Dusk',
+    from: 'looks/page.js',
+    dark: { colors: { background: 'oklch(0.2 0 0)' } },
+  }
+  let off = () => {}
+  act(() => {
+    off = offerColors(theme, { path: theme.from })
+  })
+  const card = () =>
+    [...(group('Dark theme')?.querySelectorAll('button') ?? [])].find((one) =>
+      one.textContent?.startsWith('Dusk'),
+    )
+  expect(card()?.textContent).toBe('Duskfrom looks')
+  expect(group('Light theme')?.textContent).not.toContain('Dusk')
+  act(() => card()?.click())
+  expect(chosenTheme('dark')).toBe('looks/dusk')
+  expect(chosen('Dark theme')).toBe('Duskfrom looks')
+  act(() => off())
+  expect(card()).toBeUndefined()
 })

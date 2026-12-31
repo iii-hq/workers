@@ -8,6 +8,7 @@ import {
   writeAppearance,
 } from '@/lib/appearance-prefs'
 import { bootEngineId } from '@/lib/engine-storage'
+import { chooseThemes, chosenTheme } from '@/lib/theme/colors'
 import { takeOver } from '@/lib/theme/library'
 import { AgentLookNotice } from './AgentLookNotice'
 ;(
@@ -34,6 +35,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
+    chooseThemes({ light: 'iii', dark: 'iii' })
   })
   host.remove()
   localStorage.clear()
@@ -48,17 +50,14 @@ const press = (label: string) =>
 
 it('says who changed the look, until it is undone', async () => {
   expect(host.textContent).toBe('')
-  act(
-    () =>
-      void writeAppearance({
-        darkTheme: 'ocean',
-        agentLook: { id: 'agent-1', theme: forest },
-      }),
-  )
+  act(() => {
+    chooseThemes({ dark: 'ocean' })
+    writeAppearance({ agentLook: { id: 'agent-1', theme: forest } })
+  })
   expect(host.textContent).toContain('Look by an agent: Forest')
   await press('Undo')
   expect(host.textContent).toBe('')
-  expect(readAppearance().darkTheme).toBe('ocean')
+  expect(chosenTheme('dark')).toBe('ocean')
 })
 
 it('says so when it could not be kept, and leaves the choice open', async () => {

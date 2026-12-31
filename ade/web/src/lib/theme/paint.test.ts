@@ -9,6 +9,7 @@ import {
   writeAppearance,
 } from '../appearance-prefs'
 import { SHARED_STORAGE_KEYS } from '../engine-storage'
+import { chooseThemes, subscribeColors } from './colors'
 import { PAINT_KEY } from './paint'
 import { ROLES } from './palette'
 
@@ -41,11 +42,13 @@ beforeEach(() => {
   document.head.innerHTML = '<meta name="theme-color" content="">'
   vi.stubGlobal('matchMedia', undefined)
   applyDocumentTheme('dark')
-  stop = startAppearance(repaintTheme)
+  const stops = [startAppearance(repaintTheme), subscribeColors(repaintTheme)]
+  stop = () => stops.forEach((off) => off())
 })
 
 afterEach(() => {
   writeAppearance(DEFAULT_APPEARANCE)
+  chooseThemes({ light: 'iii', dark: 'iii' })
   stop()
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -54,42 +57,42 @@ afterEach(() => {
 
 describe('painting a theme', () => {
   it("leaves nothing on the page for iii's own look", () => {
-    writeAppearance({ darkTheme: 'grove' })
+    chooseThemes({ dark: 'grove' })
     expect(root.dataset.themeId).toBe('grove')
     expect(painted().background).toMatch(/^oklch\(0\.2609 /)
 
-    writeAppearance({ darkTheme: 'iii' })
+    chooseThemes({ dark: 'iii' })
     expect(painted()).toEqual(nothing)
     expect(root.hasAttribute('data-theme-id')).toBe(false)
     expect(localStorage.getItem(PAINT_KEY)).toBeNull()
   })
 
   it('has one theme for light and another for dark', () => {
-    writeAppearance({ lightTheme: 'iris', darkTheme: 'ember' })
+    chooseThemes({ light: 'iris', dark: 'ember' })
     expect(root.dataset.themeId).toBe('ember')
     applyDocumentTheme('light')
     expect(root.dataset.themeId).toBe('iris')
   })
 
   it("falls back to iii's own look for a theme that is gone, and keeps the choice", () => {
-    writeAppearance({ darkTheme: 'deleted-one' })
+    chooseThemes({ dark: 'deleted-one' })
     expect(painted()).toEqual(nothing)
     expect(localStorage.getItem('iii-appearance')).toContain('deleted-one')
   })
 
   it('follows the contrast setting', () => {
-    writeAppearance({ darkTheme: 'ocean' })
+    chooseThemes({ dark: 'ocean' })
     const standard = painted()['muted-foreground']
     writeAppearance({ contrast: 'more' })
     expect(painted()['muted-foreground']).not.toBe(standard)
   })
 
   it('tells whoever draws its own colours, from one dark theme to another', async () => {
-    writeAppearance({ darkTheme: 'grove' })
+    chooseThemes({ dark: 'grove' })
     const heard = vi.fn()
     const observer = new MutationObserver(heard)
     observer.observe(root, { attributeFilter: ['data-theme'] })
-    writeAppearance({ darkTheme: 'iris' })
+    chooseThemes({ dark: 'iris' })
     await Promise.resolve()
     expect(heard).toHaveBeenCalled()
     observer.disconnect()
@@ -98,7 +101,7 @@ describe('painting a theme', () => {
 
 describe('painting only what changed', () => {
   it('leaves the editors alone when the chat gets wider', async () => {
-    writeAppearance({ darkTheme: 'grove' })
+    chooseThemes({ dark: 'grove' })
     const heard = vi.fn()
     const observer = new MutationObserver(heard)
     observer.observe(root, { attributeFilter: ['data-theme'] })
@@ -109,11 +112,11 @@ describe('painting only what changed', () => {
   })
 
   it('forgets the last theme when the new one can not be stored', () => {
-    writeAppearance({ darkTheme: 'grove' })
+    chooseThemes({ dark: 'grove' })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('full')
     })
-    writeAppearance({ darkTheme: 'iris' })
+    chooseThemes({ dark: 'iris' })
     expect(root.dataset.themeId).toBe('iris')
     expect(localStorage.getItem(PAINT_KEY)).toBeNull()
   })
@@ -127,7 +130,7 @@ describe('opening the console', () => {
   })
 
   it('has every colour before the script arrives, the same ones', () => {
-    writeAppearance({ lightTheme: 'ember', darkTheme: 'grove' })
+    chooseThemes({ light: 'ember', dark: 'grove' })
     const dark = painted()
     open(true)
     expect(painted()).toEqual(dark)
@@ -137,7 +140,7 @@ describe('opening the console', () => {
   })
 
   it('is right when the device went from dark to light meanwhile', () => {
-    writeAppearance({ lightTheme: 'ember', darkTheme: 'grove' })
+    chooseThemes({ light: 'ember', dark: 'grove' })
     open(false)
     expect(root.dataset).toMatchObject({ theme: 'light', themeId: 'ember' })
   })
@@ -149,7 +152,7 @@ describe('opening the console', () => {
   })
 
   it('takes nothing but known names and plain colours out of the storage', () => {
-    writeAppearance({ darkTheme: 'grove' })
+    chooseThemes({ dark: 'grove' })
     const good = JSON.parse(localStorage.getItem(PAINT_KEY) ?? '')
     const colors = good.dark.colors
     for (const dark of [

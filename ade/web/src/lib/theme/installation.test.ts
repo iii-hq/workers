@@ -6,6 +6,7 @@ import {
   readAppearance,
   writeAppearance,
 } from '../appearance-prefs'
+import { partEntries } from '../part-entries'
 import { showAgentLook } from './agent-look'
 import {
   canKeep,
@@ -15,6 +16,7 @@ import {
   onScreen,
   undoAgentLook,
 } from './chosen'
+import { chooseThemes, chosenTheme, subscribeColors } from './colors'
 import {
   deleteTheme,
   forgetServerForTest,
@@ -75,6 +77,7 @@ const ids = (themes: readonly AddedTheme[]) => themes.map(({ id }) => id)
 function reset() {
   forgetServerForTest()
   writeAppearance(DEFAULT_APPEARANCE)
+  chooseThemes({ light: 'iii', dark: 'iii' })
   localStorage.clear()
 }
 beforeEach(reset)
@@ -114,18 +117,18 @@ describe('themes on the server', () => {
   it('take the next free name where theirs is taken, and stay chosen', async () => {
     saveHere(theme('nord', 0.1))
     saveHere(theme('nord-2', 0.15))
-    writeAppearance({ darkTheme: 'nord' })
+    chooseThemes({ dark: 'nord' })
     const ade = worker(theme('nord', 0.3))
     await readInstallation(ade)
     expect(ids(ade.stored).sort()).toEqual(['nord', 'nord-2', 'nord-3'])
-    const chosen = findTheme(readAppearance().darkTheme)
+    const chosen = findTheme(chosenTheme('dark'))
     expect(chosen?.id).toBe('nord-3')
     expect(chosen?.dark?.colors.background).toBe('oklch(0.1 0 0)')
   })
 
   it('finish a move that stopped half-way without a second copy', async () => {
     saveHere(theme('a', 0.1))
-    writeAppearance({ darkTheme: 'a' })
+    chooseThemes({ dark: 'a' })
     saveHere(theme('b'))
     const ade = worker(theme('a', 0.3))
     const { call } = ade
@@ -138,12 +141,12 @@ describe('themes on the server', () => {
     }
     expect(ids(addedThemes())).toEqual(['a', 'b'])
     // What is on the screen stays there meanwhile.
-    expect(findTheme(readAppearance().darkTheme)?.id).toBe('a')
+    expect(findTheme(chosenTheme('dark'))?.id).toBe('a')
     ade.call = call
     // Two tabs at once, too.
     await Promise.all([readInstallation(ade), readInstallation(ade)])
     expect(ids(ade.stored)).toEqual(['a', 'a-2', 'b'])
-    expect(readAppearance().darkTheme).toBe('a-2')
+    expect(chosenTheme('dark')).toBe('a-2')
   })
 
   it('are copied without cutting a sign in two', async () => {
@@ -233,6 +236,10 @@ describe("an agent's look", () => {
     return { id: `change-${number}`, session_id: 'chat', theme_id }
   }
   const painted = () => onScreen('dark', readAppearance())
+  /** What the browser keeps of the choice. */
+  const kept = (mode: 'light' | 'dark') =>
+    JSON.parse(localStorage.getItem(`iii-part:console-colors-${mode}`) ?? '{}')
+      .choice
   /** The agent sets `theme`, and this window has its chat open. */
   async function sets(ade: ReturnType<typeof worker>, next: AddedTheme) {
     ade.stored = [...ade.stored.filter(({ id }) => id !== next.id), next]
@@ -254,7 +261,8 @@ describe("an agent's look", () => {
 
     // A reload finds the same two things.
     const stored = JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? '{}')
-    expect(stored).toMatchObject({ lightTheme: 'grove', darkTheme: 'ocean' })
+    expect(kept('light')).toBe('ade:grove')
+    expect(kept('dark')).toBe('ade:ocean')
     expect(stored.agentLook.id).toBe('agent-2')
     undoAgentLook()
     expect(painted()).toMatchObject({ id: 'ocean', byAgent: false })
@@ -314,11 +322,9 @@ describe("an agent's look", () => {
     ade.fails = null
     expect(await keepAgentLook()).toBeNull()
     expect(ade.stored).toEqual([{ ...theme('agent-1'), by_agent: true }])
-    expect(readAppearance()).toMatchObject({
-      lightTheme: 'grove',
-      darkTheme: 'agent-1',
-      agentLook: null,
-    })
+    expect(readAppearance().agentLook).toBeNull()
+    expect(chosenTheme('light')).toBe('grove')
+    expect(chosenTheme('dark')).toBe('agent-1')
   })
 
   it('is only chosen when it was kept and changed in another browser', async () => {
@@ -358,7 +364,14 @@ describe("an agent's look", () => {
     await undone
     expect(painted().id).toBe('iris')
     const other = chooseOffered(offered('agent-6'), { dark: 'agent-6' })
-    elsewhere({ darkTheme: 'grove' })
+    const off = subscribeColors(() => {})
+    const key = `iii-part:${partEntries.colorsDark}`
+    localStorage.setItem(
+      key,
+      JSON.stringify({ choice: 'ade:grove', sent: true, met: true }),
+    )
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    off()
     await other
     expect(painted().id).toBe('grove')
     // A second look of the agent's stays on the screen over what is kept.
@@ -367,7 +380,7 @@ describe("an agent's look", () => {
     const next = offered('agent-8')
     elsewhere({ agentLook: { id: next.id, theme: next }, agentChange: 'next' })
     await first
-    expect(readAppearance().darkTheme).toBe('agent-7')
+    expect(chosenTheme('dark')).toBe('agent-7')
     expect(painted()).toMatchObject({ id: 'agent-8', byAgent: true })
     undoAgentLook()
     // Two that wait: the later one for each mode.
@@ -377,10 +390,8 @@ describe("an agent's look", () => {
       chooseOffered(forest, { light: forest.id }),
       chooseOffered(offered('agent-4'), { dark: 'agent-4' }),
     ])
-    expect(readAppearance()).toMatchObject({
-      lightTheme: 'agent-3',
-      darkTheme: 'agent-4',
-    })
+    expect(chosenTheme('light')).toBe('agent-3')
+    expect(chosenTheme('dark')).toBe('agent-4')
   })
 
   it('can only be undone on another engine, where the theme isn’t', async () => {
@@ -405,10 +416,8 @@ describe("an agent's look", () => {
     expect(await keepAgentLook()).toBeNull()
     expect(ade.stored).toEqual([theme('nord', 0.2)])
     expect(painted().theme?.dark?.colors.background).toBe('oklch(0.2 0 0)')
-    expect(readAppearance()).toMatchObject({
-      darkTheme: 'nord',
-      agentLook: null,
-    })
+    expect(readAppearance().agentLook).toBeNull()
+    expect(chosenTheme('dark')).toBe('nord')
   })
 
   it("can not be kept on another engine, a person's theme neither", async () => {
@@ -418,10 +427,8 @@ describe("an agent's look", () => {
     expect(look && canKeep(look)).toBe(true)
     writeAppearance({ agentLook: look && { ...look, engine: 'another' } })
     await keepAgentLook()
-    expect(readAppearance()).toMatchObject({
-      darkTheme: 'iii',
-      agentLook: { id: 'nord' },
-    })
+    expect(readAppearance().agentLook?.id).toBe('nord')
+    expect(chosenTheme('dark')).toBe('iii')
   })
 
   it("can be iii's own look, for both modes", async () => {
@@ -431,11 +438,9 @@ describe("an agent's look", () => {
     await showAgentLook(change('iii'), 'dark', () => true, ade)
     expect(painted()).toMatchObject({ id: 'iii', theme: undefined })
     await keepAgentLook()
-    expect(readAppearance()).toMatchObject({
-      lightTheme: 'iii',
-      darkTheme: 'iii',
-      agentLook: null,
-    })
+    expect(readAppearance().agentLook).toBeNull()
+    expect(chosenTheme('light')).toBe('iii')
+    expect(chosenTheme('dark')).toBe('iii')
   })
 
   it('ends when the person chooses, and comes out of the storage only whole', () => {

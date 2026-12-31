@@ -4,11 +4,7 @@ import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { IconButton } from '@/components/ui/IconButton'
 import { showTheme, useTheme } from '@/hooks/use-theme'
-import {
-  appearanceIsKept,
-  readAppearance,
-  writeAppearance,
-} from '@/lib/appearance-prefs'
+import { readAppearance } from '@/lib/appearance-prefs'
 import { choose, onScreen } from '@/lib/theme/chosen'
 import { flatten, parseColor, toHex } from '@/lib/theme/color'
 import {
@@ -20,8 +16,7 @@ import {
   withSide,
 } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
-import { deleteTheme, saveTheme } from '@/lib/theme/installation'
-import { findTheme } from '@/lib/theme/library'
+import { saveTheme } from '@/lib/theme/installation'
 import type { Mode, Role } from '@/lib/theme/palette'
 import { WHY } from '@/lib/theme/why'
 
@@ -95,23 +90,14 @@ async function save(
   }
   const { theme } = done
   const { from } = draft
-  const before = from ? findTheme(from) : undefined
   const failed = await saveTheme(theme)
   if (failed) return { wrong: `The theme wasn’t saved. ${WHY[failed]}` }
   const prefs = readAppearance()
-  const { lightTheme, darkTheme, agentLook } = prefs
   const chosen = (one: Mode) =>
     theme[one] && (one === mode || onScreen(one, prefs).id === from)
       ? theme.id
       : undefined
   choose({ light: chosen('light'), dark: chosen('dark') })
-  if (!appearanceIsKept()) {
-    // Saved but not chosen for the next opening is neither: all back.
-    if (before) await saveTheme(before)
-    else await deleteTheme(theme.id)
-    writeAppearance({ lightTheme, darkTheme, agentLook })
-    return { wrong: `The theme wasn’t saved. ${WHY['no room']}` }
-  }
   return { name: theme.name }
 }
 

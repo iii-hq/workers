@@ -1,6 +1,6 @@
 import { errorCode } from '@iii-dev/console-ui/format'
-import { readAppearance, writeAppearance } from '../appearance-prefs'
 import type { IiiClient } from '../iii-client'
+import { chooseThemes, chosenTheme } from './colors'
 import {
   type AddedTheme,
   addedThemes,
@@ -14,12 +14,13 @@ import {
   textOf,
   withTheme,
 } from './library'
+import type { Mode } from './palette'
 import { LONGEST, themeIdFrom } from './theme-name'
 
 /**
  * The added themes on the server: the ADE worker keeps them for every browser
  * of this installation (`ade/src/functions/themes.rs`). Which one is chosen
- * stays each device's own.
+ * follows the person as well (`colors.ts`).
  *
  * Until the worker has answered once, and with one that keeps no themes,
  * saving goes into this browser. What is there moves over, once, as soon as
@@ -109,11 +110,12 @@ async function moveIn(to: Server, there: AddedTheme[]): Promise<void> {
     ids.set(theme.id, moved.id)
   }
   takeOver(all)
-  const { lightTheme, darkTheme } = readAppearance()
-  writeAppearance({
-    lightTheme: ids.get(lightTheme) ?? lightTheme,
-    darkTheme: ids.get(darkTheme) ?? darkTheme,
-  })
+  const moved = (mode: Mode) => {
+    const chosen = chosenTheme(mode)
+    const id = ids.get(chosen)
+    return id === chosen ? undefined : id
+  }
+  chooseThemes({ light: moved('light'), dark: moved('dark') })
 }
 
 /** A theme an agent wants to show in the windows that have its chat open. */

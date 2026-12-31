@@ -32,6 +32,7 @@ import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
 import { initTelemetry } from '@/lib/telemetry'
+import { keepCopies, subscribeColors } from '@/lib/theme/colors'
 import { subscribeThemes } from '@/lib/theme/library'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
 import { App } from './App'
@@ -50,6 +51,10 @@ installRandomUUIDPolyfill()
 // renders.
 startAppearance(repaintTheme)
 subscribeThemes(repaintTheme)
+subscribeColors(() => {
+  keepCopies()
+  repaintTheme()
+})
 startChatPicture()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.

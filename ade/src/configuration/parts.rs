@@ -6,7 +6,11 @@ use super::{
 const MARK: &str = "part";
 
 /// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 1] = [("console-chat-list", "Chat list")];
+const PARTS: [(&str, &str); 3] = [
+    ("console-chat-list", "Chat list"),
+    ("console-colors-light", "Light theme"),
+    ("console-colors-dark", "Dark theme"),
+];
 
 // One entry per part, so two devices can change different ones at once. The
 // looks aren't listed here: workers bring some, and come and go.
@@ -17,12 +21,12 @@ fn entries() -> Vec<Value> {
             json!({
                 "id": id,
                 "name": name,
-                "description": "Which look is drawn, for all browsers on this engine: ade:NAME for one of the console's own, WORKER/ID for a worker's, null while none was chosen. Set in General settings.",
+                "description": "Which look is drawn, for all browsers on this engine: ade:NAME for one of the console's own, WORKER/ID for a worker's, saved:ID for one made here, null while none was chosen. Set in General settings.",
                 "initial_value": null,
                 "metadata": { "iii_console": MARK },
                 "schema": {
                     "type": ["string", "null"],
-                    "pattern": "^(ade:|[^\\s/:]+/)[a-z][a-z0-9-]*$",
+                    "pattern": "^(saved:[a-z0-9]|(ade:|[^\\s/:]+/)[a-z])[a-z0-9-]*$",
                     "maxLength": 200,
                     "default": null
                 }

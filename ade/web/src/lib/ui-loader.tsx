@@ -35,6 +35,8 @@ import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
+import { offerColors } from '@/lib/theme/colors'
+import { readWorkerColors } from '@/lib/theme/read-worker-colors'
 import {
   getExtPage,
   registerExtComposerAction,
@@ -64,6 +66,8 @@ import type {
   ContextSectionProps,
   DecisionChatHandle,
   Host,
+  LookOffer,
+  LookParts,
   MessageBlockProps,
   ProviderConfigFormProps,
   SessionChipProps,
@@ -223,6 +227,20 @@ function makeHost(
   const track = (off: () => void): (() => void) => {
     cleanups.push(off)
     return off
+  }
+  /** With the whole script: a setup that fails later takes nothing away. */
+  const once = (publish: () => () => void): (() => void) => {
+    let off: (() => void) | undefined
+    let gone = false
+    const offer = () => {
+      if (!gone) off = publish()
+    }
+    if (entry.staged) entry.staged.push(offer)
+    else offer()
+    return () => {
+      gone = true
+      off?.()
+    }
   }
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
@@ -426,24 +444,24 @@ function makeHost(
       offer(part, look) {
         // As for `keepAwake`: a late call of a script that is gone.
         if (entry.screenDisposed) return () => undefined
+        const readers: {
+          [P in keyof LookParts]: (look: LookOffer<P>) => () => () => void
+        } = {
+          'chat-list': (look) => {
+            const list = readChatList(look, scope, path, readRevision)
+            return () => offerChatList(list)
+          },
+          colors: (look) => {
+            const { theme, ...offer } = readWorkerColors(look, scope, path)
+            return () => offerColors(theme, offer)
+          },
+        }
         // A worker made for a newer console keeps the rest of its page.
-        if (part !== 'chat-list') {
+        if (!Object.hasOwn(readers, part)) {
           console.warn(`[iii-ui] ${path}: no looks for "${part}" here`)
           return () => undefined
         }
-        const offered = readChatList(look, scope, path, readRevision)
-        // With the whole script: a setup that fails later takes no look away.
-        let off: (() => void) | undefined
-        let gone = false
-        const offer = () => {
-          if (!gone) off = offerChatList(offered)
-        }
-        if (entry.staged) entry.staged.push(offer)
-        else offer()
-        return track(() => {
-          gone = true
-          off?.()
-        })
+        return track(once(readers[part](look)))
       },
     },
     mentions: {

@@ -20,6 +20,7 @@ import {
   choose as chooseTheme,
   onScreen,
 } from '@/lib/theme/chosen'
+import { useColors } from '@/lib/theme/colors'
 import type { Draft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
 import {
@@ -103,7 +104,9 @@ function ThemeChoice({
   useEffect(() => {
     if (points) return () => showTheme(null)
   }, [points])
-  const themes = [OWN[mode], ...themesFor(mode, useAddedThemes())]
+  useColors()
+  const added = themesFor(mode, useAddedThemes())
+  const themes = [OWN[mode], ...added]
   const chosen = onScreen(mode, prefs)
   const found = themes.findIndex((theme) => theme.id === chosen.id)
   // A theme that is gone shows as iii's own look, which is what is painted. An
@@ -183,7 +186,11 @@ function ThemeChoice({
             {/* A name can look like one of iii's; this can't. */}
             {isBuiltIn(theme.id) ? null : (
               <span className="shrink-0 text-xs text-ink-ghost">
-                {theme.by_agent ? 'by an agent' : 'yours'}
+                {theme.from
+                  ? `from ${theme.from.split('/')[0]}`
+                  : theme.by_agent
+                    ? 'by an agent'
+                    : 'yours'}
               </span>
             )}
           </span>

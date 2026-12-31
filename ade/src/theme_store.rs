@@ -1,6 +1,6 @@
 //! The themes people and agents added, in `<data_dir>/themes.json` beside the
-//! workspace layout. Which theme is chosen is not here: that is each
-//! browser's own.
+//! workspace layout. Which theme is chosen is not here: that is in
+//! `configuration` (`configuration/parts.rs`).
 //!
 //! A theme is names and plain colours. What is stored is checked for that form
 //! only; whether a colour can be read is worked out where it is painted

@@ -96,7 +96,7 @@
 - **Your own themes from a file.** Settings, Appearance, Your themes takes theme files from iii, VS
   Code and T3 Code, and exports them. Only colours are read; own CSS is left out and no address in a
   file is opened. A broken or too big file says so and changes nothing. The ADE worker keeps them in its
-  data directory, so every browser that uses this server has them; which one is used stays up to each.
+  data directory, so every browser that uses this server has them; which one is used follows you, too.
 - **Ask an agent for a look.** "Make iii look like a forest": the agent makes a theme and it shows in
   the browsers that have that chat open, with Undo and Keep. Undo is back at what you had, also after
   several changes and a reload. An agent sets colours and nothing else, through the same checks as a theme
@@ -129,6 +129,12 @@
 - **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device
   follows: `ade:own` for the console's own, `WORKER/ID` for a worker's, `null` while none was
   chosen. A worker's list chosen on another device asks once before it is drawn on this one.
+- **A worker can bring themes.** `host.looks.offer('colors', { id, title, look: { light?, dark? } })`: its colours
+  stand among the themes in Settings with the worker's name, go through the same guard, and carry
+  no code or CSS. While the worker is away, the colours you chose stay.
+- **The light and the dark theme are one entry each in `configuration`,** `console-colors-light` and
+  `console-colors-dark`, so every device follows: `ade:NAME`, `WORKER/ID`, or `saved:ID` for one that
+  you or an agent made. A choice a browser made before goes up where none is stored yet.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
