@@ -1,0 +1,41 @@
+[
+  {
+    "function_id": "shell::scm::commit-message",
+    "worker_name": "ide",
+    "metadata": {
+      "internal": true,
+      "writing_kind": {
+        "id": "commit",
+        "instructions": "First line: an imperative summary of at most 72 characters.\nIf the change needs explaining, add a blank line and a short body wrapped at 72 characters that says what changed and why.\nMatch the style of the repository's recent subjects when they are given.",
+        "label": "Commit message",
+        "max_input_chars": 60000
+      }
+    }
+  },
+  {
+    "function_id": "shell::scm::branch-name",
+    "worker_name": "ide",
+    "metadata": {
+      "internal": true,
+      "writing_kind": {
+        "id": "branch",
+        "instructions": "One valid git branch name and nothing else, for the work the material shows.\nShort and specific: 2 to 6 words in lowercase English letters, joined by hyphens.\nWhen the material lists recent branch names of the repository, follow their style, such as a prefix and a slash. Never repeat one of them. Without such a list, use no prefix.",
+        "label": "Branch name",
+        "max_input_chars": 12000
+      }
+    }
+  },
+  {
+    "function_id": "shell::scm::stash-message",
+    "worker_name": "ide",
+    "metadata": {
+      "internal": true,
+      "writing_kind": {
+        "id": "stash",
+        "instructions": "One line of at most 60 characters that lets the person recognize these unfinished changes in a list weeks later.\nName what was being worked on, not the files and not that it is a stash. No period at the end.",
+        "label": "Stash message",
+        "max_input_chars": 12000
+      }
+    }
+  }
+]

@@ -6,7 +6,9 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
-import type { GitChange, GitFileStatus } from './git'
+import { type CommitPlan, commitPlan } from './commit-conflicts'
+import { commitStaging } from './commit-staging'
+import { type GitChange, type GitFileStatus, IN_ENGLISH, READ_ONLY } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
 
@@ -19,6 +21,32 @@ interface ExecResponse {
   stderr_truncated: boolean
 }
 
+/** The reads sent through `git`, which go out as `READ_ONLY`: the worker then
+    starts none of the programs the repository's settings name. */
+const READS = new Set([
+  'check-attr',
+  'diff',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'reflog',
+  'rev-list',
+  'rev-parse',
+  'show',
+])
+
+/** The verbs sent through `git` that write files on disk in the folder it runs in. */
+const WRITES_FILES = new Set(['apply', 'merge', 'pull', 'rebase', 'restore', 'revert', 'stash', 'switch'])
+
+function isRead(args: string[]): boolean {
+  let at = 0
+  while (args[at] === '-c') at += 2
+  return READS.has(args[at])
+}
+
 /** `git` in `cwd`. `stdin` is fed to it; `env` adds to its environment. */
 export async function git(
   host: Host,
@@ -27,19 +55,60 @@ export async function git(
   timeoutMs = 30_000,
   options: { stdin?: string; env?: Record<string, string> } = {},
 ): Promise<ExecResponse> {
-  return host.iii.call<ExecResponse>(
+  const out = await host.iii.call<ExecResponse>(
     'shell::exec',
     {
       command: 'git',
-      args,
+      args: isRead(args) ? [READ_ONLY, ...args] : args,
       cwd,
       timeout_ms: timeoutMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-      ...(options.env === undefined ? {} : { env: options.env }),
+      env: { ...IN_ENGLISH, ...options.env },
     },
     // The bus must outwait the command: a push can take the whole cap.
     { timeoutMs: timeoutMs + 10_000 },
   )
+  if (WRITES_FILES.has(args[0])) await settleFiltered(host, cwd)
+  return out
+}
+
+/** Sees to it that a file with a filter, as with Git LFS, shows as changed
+    only when it is. A read runs no filter, so one written in the same second
+    as the index looks changed, until an ordinary git compares it in a later
+    second and notes in the index that it is not. */
+export async function settleFiltered(host: Host, cwd: string): Promise<void> {
+  try {
+    const filtered = await git(host, cwd, ['ls-files', '-m', '-z', '--', ':/', ':(top,exclude,attr:!filter)'])
+    if (filtered.exit_code !== 0 || filtered.stdout === '') return
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await git(host, cwd, ['update-index', '-q', '--refresh'], 120_000)
+  } catch {
+    // What was done stands; such a file may show as changed.
+  }
+}
+
+/** The value of git attribute `name` for each of `paths`; null when git did
+    not answer for every one. */
+export async function gitAttribute(
+  host: Host,
+  cwd: string,
+  name: string,
+  paths: readonly string[],
+): Promise<string[] | null> {
+  const out = await git(host, cwd, ['check-attr', '-z', '--stdin', name], undefined, { stdin: paths.join('\0') })
+  // `<path> NUL <name> NUL <value> NUL` for each path, or it was not all read.
+  const fields = out.stdout.split('\0')
+  if (out.exit_code !== 0 || fields.length !== paths.length * 3 + 1) return null
+  return paths.map((_, i) => fields[i * 3 + 2])
+}
+
+/** Those of `paths` a filter rewrites on their way into a commit. A read runs
+    no filter, so its diff has such a file as it is on disk, with whatever the
+    filter keeps out of commits: nothing to hand on. */
+export async function gitFiltered(host: Host, root: string, paths: readonly string[]): Promise<string[]> {
+  const values = await gitAttribute(host, root, 'filter', paths)
+  if (values === null) throw new Error('git did not say which files have a filter')
+  return paths.filter((_, i) => !['unspecified', 'unset', 'set'].includes(values[i]))
 }
 
 /** Another git process (an agent's, another editor's) holding `index.lock`. */
@@ -47,12 +116,17 @@ export function isIndexLocked(stderr: string): boolean {
   return /index\.lock|could not write index/i.test(stderr)
 }
 
-function failure(out: ExecResponse, operation: string): string | null {
+/** Why a git that ended failed; null when it didn't. */
+export function failure(out: ExecResponse, operation: string): string | null {
   if (out.timed_out) return `${operation} timed out`
   if (out.exit_code === null) return `${operation} terminated without an exit code`
   if (out.exit_code !== 0) {
     const detail = out.stderr.trim()
     if (isIndexLocked(detail)) return 'another git process kept this repository locked; try again in a moment'
+    // git says this one on stdout, such as of a conflict settled to what HEAD has.
+    if (operation === 'git commit' && /nothing (added )?to commit|no changes added to commit/.test(out.stdout)) {
+      return 'nothing to commit: the files are as in the last commit. If one is still in conflict, roll it back to settle it'
+    }
     return detail || `${operation} exited ${out.exit_code}`
   }
   return null
@@ -87,12 +161,16 @@ export async function run(
   }
 }
 
+/** Paths as git's pathspecs that match nothing else: as a plain one,
+    `[id].ts` also names `i.ts`. */
+export const literal = (paths: readonly string[]) => paths.map((path) => `:(literal)${path}`)
+
 /** `git add -A -- <paths>`: stages modifications, additions and
     deletions alike. Paths are root-relative; `--` keeps a name that looks
     like an option honest. */
 export async function gitStage(host: Host, root: string, paths: readonly string[]): Promise<void> {
   if (paths.length === 0) return
-  await run(host, root, ['add', '-A', '--', ...paths], 'git add')
+  await run(host, root, ['add', '-A', '--', ...literal(paths)], 'git add')
 }
 
 export async function gitStageAll(host: Host, root: string): Promise<void> {
@@ -103,9 +181,9 @@ export async function gitStageAll(host: Host, root: string): Promise<void> {
     unborn repository falls back to `git rm --cached`. */
 export async function gitUnstage(host: Host, root: string, paths: readonly string[]): Promise<void> {
   if (paths.length === 0) return
-  const out = await git(host, root, ['restore', '--staged', '--', ...paths])
+  const out = await git(host, root, ['restore', '--staged', '--', ...literal(paths)])
   if (out.exit_code === 0) return
-  const fallback = await git(host, root, ['rm', '-q', '--cached', '-r', '--', ...paths])
+  const fallback = await git(host, root, ['rm', '-q', '--cached', '-r', '--', ...literal(paths)])
   const message = failure(fallback, 'git unstage')
   if (message !== null) throw new Error(out.stderr.trim() || message)
 }
@@ -158,7 +236,7 @@ export async function gitDiscard(
           : [],
     ),
     async (paths) => {
-      await run(host, root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...paths], 'git restore')
+      await run(host, root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...literal(paths)], 'git restore')
       return []
     },
     failed,
@@ -241,8 +319,13 @@ export interface CommitRequest {
     to be added before git will commit them by path; `git commit -- <paths>`
     then records the working copy of just those paths (`--only` is the default
     with paths), so the other staged or unstaged changes stay put. An amend
-    with nothing ticked rewrites only the message (`--only`, no paths). */
-export function commitCommands(request: CommitRequest): string[][] {
+    with nothing ticked rewrites only the message (`--only`, no paths). With
+    a `plan` without paths to commit, the commit names none: git takes a
+    merge or a cherry-pick only that way. */
+export function commitCommands(
+  request: CommitRequest,
+  plan: CommitPlan = { stage: request.paths, only: request.paths },
+): string[][] {
   const message = request.message.trim()
   if (message === '') throw new Error('a commit message is required')
   if (request.paths.length === 0 && !request.amend) throw new Error('select the changes to commit')
@@ -254,31 +337,33 @@ export function commitCommands(request: CommitRequest): string[][] {
   ]
   if (request.paths.length === 0) return [['commit', '-q', ...flags, '--only', '-m', message]]
   return [
-    ['add', '-A', '--', ...request.paths],
-    ['commit', '-q', ...flags, '-m', message, '--', ...request.paths],
+    ...(plan.stage.length > 0 ? [['add', '-A', '--', ...literal(plan.stage)]] : []),
+    ['commit', '-q', ...flags, '-m', message, ...(plan.only ? ['--', ...literal(plan.only)] : [])],
   ]
 }
 
-/** Run a commit request; returns the new short sha. */
+/** Run a commit request; returns the new short sha. Files in conflict are
+    checked first: `git add` would mark them resolved as they are. A commit
+    git refuses leaves the index as it was. */
 export async function gitCommitChanges(host: Host, root: string, request: CommitRequest): Promise<string> {
-  for (const args of commitCommands(request)) {
-    // Hooks may run a formatter or the test suite: give them the long cap.
-    await run(host, root, args, `git ${args[0]}`, 120_000)
+  commitCommands(request) // an empty message or selection fails before git is asked
+  const plan = await commitPlan(host, root, request.paths, request.amend)
+  const staging = await commitStaging(host, root, plan)
+  try {
+    for (const args of commitCommands(request, { ...plan, stage: staging.stage })) {
+      // Hooks may run a formatter or the test suite: give them the long cap.
+      await run(host, root, args, `git ${args[0]}`, 120_000)
+    }
+  } catch (refused) {
+    try {
+      await staging.putBack()
+    } catch (error) {
+      throw new Error(`${errorMessage(refused)} (and the ticked files may still be staged: ${errorMessage(error)})`)
+    }
+    throw refused
   }
   const out = await run(host, root, ['rev-parse', '--short', 'HEAD'], 'git rev-parse')
   return out.stdout.trim()
-}
-
-/** Push the current branch; a branch with no upstream yet gets one on `origin`. */
-export async function gitPush(host: Host, root: string): Promise<void> {
-  const out = await git(host, root, ['push'], 120_000)
-  if (out.exit_code === 0) return
-  if (/has no upstream branch|no upstream configured/i.test(out.stderr)) {
-    await run(host, root, ['push', '--set-upstream', 'origin', 'HEAD'], 'git push', 120_000)
-    return
-  }
-  const message = failure(out, 'git push')
-  if (message !== null) throw new Error(message)
 }
 
 /** A new commit that undoes `sha`. */
@@ -307,7 +392,7 @@ export function stashPushArgs(request: StashRequest): string[] {
     'push',
     ...(request.includeUntracked ? ['--include-untracked'] : []),
     ...(message ? ['-m', message] : []),
-    ...(paths.length > 0 ? ['--', ...paths] : []),
+    ...(paths.length > 0 ? ['--', ...literal(paths)] : []),
   ]
 }
 
@@ -364,13 +449,21 @@ export async function gitLocalPatch(
   if (untracked.length > PATCH_UNVERSIONED_LIMIT) {
     throw new Error(`${untracked.length} unversioned files are too many for one patch`)
   }
+  const [filtered, ...more] = await gitFiltered(host, root, [...tracked, ...untracked])
+  if (filtered !== undefined) {
+    const what = more.length === 0 ? filtered : `${filtered} and ${more.length} more`
+    throw new Error(
+      `leave out ${what}: a git filter changes such a file on commit, and a patch would have it as on disk`,
+    )
+  }
   const parts: string[] = []
   const take = (out: ExecResponse) => {
     if (out.stdout_truncated) throw new Error('the changes are too large to use here')
     parts.push(out.stdout)
   }
   if (tracked.length > 0) {
-    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...tracked]
+    // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
+    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...literal(tracked)]
     take(await run(host, root, args, 'git diff'))
   }
   for (const path of untracked) {

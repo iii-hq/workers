@@ -33,6 +33,9 @@ vi.mock('@/lib/chat-capabilities', () => ({
 vi.mock('@/hooks/use-skip-permissions', () => ({
   useSkipPermissions: () => ({ visible: false }),
 }))
+vi.mock('@/lib/terminal-sessions', () => ({
+  useTerminalSessions: () => ({ ask: null }),
+}))
 vi.mock('./tabs/ConsoleSettingsTab', () => ({ ConsoleSettingsTab: () => null }))
 vi.mock('./tabs/WorkersTab/hooks', () => ({
   useConfigurationsList: () => ({ data: [entry] }),
@@ -44,6 +47,7 @@ vi.mock('@/lib/ui-slots', () => ({
   useExtConfigForms: () => [{ configurationId: entry.id }],
   useExtConfigForm: () => ({ component: Form }),
   useUiAssetsStatus: () => 'ready',
+  useWorkerPagesOff: () => false,
   isExtConfigFormPending: () => false,
 }))
 

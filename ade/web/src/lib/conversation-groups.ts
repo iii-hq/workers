@@ -459,10 +459,3 @@ export function groupConversationRoots(
       : []
   return [...head, ...body, ...tail]
 }
-
-/** Every session a section holds, sub-agents included. */
-export function countConversations(nodes: ConvNode[]): number {
-  let total = 0
-  for (const node of nodes) total += 1 + countConversations(node.children)
-  return total
-}

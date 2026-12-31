@@ -4,14 +4,19 @@ The blocks run as an agent would paste them (only the variable lines at their to
 it is installed, zsh, against tests/fake_iii.py standing in for the `iii` CLI and an engine.
 """
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
+import urllib.request
+
+import yaml
 
 
 KIT = Path(__file__).resolve().parents[1]
@@ -34,8 +39,10 @@ DB_READ = "Run a read query."
 DB_WRITE = "Run writes."
 DB_SAVE = "Save a query file for the iii app."
 NUI_TOOLS = "Check the tools."
+# Skills of the iii kind only, for agents that call functions.
+III_SKILLS = ["native-ui.md"]
 NUI_FIND = "Find the engine that runs the workers."
-NUI_COPY = "Copy the native UI SDK into the worker."
+NUI_LAYOUT = "Make the worker a workspace with its app."
 NUI_BUILD = "Build and test the app."
 NUI_CHECK = "Check the app as the iii app sees it."
 NUI_SPACE = "See what runs under the namespace."
@@ -105,9 +112,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(self.field("iii_engine_version"), ">=0.26.0")
         self.assertLessEqual(len(self.field("description")), 1024)
 
-    def test_installs_no_worker(self):
-        # Installing the kit must never add a worker to anyone's compose file.
-        self.assertEqual(self.field("workers"), "{}")
+    def test_brings_the_simulator_and_no_other_worker(self):
+        # Installing the kit adds what is listed to the person's compose file: only what its skills can't do without.
+        listed = (KIT / "iii.kit.yaml").read_text().split("\nworkers:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  ([a-z0-9-]+):", listed, re.M), ["ui-simulator"])
 
     def test_changelog_has_the_version(self):
         first = re.search(r"^## (\S+)", (KIT / "CHANGELOG.md").read_text(), re.M)
@@ -160,9 +168,51 @@ class SkillFileTests(unittest.TestCase):
         for path in files:
             with self.subTest(path=str(path)):
                 self.assertEqual(path.suffix, ".md")
+                if str(path) in III_SKILLS:
+                    continue
                 self.assertEqual(path.parts[0], "claude-code")
                 self.assertIn(path.parts[1], SKILL_NAMES)
                 self.assertGreater(len(path.parts), 2)
+
+    def test_the_skills_for_iii_agents_only_call_functions(self):
+        # The harness refuses its agents the `iii` CLI and curl to the engine: a skill that says to run them is no use.
+        for name in III_SKILLS:
+            with self.subTest(skill=name):
+                text = (KIT / "skills" / name).read_text()
+                self.assertEqual(re.findall(r"^```(?:bash|sh|zsh)$", text, re.M), [])
+                self.assertEqual(re.findall(r"\biii (?:call|trigger|compose|ps)\b|\bcurl\b", text), [])
+                self.assertIn(f"[`{Path(name).stem}`](skills/{name})", (KIT / "README.md").read_text())
+                self.assertIn(f"`iii/app-skills/{Path(name).stem}`", (KIT / "agents" / "iii-base.md").read_text())
+
+    def test_both_native_ui_skills_serve_the_app_with_the_same_file(self):
+        serve = [next(b for b in re.findall(r"```js\n(.*?)```", (KIT / "skills" / f).read_text(), re.S)
+                      if "export function serveNativeUi" in b)
+                 for f in ("native-ui.md", "claude-code/iii-native-ui/SKILL.md")]
+        self.assertEqual(serve[0], serve[1])
+
+    def test_both_native_ui_skills_have_the_screen_looked_at(self):
+        for f in ("native-ui.md", "claude-code/iii-native-ui/SKILL.md"):
+            with self.subTest(file=f):
+                text = (KIT / "skills" / f).read_text()
+                for needed in ("ui-simulator::", "nobody has seen the screen", "iii.env.width", "scenario"):
+                    self.assertIn(needed, text)
+                self.assertNotIn("no layout per device", text)
+
+    def test_both_native_ui_skills_settle_where_the_person_opens_it_first(self):
+        # The ADE doesn't draw a native screen: a person who is there must hear it before the work, not after.
+        for f, first_step in (("native-ui.md", "\n## 1. Before writing"), ("claude-code/iii-native-ui/SKILL.md", "\n## What you need")):
+            with self.subTest(file=f):
+                text = (KIT / "skills" / f).read_text()
+                before = text.split(first_step)[0]
+                for needed in ("Only the iii app draws this screen", "a native screen in the iii app", "a page in the ADE",
+                               "`ade/injectable-ui`", "A worker can have both", "report"):
+                    self.assertIn(needed, before.replace("**", ""))
+                self.assertIn("without saying where it opens", " ".join(text.split("\n---\n", 1)[0].split()))
+        native = (KIT / "skills" / "native-ui.md").read_text()
+        self.assertIn("session::get", native)
+        # What the apps and the ADE write in a conversation's metadata.
+        for surface in ("android", "apple", "desktop", "console"):
+            self.assertIn(f"`{surface}`", native)
 
     def test_backend_description_triggers_on_building_a_backend(self):
         description = frontmatter((SKILLS / "iii-backend" / "SKILL.md").read_text())["description"]
@@ -174,11 +224,45 @@ class SkillFileTests(unittest.TestCase):
         # A design guide: no block for the agent to run, so nothing for the discovery and shell checks to cover.
         self.assertEqual(blocks("iii-backend"), {})
 
+    def test_backend_splits_by_domain_and_takes_the_librarys_language(self):
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        rule = " ".join(text.split("\n## 4. The project's workers\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("One worker per domain, each in the language whose ecosystem has a ready library",
+                       "Each worker registers its own domain's functions and no other's",
+                       "Such a call is outside the caller's transaction",
+                       "A product whose function ids all share one prefix still has its domains",
+                       "Do not split existing code unasked", "a table, an entity or a technical layer is not one",
+                       "a row written in that transaction, enqueued (`queue`, section 5) after the commit and again on a "
+                       "`cron::on-tick`, until it is marked sent",
+                       "a library that exists only in Python makes that domain a Python worker",
+                       "When no library decides, see section 8"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, rule)
+        # What it said before 0.3.2: all of the project's code in one worker, in Rust by default.
+        for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker",
+                     "a module and a function prefix", "can all live in one worker",
+                     "the only reason for a worker besides the project's own", "workers/shop",
+                     # A topic reaches only a consumer that is back within the queue's retention.
+                     "or topics with", "fan-out by topic"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, text)
+        self.assertIn("`CallAction.Enqueue({ queue })` to a queue defined with `queue::define`", text)
+        readme = " ".join((KIT / "README.md").read_text().split())
+        for needed in ("the project's code as one worker per domain", "**One worker per domain:**",
+                       "the library that does a domain's own work when no registry worker does it",
+                       "a project worker too in production where no library decides",
+                       "existing code is not split unasked"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, readme)
+        self.assertNotIn("One worker for the project's code", readme)
+
     def test_backend_says_how_to_be_ready_for_iii_cloud(self):
         # A project built with 0.2.4 stopped on each of these at its first deploy.
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
         section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
         for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
+                       "one command for the whole project, run in each project worker's folder",
+                       "order them before the project's workers. When a worker starts",
                        "`secret://NAME` the code resolves is written in the `config_override`",
                        "environment's own `secrets` vault", "iii cloud replaces the whole connection", "IIICLOUD_URL"):
             with self.subTest(needed=needed):
@@ -1260,7 +1344,7 @@ class NativeUiTests(FakeEngineCase):
                                                    "Function demo-notes::native-ui not found in namespace default.")
 
     def test_placeholders_stop_the_blocks(self):
-        for title in (NUI_COPY, NUI_BUILD, NUI_SPACE, NUI_CHECK):
+        for title in (NUI_LAYOUT, NUI_BUILD, NUI_SPACE, NUI_CHECK):
             for shell in SHELLS:
                 code, out = self.run_block(shell, title)
                 self.assertEqual(code, 1, (title, out))
@@ -1291,113 +1375,101 @@ class NativeUiTests(FakeEngineCase):
             self.assertEqual(self.run_block(shell, NUI_TOOLS),
                              (0, "old: node v20.11.1 (22 or later)\nold: pnpm 9.15.0 (10 or later)\n"))
 
-    REF = re.search(r"^REF=([0-9a-f]{40})\b", (SKILLS / "iii-native-ui" / "SKILL.md").read_text(), re.M).group(1)
-
-    def sdk_source(self):
-        """What the pinned commit of github.com/iii-hq/workers holds, for a fake `git` that copies it on fetch."""
-        src = self.tmp / "workers-src"
-        sdk = src / "packages" / "native-ui"
-        for rel in ("package.json", "README.md", "catalog.json", "tsconfig.app.json", "tsconfig.test.json",
-                    "src/index.ts", "scripts/build.mjs", "conformance/ops.json", "test/not-copied.ts"):
-            (sdk / rel).parent.mkdir(parents=True, exist_ok=True)
-            (sdk / rel).write_text(rel)
-        (src / "LICENSE").write_text("Apache License")
-        (src / "pnpm-workspace.yaml").write_text(
-            "packages:\n  - packages/native-ui\n  - browser/native-ui\n\ncatalog:\n  '@babel/core': ^7.29.0\n"
-            "  esbuild: ^0.25.0\n\n  solid-js: ^1.9.17\nonlyBuiltDependencies:\n  - esbuild\n")
-        git = self.tmp / "bin" / "git"
-        git.write_text("#!/bin/sh\n"
-                       "echo \"$*\" >> \"$FAKE_GIT_LOG\"\n"
-                       "if [ \"$1\" = init ]; then mkdir -p \"$3\"; exit 0; fi\n"
-                       "[ \"$1\" = -C ] || exit 1\n"
-                       "dir=$2; shift 2\n"
-                       "case \"$1\" in\n"
-                       "  (remote|sparse-checkout|checkout) exit 0 ;;\n"
-                       "  (fetch) [ -z \"$FAKE_GIT_FAIL\" ] || { echo 'fatal: unable to access' >&2; exit 128; }\n"
-                       "    eval \"ref=\\${$#}\"; cp -R \"$FAKE_GIT_SRC\"/. \"$dir\"/ && echo \"$ref\" > \"$dir/.head\" ;;\n"
-                       "  (rev-parse) if [ -n \"$FAKE_GIT_HEAD\" ]; then echo \"$FAKE_GIT_HEAD\"; else cat \"$dir/.head\"; fi ;;\n"
-                       "  (*) exit 1 ;;\n"
-                       "esac\n")
-        git.chmod(0o755)
-        self.env["FAKE_GIT_SRC"] = str(src)
-        self.env["FAKE_GIT_LOG"] = str(self.tmp / "git.log")
-
-    def test_the_sdk_copy_takes_the_pinned_commit_and_makes_a_workspace(self):
-        self.sdk_source()
+    def test_the_workspace_takes_the_sdk_npm_has_now(self):
         for shell in SHELLS:
             with self.subTest(shell=shell):
                 worker = self.work / f"w-{shell}"
-                vendor = worker / "vendor" / "native-ui"
-                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
-                self.assertEqual((code, out), (0, (f"sdk: {vendor} (the SDK at {self.REF})\n"
-                                                   f"workspace: {worker}/pnpm-workspace.yaml\n")))
-                self.assertIn(f"fetch -q --depth 1 --filter=blob:none origin {self.REF}",
-                              (self.tmp / "git.log").read_text())
-                self.assertEqual(sorted(str(p.relative_to(vendor)) for p in vendor.rglob("*") if p.is_file()), [
-                    "LICENSE", "README.md", "SOURCE", "catalog.json", "conformance/ops.json", "package.json",
-                    "scripts/build.mjs", "src/index.ts", "tsconfig.app.json", "tsconfig.test.json"])
-                self.assertEqual((vendor / "SOURCE").read_text(),
-                                 f"github.com/iii-hq/workers packages/native-ui at {self.REF}\n")
-                self.assertEqual((worker / "pnpm-workspace.yaml").read_text(), (
-                    "# The worker, its native app and the SDK copied from github.com/iii-hq/workers.\n"
-                    "packages:\n  - native-ui\n  - vendor/native-ui\n\n"
-                    "catalog:\n  '@babel/core': ^7.29.0\n  esbuild: ^0.25.0\n  solid-js: ^1.9.17\n\n"
-                    "# esbuild installs its binary in a postinstall script.\n"
-                    "allowBuilds:\n  esbuild: true\nonlyBuiltDependencies:\n  - esbuild\n"))
-                # Again, unchanged (after `pnpm install` filled vendor/native-ui/node_modules): nothing to do;
-                # the workspace (maybe edited since) is kept.
-                (vendor / "node_modules" / "solid-js").mkdir(parents=True)
-                (vendor / "node_modules" / "solid-js" / "package.json").write_text("{}")
-                (worker / "pnpm-workspace.yaml").write_text("packages:\n  - native-ui\n  - vendor/native-ui\n# mine\n")
-                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker)), (0, (
-                    f"sdk: {vendor} is already the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
-                self.assertIn("# mine", (worker / "pnpm-workspace.yaml").read_text())
+                ws = worker / "pnpm-workspace.yaml"
+                self.assertEqual(self.run_block(shell, NUI_LAYOUT, WORKER=str(worker)), (0, f"workspace: {ws}\n"))
+                made = yaml.safe_load(ws.read_text())
+                self.assertEqual(made["packages"], ["native-ui"])
+                self.assertEqual(made["minimumReleaseAgeExclude"], ["@iii-dev/native-ui"])
+                self.assertEqual(made["allowBuilds"], {"esbuild": True})
+                # Again: the workspace (maybe edited since) is kept.
+                ws.write_text(ws.read_text() + "# mine\n")
+                self.assertEqual(self.run_block(shell, NUI_LAYOUT, WORKER=str(worker)), (0, f"workspace: {ws}\n"))
+                self.assertIn("# mine", ws.read_text())
 
-    def test_a_vendor_folder_that_differs_is_replaced_only_with_a_yes(self):
-        self.sdk_source()
+    def test_another_workspace_is_left_alone(self):
+        for shell in SHELLS:
+            # Without the app, or with it and an old SDK. The names alone, elsewhere in the file, say nothing.
+            sdk = "minimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n"
+            for n, has in enumerate(("packages:\n  - apps/*\n", f"packages:\n  - web\n{sdk}",
+                                     f"packages:\n  - native-ui-tools\n{sdk}",
+                                     f"packages:\n  - native-ui\n  - '!native-ui'\n{sdk}",
+                                     "packages:\n  - native-ui\n",
+                                     "packages:\n  - native-ui\n# it takes @iii-dev/native-ui\n")):
+                with self.subTest(shell=shell, has=has):
+                    worker = self.work / f"m-{shell}-{n}"
+                    worker.mkdir()
+                    (worker / "pnpm-workspace.yaml").write_text(has)
+                    code, out = self.run_block(shell, NUI_LAYOUT, WORKER=str(worker))
+                    self.assertEqual(code, 1, out)
+                    self.assertTrue(out.startswith(f"stopped: {worker}/pnpm-workspace.yaml exists; add native-ui"), out)
+                    self.assertEqual((worker / "pnpm-workspace.yaml").read_text(), has)
+
+    def test_a_workspace_that_has_the_app_and_the_sdk_is_used(self):
+        for shell in SHELLS:
+            for n, packages in enumerate(("\n  - web\n  - native-ui", '\n- "./native-ui"', " ['web', 'native-ui']", " ['*']")):
+                with self.subTest(shell=shell, packages=packages):
+                    worker = self.work / f"h-{shell}-{n}"
+                    worker.mkdir()
+                    ws = worker / "pnpm-workspace.yaml"
+                    ws.write_text(f"packages:{packages}\nminimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n")
+                    self.assertEqual(self.run_block(shell, NUI_LAYOUT, WORKER=str(worker)), (0, f"workspace: {ws}\n"))
+
+    def test_a_copy_of_the_sdk_is_named_and_kept(self):
         for shell in SHELLS:
             with self.subTest(shell=shell):
-                worker = self.work / f"w-{shell}"
+                worker = self.work / f"c-{shell}"
                 vendor = worker / "vendor" / "native-ui"
-                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker))[0], 0)
-                (vendor / "node_modules").mkdir()
-                (vendor / "src" / "index.ts").write_text("my local fix")
-                code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
-                self.assertEqual(code, 1, out)
-                self.assertTrue(out.startswith(
-                    f"stopped: {vendor} differs from the SDK at {self.REF} (its SOURCE: github.com/iii-hq/workers "
-                    f"packages/native-ui at {self.REF}).\n  Replacing it loses those differences, local edits "
-                    "included: ask the user; set REPLACE='yes' only if they agree.\n"), out)
-                self.assertIn("index.ts", out)
-                self.assertNotIn("node_modules", out)
-                self.assertEqual((vendor / "src" / "index.ts").read_text(), "my local fix")
-                self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(worker), REPLACE="yes"), (0, (
-                    f"sdk: {vendor} replaced by the SDK at {self.REF}\nworkspace: {worker}/pnpm-workspace.yaml\n")))
-                self.assertEqual((vendor / "src" / "index.ts").read_text(), "src/index.ts")
+                vendor.mkdir(parents=True)
+                (vendor / "catalog.json").write_text('{"catalogVersion": 2}')
+                self.assertEqual(self.run_block(shell, NUI_LAYOUT, WORKER=str(worker)), (0, (
+                    f"copy: {vendor} is a copy of the SDK, catalogue 2: it never updates\n")))
+                self.assertEqual(sorted(p.name for p in worker.iterdir()), ["vendor"])
 
-    def test_the_sdk_copy_stops_on_another_workspace_a_failed_fetch_or_another_commit(self):
-        self.sdk_source()
-        worker = self.work / "monorepo"
-        worker.mkdir()
-        (worker / "pnpm-workspace.yaml").write_text("packages:\n  - apps/*\n")
-        for shell in SHELLS:
-            code, out = self.run_block(shell, NUI_COPY, WORKER=str(worker))
-            self.assertEqual(code, 1, out)
-            self.assertTrue(out.startswith(f"stopped: {worker}/pnpm-workspace.yaml exists; add native-ui and "
-                                           "vendor/native-ui to its packages"), out)
-        self.assertEqual(sorted(p.name for p in worker.iterdir()), ["pnpm-workspace.yaml"])
-        self.env["FAKE_GIT_HEAD"] = "0" * 40
-        for shell in SHELLS:
-            self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(self.work / "w")),
-                             (1, f"stopped: the download is not the SDK at {self.REF}\n"))
-            self.assertFalse((self.work / "w" / "vendor").exists())
-        self.env["FAKE_GIT_FAIL"] = "1"
-        for shell in SHELLS:
-            # git's own reason comes along (on stderr), so the agent can tell the user why.
-            self.assertEqual(self.run_block(shell, NUI_COPY, WORKER=str(self.work / "w")),
-                             (1, f"stopped: could not download the SDK ({self.REF}) from github.com/iii-hq/workers\n"
-                                 "fatal: unable to access\n"))
-            self.assertFalse((self.work / "w" / "vendor").exists())
+    def test_the_build_says_when_npm_has_a_newer_sdk(self):
+        worker = self.work / "b"
+        sdk = worker / "native-ui" / "node_modules" / "@iii-dev" / "native-ui"
+        sdk.mkdir(parents=True)
+        (sdk / "package.json").write_text('{\n  "name": "@iii-dev/native-ui",\n  "version": "0.1.0"\n}\n')
+        self.fake_tools()
+        built = f"built: {worker}/native-ui/dist/native.js\n"
+        for npm, said in (("echo 0.3.0", "old SDK: 0.1.0; npm's latest is 0.3.0\n"), ("echo 0.1.0", ""), ("exit 1", "")):
+            (self.tmp / "bin" / "npm").write_text(f"#!/bin/sh\n{npm}\n")
+            (self.tmp / "bin" / "npm").chmod(0o755)
+            for shell in SHELLS:
+                code, out = self.run_block(shell, NUI_BUILD, WORKER=str(worker))
+                self.assertEqual((code, "".join(l for l in out.splitlines(True) if l != "10.2.0\n")), (0, said + built))
+
+    def taught(self):
+        """The components the skill teaches, by the catalogue it says they came in."""
+        text = (SKILLS / "iii-native-ui" / "SKILL.md").read_text()
+        said = text.split("the lowest that holds what the app uses.", 1)[1].split("An older iii app", 1)[0]
+        parts = re.split(r"(?:^|\s)(\d+)(?=[:,])", said)
+        return {int(n): re.findall(r"`([A-Z]\w*)[`.]", words) for n, words in zip(parts[1::2], parts[2::2])}
+
+    def test_the_sdk_has_what_the_skill_teaches(self):
+        catalog = json.loads((KIT.parents[1] / "packages" / "native-ui" / "catalog.json").read_text())
+        taught = self.taught()
+        self.assertIn("Meter", taught[3])
+        self.assertLessEqual(max(taught), catalog["catalogVersion"])
+        names = {t["name"] for t in catalog["types"]}
+        for n, components in taught.items():
+            self.assertLessEqual(set(components), names, f"catalogue {n}")
+
+    @unittest.skipUnless(os.environ.get("III_KIT_NPM"), "asks npm: set III_KIT_NPM=1 (the publishing workflow does)")
+    def test_npm_has_what_the_skill_teaches(self):
+        """The kit and the SDK reach people by two workflows: not the kit first."""
+        with urllib.request.urlopen("https://registry.npmjs.org/@iii-dev/native-ui/latest", timeout=60) as r:
+            latest = json.load(r)
+        with urllib.request.urlopen(latest["dist"]["tarball"], timeout=60) as r:
+            with tarfile.open(fileobj=io.BytesIO(r.read()), mode="r:gz") as files:
+                has = json.load(files.extractfile("package/catalog.json"))["catalogVersion"]
+        self.assertGreaterEqual(has, max(self.taught()), (
+            f"npm's latest @iii-dev/native-ui, {latest['version']}, has catalogue {has}: "
+            "publish-npm-packages.yml has to publish it first"))
 
 
 class CloudDeployTests(FakeEngineCase):

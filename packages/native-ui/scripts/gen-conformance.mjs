@@ -93,6 +93,12 @@ export const DESIGN_EXAMPLES = [
   { id: 'env.change', dir: 'toVm', message: '[[5,{"windowClass":"wide"}]]' },
 ]
 
+/**
+ * The start of `ready` (op 23) in the recordings, with the design's SDK version: a release only changes the number, so
+ * what the hosts replay stays the same.
+ */
+const RECORDED_SDK = '[[23,{"sdk":"0.1.0"'
+
 /** The host of the catalogue 2 flows: the app as it is now. */
 const HOST = { host: 'android 0.1.0', engine: 'quickjs-ng 0.17.0' }
 
@@ -691,6 +697,64 @@ export const FLOWS = [
       await h.emit('log', 'startReached')
     },
   },
+  {
+    name: 'catalog9-screen',
+    app: 'catalog9-screen',
+    description:
+      'Catalogue 9, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 9 does all of it for any app. RemoteScreen: foot (27) in dp, mark (28, [x, y, w, h]) and drag (29, [way], a name of dragWay): up makes the bar on the foot small, down large again. Image: the same mark (25). The mark goes (null), and chatOpen (35) has text beside session.',
+    host: { ns: 'demo', ...HOST },
+    ui: { chat: (asked) => asked.text === 'Look at step 3' },
+    async run(h) {
+      await h.mount('root')
+      await h.drag('remote', 'up')
+      await h.drag('remote', 'down')
+      await h.press('ask')
+    },
+  },
+  {
+    name: 'catalog11-files',
+    app: 'catalog11-files',
+    description:
+      'Catalogue 11, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 11 does all of it for any app. filesPick (44, {accept, max, maxBytes, preview}) answers {files, refused}: a photo with its size in pixels and its small picture, a film and a document, then why three more were not taken; the names are the last part of a path. filesSend (45, {id, to: {fn, args}, offset}): the placeholders are still in args, the host fills them, and the script never gets a byte. The photo goes in one request, {sent, answer}. The film, of five pieces, 400 ms each, takes two: {sent} after a second, and the script asks again from there. The document is dropped (46, {id}) while it goes: its filesSend answers cancelled, then filesDrop null. The second time nothing is chosen, and both lists are empty. The third, the person is still choosing when Choose is pressed again: busy; then a file that changed since is unreadable, and its filesSend fails.',
+    host: { ns: 'demo', ...HOST },
+    calls: {
+      'demo::add': ({ to, file, piece }) =>
+        piece.more ? null : { path: `${to.room}/${to.upload}-${file.name}`, width: file.width ?? null },
+    },
+    async run(h) {
+      const preview = `data:image/jpeg;base64,${Buffer.from('a small picture').toString('base64')}`
+      await h.mount('root')
+      h.files.next([
+        { name: '/DCIM/Camera/IMG_0042.jpg', size: 700_000, width: 4032, height: 3024, preview },
+        { name: 'first take.mp4', size: 4 * 786_432 + 100 },
+        { name: 'notes.txt', size: 40 },
+        { name: 'plan.pdf', size: 2_000_000 },
+        { name: 'talk.mp4', size: 60_000_000 },
+        { name: 'tickets.pdf', size: 1 },
+      ])
+      await h.press('choose')
+      await h.press('send-1')
+      h.files.pace = 400
+      await h.press('send-2')
+      await h.tick(2000)
+      await h.press('send-3')
+      await h.tick(400)
+      await h.press('drop-3')
+      await h.press('choose')
+      let choose
+      h.files.next(
+        new Promise((done) => {
+          choose = done
+        }),
+      )
+      await h.press('choose')
+      await h.press('choose')
+      choose([{ name: 'cat.png', size: 10, width: 64, height: 64 }])
+      await h.settle()
+      h.files.change(4)
+      await h.press('send-4')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
@@ -740,6 +804,7 @@ export async function runFlow(flow, bundle) {
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
     for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
+    const said = `[[23,{"sdk":${JSON.stringify(host.ready.sdk)}`
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts
@@ -753,7 +818,9 @@ export async function runFlow(flow, bundle) {
       app: `conformance/apps/${flow.app}.tsx`,
       ns: flow.host.ns,
       toVm: host.transcript.filter((t) => t.dir === 'toVm').map((t) => t.message),
-      fromVm: host.transcript.filter((t) => t.dir === 'fromVm').map((t) => t.message),
+      fromVm: host.transcript
+        .filter((t) => t.dir === 'fromVm')
+        .map((t) => (t.message.startsWith(said) ? RECORDED_SDK + t.message.slice(said.length) : t.message)),
       order: host.transcript.map((t) => t.dir),
       tree,
     }

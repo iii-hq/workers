@@ -1,6 +1,6 @@
 /** Chromium missing on the engine (design §8.4): install, progress, failure with the hint, done → the tabs. */
 import { describe, expect, it } from 'vitest'
-import { callsOf, EVERY_CALL, exists, FakeBrowser, rows, start, subsOf } from './fake'
+import { callsOf, EVERY_CALL, exists, FakeBrowser, ids, start, subsOf } from './fake'
 
 const PROGRESS = 'browser::on-chromium-install-progress'
 
@@ -10,8 +10,8 @@ describe('Chromium missing', () => {
     fake.chromium = { found: false }
     const { host } = await start({ fake })
     expect(host.find('chromium-missing').props).toMatchObject({
-      title: "Chromium isn't installed on the engine",
-      description: "The browser worker needs Chrome for Testing on the engine's host.",
+      title: 'Open a page here',
+      description: 'The browser needs a one-time download of about 150 MB',
     })
     expect(exists(host, 'tabs')).toBe(false)
     expect(exists(host, 'new-tab')).toBe(false)
@@ -27,7 +27,7 @@ describe('Chromium missing', () => {
     const observed = host.requests.findIndex((r) => r.method === 'on' && r.args.fn === PROGRESS)
     const install = host.requests.findIndex((r) => r.args.fn === 'browser::chromium::install')
     expect(install).toBeGreaterThan(observed)
-    expect(host.find('chromium-phase').props?.text).toBe('Finding the latest Chrome for Testing…')
+    expect(host.find('chromium-phase').props?.text).toBe('Looking for the newest one…')
     expect(host.find('chromium-progress').props?.value).toBeUndefined()
 
     await host.emitObserved(PROGRESS, {
@@ -38,7 +38,7 @@ describe('Chromium missing', () => {
       bytes_total: 150_000_000,
       timestamp: 1,
     })
-    expect(host.find('chromium-phase').props?.text).toBe('Downloading Chrome for Testing 131.0.6778.85 · 82 of 150 MB')
+    expect(host.find('chromium-phase').props?.text).toBe('82 of 150 MB')
     expect(host.find('chromium-progress').props?.value).toBeCloseTo(0.5467, 3)
 
     await host.emitObserved(PROGRESS, { job_id: 'job1', phase: 'extracting', bytes_done: 10_000_000, timestamp: 2 })
@@ -49,7 +49,7 @@ describe('Chromium missing', () => {
     await host.emitObserved(PROGRESS, { job_id: 'job1', phase: 'done', bytes_done: 1, path: '/c/chrome', timestamp: 3 })
     expect(exists(host, 'chromium')).toBe(false)
     expect(subsOf(host, PROGRESS)).toEqual([])
-    expect(rows(host).map((r) => r.key)).toEqual(['header:tabs', 's1'])
+    expect(ids(host)).toEqual(['s1'])
   })
 
   it('a failed install shows the error and the hint, and Retry installs again', async () => {
@@ -67,7 +67,7 @@ describe('Chromium missing', () => {
     })
     expect(host.find('chromium-failed').props).toMatchObject({
       variant: 'alert',
-      headline: "Chromium didn't install",
+      headline: "The browser isn't ready",
       detail: 'Chromium does not start: libnss3.so is missing\n\nsudo apt-get install libnss3',
     })
     await host.press('chromium-retry')
@@ -91,7 +91,7 @@ describe('Chromium missing', () => {
       job: { job_id: 'j', phase: 'downloading', bytes_done: 1_000_000, bytes_total: 2_000_000 },
     }
     const { host } = await start({ fake })
-    expect(host.find('chromium-phase').props?.text).toBe('Downloading Chrome for Testing · 1 of 2 MB')
+    expect(host.find('chromium-phase').props?.text).toBe('1 of 2 MB')
     expect(callsOf(host, 'browser::chromium::install')).toEqual([])
     await host.env({ visible: false })
     expect(subsOf(host, PROGRESS)).toEqual([])
@@ -104,9 +104,10 @@ describe('Chromium missing', () => {
     const fake = new FakeBrowser([])
     fake.chromium = { found: false, supported: false }
     const { host } = await start({ fake })
-    expect(host.find('chromium-missing').props?.description).toBe(
-      "The browser worker needs Chrome for Testing on the engine's host. No build for this platform.",
-    )
+    expect(host.find('chromium-missing').props).toMatchObject({
+      title: "The browser can't run here",
+      description: "It needs a Chromium on the engine's machine. No build for this platform.",
+    })
     expect(exists(host, 'chromium-install')).toBe(false)
   })
 

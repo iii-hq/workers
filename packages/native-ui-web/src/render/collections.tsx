@@ -254,7 +254,8 @@ function List({ p, parent }: NodeProps): ReactNode {
       snap.current = { h: el.scrollHeight, t: el.scrollTop, c: el.clientHeight, first: snap.current?.first ?? null }
     }
     el.addEventListener('scroll', record, { passive: true })
-    // Rows that grow (an image, a font) while at the end keep the end in view.
+    // Rows that grow (an image, a font) or a List that gets less room (a field under it that grows) while at the end
+    // keep the end in view.
     const ro =
       typeof ResizeObserver === 'undefined'
         ? null
@@ -264,6 +265,7 @@ function List({ p, parent }: NodeProps): ReactNode {
             record()
           })
     const content = el.firstElementChild
+    ro?.observe(el)
     if (ro && content) ro.observe(content)
     return () => {
       el.removeEventListener('scroll', record)

@@ -115,8 +115,8 @@ sandbox:
   enabled: true              # false -> every target: sandbox call returns S210
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
-  model: null                # router model id ("provider::model" or bare); null = the chat's default model, passed by the panel
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override
+  model: null                # router model id ("provider::model" or bare); null = the router's small model, or the chat's model with an llm-router too old for that
+  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the router's `writing` settings have their own
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 code:
@@ -125,7 +125,7 @@ code:
     url: https://github.com/iii-hq/templates.git  # shallow-cloned when dir is unset; III_TEMPLATE_URL overrides
     ref: main                # branch or tag to clone
     cache_dir: data/shell/templates  # clone cache; relative paths resolve against III_COMPOSE_DIR
-    refresh_secs: 600        # fetch the clone again after this long (or on coder::list-templates refresh: true)
+    refresh_secs: 600        # clone again after this long (or on coder::list-templates refresh: true)
 ```
 
 ### Zero-config default
@@ -144,12 +144,31 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
+### Git reads (host target)
+
+A `git --no-optional-locks <subcommand>` sent through `shell::exec` that reads (`status`, `diff`, `log`, `show`, `blame`, `stash list` and the like) runs git by itself: without the file watcher, hooks, filters, merge drivers, diff tools and signature programs set up in the repository, and without fetching anything. The IDE page, the GitHub page and the console's side panel send their reads this way. Any other git runs as given, and so do `archive`, `describe`, `difftool`, `pack-redundant`, `range-diff`, `stash show` and `whatchanged`, and every git sent through `shell::exec_bg`. What to expect from such a read:
+
+- A file that only a filter makes equal to the last commit, as with Git LFS, can show as changed until an ordinary `git status` has run in the folder, also in the question before a worktree is removed. The page sees to that itself after its own checkout, merge, rebase, pull, revert, rollback or stash, in a worktree it makes, and before it merges one without squash.
+- A diff has such a file as it is on disk, not as it would be committed. So the page's Generate gives the model only its name, and Copy as patch and Create patch ask to leave it out.
+- Changes inside a submodule do not mark it as changed; a new commit there does, unless its `ignore` setting is `all`. Such a submodule is left out, staged or not.
+- In a partial clone, what needs an object the clone does not have fails with git's own message.
+- A filter, merge driver or hook whose name has a `=` in it, or is not UTF-8, cannot be switched off, so the read fails and names it.
+- The names of filters, merge drivers and hooks are looked up right before the read, so one that is added in between is not switched off.
+- `reflog -p`, `status -v -v`, and an explicit `--textconv` or `--ext-diff`, still use the diff tools set up.
+
 ### Harness session scope (`fs_scope`)
 
-The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only while approval-gate's access watch is bound):
+The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only in a project that has approval-gate):
 
 - `workspace`: `coder::*`, `shell::fs::*` and an exec `cwd` stay inside `root` plus `grants` (`C220`/`S220` for a path in an allowed root but outside the session, `C215`/`S215` otherwise).
 - `configured_roots`: `root` only anchors relative paths and is the default exec `cwd`; `fs.host_roots` is the jail.
+
+**What only a person changes.** An agent's calls that write files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) leave iii's own files in the folder it runs in alone, whatever `root`, `grants` and `boundary` are:
+
+- in `config/`, the permission and Chat settings: the entries `approval-gate`, `harness` and `harness-chat`, by their name alone or after `<namespace>-`. The `id` in a file counts as well as its name, as for the engine;
+- in `data/`: `harness-projects.json`, `harness-folders.json`, `state/`, `session-manager/`, `queue/`, `shell/` and `configuration/`.
+
+A delete, a move or a chmod of a folder that holds one of them is refused too. The answer is `C220`/`S220` without a folder request, so there is no card, and it tells the agent what to ask the person. A recursive `shell::fs::sed` over such a folder needs a narrower `path` or an `include_glob`. The other settings files in `config/`, reads, and what a person does in the IDE page and the console are as before.
 
 What a host `shell::exec`/`exec_bg` process writes is a separate switch: with `fs.exec_confinement: landlock`, a scoped exec may write only under `root`, `grants`, the root's git dir and `fs.exec_writable`, in either mode. Reads stay open, and setuid binaries do not work in a confined exec. Without Landlock the exec fails closed with `S222`. Unscoped execs (the console terminal, other workers) and sandbox targets are never confined.
 
@@ -191,11 +210,12 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | Function | Purpose |
 |---|---|
 | `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout; on the host target a process the command leaves in the background is not waited for (`output_open: true`): each stream is read until a second of silence after the command exits, or until the timeout if that process keeps writing. Start one that must stay up with `shell::exec_bg`. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
-| `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. |
+| `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. `description` says what the job is, for the person who sees it in the Chat ("Dev server"). |
 | `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed, aged out past `job_retention_secs`, or was lost when the worker restarted (job records live only in its memory) — returns an `S211` ("no such job") error that says so. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
-| `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
-| `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
+| `shell::kill` | Terminate a running background job by `job_id`, or what a finished job of a harness session left running in its process group (its `status` stays what it was). Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
+| `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job of the given `session_ids`, and what a finished one left running in its process group; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. A job whose call named no session never matches. |
+| `shell::background::list`, `::read`, `::stop` | *(harness-internal — not agent-callable)* The background jobs of `session_ids` for the person's Chat, which reads them through the harness's `iii::background::*`: see [Background jobs in the Chat](#background-jobs-in-the-chat-shellbackground). |
 | `shell::config-status` | *(operator/automation only — not agent-callable)* Report the last hot-reload outcome: `last_outcome` (`applied`/`rejected`), `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or non-zero count means a stored config was refused and shell is enforcing an older policy than the central store. Takes no arguments. |
 | `shell::fs::ls` | List a directory's entries with structured metadata, sorted by name and paginated: `page` (1-based, default 1), `page_size` (default 500, max 2000); the response carries `total`, `page`, `page_size`, `has_more`. |
 | `shell::fs::stat` | Read one path's metadata (size, mode, symlink flag). |
@@ -208,7 +228,9 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `router::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `router::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
+| `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null }`, from its git remote `origin`; both or neither. The remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -229,7 +251,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
 | `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (codes `INVALID_COMPOSE_FILE`, `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is; a file that mentions `env_file` gets no notice for a reserved name. |
-| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
+| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` clones it again). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
 Roots come from `fs.host_roots` (with the cwd+`/tmp` fallback noted above);
@@ -247,7 +269,7 @@ out explicitly below:
 | `C215` | Path escapes every allowed root, lexically or through a symlink (jailed mode only). | `S215` |
 | `C216` | Underlying I/O error. | `S216` |
 | `C218` | File exceeds `max_read_bytes`/`max_write_bytes`. | `S218` |
-| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to. | `S220` |
+| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to, or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). | `S220` |
 | `C221` | Optimistic whole-file save conflict: the file no longer matches `expected_revision`; no bytes were written. | n/a |
 | `C230` | Worker templates unavailable: `code.templates.dir` holds no template manifest, or the templates repo cannot be cloned and no cached copy exists. | n/a |
 | `C231` | `coder::scaffold-worker` named a template that does not exist or has no `worker:` block. | n/a |
@@ -267,6 +289,13 @@ sequence number, out of a 2 MiB ring buffer), and `close` terminates the
 session. These are console plumbing — flagged `internal` and `trace_hidden`,
 so their spans stay out of the default trace view; one span per keystroke
 buries the work worth reading.
+
+What is typed and what the terminal shows go to the page that opened it, and
+nowhere else. `open`, `write`, `attach` and `adopt` carry them, or the keys to
+the session: they cannot be observed (`NOT_OBSERVABLE`), their input, answer and
+error text are not in the traces, and an error does not repeat what was typed.
+The ADE registers the page's own output function so that nobody else observes it
+either.
 
 A session runs the user's login shell by default, or the program a caller
 names:
@@ -329,41 +358,87 @@ no output arrived from one whose frames the browser dropped.
 
 ## Commit messages (`shell::scm::*`)
 
-The Commit panel's **Generate** button writes a commit message with an LLM.
-The page runs git and prepares the diff text; this worker reads its live
-`commit_messages` config (model, reasoning effort, extra instructions), builds
-the prompt and calls `router::complete` on the `llm-router` worker (120 s
-timeout, at most 1024 output tokens). Both functions are console-only
-(`internal: true`, denied to agents in `iii-permissions.yaml`: a call spends
-model budget outside the harness loop's accounting). Install and configure a
-provider on `llm-router` first.
+The Commit panel's **Generate** button writes a commit message for the ticked
+changes. By default [`llm-router`](https://github.com/iii-hq/workers/blob/main/llm-router/README.md)
+writes it with a small model, in the style you set there. The page runs git
+and prepares the diff text, and this worker brings the rules for a commit
+message. Both functions are console-only (`internal: true`, denied to agents in
+`iii-permissions.yaml`: a call spends model budget outside the harness loop's
+accounting). Every way needs a provider on `llm-router`.
+
+Who writes:
+
+1. The model in `commit_messages.model`, when you set one.
+2. `router::draft`, with the model, thinking and style of the router's `writing`
+   settings.
+3. The chat's model (`fallback_model`), when `llm-router` is too old to have
+   `router::draft`.
+
+After a message was written, **Shorter** and **Try again** under the field change
+it, and **Undo** steps back through the versions to what you had typed. When you
+edit a written message it is yours: the versions between are gone, and **Restore
+draft** swaps it with what you had typed before.
 
 | Function | Request | Response |
 |---|---|---|
 | `shell::scm::commit-message-config` | `{}` | `{ "model": string \| null, "thinking": string, "instructions": string }` from the live config (`model` trimmed, blank → `null`). |
-| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "fallback_model"?: string \| null }` | `{ "message": string, "model": string }`, `model` being the id actually used. |
+| `shell::scm::commit-message` | `{ "changes": string, "recent_subjects"?: string[], "scope"?: string[], "fallback_model"?: string \| null, "previous"?: string, "change"?: "shorter" \| "again" }` | `{ "message": string, "model": string }`, `model` being the one that wrote it. |
 
-- **Model**: `commit_messages.model` when set, else `fallback_model` (the
-  panel passes the chat's default model), else `NO_MODEL`. `provider::model`
-  is split on the first `::` into the router's `provider` and `model`; a bare
-  id sends only `model`.
-- **Thinking**: sent to the router as `thinking_level`; `default` omits it.
-- **Prompt**: a fixed system prompt (imperative summary of at most 72
-  characters, optional 72-column body, no preamble or fences) followed by
-  `commit_messages.instructions` under "The repository's own instructions win
-  over the rules above:". The user turn lists `recent_subjects` for style,
-  then `changes`, cut at 60000 characters with a trailing `[diff truncated]`.
-- **Result**: the text blocks of the answer, trimmed, with a whole-text
-  Markdown fence and one pair of wrapping quotes removed.
+- **Change a message**: `previous` is the message, `change` says how: `shorter`,
+  or `again` for another version. Without `previous`, `change` is ignored.
+- **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
+  page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
+  folder holds the checkout (for a worktree, the main checkout) and the
+  repository of the remote `origin`, in small letters. Without a harness, a project
+  or such a remote that part is left out. When it can't be read, Generate stops and
+  says why: the setting it would miss can name another model. The other ways to
+  write don't know a scope, so it goes on without one when `commit_messages.model`
+  is set or the router has no `router::draft`.
+- **Protected files**: of a file `code.non_accessible_globs` protects, the page
+  sends the name and not the content.
+- **Rules**: an imperative summary of at most 72 characters, an optional
+  72-column body, in the style of `recent_subjects`. They are the kind `commit` of
+  `router::draft`, so the router's `writing` settings for that kind count too.
+  `commit_messages.instructions` win over all of these.
+- **Your own model, or the chat's**: asked through `router::complete` (120 s
+  timeout, at most 1024 output tokens). `provider::model` is split on the first
+  `::` into the router's `provider` and `model`; a bare id sends only `model`.
+  `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
+- **A long diff**: 60000 characters are read, and the page sends no more: it keeps
+  the start and marks the cut with `[diff truncated]`. Of a longer `changes` from
+  another caller, `router::draft` keeps the start and the end, the other ways the start.
+
+### Other texts
+
+**Generate** also writes, with the same Shorter, Try again and Undo, where there is
+something to write from:
+
+- a stash's message, from the changes set aside;
+- the name of a new branch, from the uncommitted changes it takes along, the
+  commit it starts at or the stash it unpacks;
+- a new name for a branch, from the subjects of its own commits.
+
+Only `router::draft` writes these. Of a protected file (`code.non_accessible_globs`)
+the page sends the name and never the content, for a commit message too.
+
+| Function | Kind | What `text` holds | What comes back |
+|---|---|---|---|
+| `shell::scm::branch-name` | `branch` | What the branch is for, and recent branch names | A name git takes, at most 64 characters. It may be in use already |
+| `shell::scm::stash-message` | `stash` | The changes set aside | One line |
+
+Both take `{ "text": string, "scope"?: string[], "previous"?: string, "change"?: "shorter" \| "again" }`
+and answer `{ "text": string, "model": string }`. They are console-only too.
 
 Errors carry `{ code, message }`:
 
 | Code | Meaning |
 |---|---|
-| `NO_MODEL` | `commit_messages.model` is unset and no `fallback_model` was passed. |
+| `NO_MODEL` | Nothing can write now: `router::draft` found no model that answers, or it doesn't exist and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
-| `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
-| `EMPTY_MESSAGE` | The model answered with no text. |
+| `EMPTY_TEXT` | `text` is empty or whitespace. |
+| `NO_WRITER` | There is no `router::draft`, and only it writes this kind: start or update `llm-router`. |
+| `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |
+| `EMPTY_MESSAGE` | The model answered with no usable text. |
 
 ## Two surfaces, one contract
 
@@ -452,7 +527,8 @@ directory is overridden.
 
 ## Observable functions
 
-The worker hosts four event functions. Each is private (only this worker
+The worker hosts four event functions for observers (a fifth,
+`shell::background::on-changed`, is [the harness's](#background-jobs-in-the-chat-shellbackground)). Each is private (only this worker
 calls it) and its handler returns the event it is called with, so its
 observers observe the event. iii delivers each call to the observers that
 want it.
@@ -613,6 +689,8 @@ The completion event contains:
 | `started_at_ms` | Non-negative integer | Job start time in milliseconds since the Unix epoch. |
 | `finished_at_ms` | Non-negative integer | Completion time in milliseconds since the Unix epoch. |
 | `duration_ms` | Non-negative integer | Elapsed milliseconds, clamped to zero if the clock moved backwards. |
+| `stopped_by` | String, optional | Who ended a `killed` job: `user` (the person, from the Chat or by stopping the session), `agent` (`shell::kill`) or `timeout`. Absent when nobody asked for it. |
+| `note` | String, optional | Only when the person stopped it: that it did not fail, and not to start it again unless they ask. `shell::status` carries both fields too. |
 
 The event excludes stdout and stderr. Read captured output with
 `shell::status` using `{ "job_id": "<returned-job-id>" }`.
@@ -623,6 +701,50 @@ worker's memory. Finished records are pruned after `job_retention_secs`
 Observe and retrieve output within that window; a pruned record cannot be
 replayed and `shell::status` returns `S211`. Delivery is best effort, without
 retries or a durable event history.
+
+### Background jobs in the Chat (`shell::background::*`)
+
+The harness shows the person what a conversation's agents left running
+(`iii::background::*`, tech-specs/2026-12-chat-harnesses H26). It asks this
+worker, which knows the jobs and their output, by the sessions it stamped on
+each `shell::exec_bg`. A `session_id` in the payload counts here only when the
+call's metadata names the same session (`__harness_session`, which the harness has
+stamped since 1.13.0). Without it the job is not listed, read, stopped or told of
+here; it still ends with that session (`shell::kill-session-jobs`), so an older
+harness loses nothing. A caller can only say that of the job it starts, never end
+another's. The mark is no credential.
+An agent can't write it in a call or an observer of its own, nor through `fp` or a
+`code-runner` guest, but whatever has its own connection to the engine can: any
+worker, a `sandbox-code-runner` guest, a script a command starts.
+
+All four are internal and refused to agents whatever a policy says: `shell::list`
+leaves argv out because a command line can hold a secret, and these carry it.
+
+| Function | Answers |
+|---|---|
+| `shell::background::list { session_ids }` | `{ jobs, now_ms }`: every job of those sessions still kept, running or not. |
+| `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept. With `after`, `truncated` says that some of what was asked for is gone; without it, that there is output before `from`, which another read may still have. A sandbox job's output comes when it ends, all of its stdout and then its stderr. |
+| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which gets no signal (it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`), and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
+| `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
+
+A job is `{ id, session_id, tool_call_id?, command, description?, state,
+exit_code?, stopped_by?, started_at_ms, ended_at_ms?, stop_requested_at_ms?,
+last_line?, bytes, rev }`. `state` is `running`, `stopping`, `exited` (with
+`exit_code`, 128 + the signal for one a signal ended) or `stopped` (with
+`stopped_by`). `rev` goes up with every change. `description` is what the
+caller of `shell::exec_bg` said the job is, for the person ("Dev server"). A
+job another session owns is `S211`, as one that never was. Jobs live in this
+worker's memory: the harness marks as lost those a restart took.
+
+For the agent a job is its command. When the command ends, the job does, at most
+10 s later if something it started still holds the output: `shell::status` says
+so, `shell::on-job-finished` is called, its slot is free and the host cap is over.
+For the person it is what runs. While anything runs in the job's process group
+(`npm run dev &`, with its output here or in a file), the job here is `running`,
+its output goes on, and Stop, `shell::kill` and the stop of the conversation end
+it. If the person did, `shell::status` tells the agent. A worker that stops leaves
+it running, and no longer knows it. How many jobs may leave something running has
+no limit.
 
 ### Live change feed (`shell::on-changed`)
 
@@ -720,7 +842,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S216` | Generic shell-internal failure: host spawn error, channel error, or a bad engine response. |
 | `S217` | Invalid regex passed to `grep`/`sed`. |
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
-| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
+| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary), or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
