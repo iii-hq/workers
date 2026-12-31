@@ -271,8 +271,6 @@ interface Wanted {
   dir: string
   projectId?: string
   from: WorktreeStart
-  /** The person asked for it in this very chat. */
-  picked: boolean
 }
 
 /** Read afresh for every start: what was read when the page opened knows
@@ -304,7 +302,6 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   return {
     dir,
     from,
-    picked: chat.pickedWorktree === true,
     ...(projectId ? { projectId } : {}),
   }
 }
@@ -322,7 +319,7 @@ async function functions(prefix: string): Promise<Set<unknown>> {
 /** Make the worktree. Only "none can be made here" is an answer; any other
     failure throws, so that nothing runs in the person's own checkout. */
 async function make(
-  { dir, projectId, from, picked }: Wanted,
+  { dir, projectId, from }: Wanted,
   chatId: string,
   /** What it is made from, in one word. */
   key: string,
@@ -366,10 +363,9 @@ async function make(
     }
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code !== NO_WORKTREE) throw err
-    const why = errText(err).replace(/^S\d+: /, '')
-    // A plain folder never had a worktree to miss, unless somebody picked one.
-    const plainFolder = why.includes('not in a git repository')
-    return inFolder(plainFolder && !picked ? undefined : why)
+    // Also for a folder in no git repository, and when only a setting asked for
+    // one: whoever expects a folder of its own has to see that it is shared.
+    return inFolder(errText(err).replace(/^S\d+: /, ''))
   } finally {
     making.delete(chatId)
     changed()

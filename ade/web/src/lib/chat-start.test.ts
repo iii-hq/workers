@@ -164,10 +164,15 @@ it('fails, and tries again, on anything but a folder that can have none', async 
   expect(await startNewChat(first)).toMatchObject({ worktree: made })
 })
 
-it('says why a chat works in the folder itself, except for a plain folder', async () => {
+it('says why a chat works in the folder itself, also in a plain folder', async () => {
   create = () =>
     Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
-  expect(await startNewChat(chat())).toEqual(plain)
+  // The setting asked for one, and nobody picked it for this chat.
+  expect(await startNewChat(chat())).toEqual({
+    ...plain,
+    notice:
+      'this chat works in the folder itself, without a worktree: /w is not in a git repository.',
+  })
   create = () =>
     Promise.reject({
       code: 'S223',
@@ -226,14 +231,6 @@ it('does what was picked for the chat, whatever the settings say', async () => {
   // Stopped, and picked again the other way.
   expect(await startNewChat({ ...picked, pickedWorktree: false })).toEqual(
     plain,
-  )
-})
-
-it('says so when a picked worktree can not be made of a plain folder', async () => {
-  create = () =>
-    Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
-  expect((await startNewChat(chat({ pickedWorktree: true })))?.notice).toMatch(
-    /without a worktree: \/w is not in a git repository\.$/,
   )
 })
 

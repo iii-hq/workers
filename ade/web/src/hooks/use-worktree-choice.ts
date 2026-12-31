@@ -31,8 +31,8 @@ type Asked = Pick<
  * The choice for an unsent chat; undefined where there is none: the harness
  * has no such setting, the IDE worker makes no worktrees, or the chat has
  * started, has no folder yet, or keeps the one it was given. The rule is
- * `startNewChat`'s. Only a folder in no git repository gets none all the same;
- * a chat somebody picked one for says so.
+ * `startNewChat`'s. A folder in no git repository gets none all the same, and
+ * the chat says so.
  */
 export function useWorktreeChoice(
   chat: Asked,

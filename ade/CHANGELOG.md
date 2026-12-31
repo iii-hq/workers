@@ -228,10 +228,10 @@
   and says when the remote could not be reached or local commits stayed out. The message shows at
   once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
   fails, nothing is sent and the text goes back into the composer. A folder that can have none is
-  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
-  not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
-  the chat says so and waits for another folder. Needs a harness whose chat settings have
-  `worktrees` and an IDE worker with `shell::worktree::create`.
+  used as it is, and the chat says why. The worktree does not become the next chat's folder, and the
+  chat stays in its project. When the worktree is gone, the chat says so and waits for another
+  folder. Needs a harness whose chat settings have `worktrees` and an IDE worker with
+  `shell::worktree::create`.
 - **A new chat's worktree is made while you write.** Two seconds after the first letter the console
   begins with it, so in most cases it is ready when you send. Pick another folder, delete the chat or
   leave it unsent for ten minutes, and it is removed again. Needs an IDE worker with
