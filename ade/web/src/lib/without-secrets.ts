@@ -117,12 +117,15 @@ function levelsOf(text: string): Level[][] {
  */
 export function withoutSecrets(text: string): string {
   const line = text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS)}…` : text
-  const hidden: Array<[number, number]> = []
+  const hidden: Array<[from: number, to: number, quotes: string]> = []
   const hide = (from: number, to: number) => {
     const value = LITERAL.exec(line.slice(from, to))?.[0]
     // `SKIP_AUTH=true` is a switch.
-    if (value && !/^(?:true|false|null|none)$/.test(value))
-      hidden.push([from, from + value.length])
+    if (!value || /^(?:true|false|null|none)$/.test(value)) return
+    const end = from + value.length
+    // The part that stays closes the quotes the hidden part opened.
+    const opened = end < to ? levelsAt(end).slice(levelsAt(from).length) : []
+    hidden.push([from, end, opened.map(({ quote }) => quote).join('')])
   }
 
   // Read at the first match: most texts have none.
@@ -225,8 +228,8 @@ export function withoutSecrets(text: string): string {
 
   let shown = ''
   let at = 0
-  for (const [from, to] of hidden.sort((a, b) => a[0] - b[0])) {
-    if (from >= at) shown += line.slice(at, from) + MASK
+  for (const [from, to, quotes] of hidden.sort((a, b) => a[0] - b[0])) {
+    if (from >= at) shown += line.slice(at, from) + quotes + MASK
     at = Math.max(at, to)
   }
   return shown + line.slice(at)

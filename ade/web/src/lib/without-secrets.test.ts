@@ -97,6 +97,21 @@ describe('withoutSecrets', () => {
       'curl -H "Cookie: a=hunt; b=er2; c=$C" x.dev',
       'curl -H "Cookie: ••• c=$C" x.dev',
     ],
+    // … which keeps the quotes it stands in when it opened them itself
+    [
+      'AUTH="Authorization: Bearer $TOKEN"; curl -H "$AUTH" x.dev',
+      'AUTH="••• $TOKEN"; curl -H "$AUTH" x.dev',
+    ],
+    ['x --auth "Bearer $TOKEN" --y', 'x --auth "••• $TOKEN" --y'],
+    ['API_KEY="hunter2 $(cat k)" make', 'API_KEY="••• $(cat k)" make'],
+    [
+      `AUTH="-H 'Authorization: Bearer $TOKEN'" make`,
+      `AUTH="'••• $TOKEN'" make`,
+    ],
+    [
+      'bash -lc "API_KEY=\\"hunter2 $X\\" make"',
+      'bash -lc "API_KEY=\\"••• $X\\" make"',
+    ],
     // --name value
     ['deploy --token hunter2 --dry-run', 'deploy --token ••• --dry-run'],
     ['deploy --token=hunter2 --dry-run', 'deploy --token=••• --dry-run'],
