@@ -216,15 +216,18 @@ pub(super) fn linked_in(text: &str, hidden: &[Range<usize>]) -> Vec<(PullRequest
         let path = at + HOST.len();
         pull_request_at(&lower[path..]).map(|(pr, number)| (pr, path + number))
     });
-    opened.map(|(pr, at)| (pr, shown_at(at, hidden))).collect()
-}
-
-/// Where the byte at `at` of a text stands without what is `hidden` of it: for a
-/// hidden one, where what hides it stood.
-fn shown_at(at: usize, hidden: &[Range<usize>]) -> usize {
-    let before = hidden.iter().take_while(|range| range.start <= at);
-    let gone: usize = before.map(|range| range.end.min(at) - range.start).sum();
-    at - gone
+    // Both go forward through the text: what is hidden is read once.
+    let (mut hidden, mut gone) = (hidden.iter().peekable(), 0);
+    let shown = opened.map(|(pr, at)| {
+        while let Some(range) = hidden.next_if(|range| range.end <= at) {
+            gone += range.len();
+        }
+        let within = hidden
+            .peek()
+            .map_or(0, |range| at.saturating_sub(range.start));
+        (pr, at - gone - within)
+    });
+    shown.collect()
 }
 
 /// The ids of the calls in `content` that create a pull request, also through
@@ -303,13 +306,16 @@ impl ChatPullRequests {
     }
 }
 
-/// The pull requests of a chat, each with how the chat has it, its newest
-/// message with the link and where it stands in there. Whoever records them on
-/// the session itself adds them here; the matching below stays as it is.
+/// A pull request of a chat with how the chat has it, its newest message with
+/// the link and where it stands in there.
+type Named<'a> = (&'a PullRequest, PullRequestSource, Option<(usize, usize)>);
+
+/// The pull requests of a chat. Whoever records them on the session itself adds
+/// them here; the matching below stays as it is.
 fn pull_requests_of<'a>(
     meta: &'a SessionMeta,
     doc: &'a SearchDoc,
-) -> impl Iterator<Item = (&'a PullRequest, PullRequestSource, Option<(usize, usize)>)> {
+) -> impl Iterator<Item = Named<'a>> {
     let dismissed = meta
         .metadata
         .as_ref()
@@ -344,7 +350,7 @@ fn named<'a>(
     reference: &Reference,
     meta: &'a SessionMeta,
     doc: &'a SearchDoc,
-) -> Option<(&'a PullRequest, PullRequestSource, Option<(usize, usize)>)> {
+) -> Option<Named<'a>> {
     pull_requests_of(meta, doc)
         .filter(|(pr, ..)| reference.names(pr))
         .max_by_key(|(_, source, said)| (*source == PullRequestSource::Created, *said))

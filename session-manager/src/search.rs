@@ -1461,8 +1461,16 @@ fn snippet_of(
     }
     // The match the window opens on is always inside it, even when that
     // word alone runs past SNIPPET_LENGTH (a long path or identifier); the
-    // reader truncates the row, never the reason it matched.
-    end = end.max(match_at.end);
+    // reader truncates the row, never the reason it matched. In a text without
+    // spaces that is no longer than a query: a match in it whose place isn't
+    // known is all of the text.
+    let mut reason = match_at.end;
+    if text[first..].starts_with(is_unspaced) {
+        // Each letter may have a mark.
+        let longest = text[first..].char_indices().nth(2 * MAX_QUERY_CHARS);
+        reason = longest.map_or(reason, |(at, _)| reason.min(first + at));
+    }
+    end = end.max(reason);
 
     let marked: Vec<(usize, usize)> = spans
         .iter()
@@ -1796,6 +1804,12 @@ mod tests {
             );
             assert_eq!(snippet.ranges.len(), 1, "{asked}");
         }
+        // A mark that makes another letter of the first one: its place isn't known.
+        let text = format!("か\u{3099}{}", "あ".repeat(20_000));
+        let entries = transcript(&[("v1", None, "assistant", None, text.as_str())]);
+        let found = match_doc(&query("か"), "Misc", &SearchDoc::from_entries(&entries));
+        let shown = found.unwrap().snippet.unwrap().text;
+        assert!(shown.chars().count() <= 2 * MAX_QUERY_CHARS + 2);
         // What was asked for is there to its end, however long it is.
         let asked = format!("{}索", "搜".repeat(129));
         let text = format!("{}{asked}{}", "请".repeat(200), "果".repeat(200));
