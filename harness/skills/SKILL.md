@@ -452,4 +452,5 @@ targets receive; the harness gets back the chain's merged outcome. These are for
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
 hooks. An agent may observe `on-post-turn` for its own session or for the
 children it names under the `<session_id>-` prefix, with a validator as the
-target.
+target. On an engine with approval-gate, the validator must be a function the gate
+allows without asking.

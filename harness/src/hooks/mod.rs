@@ -490,6 +490,12 @@ impl HookRegistry {
         id
     }
 
+    /// The session that made post-turn validator `id` and has it still.
+    pub(crate) fn owner_of(&self, id: &str) -> Option<String> {
+        let owned = self.owned.lock().unwrap_or_else(|p| p.into_inner());
+        owned.get(id).map(|(session, _)| session.clone())
+    }
+
     /// Swap in `observe()`'s handle for validator `id` while an agent still
     /// owns it; nothing is observed once it was removed.
     pub fn replace_owned(&self, id: &str, observe: impl FnOnce() -> ObserverHandle) {
