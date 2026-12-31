@@ -484,6 +484,7 @@ impl Worker {
                 model: true,
                 effort: true,
                 attachments: true,
+                attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
                 // A conversation runs on its Claude Code account (the turn's
@@ -804,10 +805,15 @@ impl Worker {
                     config.engine_url.as_deref(),
                 );
                 let _ = self.settings.set(settings.clone());
+                // A session on this file is of no conversation it could name
+                // either, whatever its daemon's environment says.
+                let own = crate::cli::settings::own_defaults(&config, None);
+                settings["env"][iii_caller_session::ENV] = json!(own.unwrap_or_default());
                 hooks::write_settings(&config.settings_file(), &settings)?;
                 // An agent's sub-agents never skip permission questions
                 // (`delegated.rs`).
                 crate::cli::delegated::restrict(&mut settings);
+                settings["env"][iii_caller_session::ENV] = json!("");
                 hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
         self.refresh_conversation_settings();
@@ -935,8 +941,9 @@ fn register(worker: &Arc<Worker>) {
             RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
                 async move {
+                    let since = now_ms();
                     w.wait_resumed().await;
-                    Ok::<Value, Error>(w.on_answer(payload).await)
+                    Ok::<Value, Error>(w.on_answer_since(payload, since).await)
                 }
             }),
             surface::ANSWER_ID,
@@ -1640,6 +1647,15 @@ mod tests {
         let capabilities = w.describe().await["capabilities"].clone();
         assert_eq!(capabilities["delegation"], true, "{capabilities}");
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
+    }
+
+    // Prevents: the Chat leaving a file's place out of the words for an agent
+    // that reads its name there.
+    #[tokio::test]
+    async fn describe_declares_that_a_files_token_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let capabilities = worker(dir.path()).describe().await["capabilities"].clone();
+        assert_eq!(capabilities["attachment_mentions"], true, "{capabilities}");
     }
 
     // Prevents: every Claude Code conversation refusing the Chat's /compact
