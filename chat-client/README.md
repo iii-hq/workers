@@ -64,8 +64,9 @@ when it was edited, and none once it was deleted. Everybody else reads them as
 they were when somebody forwarded them, so to take them from everyone, delete
 the copies as well. Files are those that whoever forwarded it sent along.
 
-Long code folds. A text file of up to 64 KB shows its first lines in the ADE; in
-the iii app it opens from its card.
+Long code folds, and in the ADE so does text of more than 60 lines. A text file
+of up to 64 KB shows its first lines in the ADE; in the iii app it opens from its
+card.
 
 ### Agents and programs
 
@@ -157,8 +158,10 @@ conversation where the other machine put it. None is lost or listed twice.
 
 Mark words in the field as **bold** or `code`, in a list or a link, with the row
 of buttons or by hand. After an `@`, a `#`, a `:` and, at the beginning, a `/`,
-people, channels, emoji and commands are offered. In the iii app this works at the
-end of what you write, and the marks and **Send later** are behind the **+**.
+people, channels, emoji and commands are offered; in an open channel no private
+one is. In the iii app this works at the end of what you write, and the marks and
+**Send later** are behind the **+**. A message has up to 12,000 characters. The
+ADE offers to send a longer text as a file.
 
 - **Commands** do what you would press: `/me`, `/msg`, `/invite`, `/topic`,
   `/remind`, `/status`, `/pause`, `/mute` and `/leave`. A line with another name
@@ -166,9 +169,10 @@ end of what you write, and the marks and **Send later** are behind the **+**.
 - **`@channel`** gives everybody in the conversation a notice, **`@here`** those
   who are active. From 10 people up you are asked first.
 - **Drafts** wait on all your machines, sealed as what else is only yours. Text
-  alone: files stay in the page where you attached them. What you are writing is
-  never replaced by what another machine has. When somebody takes you out of a
-  conversation, what you began there stays in **Drafts & sent**, to copy.
+  alone: files stay in the page where you attached them. What you wrote in the
+  last minute is not replaced by what another machine has, unless that goes on
+  from it. When somebody takes you out of a conversation, what you began there
+  stays in **Drafts & sent**, to copy.
 - **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
   the iii app **+** has **Photos and files**, in a version of the app that can
   choose them; an older one shows what others sent. Send at once if you like: the
