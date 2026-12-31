@@ -137,6 +137,10 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **A long Claude Code chat is imported whole.** Import brought only what came after the chat's last
+  summary, without a word about the rest. It now goes back past every summary. If the file itself
+  breaks off, what is there is imported, and the chat says in its first line that its beginning is
+  missing; before, such a chat was refused.
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
