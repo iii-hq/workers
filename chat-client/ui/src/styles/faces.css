@@ -144,10 +144,13 @@
   display: inline-flex;
   flex: none;
 }
+[data-iii-ui="chat-client"] .tc-face:has([data-face="lg"]) .tc-presence {
+  --tc-at: 1px;
+}
 [data-iii-ui="chat-client"] .tc-presence {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
+  right: var(--tc-at, -3px);
+  bottom: var(--tc-at, -3px);
   width: 11px;
   height: 11px;
   border: 2.5px solid var(--tc-ground, var(--color-bg));

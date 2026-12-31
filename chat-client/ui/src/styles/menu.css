@@ -62,6 +62,12 @@
 [data-iii-ui="chat-client"] .tc-menu--later [role="menuitem"] {
   min-height: 42px;
 }
+/* What opens another one says so at its end. */
+[data-iii-ui="chat-client"] .tc-menu [aria-haspopup] > svg:last-child {
+  width: 16px;
+  height: 16px;
+  margin: 0 -2px 0 auto;
+}
 /* "Remind me…" says that more comes. */
 [data-iii-ui="chat-client"] .tc-menu--message [aria-haspopup] > svg:last-child {
   display: none;
@@ -82,7 +88,7 @@
   width: 11px;
   height: 11px;
   margin: 0 6.5px;
-  border: 2px solid currentColor;
+  border: 2px solid var(--color-ink-faint);
   border-radius: var(--radius-full);
 }
 [data-iii-ui="chat-client"] .tc-menu__away[data-is="active"] {

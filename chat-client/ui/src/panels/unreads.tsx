@@ -192,11 +192,13 @@ export function Unreads({ onClose }: { onClose: () => void }) {
 function Glyph({ conversation: c }: { conversation: Conversation }) {
   const { me } = useScreen()
   const others = c.people.filter((p) => p.name !== me?.name)
-  return c.kind === 'direct' && others.length <= 1 ? (
-    <Avatar person={others[0] ?? c.people[0]} size="sm" />
-  ) : (
-    <span className="tc-row__glyph">
-      <KindGlyph conversation={c} size={18} />
+  return (
+    <span className="tc-unread__what">
+      {c.kind === 'direct' && others.length <= 1 ? (
+        <Avatar person={others[0] ?? c.people[0]} size="sm" />
+      ) : (
+        <KindGlyph conversation={c} size={18} />
+      )}
     </span>
   )
 }
@@ -223,10 +225,10 @@ function Part({
     <section aria-label={c.title} className="tc-unread">
       <header className="tc-unread__head">
         <button aria-expanded={!folded} className="tc-unread__fold" onClick={onFold} type="button">
-          {folded ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
           <Glyph conversation={c} />
           <strong>{c.title}</strong>
           <Count of={c.unread} />
+          {folded ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
         </button>
         <ActButton onAct={onMark} size="sm" variant="quiet">
           Mark as read

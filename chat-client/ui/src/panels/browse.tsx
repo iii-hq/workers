@@ -143,7 +143,7 @@ function Row({ channel: c }: { channel: Channel }) {
         onClick={() => openConversation(c.id)}
         trailing={
           <span className="tc-channel__about">
-            {c.people} {c.people === 1 ? 'person' : 'people'} · {when.short(c.at)}
+            {c.people} {c.people === 1 ? 'person' : 'people'} · <time>{when.short(c.at)}</time>
           </span>
         }
       />

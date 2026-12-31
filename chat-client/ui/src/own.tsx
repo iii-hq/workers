@@ -15,6 +15,7 @@ import {
   Bell,
   Folder,
   Hash,
+  Inbox,
   Laptop,
   ListFilter,
   Moon,
@@ -166,7 +167,7 @@ function Items({ away, onAsk, onHide }: Hiding & { away: boolean; onAsk: (what: 
         closeOnClick
         onCheckedChange={(only) => setListOptions({ show: only ? 'unread' : 'all' })}
       >
-        Unread only
+        <Inbox size={18} /> Unread only
       </DropdownMenuCheckboxItem>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>

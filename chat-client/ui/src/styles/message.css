@@ -166,7 +166,14 @@
 [data-iii-ui="chat-client"] .tc-message__note .tc-link {
   margin-left: 6px;
 }
+[data-iii-ui="chat-client"] .tc-message__also > button {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 [data-iii-ui="chat-client"] .tc-message__also {
+  display: flex;
+  gap: 0.3em;
   overflow: hidden;
   margin: 0;
   color: var(--color-ink-faint);
