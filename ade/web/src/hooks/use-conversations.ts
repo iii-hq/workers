@@ -2972,41 +2972,46 @@ export function useConversations(
    * left (the sidebar only hid them), so the sessions it showed come back by
    * id; the sidebar's list adds the ones this client never held, once more
    * after a failure while the root stays active. */
-  const restoreArchivedTree = useCallback((rootId: string) => {
-    const attempt = (retries: number) => {
-      const began = archiveReadBegins(archiveRef.current)
-      const deletesBefore = deletesRef.current.count
-      void listSessions({ keepPosition: true })
-        .then((metas) => {
-          const archive = archiveRef.current
-          if (archive.roots.has(rootId)) return
-          restartSingleConversations()
-          for (const meta of metas)
-            rememberParentLink(archive, meta.session_id, meta.metadata, began)
-          setArchiveVersion(archive.version)
-          // The tree as the sidebar knows it (a grandchild whose parent the
-          // page left out included), less what was deleted since the read
-          // began or is known missing.
-          const tree = metasInTree(
-            metas,
-            rootId,
-            recordLinks(conversationsRef.current, archive),
-          ).filter(
-            (meta) =>
-              !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
-              (deletesRef.current.at.get(meta.session_id) ?? 0) <=
-                deletesBefore,
-          )
-          if (tree.length === 0) return
-          setConversations((prev) => mergeSessionListSnapshot(prev, tree))
-        })
-        .catch(() => {
-          if (retries > 0 && !archiveRef.current.roots.has(rootId))
-            setTimeout(() => attempt(retries - 1), 1_000)
-        })
-    }
-    attempt(1)
-  }, [restartSingleConversations])
+  const restoreArchivedTree = useCallback(
+    (rootId: string) => {
+      const attempt = (retries: number) => {
+        const began = archiveReadBegins(archiveRef.current)
+        const deletesBefore = deletesRef.current.count
+        void listSessions({ keepPosition: true })
+          .then((metas) => {
+            const archive = archiveRef.current
+            if (archive.roots.has(rootId)) return
+            restartSingleConversations()
+            for (const meta of metas)
+              rememberParentLink(archive, meta.session_id, meta.metadata, began)
+            setArchiveVersion(archive.version)
+            // The tree as the sidebar knows it (a grandchild whose parent the
+            // page left out included), less what was deleted since the read
+            // began or is known missing.
+            const tree = metasInTree(
+              metas,
+              rootId,
+              recordLinks(conversationsRef.current, archive),
+            ).filter(
+              (meta) =>
+                !missingSessionLookupGenerationRef.current.has(
+                  meta.session_id,
+                ) &&
+                (deletesRef.current.at.get(meta.session_id) ?? 0) <=
+                  deletesBefore,
+            )
+            if (tree.length === 0) return
+            setConversations((prev) => mergeSessionListSnapshot(prev, tree))
+          })
+          .catch(() => {
+            if (retries > 0 && !archiveRef.current.roots.has(rootId))
+              setTimeout(() => attempt(retries - 1), 1_000)
+          })
+      }
+      attempt(1)
+    },
+    [restartSingleConversations],
+  )
 
   const conversationsHasMore = useSyncExternalStore(
     subscribeSessionListHasMore,
