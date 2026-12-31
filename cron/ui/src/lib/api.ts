@@ -124,26 +124,12 @@ export function resolveModel(host: Host, conversationId?: string | null): string
   }
 }
 
-/** Where a message went, and the turn it started. None when it joined one that
-    was already running. */
-export interface Sent {
-  sessionId: string
-  turnId?: string
-}
-
-function startedTurn(response: unknown): string | undefined {
-  if (!isRecord(response)) return undefined
-  if (response.merged === true || response.queued === true || response.deduplicated === true) return undefined
-  return stringValue(response.turn_id)
-}
-
-export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<Sent> {
-  const response = await host.iii.call('harness::send', {
+export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<void> {
+  await host.iii.call('harness::send', {
     session_id: sessionId,
     message,
     ...(model ? { model } : {}),
   })
-  return { sessionId, turnId: startedTurn(response) }
 }
 
 /** Marks a session as one this page created to own a schedule, so the list
@@ -319,8 +305,7 @@ export async function listAllSchedules(host: Host, conversationId?: string): Pro
 
 /** The agent's observe surface: `harness::observe` creates the schedule's
     observer, `harness::unobserve` retires the one it replaces. */
-const OBSERVE_FN = 'harness::observe'
-const UNOBSERVE_FN = 'harness::unobserve'
+const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
 
 /** What a schedule session's policy must allow. The harness refuses to
     observe a function the session's policy does not allow ("an observer
@@ -328,16 +313,16 @@ const UNOBSERVE_FN = 'harness::unobserve'
     target must be callable by the observer too — without both, the agent's
     one `harness::observe` is refused and nothing is scheduled. */
 export function scheduleSessionAllow(target?: string): string[] {
-  return [OBSERVE_FN, UNOBSERVE_FN, ON_TICK_FN, ...(target ? [target] : [])]
+  return [...SCHEDULE_CALLS, ON_TICK_FN, ...(target ? [target] : [])]
 }
 
 /** Create a schedule in a session of its own. The policy is exactly the two
-    calls a schedule needs; one the approval gate holds is released by
-    `releaseScheduleCalls`. */
+    calls a schedule needs, and the gate is set to accept them, because the
+    operator asked for this by pressing the button. */
 export async function createSchedule(
   host: Host,
   input: { title: string; instruction: string; model: string; target?: string },
-): Promise<Sent> {
+): Promise<string> {
   const response = await host.iii.call('harness::send', {
     message: input.instruction,
     model: input.model,
@@ -357,17 +342,18 @@ export async function createSchedule(
   if (!sessionId) {
     throw new Error('Harness accepted the request without naming a session')
   }
-  return { sessionId, turnId: startedTurn(response) }
+  return sessionId
 }
 
 /** The approval gate's functions, when a worker provides them. */
+const APPROVE_ALWAYS_FN = 'approval::approve-always'
 const LIST_PENDING_FN = 'approval::list-pending'
 const RESOLVE_FN = 'approval::resolve'
 
 /** Whether every one of `functionIds` is registered. A call to a missing
     function is logged by the engine as an error, and Sentinel turns each into
     an issue: a new user's stack without the approval gate was filling up with
-    "Function not found". */
+    "approval::approve-always: Function not found". */
 export async function functionsRegistered(host: Host, functionIds: readonly string[]): Promise<boolean> {
   try {
     const response = await host.iii.call('engine::functions::list', {
@@ -384,67 +370,54 @@ export async function functionsRegistered(host: Host, functionIds: readonly stri
   }
 }
 
-/** What the person asked for by pressing the button. */
-export interface AskedSchedule {
-  /** The function a call delivery runs; none notifies the conversation. */
-  target?: string
-  /** The observer the new schedule takes the place of. */
-  replaces?: string
-}
+/** Grant exactly the two calls a schedule makes, rather than putting the
+    session in full-permission mode: the schedule session stays a real chat the
+    operator can type into, and a blanket grant would outlive this turn.
 
-function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolean {
-  const args = isRecord(held.arguments_excerpt) ? held.arguments_excerpt : {}
-  if (held.function_id === OBSERVE_FN) {
-    return args.function_id === ON_TICK_FN && targetFunctionId(args.target) === asked.target
-  }
-  return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces
-}
+    Sequential, not concurrent: both grants edit one settings record, and
+    issued together the second read starts before the first write lands, so one
+    grant disappears.
 
-/** How long a turn may take to show that it has begun. */
-const TURN_STARTS_WITHIN_MS = 6_000
+    A turn that reached the gate before the grants did leaves a held call, so
+    anything already waiting for these two functions is released here — the
+    operator asked for this schedule by pressing the button.
 
-/** Release the calls a schedule needs where the approval gate holds them, one by
-    one, until the turn the button started has ended. Only that turn's: what else
-    waits in the chat, or comes later, is for the person. No lasting grant either:
-    the session stays a real chat the operator can type into.
-
-    Without an approval gate nothing is held, and calling it anyway logs an engine
-    error. Where the gate does not take the page's word, the call stays held and
-    its card is in the chat. */
-export async function releaseScheduleCalls(
-  host: Host,
-  { sessionId, turnId }: Sent,
-  asked: AskedSchedule,
-  {
-    timeoutMs = 120_000,
-    intervalMs = 1_500,
-    sleep = delay,
-  }: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> } = {},
-): Promise<void> {
-  if (!turnId || !(await functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]))) return
-  let started = false
-  for (let waited = 0; waited <= timeoutMs; waited += intervalMs) {
+    Only when the approval gate is deployed: with none there is nothing to
+    grant (no call is held), and calling it anyway logs an engine error. */
+export async function allowScheduleCalls(host: Host, sessionId: string): Promise<void> {
+  if (!(await functionsRegistered(host, [APPROVE_ALWAYS_FN, LIST_PENDING_FN, RESOLVE_FN]))) return
+  for (const functionId of SCHEDULE_CALLS) {
     try {
-      const response = await host.iii.call(LIST_PENDING_FN, { session_id: sessionId })
-      for (const row of rows(response, 'pending')) {
-        if (!isRecord(row) || row.turn_id !== turnId || !isAskedFor(row, asked)) continue
-        const callId = stringValue(row.function_call_id)
-        if (!callId) continue
-        await host.iii.call(RESOLVE_FN, {
-          session_id: sessionId,
-          function_call_id: callId,
-          decision: 'allow',
-          ...(typeof row.pending_at === 'number' ? { pending_at: row.pending_at } : {}),
-        })
-      }
+      await host.iii.call(APPROVE_ALWAYS_FN, {
+        session_id: sessionId,
+        function_id: functionId,
+      })
     } catch {
       return
     }
-    // In a chat that had turns before, "done" can still be the last one's.
-    const status = await sessionStatus(host, sessionId)
-    started ||= status === 'working'
-    if ((status === 'done' || status === 'error') && (started || waited >= TURN_STARTS_WITHIN_MS)) return
-    await sleep(intervalMs)
+  }
+  await releaseHeldScheduleCalls(host, sessionId)
+}
+
+async function releaseHeldScheduleCalls(host: Host, sessionId: string): Promise<void> {
+  try {
+    const response = await host.iii.call(LIST_PENDING_FN, {
+      session_id: sessionId,
+    })
+    for (const row of rows(response, 'pending')) {
+      if (!isRecord(row)) continue
+      const functionId = stringValue(row.function_id)
+      const callId = stringValue(row.function_call_id)
+      if (!callId || !functionId || !SCHEDULE_CALLS.includes(functionId)) continue
+      await host.iii.call(RESOLVE_FN, {
+        session_id: sessionId,
+        function_call_id: callId,
+        decision: 'allow',
+        ...(typeof row.pending_at === 'number' ? { pending_at: row.pending_at } : {}),
+      })
+    }
+  } catch {
+    // Nothing held: the turn proceeds either way.
   }
 }
 
