@@ -52,7 +52,7 @@ const hitOf = (bucket: string, key: string, file?: Stored): Hit => {
 
 /** The pause in the typing after which it looks. */
 const PAUSE = 300
-/** What comes within this is put in order together. */
+/** What comes this soon after the first that is found is put in order with it. */
 const GATHER = 300
 /** So long at most stay the rows of the words before. */
 const STALE = 1000
@@ -74,7 +74,7 @@ export function useFind(only: () => string | undefined) {
   const [wanted, setWanted] = createSignal(PAGE)
   let turn = 0
   let running = 0
-  let since = 0
+  let gather: 'none' | 'on' | 'over' = 'none'
   let first: Hit[] = []
   /** The hits on screen are still those of the words before. */
   let old = false
@@ -86,23 +86,28 @@ export function useFind(only: () => string | undefined) {
   const put = (bucket: string, change: Partial<Look>) =>
     setLooks(looks().map((l) => (l.bucket === bucket ? { ...l, ...change } : l)))
   const show = (added: Hit[]) => {
-    const fresh = added.filter((h) => !known.has(h.id))
-    for (const h of fresh) known.add(h.id)
+    const fresh = added.filter((h) => !known.has(h.id) && known.add(h.id))
     if (old) hits.set(fresh)
     else if (fresh.length) hits.splice(hits.items().length, 0, ...fresh)
     old = false
   }
   /**
    * What the first answers found is put on screen together, the newest of every bucket first; later ones go under it, as
-   * nothing may move under a finger. Rows of the words before stay until there is something to put in their place, a
-   * second at most.
+   * nothing may move under a finger.
    */
   const settle = (found: Hit[]) => {
     first.push(...found)
-    const waits = looks().some((l) => l.state === 'looking') && Date.now() - since < (first.length ? GATHER : STALE)
-    if (waits && first.length < PAGE) return
+    if (found.length && gather === 'none') {
+      const mine = turn
+      gather = 'on'
+      setTimeout(() => mine === turn && flush(), GATHER)
+    }
+    if (gather === 'over' || first.length >= PAGE || !looks().some((l) => l.state === 'looking')) flush()
+  }
+  const flush = () => {
     show(first.sort((a, b) => a.kind - b.kind || (b.at ?? 0) - (a.at ?? 0)))
     first = []
+    gather = 'over'
   }
 
   const step = async (mine: number, l: Look) => {
@@ -155,9 +160,10 @@ export function useFind(only: () => string | undefined) {
   const start = async (words: string) => {
     const mine = ++turn
     running = 0
-    since = Date.now()
     first = []
-    if (words) for (const ms of [GATHER, STALE]) setTimeout(() => mine === turn && settle([]), ms)
+    gather = 'none'
+    // Rows of the words before stay until there is something to put in their place, or this long.
+    if (words) setTimeout(() => mine === turn && old && show([]), STALE)
     busy.clear()
     known = new Set()
     old = hits.items().length > 0

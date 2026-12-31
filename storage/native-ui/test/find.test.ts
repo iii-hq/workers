@@ -134,6 +134,31 @@ describe('Find a file', () => {
     expect(found(h).length).toBeGreaterThan(shown.length)
   })
 
+  it('waits for the others from the first that found something, however late it is', async () => {
+    let one: () => void = () => {}
+    let other: () => void = () => {}
+    const { h, s } = await shop({ files: FILES })
+    s.slow = { 'acme-media': new Promise<void>((r) => (one = r)), reports: new Promise<void>((r) => (other = r)) }
+    await h.mount('find', {})
+    await type(h, 'kyoto')
+    await h.tick(2000)
+    one()
+    await h.settle()
+    await h.tick(100)
+    expect(found(h)).toEqual([])
+    other()
+    await h.settle()
+    expect(found(h)).toEqual(['acme-media/kyoto/', 'reports/trips/Kyoto budget.csv', 'acme-media/postcards/kyoto.png'])
+  })
+
+  it('lists a folder once, though each part of its bucket names it', async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => file('acme-media', `scans/${i}.txt`, i))
+    const { h } = await shop({ buckets: [bucket('acme-media')], files: many })
+    await h.mount('find', {})
+    await type(h, 'scans')
+    expect(found(h)).toEqual(['acme-media/scans/'])
+  })
+
   it('leaves the answers of other words behind', async () => {
     let answer: () => void = () => {}
     const { h, s } = await shop({ files: FILES })
