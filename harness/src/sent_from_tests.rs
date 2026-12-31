@@ -245,6 +245,24 @@ fn the_prompt_for_a_summary_is_nobodys_message() {
     assert_eq!(lines_of(&entries, 0), [MAC, "", ""]);
 }
 
+/// Prevents: a question whose time ran out taking the person's device back,
+/// though nobody answered it.
+#[test]
+fn a_question_that_ran_out_is_nobodys_message() {
+    for text in [
+        "Builds: Isolate (no answer within 5 min; default applied)",
+        "No answer within 5 min to: Builds. Do not decide it yourself. If you cannot go on \
+         without it, finish blocked; the answer will arrive as a message.",
+    ] {
+        let message = AgentMessage::user_text(text);
+        let mut notice = entry("q1", None);
+        notice.message = Some(message.clone());
+        let entries = [entry("u1", Some(mac())), notice, entry("u2", Some(mac()))];
+        assert_eq!(lines_of(&entries, 0), [MAC, "", ""], "{text}");
+        assert_eq!(for_agent(Some(MAC), &message, None, None, None), None);
+    }
+}
+
 /// Prevents: an agent that starts over, or takes a chat over, not knowing
 /// which device "here" meant in the conversation it is handed.
 #[test]

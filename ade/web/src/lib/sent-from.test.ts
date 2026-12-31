@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { IiiClient } from '@/lib/iii-client'
 import {
+  answeringFromHere,
   describeBrowser,
   loadDeviceName,
   parseSentFrom,
@@ -112,5 +114,27 @@ describe('a stored device', () => {
       { device: { name: '' } },
     ])
       expect(parseSentFrom(nothing)).toBeUndefined()
+  })
+})
+
+describe('answeringFromHere', () => {
+  it('says this device with an answer, and changes no other call', async () => {
+    const inner = vi.fn(async () => 'ok')
+    const iii = { browserId: 'b1', call: inner } as unknown as IiiClient
+    const page = answeringFromHere(iii)
+    saveDeviceName('Studio Mac')
+    const answer = { session_id: 's', question_id: 'q', dismissed: true }
+
+    expect(await page.call('harness::ask::answer', answer)).toBe('ok')
+    await page.trigger('harness::ask::answer', { ...answer, from: { app: 'x' } })
+    await page.call('session::get', { session_id: 's' }, { timeoutMs: 5 })
+
+    expect(inner.mock.calls).toEqual([
+      ['harness::ask::answer', { ...answer, from: thisDevice() }],
+      ['harness::ask::answer', { ...answer, from: { app: 'x' } }],
+      ['session::get', { session_id: 's' }, { timeoutMs: 5 }],
+    ])
+    expect(thisDevice().device?.name).toBe('Studio Mac')
+    expect(page.browserId).toBe('b1')
   })
 })

@@ -262,6 +262,25 @@
         ],
         "type": "string"
       },
+      "Device": {
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet`, or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it. Send one only when they named it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Entry": {
         "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, a dialog the agent waits on in its terminal, or a message another session sent that waits for the person's review. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`; `sender.name`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
         "properties": {
@@ -325,6 +344,17 @@
               "integer",
               "null"
             ]
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFrom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device the person answered on, as their client said."
           },
           "held_message": {
             "additionalProperties": true,
@@ -505,6 +535,36 @@
             "type": "string"
           }
         ]
+      },
+      "SentFrom": {
+        "description": "The device and app a message was written on, as the client that sent it says. Understanding \"here\" is all it is for: nothing is allowed because of it. Texts are cut to one short line.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`, `iii Mobile`, `Slack`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Device"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`, `Android`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "WithdrawReason": {
         "description": "Why a worker withdrew its card (permission-requests §6.2).",

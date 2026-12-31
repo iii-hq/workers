@@ -151,6 +151,11 @@ fn said(from: Option<&SentFrom>, sender: Option<&Sender>, origin: Option<&Value>
     }
 }
 
+/// What the harness sends in the user role itself, without an origin.
+fn is_the_harness_own(text: &str) -> bool {
+    text == SUMMARY_PROMPT || crate::ask_store::ran_out(text)
+}
+
 /// The line to tell after `told`, if the device is another one.
 fn changed(told: Option<&str>, said: Said) -> Option<String> {
     let line = match said {
@@ -180,8 +185,7 @@ impl Teller {
             return None;
         };
         let (from, sender) = (entry.from.as_ref(), entry.sender.as_ref());
-        // The harness's own prompt, which has no origin.
-        if from.is_none() && ContentBlock::join_text(&user.content) == SUMMARY_PROMPT {
+        if from.is_none() && is_the_harness_own(&ContentBlock::join_text(&user.content)) {
             return None;
         }
         let said = said(from, sender, entry.origin.as_ref());
@@ -270,7 +274,9 @@ pub(crate) fn for_agent(
         return None;
     };
     let text = ContentBlock::join_text(&user.content);
-    if text.trim_start().starts_with(COMMAND_PREFIXES) {
+    if text.trim_start().starts_with(COMMAND_PREFIXES)
+        || from.is_none() && is_the_harness_own(&text)
+    {
         return None;
     }
     changed(told, said(from, sender, origin))

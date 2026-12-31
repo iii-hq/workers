@@ -92,7 +92,8 @@
 - **Agents know which device you write on.** Each message says whether it comes from a
   computer, a phone or a tablet, its system and the browser, so "the downloads folder here"
   means the one in front of you. Settings › General › Chat names this device, and
-  turns it off for new messages from all your devices. Point at a message to see where it was written.
+  turns it off for new messages from all your devices. An answer to a question says it too.
+  Point at a message to see where it was written.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

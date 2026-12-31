@@ -304,6 +304,31 @@ async fn a_message_keeps_the_device_it_was_written_on() {
     assert_eq!(from("theirs"), Value::Null);
 }
 
+/// Prevents: "here" lost with every answered question: the answer is the
+/// person's next message, and says its device like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_keeps_the_device_it_was_given_on() {
+    let phone = json!({ "device": { "form": "phone" }, "system": "Android" });
+    for (from, kept) in [(phone.clone(), phone), (Value::Null, Value::Null)] {
+        let stack = stack().await;
+        stack.reset("s", TurnStatus::Running).await;
+        let asked = json!({ "questions": [{ "header": "Builds", "question": "How?",
+            "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+        let asked = serde_json::from_value(asked).unwrap();
+        crate::ask_store::accept(&stack.deps, "s", "t", "q", &asked)
+            .await
+            .unwrap();
+        let answer = json!({ "session_id": "s", "question_id": "q", "by": { "channel": "chat" },
+            "answers": [{ "header": "Builds", "choice": "Isolate" }], "from": from });
+        let answer = serde_json::from_value(answer).unwrap();
+        let closed = crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+        assert_eq!(serde_json::to_value(&closed.from).unwrap(), kept);
+        assert_eq!(stack.drain("s").await, 1);
+        let sent = entry(&stack, &ids::idem_user_entry_id("ask:s/q"));
+        assert_eq!(sent["from"], kept);
+    }
+}
+
 /// The device is a claim, never used for a permission: a message with one is
 /// taken for whose it is, and runs under what it may do, as without.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

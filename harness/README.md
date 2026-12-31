@@ -475,8 +475,9 @@ device. Every field is optional and a client sends what it knows:
 
 - `device.name` is what the person calls it. Send one only when they named it.
   `device.form` is `computer`, `phone`, `tablet` or the client's own word.
-- Send it with **every** message of a person, also with `harness::edit_queued` (its
-  `from`), and leave out what isn't known. No address, no location. An app without a
+- Send it with **every** message of a person, also with `harness::edit_queued` and
+  `harness::ask::answer` (their `from`), and leave out what isn't known. No address, no
+  location. An app without a
   device (`{ "app": "Slack" }`) is fine.
 - It is stored with the message, as `from` on its entry and on its queued row. A message
   another chat's agent sent (`sender`) has none.
@@ -1151,7 +1152,8 @@ still accepts a late answer. Closed entries retain the question, `about`,
 answer text, `by`, and outcome until the session is deleted.
 
 People answer through `harness::ask::answer { session_id, question_id,
-answers | dismissed, by }`. `answers` has one row per question, in question order:
+answers | dismissed, by, from? }`. `from` is the device the person answers on, the
+same as `options.from` of `harness::send`. `answers` has one row per question, in question order:
 
 ```json
 { "answers": [
@@ -3170,7 +3172,7 @@ summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
-| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
+| `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by`, and `from` when it knows its device, before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
 | `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |

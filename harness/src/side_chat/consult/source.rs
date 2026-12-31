@@ -946,7 +946,10 @@ mod tests {
         let mut sent = person("u_1", "The release is out");
         sent.sender =
             serde_json::from_value(json!({ "kind": "session", "session_id": "s_2" })).ok();
-        let source = Source::new(&[sent, person("u_2", "Tell the others")], "C");
+        // Where it was written says nothing of who wrote it.
+        let mut on_a_phone = person("u_2", "Tell the others");
+        on_a_phone.from = serde_json::from_value(json!({ "device": { "form": "phone" } })).ok();
+        let source = Source::new(&[sent, on_a_phone], "C");
         let outline = source.outline().unwrap();
         for said in [
             "[another chat] #1\nThe release is out",
