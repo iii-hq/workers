@@ -537,6 +537,7 @@ mod tests {
             checked: None,
             selected: None,
             expanded: None,
+            written: false,
             operations: ops.iter().map(|s| s.to_string()).collect(),
             input_type: None,
             name: None,

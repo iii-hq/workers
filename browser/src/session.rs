@@ -56,12 +56,17 @@ use crate::pull::Pulls;
 use crate::recorder::Recording;
 use crate::recorder::library::Library;
 use crate::sharp::{Next, Rest};
+use crate::steps::{Doing, Element, Steps};
 use crate::wrong::Wrongs;
 
 pub mod holds;
 mod message;
+mod pose;
+pub mod steps;
 mod windows;
 
+use pose::Pose;
+pub(crate) use pose::patient;
 use windows::{Context, Windows};
 pub use windows::{Opened, Window};
 
@@ -643,6 +648,9 @@ pub struct Tab {
     /// every renderer process (a cross-site navigation, a wake), so they
     /// cannot name refs themselves.
     dom_counter: AtomicU64,
+    /// What agents did here lately. A worker that starts again begins anew: they
+    /// have words of the page, which are kept nowhere.
+    steps: Mutex<Steps>,
     address: Mutex<Address>,
     title: Mutex<String>,
     /// The page's icon for the tab strip, as a `data:` URL; empty when it has
@@ -745,6 +753,7 @@ impl Tab {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of("about:blank".to_string())),
             title: Mutex::new(String::new()),
             favicon: Mutex::new(String::new()),
@@ -793,11 +802,11 @@ impl Tab {
     /// The address of the page that a screencast's picture shows. It waits for
     /// its turn to be read, and the tab may have gone elsewhere meanwhile: by
     /// the time that Chromium gives it, one from before that is of the page
-    /// before.
+    /// before, and so is one of the same millisecond.
     pub(crate) fn url_of(&self, picture: &ScreencastFrameEvent) -> String {
         let taken = picture.metadata.timestamp.as_ref();
         let address = self.address();
-        if taken.is_some_and(|taken| *taken.inner() * 1_000.0 < address.since_ms as f64) {
+        if taken.is_some_and(|taken| *taken.inner() * 1_000.0 < (address.since_ms + 1) as f64) {
             return address.before.clone();
         }
         address.url.clone()
@@ -1437,6 +1446,8 @@ pub struct Session {
     /// Chromium applies as a temporary emulation and then rolls back to what
     /// it found. Interleaved, that rollback undid a resize sent meanwhile.
     pub emulation: tokio::sync::Mutex<()>,
+    /// Keeps pictures and clicks out of each other's way.
+    pose: Pose,
     /// Number of live consumers of the Chromium screencast: each console
     /// viewer and each recording counts as one. The CDP screencast runs
     /// while this is > 0; it starts on the 0->1 transition and stops on
@@ -1512,6 +1523,9 @@ pub struct Session {
     /// earlier snapshot of the same document still resolves to the node it
     /// named instead of colliding with a newer snapshot's numbering.
     pub refs: Mutex<HashMap<String, i64>>,
+    /// What refs are, for the person who watches an agent act on them. Cleared
+    /// with `refs`.
+    elements: Mutex<HashMap<String, Element>>,
     /// This document's `d` ref per DOM node (backend node id → name), so a
     /// node read twice keeps its name. Cleared with `refs` on navigation.
     dom_names: Mutex<HashMap<i64, String>>,
@@ -1612,20 +1626,6 @@ impl Session {
     pub fn set_viewport(&self, width: u32, height: u32) {
         self.viewport_width.store(width, Ordering::Relaxed);
         self.viewport_height.store(height, Ordering::Relaxed);
-    }
-
-    /// After a picture taken at another scale than the page's. Chromium answers
-    /// before the page is back at its own, and until it painted, a click over a
-    /// frame of another site lands in the page behind it, or nowhere. A page
-    /// that is stuck holds this up no longer than a resize.
-    pub async fn painted_again(&self) {
-        let painted = runtime::EvaluateParams::builder()
-            .expression("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            .await_promise(true)
-            .build()
-            .expect("an expression is all it needs");
-        let painted = self.page.execute(painted);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), painted).await;
     }
 
     /// The viewport, after a resize that is on its way (not one that a page
@@ -2095,12 +2095,15 @@ impl Session {
     /// `density`, described in CSS pixels. Refused (to be
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
-    /// as a frame of the new one.
+    /// as a frame of the new one. With the URL of the page that it is of.
     pub(crate) async fn capture_frame(
         &self,
         quality: i64,
         density: f64,
-    ) -> Result<ScreencastFrameEvent, String> {
+    ) -> Result<(ScreencastFrameEvent, String), String> {
+        // First, as a click that this waits for may scroll the page, or leave it.
+        let posing = self.pose(Some(density)).await;
+        let url = self.tab.url();
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -2170,6 +2173,7 @@ impl Session {
             .await
             .map_err(|_| format!("capture timed out after {limit:?}"))?
             .map_err(|e| format!("capture: {e}"))?;
+        drop(posing);
         let frame = ScreencastFrameEvent {
             data: shot.result.data.clone(),
             metadata: cdp_page::ScreencastFrameMetadata {
@@ -2189,7 +2193,7 @@ impl Session {
         if !self.frame_fits(&frame, &bytes, density) {
             return Err("the capture came out at another size than its viewport".to_string());
         }
-        Ok(frame)
+        Ok((frame, url))
     }
 
     /// Whether a frame's JPEG is the picture its metadata names. In the
@@ -2413,6 +2417,10 @@ impl Session {
     /// state, not document state.
     fn clear_refs(&self) {
         self.refs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.elements
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.dom_names
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2583,6 +2591,7 @@ pub struct Sessions {
     adopted_targets: Mutex<std::collections::HashSet<String>>,
     /// Who has each page.
     holding: holds::Holding,
+    steps_to_tell: steps::ToTell,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
@@ -2616,6 +2625,7 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             holding: holds::Holding::default(),
             saving: Mutex::new(()),
+            steps_to_tell: steps::teller(emitter.clone()),
             recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             previews: Previews::new(&data_dir),
             data_dir,
@@ -2755,6 +2765,7 @@ impl Sessions {
                 pick_counter: AtomicU64::new(0),
                 next_element_id: AtomicU64::new(1),
                 dom_counter: AtomicU64::new(0),
+                steps: Mutex::default(),
                 address: Mutex::new(Address::of(record.url)),
                 title: Mutex::new(record.title),
                 // Older versions kept an icon's address when they could not
@@ -2897,6 +2908,10 @@ impl Sessions {
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
+            let step = request.by_agent.then(|| {
+                let doing = Doing::Navigate(url.to_string());
+                self.agent_does(&tab, doing, &request.conversation_id)
+            });
             session.clear_navigation_error();
             // Before the navigation: the page that opens reports its own address.
             tab.set_location(url, None);
@@ -2919,6 +2934,9 @@ impl Sessions {
                     self.stop(&id, "stopped").await;
                     return Err(error);
                 }
+            }
+            if let Some(step) = step {
+                step.is_over(open_error.is_none());
             }
         }
         Ok((session, open_error, timed_out))
@@ -3119,6 +3137,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),
@@ -3145,6 +3164,7 @@ impl Sessions {
             wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
+            elements: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
             snapshot_keys: Mutex::new(None),
             dom_names: Mutex::new(HashMap::new()),
@@ -3421,6 +3441,7 @@ impl Sessions {
             if session.kind != SessionKind::Launched {
                 continue;
             }
+            self.previews.page_goes(&session.id);
             self.live
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -3518,7 +3539,10 @@ impl Sessions {
     }
 
     pub(crate) async fn emit_updated(&self, tab: &Tab) {
-        let _in_order = self.holding.telling.lock().await;
+        let mut told = self.holding.telling.lock().await;
+        let shown = self.shown(&tab.id);
+        let (holder, asks) = (shown.holder.clone(), shown.asks);
+        told.insert(tab.id.clone(), shown);
         // As of now: its turn may have been long in coming.
         let session = self.get(&tab.id);
         self.emitter
@@ -3530,7 +3554,8 @@ impl Sessions {
                     active: session.is_some(),
                     url: tab.url(),
                     title: tab.title(),
-                    holder: self.holder(&tab.id),
+                    holder,
+                    asks,
                     wrong: session.map_or(0, |session| session.wrong.tell()),
                     timestamp: now_ms(),
                 },
@@ -3594,6 +3619,7 @@ impl Sessions {
             self.stop_inner(id, reason, close_browser).await;
             return;
         }
+        self.previews.page_goes(id);
         self.live
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3692,6 +3718,7 @@ impl Sessions {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of(
                 url.clone().unwrap_or_else(|| "about:blank".to_string()),
             )),
@@ -3724,6 +3751,7 @@ impl Sessions {
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
+            pose: Pose::default(),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             leaving: tokio::sync::watch::Sender::new(None),
             capturing: tokio::sync::Mutex::new(()),
@@ -3750,6 +3778,7 @@ impl Sessions {
             wrong: Wrongs::default(),
             seq: AtomicU64::new(1),
             refs: Mutex::new(HashMap::new()),
+            elements: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
             snapshot_keys: Mutex::new(None),
             dom_names: Mutex::new(HashMap::new()),
@@ -4071,7 +4100,6 @@ impl Sessions {
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
                 let density = session.frame_limits().0;
-                let url = session.tab.url();
                 let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
@@ -4083,7 +4111,7 @@ impl Sessions {
                 match captured {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
-                    Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
+                    Ok((frame, url)) if !session.has_fresh_frame(since) && current(&frame) => {
                         let published = session.publish_frame(Arc::new(frame), density, url).await;
                         tracing::debug!(
                             session_id = %session.id,
@@ -4143,9 +4171,8 @@ impl Sessions {
                 return Some(latest);
             }
             let density = session.frame_limits().0;
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
-            let frame = captured
+            let (frame, url) = captured
                 .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
                 .ok()?;
             let mut slot = session
@@ -4225,11 +4252,10 @@ impl Sessions {
             // and the picture.
             let emulation = session.emulation.lock().await;
             let density = session.sharp_density();
-            let url = session.tab.url();
             let captured = session.capture_frame(self.cast_quality(), density).await;
             drop(emulation);
             match captured {
-                Ok(frame) => {
+                Ok((frame, url)) => {
                     failed = 0;
                     let now = tokio::time::Instant::now();
                     session.rest.captured(&capture, now, || {
@@ -6146,7 +6172,8 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
-    let asks = crate::field::ask::follow(&session, &sessions.emitter);
+    let counted = sessions.holding.asks.clone();
+    let asks = crate::field::ask::follow(&session, &sessions.emitter, counted);
     tasks.extend(asks.await.map_err(|e| format!("what the page asks: {e}"))?);
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
@@ -7182,6 +7209,7 @@ mod tests {
         let soon = || std::thread::sleep(std::time::Duration::from_millis(3));
         let tab = Tab::new("b1", &OpenRequest::default(), None);
         tab.arrive("https://a.example/");
+        soon();
         let first = picture(now());
         assert_eq!(tab.url_of(&first), "https://a.example/");
         soon();
@@ -7194,6 +7222,15 @@ mod tests {
         assert_eq!(tab.url_of(&first), "https://a.example/");
         assert_eq!(tab.url_of(&second), "https://b.example/");
         assert_eq!(tab.url_of(&picture(None)), "https://b.example/");
+        // In the same millisecond, whose part is not known.
+        let came = tab.address().since_ms as f64;
+        let at = |ms: f64| {
+            picture(Some(cdp_network::TimeSinceEpoch::new(
+                (came + ms) / 1_000.0,
+            )))
+        };
+        assert_eq!(tab.url_of(&at(0.9)), "https://a.example/");
+        assert_eq!(tab.url_of(&at(1.1)), "https://b.example/");
     }
 
     // Prevents: a thumbnail refused by a setting that the browser about to be
@@ -7516,6 +7553,7 @@ mod tests {
             pick_counter: AtomicU64::new(0),
             next_element_id: AtomicU64::new(1),
             dom_counter: AtomicU64::new(0),
+            steps: Mutex::default(),
             address: Mutex::new(Address::of(url.to_string())),
             title: Mutex::new(title.to_string()),
             favicon: Mutex::new(String::new()),

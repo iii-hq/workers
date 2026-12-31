@@ -450,6 +450,8 @@ prompt) whenever:
   (`approval_filesystem_access_denied/<session_id>`);
 - the call has already been re-asked `grant_reask_limit` times (default `3`,
   configurable — see below);
+- the call's own card still waits for an answer: only an allowed call asks for a
+  folder;
 - the call was already released for this dir: it carries the dir and is refused
   all the same, or it cannot carry it (a session with no folder of its own: the
   harness stamps no scope there);

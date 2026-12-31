@@ -2,6 +2,7 @@ import { type IiiError, iii } from '@iii-dev/native-ui'
 import type { ChatEvent } from '../../ui/src/api'
 
 export type * from '../../ui/src/api'
+export { inside, lockedWords, onlyLooks } from '../../ui/src/api'
 
 /** Calls a function of the worker, `message::send` for `chat-client::message::send`. */
 export async function call<T>(name: string, payload: object = {}, timeoutMs = 30_000): Promise<T> {
