@@ -170,7 +170,10 @@ export function FunctionsPage({
     if (fresh.size === 0) return
     setArrived(fresh)
     const timer = window.setTimeout(() => setArrived(new Set()), 2000)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      setArrived(new Set())
+    }
   }, [functions])
 
   const runtimeOf = useMemo(() => {
@@ -548,6 +551,7 @@ function RecentCalls({
   useEffect(
     () => () => {
       if (scrollTimer.current !== null) window.clearTimeout(scrollTimer.current)
+      setHeld(null)
     },
     [],
   )
@@ -699,10 +703,14 @@ function FunctionDocument({
   const [tab, setTab] = useState<DocTab>('contract')
   const [prefill, setPrefill] = useState<{ value: unknown; nonce: number }>()
 
-  useEffect(() => {
+  // Compared while rendering, not in an effect: effects also run when the page
+  // comes back to the screen, and would leave the open tab.
+  const [shown, setShown] = useState(functionId)
+  if (shown !== functionId) {
+    setShown(functionId)
     setTab('contract')
     setPrefill(undefined)
-  }, [functionId])
+  }
 
   // Replaying from the calls tab hands the recorded input to the Run
   // editor and moves the operator there — the whole point of the button.
