@@ -4,7 +4,7 @@ import { realBackend } from './real'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
-it('reads which chat queued a message, and ignores a sender it does not know', async () => {
+it('reads which chat queued a message, and says so of a sender it does not know', async () => {
   const row = (entry_id: string, sender?: unknown) => ({
     id: entry_id,
     session_id: 's',
@@ -27,7 +27,7 @@ it('reads which chat queued a message, and ignores a sender it does not know', a
   expect(rows?.map((r) => r.sender)).toEqual([
     { kind: 'session', sessionId: 's_1', title: 'Fix login' },
     { kind: 'session', sessionId: 's_2' },
-    undefined,
+    { kind: 'unknown' },
     undefined,
   ])
 })
