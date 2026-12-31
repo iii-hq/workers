@@ -89,6 +89,9 @@
 - **The keys a phone's keyboard doesn't have:** while the shared terminal has the focus on a touch
   screen, a row under it has Esc, Ctrl, Alt, Tab, ^C, the arrows and a few characters. Ctrl and Alt
   are for the next key. On an iPhone the terminal stays above the keyboard.
+- **Copy from a terminal on a phone.** Rest a finger on a word or an address to mark it, move the
+  finger for more, and tap Copy. An address over several lines is copied in one piece. Until now a
+  finger could only scroll there.
 - **The shared terminal can open files:** with `files`, a path in the output is a link once the page
   has said that the file is there.
 - **A button for a page in the chat's header.** A worker page that belongs to a chat can ask for

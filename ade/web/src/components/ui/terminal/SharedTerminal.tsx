@@ -639,7 +639,12 @@ export function SharedTerminal({
         className,
       )}
     >
-      <TouchCopy onMarked={onMarked} read={readMark} clear={clearMark} />
+      <TouchCopy
+        terminal={mountRef}
+        onMarked={onMarked}
+        read={readMark}
+        clear={clearMark}
+      />
       <TouchKeys
         terminal={mountRef}
         modifier={modifier}

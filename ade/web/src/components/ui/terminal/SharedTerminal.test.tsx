@@ -677,7 +677,20 @@ describe("the keys beside a phone's keyboard", () => {
       )
     expect(copy()).toBeUndefined()
     surfaces[0].getSelection.mockReturnValue('https://example.com')
-    act(() => surfaces[0].options.onSelectionChange())
+    const node = container.querySelector<HTMLElement>('[data-terminal]')
+    if (node) node.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600)
+    // In the half where the finger is not.
+    for (const [clientY, where] of [
+      [20, 'bottom-16'],
+      [580, 'top-2'],
+    ] as const) {
+      const down = new MouseEvent('pointerdown', { clientY })
+      act(() => {
+        node?.dispatchEvent(down)
+        surfaces[0].options.onSelectionChange()
+      })
+      expect(copy()?.classList.contains(where)).toBe(true)
+    }
     await act(async () => copy()?.click())
     expect(writeText).toHaveBeenCalledWith('https://example.com')
     expect(surfaces[0].clearSelection).toHaveBeenCalled()
