@@ -3,7 +3,7 @@
    drives git through node APIs (see git-host.ts). */
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -418,7 +418,9 @@ describe('a submodule', () => {
     commit(repo, 'a.txt', 'more\n', 'more')
     conflicting('merge', 'without')
     write('a.txt', 'both\n')
-    await commitPaths(await everything())
+    // git leaves its folder, which is an unversioned row of its own now, unticked.
+    expect(existsSync(join(repo, 'lib', 'l.txt'))).toBe(true)
+    await commitPaths(['.gitmodules', 'a.txt', 'lib'])
     expect(sh(repo, 'ls-tree', '--name-only', 'HEAD').split('\n')).not.toContain('lib')
   })
 })
