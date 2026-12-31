@@ -1,4 +1,7 @@
-import { AFTER_RESTART_DESCRIPTION, AFTER_RESTART_TITLE } from '@/lib/after-restart'
+import {
+  AFTER_RESTART_DESCRIPTION,
+  AFTER_RESTART_TITLE,
+} from '@/lib/after-restart'
 import type { SettingsSearchField } from './settings-search'
 
 /**
