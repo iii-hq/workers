@@ -235,10 +235,14 @@ async fn site() -> std::net::SocketAddr {
     own
 }
 
-/// Every frame with a name in the browser: where it is, and where it did not
-/// get. Also of a frame with a process of its own, which its page's frames are
+/// Of a frame that did not get where it was sent: who refused it, in Chromium's
+/// words. The worker's own refusal is this one.
+const BY_THE_WORKER: &str = "ERR_BLOCKED_BY_CLIENT";
+
+/// Every frame with a name in the browser: where it is, where it did not get, and
+/// why. Also of a frame with a process of its own, which its page's frames are
 /// without: one of another site, and in Chrome 158 one whose request was refused.
-async fn frames(browser: &CdpClient) -> HashMap<String, (String, String)> {
+async fn frames(browser: &CdpClient) -> HashMap<String, (String, String, String)> {
     let ask = async |method: &str, params: Value| -> Value {
         let answer = browser.send(method, params).expect("the browser is there");
         answer.await.unwrap_or_default()
@@ -253,37 +257,59 @@ async fn frames(browser: &CdpClient) -> HashMap<String, (String, String)> {
         let Some(session) = attached["sessionId"].as_str() else {
             continue;
         };
-        let tree = browser
-            .session(session)
-            .send("Page.getFrameTree", json!({}))
-            .expect("the browser is there");
-        let mut trees = vec![tree.await.unwrap_or_default()["frameTree"].take()];
+        let page = browser.session(session);
+        let of_page = async |method: &str, params: Value| -> Value {
+            let answer = page.send(method, params).expect("the browser is there");
+            answer.await.unwrap_or_default()
+        };
+        let mut tree = of_page("Page.getFrameTree", json!({})).await;
+        let mut trees = vec![tree["frameTree"].take()];
         while let Some(mut tree) = trees.pop() {
             if let Some(children) = tree["childFrames"].as_array_mut() {
                 trees.append(children);
             }
             let text = |key: &str| tree["frame"][key].as_str().unwrap_or_default().to_string();
-            if !text("name").is_empty() {
-                found.insert(text("name"), (text("url"), text("unreachableUrl")));
+            if text("name").is_empty() {
+                continue;
             }
+            let mut why = String::new();
+            if !text("unreachableUrl").is_empty() {
+                let world = json!({ "frameId": text("id"), "worldName": "why" });
+                let world = of_page("Page.createIsolatedWorld", world).await;
+                let read = json!({
+                    "contextId": world["executionContextId"],
+                    "returnByValue": true,
+                    "expression": "document.documentElement.outerHTML.match(/ERR_[A-Z_]+/)?.[0] ?? ''",
+                });
+                let read = of_page("Runtime.evaluate", read).await;
+                why = read["result"]["value"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+            found.insert(text("name"), (text("url"), text("unreachableUrl"), why));
         }
         ask("Target.detachFromTarget", json!({ "sessionId": session })).await;
     }
     found
 }
 
-/// Until the frame `name` was refused `address`. It never gets there meanwhile.
+/// Until the worker refused the frame `name` its way to `address`. It never gets
+/// there meanwhile. Chromium lets no page show its control page in a frame either,
+/// but it asks for it first: that refusal is another one, and not enough here.
 async fn is_refused(browser: &CdpClient, name: &str, address: &str) {
     let mut last = HashMap::new();
     for _ in 0..200 {
         last = frames(browser).await;
-        for (url, _) in last.values() {
+        for (url, ..) in last.values() {
             assert!(!url.contains("/json/"), "{name}: {last:?}");
         }
-        if let Some((url, unreachable)) = last.get(name)
+        if let Some((url, unreachable, why)) = last.get(name)
             && url.starts_with("chrome-error:")
             && unreachable == address
+            && !why.is_empty()
         {
+            assert_eq!(why, BY_THE_WORKER, "{name}: {last:?}");
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
