@@ -169,6 +169,15 @@
 
 ### Fixed
 
+- **A worker that runs for long doesn't end up asking about every call.** What a
+  conversation runs reaches the internet through the worker's proxy. When a program
+  was gone and the server it had talked to never closed its side, the proxy kept both
+  sockets for good. At 1024 open files, the usual limit on Linux, the worker could no
+  longer read its permission rules, and Claude Code asked the person about every
+  call, in every conversation, even with Skip permission prompts on. Such a
+  connection now ends after a minute without a byte.
+- **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
+  macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
   signed in from the app and nobody had opened it yet, the yes on the folder card
   led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
