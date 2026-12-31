@@ -45,6 +45,8 @@ export function MoreSheet(props: {
   /** Whether it is recorded now, and how many recordings of it there are. */
   recording: boolean
   recordings: number
+  /** It is about to begin or to end: neither can be asked for. */
+  recordBusy: boolean
   open: boolean
   acts: Acts
   run: (act: () => unknown) => void
@@ -85,7 +87,7 @@ export function MoreSheet(props: {
             testTag="more-record"
             icon={props.recording ? 'circle-stop' : 'film'}
             text={props.recording ? 'Stop' : 'Record'}
-            enabled={online()}
+            enabled={online() && !props.recordBusy}
             onPress={leave(acts.record)}
           />
         </Row>

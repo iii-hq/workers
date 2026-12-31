@@ -39,6 +39,8 @@ export interface BarsProps {
   /** Records the page, or stops that; where there is room for a button of it. */
   onRecord?: () => void
   recording?: boolean
+  /** It is about to begin or to end: neither can be asked for. */
+  recordBusy?: boolean
   /** To the tabs, or their panel. Absent: they are in view. */
   onTabs?: () => void
 }
@@ -177,7 +179,7 @@ function AddressBar(props: BarsProps) {
                 icon={props.recording ? 'circle-stop' : 'film'}
                 label={props.recording ? 'Stop recording' : 'Record this page'}
                 tone={props.recording ? 'danger' : 'muted'}
-                enabled={online()}
+                enabled={online() && !props.recordBusy}
                 onPress={() => props.onRecord?.()}
               />
             </Show>

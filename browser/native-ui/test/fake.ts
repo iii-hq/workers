@@ -50,6 +50,9 @@ export const film = (r: Payload): Payload => ({
   ...r,
 })
 
+/** A part of a video as the worker gives it, 768 KiB at the most, in characters of base64. */
+const CHUNK = ((768 * 1024) / 3) * 4
+
 export class FakeBrowser {
   tabs: FakeTab[]
   next = 1
@@ -66,10 +69,10 @@ export class FakeBrowser {
   recordings: Payload[] = []
   /** Whether the machine has what makes a video. */
   ffmpeg = true
-  /** The bytes of every video, in base64. */
+  /** The bytes of every video, in base64: as many as the `size_bytes` of one that is read, or it is another file. */
   video = 'AAAA'
   /** As much of it as one call reads, in base64. */
-  chunk = 8
+  chunk = CHUNK
   /** What is wherever a page is held. */
   part: Payload | null = null
   /** Where the link there goes; empty: it is none. */
@@ -271,7 +274,9 @@ export class FakeBrowser {
       case 'browser::recording::read': {
         this.recorded(p.recording_id)
         const at = ((p.offset ?? 0) / 3) * 4
-        return { data: this.video.slice(at, at + this.chunk), size: this.video.length, mime: 'video/mp4' }
+        const size = (this.video.length / 4) * 3 - (this.video.match(/=*$/)?.[0].length ?? 0)
+        const data = this.video.slice(at, at + Math.min(this.chunk, CHUNK))
+        return { data, size, mime: 'video/mp4' }
       }
       case 'browser::recording::keep': {
         const kept = { bucket: p.bucket ?? 'studio', key: `recordings/${p.recording_id}.mp4`, kept_ms: 5 }

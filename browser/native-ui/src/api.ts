@@ -616,9 +616,9 @@ export const browser = {
         poster: text(r?.poster),
       }),
     ),
-  /** A part of its video, in base64. */
+  /** A part of its video, in base64, and how many bytes all of it has. */
   readRecording: (id: string, offset: number) =>
-    call<{ data?: string; mime?: string }>('recording::read', { recording_id: id, offset }),
+    call<{ data?: string; size?: number; mime?: string }>('recording::read', { recording_id: id, offset }),
   /** Puts a copy of it in Storage, which may take longer than an answer is waited for: {@link EVENT.recording} says it too. */
   keepRecording: (id: string, bucket?: string) =>
     call<unknown>('recording::keep', compact({ recording_id: id, bucket }), LONGEST),

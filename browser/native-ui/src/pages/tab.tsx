@@ -509,10 +509,15 @@ export function TabPage(props: TabPageProps) {
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
       [{ label: 'Picture', icon: 'camera' }, screenshot],
-      // What it says is what it does, though somebody records the page while the menu is there.
-      filming()
-        ? [{ label: 'Stop recording', icon: 'circle-stop' }, () => stopRecording(tab.id)]
-        : [{ label: 'Record', icon: 'film' }, () => record(tab)],
+      // What it says is what it does, though somebody records the page while the menu is there. Neither is there while
+      // a recording is about to begin or to end: an item of a menu can't be disabled.
+      ...((filming()?.busy
+        ? []
+        : [
+            filming()
+              ? [{ label: 'Stop recording', icon: 'circle-stop' }, () => stopRecording(tab.id)]
+              : [{ label: 'Record', icon: 'film' }, () => record(tab)],
+          ]) as [MenuAction, () => unknown][]),
       ...(filmed()
         ? ([[{ label: 'Recordings', icon: 'file-video', hint: String(filmed()) }, acts.recordings]] as [
             MenuAction,
@@ -632,6 +637,7 @@ export function TabPage(props: TabPageProps) {
       away={(!over && !desk() && !wide() && tab.keyboard()) || barAway()}
       onRecord={kind === 'desk' ? () => void run(tab, acts.record) : undefined}
       recording={filming() !== undefined}
+      recordBusy={filming()?.busy !== undefined}
       onMenu={
         own
           ? (anchor) => {
@@ -680,6 +686,7 @@ export function TabPage(props: TabPageProps) {
           title={title()}
           recording={filming() !== undefined}
           recordings={filmed()}
+          recordBusy={filming()?.busy !== undefined}
           open={more() && !tab.closed()}
           acts={acts}
           run={(act) => void run(tab, act)}

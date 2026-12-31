@@ -49,15 +49,16 @@ const fileName = (rec: Recording) =>
 /** Its bytes, read in parts, for the iii app to give on. Null once nobody `wants` them any more. */
 export async function fileOf(rec: Recording, wants: () => boolean) {
   const parts: string[] = []
-  for (let read = 0; read < rec.bytes; ) {
-    const { data } = await browser.readRecording(rec.id, read)
+  let read = 0
+  do {
+    const { data, size } = await browser.readRecording(rec.id, read)
     if (!wants()) return null
-    // A part in the middle that isn't whole can't be joined to the next.
-    if (!data || (data.includes('=') && read + bytesOf(data) < rec.bytes))
+    read += data ? bytesOf(data) : 0
+    // Nothing came, the file is no more the one that was listed, or a part in the middle can't be joined to the next.
+    if (!data || size !== rec.bytes || (data.includes('=') && read < size))
       throw new Error("The video couldn't be read whole")
     parts.push(data)
-    read += bytesOf(data)
-  }
+  } while (read < rec.bytes)
   return { data: parts.join(''), mime: rec.format === 'webm' ? 'video/webm' : 'video/mp4', filename: fileName(rec) }
 }
 

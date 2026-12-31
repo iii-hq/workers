@@ -113,8 +113,51 @@ describe('while a page is recorded', () => {
     expect(exists(host, 'recorder-stop')).toBe(false)
     await host.press('recorder-who')
     await host.press('tab-menu')
+    // Nothing can be stopped yet: it is faint, and the sheet stays where it is for a press on it.
+    const tone = () => host.findAll({ type: 'Text' }).find((n) => n.props?.text === 'Stop' && n.props?.role === 'small')
+    expect(tone()?.props?.tone).toBe('faint')
     await host.press('more-record')
+    expect(isOpen(host, 'more')).toBe(true)
+    await fake.release('browser::recording::start')
+    await host.settle()
+    expect(tone()?.props?.tone ?? 'default').toBe('default')
     expect(calls(host, 'start')).toHaveLength(1)
+    await host.press('more-record')
+    expect(calls(host, 'stop')).toHaveLength(1)
+  })
+
+  it.each([
+    ['about to begin', 'start'],
+    ['about to end', 'stop'],
+  ])('a computer has no way to stop it that does nothing: %s', async (_, held) => {
+    const { host, fake } = await opened({ env: MAC })
+    if (held === 'stop') await host.press('record')
+    fake.hold(`browser::recording::${held}`)
+    await host.press('record')
+    expect(props(host, 'record').enabled).toBe(false)
+    await host.press('tab-menu')
+    const items = (host.menus.at(-1) as { actions: { label: string }[] }).actions.map((a) => a.label)
+    expect(items).toContain('Picture')
+    expect(items).not.toContain('Record')
+    expect(items).not.toContain('Stop recording')
+    await fake.release(`browser::recording::${held}`)
+    await host.settle()
+    if (held === 'stop') await host.back()
+    expect(props(host, 'record').enabled).not.toBe(false)
+  })
+
+  it('nor has its page, where it is heard of before the start answers', async () => {
+    const { host, fake } = await opened({ env: { windowClass: 'wide' } })
+    fake.hold('browser::recording::start')
+    await record(host)
+    fake.recordings = [film({ session_id: 's1', ...running() })]
+    await fake.tell('r1', 'started')
+    await host.press('recordings')
+    await host.itemPress('recordings-list', 'r1')
+    expect(props(host, 'recording-stop').loading).toBe(true)
+    await fake.release('browser::recording::start', { recording_id: 'r1' })
+    await host.settle()
+    expect(props(host, 'recording-stop').loading ?? false).toBe(false)
   })
 
   it('an agent’s is told by its conversation, and is stopped only after a question', async () => {
@@ -771,6 +814,7 @@ describe('a recording', () => {
   it('is shared whole, put together from its parts', async () => {
     const { host, fake } = await seen({ of: { size_bytes: 14 } })
     fake.video = 'AAAABBBBCCCCDDDDEEE='
+    fake.chunk = 8
     await host.press('recording-share')
     expect(calls(host, 'read').map((p) => p.offset)).toEqual([0, 6, 12])
     expect(host.shared).toEqual([
@@ -786,22 +830,20 @@ describe('a recording', () => {
     const bytes = 6_000_000
     const { host, fake } = await seen({ of: { size_bytes: bytes } })
     fake.video = 'A'.repeat((bytes / 3) * 4)
-    fake.chunk = 1_048_576
     await host.press('recording-share')
     expect(calls(host, 'read')).toHaveLength(8)
     expect((host.shared[0] as { data: string }).data.length).toBe(8_000_000)
     expect(host.failed).toBeFalsy()
   })
 
-  it('isn’t shared when a part of it is missing, nor once the person left', async () => {
+  it('isn’t shared when a part of it is cut, nor once the person left', async () => {
     const { host, fake } = await seen({ of: { size_bytes: 14 } })
-    fake.video = 'AAAABBB='
+    fake.overrides['browser::recording::read'] = () => ({ data: 'AAAABBB=', size: 14, mime: 'video/mp4' })
     await host.press('recording-share')
     expect(host.shared).toEqual([])
     expect(host.toasts.at(-1)?.text).toBe("The video couldn't be read whole")
-    fake.video = ''
-    await host.press('recording-share')
-    expect(host.toasts).toHaveLength(2)
+    expect(calls(host, 'read')).toHaveLength(1)
+    delete fake.overrides['browser::recording::read']
     fake.video = 'AAAABBBBCCCCDDDDEEE='
     fake.hold('browser::recording::read')
     await host.press('recording-share')
@@ -809,6 +851,39 @@ describe('a recording', () => {
     await fake.release('browser::recording::read')
     await host.settle()
     expect(host.shared).toEqual([])
+  })
+
+  it.each([
+    ['nothing came', { size_bytes: 14 }, ''],
+    ['it is empty', { size_bytes: 0 }, ''],
+    ['the file is longer than was listed', { size_bytes: 12 }, 'AAAABBBBCCCCDDDDEEEE'],
+    ['the file is shorter', { size_bytes: 15 }, 'AAAABBBBCCCCDDDD'],
+    ['it was listed as empty', { size_bytes: 0 }, 'AAAA'],
+  ])('isn’t shared when it can’t be had whole: %s', async (_, of, video) => {
+    const { host, fake } = await seen({ of })
+    fake.video = video
+    fake.chunk = 8
+    await host.press('recording-share')
+    expect(host.shared).toEqual([])
+    expect(host.toasts.map((t) => t.text)).toEqual(["The video couldn't be read whole"])
+    // It is known with the first part: the rest isn't read for nothing.
+    expect(calls(host, 'read')).toHaveLength(1)
+  })
+
+  it.each([
+    ['cancelled', []],
+    ['failed', ['The disk is full']],
+  ])('a download that the person gives up is nothing that happened, a failed one is told: %s', async (code, says) => {
+    const { host } = await seen({ env: MAC, of: { size_bytes: 3 } })
+    // The iii app asks where to; it answers with this in place of a path.
+    host.saved.push = () => {
+      void host.fail(host.requests.at(-1)?.reqId as number, code, 'The disk is full')
+      return 0
+    }
+    await host.press('recording-share')
+    expect(host.requests.at(-1)?.method).toBe(code === 'cancelled' ? 'saveFile' : 'toast')
+    expect(host.toasts.map((t) => t.text)).toEqual(says)
+    expect(props(host, 'recording-share').loading ?? false).toBe(false)
   })
 
   it('on a computer is downloaded, and says to where', async () => {
@@ -886,10 +961,46 @@ describe('a recording', () => {
     expect(host.dialogs.at(-1)).toMatchObject({ title: 'Delete this recording?', message: says })
     expect(calls(host, 'delete')).toEqual([])
     yes = true
+    const read = calls(host, 'get').length
     await host.press('recording-delete')
     expect(fake.recordings).toEqual([])
+    expect(calls(host, 'get')).toHaveLength(read)
     expect(exists(host, 'recording')).toBe(false)
     expect(exists(host, 'recordings-page')).toBe(true)
+  })
+
+  it('is as it is now after a no, though it changed while that was asked', async () => {
+    let meanwhile = async () => {}
+    const confirm = async () => {
+      await meanwhile()
+      return false
+    }
+    const { host, fake } = await seen({ ui: { confirm } })
+    meanwhile = async () => {
+      fake.recordings[0].kept = { bucket: 'studio', key: 'a.mp4' }
+      await fake.tell('r1', 'kept')
+    }
+    await host.press('recording-delete')
+    await host.settle()
+    expect(words(host, 'recording-save')).toBe('In Storage')
+    meanwhile = async () => {
+      fake.recordings = []
+      await fake.tell('r1', 'deleted')
+    }
+    await host.press('recording-delete')
+    await host.settle()
+    expect(exists(host, 'recording-gone')).toBe(true)
+  })
+
+  it('that couldn’t be deleted is read again too', async () => {
+    const { host, fake } = await seen({ ui: { confirm: () => true } })
+    fake.overrides['browser::recording::delete'] = () => {
+      fake.recordings = []
+      return Promise.reject(new HostError('invocation_failed', 'It is gone already'))
+    }
+    await host.press('recording-delete')
+    expect(host.toasts.at(-1)?.text).toBe('It is gone already')
+    expect(exists(host, 'recording-gone')).toBe(true)
   })
 
   it('at a place of its maker’s choosing only leaves the list', async () => {

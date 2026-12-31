@@ -111,9 +111,11 @@ export function RecordingPage(props: { params: JsonObject }) {
     try {
       await act()
     } catch (err) {
-      const late = what === 'save' && err instanceof IiiError && err.code === 'timeout'
-      if (late) iii.ui.toast('It is still being copied. It says here when it is in Storage')
-      else iii.ui.toast(readable(err), 'error')
+      const code = err instanceof IiiError ? err.code : null
+      if (what === 'save' && code === 'timeout')
+        iii.ui.toast('It is still being copied. It says here when it is in Storage')
+      // The person thought better of it, where the iii app asked them: nothing happened.
+      else if (code !== 'cancelled') iii.ui.toast(readable(err), 'error')
     } finally {
       setBusy(null)
     }
@@ -135,8 +137,9 @@ export function RecordingPage(props: { params: JsonObject }) {
       if (!desk()) await iii.share(file)
       else iii.ui.toast(`Saved to ${(await iii.saveFile(file)).path}`, 'success')
     })
-  const remove = (r: Recording) =>
-    run('delete', async () => {
+  const remove = async (r: Recording) => {
+    let deleted = false
+    await run('delete', async () => {
       const who = whoOf(r)
       const said = [
         isYours(r) ? '' : who ? `It was recorded by ${who}.` : 'It was not begun on this device.',
@@ -151,8 +154,12 @@ export function RecordingPage(props: { params: JsonObject }) {
       })
       if (!ok) return
       await browser.deleteRecording(r.id)
+      deleted = true
       if (here) page.pop()
     })
+    // What was heard of it meanwhile was left out.
+    if (!deleted && here) await load()
+  }
 
   const talk = (r: Recording) => madeIn(r) ?? talkOf(r.tab)
 
@@ -322,7 +329,7 @@ function Making(props: { rec: Recording }) {
             testTag="recording-stop"
             small
             enabled={iii.env.online}
-            loading={film()?.busy === 'stopping'}
+            loading={film()?.busy !== undefined}
             onPress={() => void stopRecording(props.rec.tab, true)}
           >
             Stop
