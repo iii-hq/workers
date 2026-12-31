@@ -130,6 +130,20 @@ pub(crate) fn own_defaults(config: &Config, cwd: Option<&Path>) -> Option<String
 }
 
 impl Worker {
+    /// The person's settings files Claude Code reads in the conversation `id`,
+    /// the one that wins first. A delegated one, and one with limits, starts
+    /// without the flag that chooses them.
+    pub(crate) fn persons_files(&self, id: &str) -> Vec<PathBuf> {
+        let (cwd, held) = self
+            .with(id, |s| (s.cwd.clone(), s.delegated || s.limited))
+            .unwrap_or_default();
+        let mut config = self.claude_config(id);
+        if held {
+            config.claude_args.retain(|arg| arg == "--restricted");
+        }
+        env_files(&config, (!cwd.is_empty()).then_some(Path::new(&cwd)))
+    }
+
     /// The base of what `iii call` sends in the conversation `id`: its id for
     /// each function that takes the caller's, with the person's own. An
     /// engine that doesn't list its functions in `WITHIN` leaves the person's
@@ -188,9 +202,8 @@ impl Worker {
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         settings["env"][DEFAULTS] = json!(defaults);
         if let Some(auto) = auto_compact {
-            let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
-            let files = crate::cli::rules::settings_files(&cwd, &self.claude_config(id));
-            auto.apply(&mut settings, &crate::cli::window::own_settings(&files));
+            let own = crate::cli::window::own_settings(&self.persons_files(id));
+            auto.apply(&mut settings, &own);
         }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
@@ -1237,6 +1250,51 @@ esac
         }
         assert_eq!(whose(&config, &main.join("shop")).as_deref(), Some("main"));
         assert!(crate::cli::check::local_folders(&near).contains(&main));
+    }
+
+    // Prevents: a size nobody chose hiding the one the person set where only
+    // a worktree reads it, and one from a file Claude Code doesn't read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_size_nobody_chose_looks_where_claude_code_does() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let main = root.join("acme-web");
+        let tree = root.join("acme-web-gift-cards");
+        let gitdir = main.join(".git/worktrees/gift-cards");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        let s = crate::cli::sess::Sess::new("s_ana", &tree.to_string_lossy());
+        w.world().sessions.insert("s_ana".into(), s);
+        let auto = json!({ "auto_compact": { "tokens": 400_000, "default": true } });
+        let auto = crate::cli::window::AutoCompact::from_turn(&auto);
+        assert!(auto.is_some());
+        let window = || -> Value {
+            w.write_conversation_settings("s_ana", None, "", auto)
+                .unwrap();
+            let file = w.config.conversation_settings_file("s_ana");
+            let settings: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"].clone()
+        };
+        assert_eq!(window(), "");
+        let theirs = main.join(".claude/settings.local.json");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        let set = json!({ "env": { "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600000" } });
+        std::fs::write(&theirs, set.to_string()).unwrap();
+        assert_eq!(window(), "600000");
+
+        // Without the flag again where Claude Code starts without it.
+        let mut config = w.config.clone();
+        config.claude_args = vec!["--setting-sources".into(), "user".into()];
+        let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+        for (delegated, limited) in [(false, false), (true, false), (false, true)] {
+            let mut s = crate::cli::sess::Sess::new("s_ana", &tree.to_string_lossy());
+            (s.delegated, s.limited) = (delegated, limited);
+            w.world().sessions.insert("s_ana".into(), s);
+            let reads = w.persons_files("s_ana").contains(&theirs);
+            assert_eq!(reads, delegated || limited);
+        }
     }
 
     // Prevents: a file of the folder that adds to a call what the card about

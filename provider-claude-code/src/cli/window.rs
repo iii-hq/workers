@@ -115,13 +115,13 @@ impl Worker {
         let config = self.claude_config(id);
         let told = self.with(id, |s| {
             let launch = s.launch.as_ref()?;
-            launch.auto_compact.map(|_| s.cwd.clone())
+            launch.auto_compact
         });
-        let Some(cwd) = told.flatten() else {
+        if told.flatten().is_none() {
             return catalog::context_window(&config.config_dir, model);
-        };
+        }
         let mut files = vec![self.config.conversation_settings_file(id)];
-        files.extend(crate::cli::rules::settings_files(&cwd, &config));
+        files.extend(self.persons_files(id));
         window_of(&own_settings(&files), model)
     }
 }
