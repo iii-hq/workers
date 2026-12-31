@@ -15,6 +15,7 @@ import {
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
+import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { formatMention } from '@/lib/mentions/token'
@@ -94,6 +95,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
 
+  // An agent with rules of its own about requests shows those instead.
+  const { permissions } = options
+  const modeDecides =
+    permissions.shown && !(options.agent && requestsRule(options.agent.view))
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
   useModelChords(shellRef, models, {
@@ -319,16 +324,21 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     <AgentOptionsMenu
                       options={options.agent}
                       running={send.streaming}
+                      permissionMode={
+                        permissions.shown && !permissions.loading
+                          ? permissions.mode
+                          : null
+                      }
                       disabled={chat.blocked}
                     />
                   </Fold>
                 ) : null}
-                {!phone && options.permissions.shown ? (
+                {!phone && modeDecides ? (
                   <Fold name="permissions">
                     <PermissionModePicker
-                      value={options.permissions.mode}
-                      onChange={options.permissions.onChange}
-                      disabled={locked || options.permissions.loading}
+                      value={permissions.mode}
+                      onChange={permissions.onChange}
+                      disabled={locked || permissions.loading}
                     />
                   </Fold>
                 ) : null}
@@ -368,9 +378,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           model={models.selected}
           modelOptions={models.options}
           catalogLoading={models.loading}
-          permissionMode={options.permissions.mode}
-          permissionModeLoading={options.permissions.loading}
-          showPermissionMode={options.permissions.shown}
+          permissionMode={permissions.mode}
+          permissionModeLoading={permissions.loading}
+          showPermissionMode={modeDecides}
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}
@@ -388,7 +398,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onMemoryBankChange={options.memory.onChange}
           onWorkingDirChange={folder.onChange}
           onThinkingLevelChange={models.onThinkingLevelChange}
-          onPermissionModeChange={options.permissions.onChange}
+          onPermissionModeChange={permissions.onChange}
           attachDisabled={state.blocked}
           controls={workers.controls}
           agentOptions={options.agent}

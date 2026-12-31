@@ -419,6 +419,23 @@ it('is off too when that file is gone before the chat can send', async () => {
   expect(field().textContent).toContain('look')
 })
 
+it('leaves the permission mode to an agent with a rule of its own', async () => {
+  const fold = () => document.querySelector('[data-fold="permissions"]')
+  const agent = (view: object) => ({
+    agentOptions: {
+      view: { rev: 1, options: [], asks: false, ...view },
+      error: null,
+      refresh: vi.fn(),
+      pick: vi.fn(),
+      reset: vi.fn(),
+    } as unknown as Props['agentOptions'],
+  })
+  await render(agent({}))
+  expect(fold()).not.toBeNull()
+  await render(agent({ asks: true }))
+  expect(fold()).toBeNull()
+})
+
 it('is off with a Stop, but not one that is sent while it stops', async () => {
   await render({ initialText: 'look' })
   const arrive = slowly()
