@@ -72,3 +72,13 @@ it('still makes it when the line goes before that', () => {
   // From here on the list corrects by itself again.
   expect(keeper.takes(10)).toBe(false)
 })
+
+it('leaves a jump where it landed', () => {
+  keeper.letGo()
+  // The rows around it are drawn, and the list corrects for them by itself.
+  lineAt -= 500
+  expect(keeper.takes(-12)).toBe(false)
+  scroller.dispatchEvent(new Event('scroll'))
+  resized()
+  expect(move).not.toHaveBeenCalled()
+})

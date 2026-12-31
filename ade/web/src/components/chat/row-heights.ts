@@ -1,12 +1,23 @@
 import type { FlatTimelineRow } from './transcript-window'
 
 /** The reading column, until a drawn row says how wide it really is. */
-const COLUMN_PX = 760
-/** Prose is 15 on 25.5; a proportional letter is about half its size wide. */
-const LINE_PX = 25.5
-const LETTER_PX = 7
+const COLUMN_PX = 736
+/** Prose is 14 on 22.75; a letter is 6.6 wide, and the ends of lines lose some. */
+const LINE_PX = 22.75
+const LETTER_PX = 6.7
+/** Code is 13 on 17.875, and wraps too. Its block has a header and padding. */
+const CODE_LINE_PX = 17.875
+const CODE_LETTER_PX = 7.8
+const CODE_BLOCK_PX = 58
+/** What a block of code has beside its lines, left and right. */
+const CODE_SIDES_PX = 31
+/** The space over a reply's footer, and the footer. */
+const FOOTER_PX = 38
 /** One gap between two rows: every slot holds one. */
-const GAP_PX = 32
+const GAP_PX = 16
+/** A long question shows this much of itself, and a button (`FoldedText`). */
+const FOLDED_PX = 176
+const FOLD_BUTTON_PX = 38
 /** A row's measured height against its guess. Past this it says nothing about
  *  the next row of its kind: a picture, a folded card, an empty reply. */
 const MOST_OFF = 4
@@ -14,29 +25,35 @@ const MOST_OFF = 4
 const MOST_WEIGHT_PX = 2000
 
 /**
- * About how high a text is drawn. It wraps line by line, a blank line is half
- * a line of space, and code doesn't wrap. No layout is read, so a chat of
- * thousands of rows can be guessed in one go.
+ * About how high a text is drawn. It wraps line by line, and a blank line is
+ * half a line of space. No layout is read, so a chat of thousands of rows can be
+ * guessed in one go.
  */
 export function guessTextHeight(text: string, width: number): number {
   const letters = Math.max(12, Math.floor(width / LETTER_PX))
-  let lines = 0
+  const codeLetters = Math.max(
+    12,
+    Math.floor((width - CODE_SIDES_PX) / CODE_LETTER_PX),
+  )
+  let height = 0
   let code = false
   for (let start = 0; start < text.length; ) {
     let end = text.indexOf('\n', start)
     if (end === -1) end = text.length
     if (text.startsWith('```', start)) {
       code = !code
-      // The block's header, its padding and the space around it.
-      if (code) lines += 3
+      if (code) height += CODE_BLOCK_PX
+    } else if (code) {
+      height +=
+        Math.max(1, Math.ceil((end - start) / codeLetters)) * CODE_LINE_PX
     } else if (end === start) {
-      lines += code ? 1 : 0.5
+      height += LINE_PX / 2
     } else {
-      lines += code ? 1 : Math.ceil((end - start) / letters)
+      height += Math.ceil((end - start) / letters) * LINE_PX
     }
     start = end + 1
   }
-  return lines * LINE_PX
+  return height
 }
 
 function rowKind(flat: FlatTimelineRow): string {
@@ -49,10 +66,13 @@ function guessRow(flat: FlatTimelineRow, width: number): number {
   if (flat.kind === 'activity-group') return GAP_PX + 86
   const { message } = flat
   switch (message.role) {
-    case 'user':
-      return GAP_PX + 16 + guessTextHeight(message.content, width * 0.75)
+    case 'user': {
+      const text = guessTextHeight(message.content, width * 0.75)
+      const shown = text >= FOLDED_PX * 2 ? FOLDED_PX + FOLD_BUTTON_PX : text
+      return GAP_PX + 24 + shown
+    }
     case 'assistant':
-      return GAP_PX + 66 + guessTextHeight(message.content, width)
+      return GAP_PX + FOOTER_PX + guessTextHeight(message.content, width)
     default:
       return GAP_PX + 28
   }

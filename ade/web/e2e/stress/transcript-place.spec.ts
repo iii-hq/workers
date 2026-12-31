@@ -403,10 +403,6 @@ test('the line stays when the column changes and the pane does not', async ({
 }) => {
   await page.setViewportSize({ width: 1440, height: 500 })
   await open(page, 'turns=4&words=170')
-  await page.addStyleTag({
-    content:
-      '.chat-message-stack { max-width: var(--chat-column, 47.5rem) !important }',
-  })
   // The middle of the third reply's one paragraph at the top.
   await scrollTo(
     page,
@@ -429,7 +425,7 @@ test('the line stays when the column changes and the pane does not', async ({
   expect(await strayed(page, column('72rem'))).toBeLessThan(2)
   expect(await wide()).toBeGreaterThan(narrow + 300)
   await settle(page)
-  expect(await strayed(page, column('47.5rem'), SAME_LINE)).toBeLessThan(2)
+  expect(await strayed(page, column('46rem'), SAME_LINE)).toBeLessThan(2)
   expect(await wide()).toBe(narrow)
 })
 

@@ -4,8 +4,9 @@
  * `CollapsibleUserMessageBody`). Copyright (c) 2026 T3 Tools Inc. MIT License,
  * see `ade/NOTICE`.
  *
- * Changed here: the first measurement is taken before the first frame, the
- * browser's own search opens the fold, and opening it lets go of the chat's end.
+ * Changed here: the first measurement is taken before the first frame, a search
+ * opens the fold (the chat's own and the browser's), and opening it lets go of
+ * the chat's end.
  */
 import {
   createContext,
@@ -22,8 +23,26 @@ import { Button } from '@/components/ui/Button'
  *  end in view while the message grows, and what is to be read runs away. */
 export const LetGoOfEndContext = createContext<() => void>(() => {})
 
-/** What a folded message shows, in rem: `.chat-user-fold` has the same. */
+const OPEN = 'chat-fold-open'
+/** What a folded message shows, and the part of it that fades out, in rem:
+ *  `.chat-user-fold` has the same. */
 const FOLDED_REM = 11
+const FADE_REM = 1.75
+
+const remPx = () =>
+  Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+
+/** Opens the fold that hides `range`. False when none does. */
+export function openFoldOver(range: Range): boolean {
+  const fold = range.startContainer.parentElement?.closest('[data-folded]')
+  if (!fold) return false
+  const clear = fold.getBoundingClientRect().bottom - FADE_REM * remPx()
+  if (range.getBoundingClientRect().bottom <= clear) return false
+  // At once, not with the next draw: the list scrolls by the open message.
+  fold.removeAttribute('data-folded')
+  fold.dispatchEvent(new Event(OPEN))
+  return true
+}
 
 /**
  * A long text, folded to its first lines until the person opens it. Only when
@@ -43,9 +62,7 @@ export function FoldedText({ children }: { children: ReactNode }) {
       const height = content.offsetHeight
       // A pane that isn't shown says nothing about the text.
       if (height === 0) return
-      const root = getComputedStyle(document.documentElement)
-      const rem = Number.parseFloat(root.fontSize) || 16
-      const isLong = height >= FOLDED_REM * 2 * rem
+      const isLong = height >= FOLDED_REM * 2 * remPx()
       setLong(isLong)
       return isLong
     }
@@ -58,6 +75,13 @@ export function FoldedText({ children }: { children: ReactNode }) {
     })
     observer.observe(content)
     return () => observer.disconnect()
+  }, [])
+  // The chat's own search has a hit in here, and scrolls to it by itself.
+  useLayoutEffect(() => {
+    const fold = foldRef.current
+    const onOpen = () => setOpen(true)
+    fold?.addEventListener(OPEN, onOpen)
+    return () => fold?.removeEventListener(OPEN, onOpen)
   }, [])
   const folded = long && !open
   // Opened first: a chat that fitted its pane has an end to let go of only now.

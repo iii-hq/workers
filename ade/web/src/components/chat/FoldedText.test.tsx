@@ -2,7 +2,7 @@
 import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { FoldedText, LetGoOfEndContext } from './FoldedText'
+import { FoldedText, LetGoOfEndContext, openFoldOver } from './FoldedText'
 
 let list: HTMLElement
 let root: Root
@@ -99,15 +99,35 @@ it('closes with its button where it was, not far down the chat', async () => {
   expect(scrollBy).toHaveBeenCalledWith(0, -2800)
 })
 
+/** Not inside the test: the compiler takes a component for one of the module. */
+function List({ measure }: { measure: () => void }) {
+  useLayoutEffect(() => measure(), [measure])
+  return <FoldedText>A long text</FoldedText>
+}
+
 it('is folded in the commit that draws it, before the list measures', async () => {
-  let seen: boolean | undefined
-  const List = () => {
-    useLayoutEffect(() => {
-      seen = folded()
-    }, [])
-    return <FoldedText>A long text</FoldedText>
-  }
+  const measure = vi.fn(folded)
   height = 900
-  await act(() => root.render(<List />))
-  expect(seen).toBe(true)
+  await act(() => root.render(<List measure={() => void measure()} />))
+  expect(measure.mock.results[0]).toMatchObject({ value: true })
+})
+
+it('opens for a hit it hides, and not for one it shows', async () => {
+  await draw(900)
+  const text = document.createRange()
+  text.selectNodeContents(fold().querySelector('div') as HTMLElement)
+  const at = (bottom: number) => () => ({ bottom }) as DOMRect
+  fold().getBoundingClientRect = at(176)
+  text.getBoundingClientRect = at(100)
+  await act(() => openFoldOver(text))
+  expect(folded()).toBe(true)
+  // In the part that fades out.
+  text.getBoundingClientRect = at(160)
+  await act(() => {
+    openFoldOver(text)
+    // Before the next draw: the list scrolls by it at once.
+    expect(folded()).toBe(false)
+  })
+  expect(folded()).toBe(false)
+  expect(button()?.textContent).toBe('Show less')
 })

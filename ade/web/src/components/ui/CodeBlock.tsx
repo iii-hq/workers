@@ -108,7 +108,7 @@ export function CodeBlock({
       data-shell={shell || undefined}
       data-wrapped={wrapped || undefined}
     >
-      <div className="chat-code-block__head">
+      <div className="chat-code-block__head" data-find-skip="">
         <span className="chat-code-block__lang">
           {file ?? (language ? <Language name={language} /> : '')}
         </span>

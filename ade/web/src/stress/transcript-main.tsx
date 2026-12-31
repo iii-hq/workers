@@ -13,6 +13,8 @@
  *  800px, well over the estimate) and short every fifth turn
  *   ?words=170  one reply per turn: a single paragraph of this many long words
  *   ?mixed=1  replies with headings, lists and code, and thoughts between them
+ *   ?asks=60  every tenth question has this many lines, so it folds; with
+ *  `uniform` or `words` a turn has such a question too
  *   ?giant=200000  the reply in the middle has this many characters
  *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
  *  the test that drives the page answers for them, as late as it likes
@@ -25,9 +27,11 @@
 import {
   type ComponentProps,
   type CSSProperties,
+  type Ref,
   StrictMode,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
 } from 'react'
@@ -35,6 +39,10 @@ import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
+import { ChatFindBar } from '../components/chat/find/ChatFindBar'
+import { entriesInView } from '../components/chat/find/spots'
+import { useChatFind } from '../components/chat/find/use-chat-find'
+import type { ReturnFromFind } from '../components/chat/find/use-find-marks'
 import { MessageList } from '../components/chat/MessageList'
 import { useLoadReadingPlace } from '../components/chat/use-load-reading-place'
 import type { StepToMessage } from '../components/chat/use-message-steps'
@@ -72,6 +80,8 @@ interface TranscriptDriver {
   rewrite: (text: string) => void
   /** Send a message, as the composer does. */
   send: (text: string) => void
+  /** Open the search in the chat, as its key does. */
+  find: () => void
   /** What the page shows now. */
   messages: () => readonly Message[]
 }
@@ -98,7 +108,21 @@ const uniform = Number(params.get('uniform')) || 0
 const words = Number(params.get('words')) || 0
 const mixed = params.get('mixed') === '1'
 const giant = Number(params.get('giant')) || 0
+const asks = Number(params.get('asks')) || 0
 const pictures = params.get('pictures') === '1'
+
+/** The last line of a long one is far below its fold. */
+const question = (index: number) =>
+  asks && index % 10 === 0
+    ? [
+        `Question ${index}`,
+        ...Array.from(
+          { length: asks },
+          (_, line) => `Line ${line} of ${index}`,
+        ),
+        `Endline of ${index}.`,
+      ].join('\n\n')
+    : `Question ${index}`
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -169,6 +193,16 @@ function turn(index: number): Message[] {
   const shape = Math.abs(index)
   if (uniform || words) {
     return [
+      ...(asks
+        ? [
+            {
+              id: `user-${index}`,
+              role: 'user' as const,
+              content: question(index),
+              createdAt: 0,
+            },
+          ]
+        : []),
       {
         id: `row-${index}`,
         role: 'assistant',
@@ -188,7 +222,7 @@ function turn(index: number): Message[] {
     {
       id: `user-${index}`,
       role: 'user',
-      content: `Question ${index}`,
+      content: question(index),
       createdAt: 0,
     },
     {
@@ -252,13 +286,21 @@ const initialMessages = (): Message[] => [
 /** One for all draws, as the chat's own is: a new one would redraw every row. */
 const resolveApproval = async () => undefined
 
-/** A chat as `ChatView` shows it: it loads the pages back to its place. */
+const wordsOf = (message: Message) =>
+  message.role === 'user' || message.role === 'assistant'
+    ? message.content
+    : null
+
+/** A chat as `ChatView` shows it: it loads the pages back to its place, and
+ *  finds in itself. */
 function Chat({
   loadOlder,
+  findRef,
   ...props
 }: ComponentProps<typeof MessageList> & {
   sessionId: string
   loadOlder: () => Promise<void>
+  findRef: Ref<() => void>
 }) {
   const loadingPlace = useLoadReadingPlace({
     chat: props.sessionId,
@@ -268,12 +310,35 @@ function Chat({
     outranked: Boolean(props.focusMessageId),
     loadBackTo: loadOlder,
   })
+  const viewRef = useRef<HTMLDivElement>(null)
+  const returnRef = useRef<ReturnFromFind>(null)
+  const find = useChatFind({
+    sessionId: props.sessionId,
+    messages: props.messages,
+    wordsOf,
+    history: { hasMore: false },
+    loadBackTo: undefined,
+    inView: () => entriesInView(viewRef.current),
+  })
+  useImperativeHandle(findRef, () => find.show)
   return (
-    <MessageList
-      {...props}
-      transcriptHydrated={!loadingPlace}
-      onLoadOlder={() => void loadOlder().catch(() => {})}
-    />
+    <div ref={viewRef} className="relative flex min-h-0 flex-1 flex-col">
+      {find.open ? (
+        <ChatFindBar
+          find={find}
+          listRef={viewRef}
+          onEscape={() => returnRef.current?.()}
+        />
+      ) : null}
+      <MessageList
+        {...props}
+        finding={find.open}
+        findMarks={find.marks}
+        returnFromFindRef={returnRef}
+        transcriptHydrated={!loadingPlace}
+        onLoadOlder={() => void loadOlder().catch(() => {})}
+      />
+    </div>
   )
 }
 
@@ -297,6 +362,7 @@ function App() {
 
   const stepRef = useRef<StepToMessage>(null)
   const followEndRef = useRef<() => void>(null)
+  const findRef = useRef<() => void>(null)
   const shown = useRef(messages)
   useEffect(() => {
     shown.current = messages
@@ -386,6 +452,7 @@ function App() {
         setMessages((current) => current.filter((m) => m.id !== id))
       },
       messages: () => shown.current,
+      find: () => findRef.current?.(),
       step: (delta) => stepRef.current?.(delta),
       rewrite(text) {
         setMessages((current) =>
@@ -441,6 +508,7 @@ function App() {
             // As the console opens every chat.
             density="dock"
             loadOlder={loadOlder}
+            findRef={findRef}
             stepRef={stepRef}
             followEndRef={followEndRef}
             sessionId={chat}

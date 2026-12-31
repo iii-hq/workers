@@ -61,6 +61,9 @@ export interface ReadingLineKeeper {
   /** Takes over a correction the list is about to make: true while a line is
    *  held. It is made with the line's own, or as it is if the line goes. */
   takes: (delta: number) => boolean
+  /** Before a jump: where it lands is measured with the list's corrections in
+   *  it, and those taken over for a line would be made once more after it. */
+  letGo: () => void
   stop: () => void
 }
 
@@ -165,6 +168,7 @@ export function keepReadingLine({
       taken += delta
       return true
     },
+    letGo,
     stop: () => {
       observer.disconnect()
       if (timer !== null) clearTimeout(timer)

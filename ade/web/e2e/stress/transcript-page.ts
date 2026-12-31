@@ -20,6 +20,7 @@ declare global {
       holdForApproval: (turn: number) => void
       setWorking: (working: boolean) => void
       holdCall: (id: string) => void
+      find: () => void
     }
     __sidebar?: { touch: (id: string) => void }
     __hiddenTab?: boolean

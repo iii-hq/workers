@@ -29,8 +29,6 @@
   arrives or older messages load. New text is followed again once you come back down to the end.
 - **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
   it, click to go there, arrows for the next and the one before. The lines in view are brighter.
-- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
-  spaces, and what belongs together stands together. Text follows the size set in the browser.
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
@@ -78,6 +76,8 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
+  spaces, and what belongs together stands together. Text follows the size set in the browser.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when
   something they show has changed.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
@@ -126,6 +126,11 @@
   table, `<sup>`, `<sub>`, `<kbd>`, `<mark>`, `<b>`, `<i>`, `<u>`, `<code>` or `<details>` shows
   them drawn; until now the tags stood there as text. Only these, never with an attribute: every
   other tag stays text.
+- **Find in a chat.** ⌘F (Ctrl+F) in a chat searches your messages and the replies, also those
+  that aren't loaded: how many there are, next and previous with Enter and Shift+Enter or, in
+  the search bar, ⌘G and ⇧⌘G (Ctrl+G), and Escape goes back to where you were. Pressed again, ⌘F is
+  the browser's own search. Older messages need a session-manager with `session::find`; without it
+  the bar says that they aren't searched.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
