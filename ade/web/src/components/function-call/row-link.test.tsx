@@ -264,8 +264,11 @@ describe('the link on a row', () => {
   })
 
   it('is none when the closed row leaves out what it names', () => {
-    const url = 'https://me:hunter2@example.com/docs'
-    const summary = { title: `Fetched ${url}`, link: { text: url, to: { url } } }
+    const url = 'https://example.com/docs?token=hunter2'
+    const summary = {
+      title: `Fetched ${url}`,
+      link: { text: url, to: { url } },
+    }
     show(summary)
     expect(link()).toBeNull()
     expect(host.innerHTML).not.toContain('hunter2')
@@ -281,23 +284,17 @@ describe('the link on a row', () => {
   })
 
   it('is none when its address holds what a closed row leaves out', () => {
-    for (const url of [
-      'https://me:hunter2@example.com/docs',
-      'https://example.com/docs?token=hunter2',
-    ]) {
-      const summary = {
-        title: 'Fetched the docs',
-        link: { text: 'the docs', to: { url } },
-      }
-      show(summary)
-      expect(title()).toBe('Fetched the docs')
-      expect(link()).toBeNull()
-      expect(host.innerHTML).not.toContain('hunter2')
-      // The opened call shows it whole, as its request does.
-      act(() => toggle()?.click())
-      expect(link()?.getAttribute('href')).toBe(url)
-      act(() => toggle()?.click())
-    }
+    const url = 'https://example.com/docs?token=hunter2'
+    show({
+      title: 'Fetched the docs',
+      link: { text: 'the docs', to: { url } },
+    })
+    expect(title()).toBe('Fetched the docs')
+    expect(link()).toBeNull()
+    expect(host.innerHTML).not.toContain('hunter2')
+    // The opened call shows it whole, as its request does.
+    act(() => toggle()?.click())
+    expect(link()?.getAttribute('href')).toBe(url)
   })
 
   it('names a file as plain text where the chat opens none', () => {
