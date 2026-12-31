@@ -58,6 +58,25 @@ pub fn list(core: &Core) -> Res<Vec<DraftView>> {
 }
 
 impl Session {
+    /// Takes away what was begun, as far as it is `text`, which goes out now: what was kept while it was written may be
+    /// only its beginning. Other words are of another page or machine, which has them in its field.
+    pub fn draft_went(&self, conversation: &str, thread: Option<&str>, text: &str) -> Res<()> {
+        let key = key(conversation, thread);
+        let kept: Option<Draft> = self.core().store.personal_as(&key)?;
+        match kept {
+            Some(draft) if text.trim().starts_with(draft.text.trim()) => {
+                self.personal().set(&key, None)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What is kept there.
+    pub fn draft(&self, conversation: &str, thread: Option<&str>) -> Res<String> {
+        let kept: Option<Draft> = self.core().store.personal_as(&key(conversation, thread))?;
+        Ok(kept.map(|draft| draft.text).unwrap_or_default())
+    }
+
     /// Keeps what was begun; nothing written, nothing kept.
     pub fn set_draft(&self, conversation: &str, thread: Option<&str>, text: &str) -> Res<()> {
         let key = key(conversation, thread);

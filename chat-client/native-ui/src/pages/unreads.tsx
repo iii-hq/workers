@@ -27,7 +27,8 @@ import { act, call, hear, say } from '../api'
 import { openConversation, showAt } from '../links'
 import { lineOf } from '../names'
 import { LEAD } from '../parts'
-import { conversations, me } from '../state'
+import { happened } from '../rows'
+import { conversations, me, people } from '../state'
 
 /** Messages of a conversation before and after "Show all". */
 const FIRST = 10
@@ -88,9 +89,7 @@ const said = (m: Message): Line => ({
   kind: 1,
   of: m.conversation,
   title: m.deleted ? 'This message was deleted' : lineOf(m),
-  subtitle: m.happened
-    ? `${m.person.display_name} ${m.happened}`
-    : `${m.person.display_name}${m.thread ? ' · answered in a thread' : ''}`,
+  subtitle: m.happened ? happened(m, people()) : `${m.person.display_name}${m.thread ? ' · answered in a thread' : ''}`,
   who: m.person.display_name,
   at: m.at,
 })

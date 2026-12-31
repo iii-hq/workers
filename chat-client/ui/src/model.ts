@@ -189,7 +189,7 @@ export class ChatModel {
   #clock = { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, hour12: false }
 
   constructor(readonly iii: ExtensionIii) {
-    savesDrafts((draft) => this.call('draft::set', { ...draft }))
+    savesDrafts((draft) => this.call<{ text: string }>('draft::set', { ...draft }))
   }
 
   get clock() {

@@ -97,6 +97,21 @@ describe('a draft', () => {
     expect(did('draft::set')).toEqual([{ conversation: 'general', text: 'mine' }])
   })
 
+  test('of the computer stays there when other words go from the phone', async () => {
+    const w = world()
+    const { host, did } = await open(w)
+    await into(host)
+    await type(host, 'mine')
+    await host.tick(PAUSE)
+    // The computer wrote at the same moment, and this app was not told.
+    w.drafts = [draft('of the computer')]
+    await host.press('send')
+    await host.tick(PAUSE)
+    expect(did('draft::set').at(-1)).toEqual({ conversation: 'general', text: '', was: 'mine' })
+    expect(w.drafts.map((d) => d.text)).toEqual(['of the computer'])
+    expect(field(host)).toBe('')
+  })
+
   test('stays when the worker cannot be reached, and goes when it can', async () => {
     const w = world()
     w.failing['draft::set'] = 'away'

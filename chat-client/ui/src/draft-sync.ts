@@ -17,7 +17,8 @@ export interface Where {
   thread?: string
 }
 
-type Save = (draft: Where & { text: string }) => Promise<unknown>
+/** `was`, with an empty text: the draft as it is known here. The worker leaves other words where they are, and says them. */
+type Save = (draft: Where & { text: string; was?: string }) => Promise<{ text: string }>
 
 /** The fields of a page. A draft's key is its thread, else its conversation. */
 export interface Fields {
@@ -100,9 +101,11 @@ export class DraftSync {
     }
     this.#moved.set(key, ++this.#step)
     try {
-      await this.#save({ ...where, text })
-      this.#apart.delete(key)
-      this.#synced.set(key, text)
+      const isGone = !text.trim()
+      const there = await this.#save({ ...where, text, ...(isGone ? { was: this.synced(key) } : {}) })
+      // Another machine wrote there since: those words are not the ones that went from here.
+      if (isGone && there.text) this.known(key, there.text, true)
+      else this.known(key, text)
       this.#fields.saved?.(key)
     } catch {
       // It stays in the field, and goes with the next change or the next connection.

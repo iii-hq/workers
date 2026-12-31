@@ -1603,6 +1603,19 @@ async fn what_is_written_on_one_machine_goes_on_on_the_other() {
     desktop.say("#general", "Pessoal, amanhã às 9").await;
     until("the draft is gone", async || draft(&ana).await.is_null()).await;
 
+    // The phone and the computer have other words there: whoever empties their field takes only their own away.
+    let set = async |text: &str, was: Option<&str>| {
+        let mut draft = json!({ "conversation": "#general", "text": text });
+        if let Some(was) = was {
+            draft["was"] = was.into();
+        }
+        ana.get("chat-client::draft::set", draft).await["text"].clone()
+    };
+    assert_eq!(set("of the phone", None).await, "of the phone");
+    assert_eq!(set("of the computer", None).await, "of the computer");
+    assert_eq!(set("", Some("of the phone")).await, "of the computer");
+    assert_eq!(set("", Some("of the computer")).await, "");
+
     // What was begun in a channel stays when the person is out of it, and goes when they say so.
     let contas = json!({ "name": "contas", "private": true });
     let contas = ana.get("chat-client::conversation::create", contas).await["id"].take();

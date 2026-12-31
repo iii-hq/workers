@@ -72,7 +72,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let ran: Ran = session.run_command(line, &clock).await?;
             // To leave is asked first, and the line stays until then.
             if !ran.leave {
-                session.set_draft(&id, thread.as_deref(), "")?;
+                session.draft_went(&id, thread.as_deref(), &input.text)?;
             }
             if ran.message.is_some() {
                 chat::send(&session).await?;

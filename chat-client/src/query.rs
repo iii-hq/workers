@@ -93,7 +93,7 @@ fn quoted(text: &str) -> Option<(&str, usize)> {
 }
 
 /// How long the longest of these names is that stands here in full: `Bia Ramos` of `from:Bia Ramos plan`.
-fn in_full(text: &str, names: &[Vec<String>]) -> Option<usize> {
+pub fn in_full(text: &str, names: &[Vec<String>]) -> Option<usize> {
     let ends_at = |name: &Vec<String>| {
         let mut at = 0;
         for (i, wanted) in name.iter().enumerate() {

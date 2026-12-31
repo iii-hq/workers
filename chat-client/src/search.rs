@@ -308,18 +308,22 @@ fn has(value: &str) -> Option<&'static str> {
     }
 }
 
+/// The names of more than one word on the team, as somebody may type them.
+pub fn full_names(core: &Core) -> Vec<Vec<String>> {
+    let shown = core.team.iter().map(|m| bare(&core.display_name(&m.name)));
+    let names = shown.map(|name| name.split_whitespace().map(str::to_owned).collect());
+    names
+        .filter(|words: &Vec<String>| words.len() > 1)
+        .collect()
+}
+
 /// Reads what was typed and gives its filters their meaning. Nothing is found when one of them has none.
 pub fn understand(
     core: &Core,
     typed: &str,
     clock: &Clock,
 ) -> Res<(Option<Wanted>, Vec<FilterView>)> {
-    let shown = core.team.iter().map(|m| bare(&core.display_name(&m.name)));
-    let names = shown.map(|name| name.split_whitespace().map(str::to_owned).collect());
-    let names: Vec<Vec<String>> = names
-        .filter(|words: &Vec<String>| words.len() > 1)
-        .collect();
-    let query = query::parse_among(typed, &names);
+    let query = query::parse_among(typed, &full_names(core));
     let mut wanted = Wanted::default();
     let mut views = Vec::new();
     for filter in &query.filters {

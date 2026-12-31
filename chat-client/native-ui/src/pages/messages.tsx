@@ -32,7 +32,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import type { Conversation, Reaction as Given, Message } from '../api'
-import { act, call } from '../api'
+import { act, call, silent } from '../api'
 import { askDays, dayOf, past } from '../days'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
@@ -73,6 +73,8 @@ export function Messages(props: {
   onEdit: (m: Message) => void
 }) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
+  /** It begins at a message and goes on after it. The list is made anew when that changes. */
+  const goesOn = props.talk.part() === 'after'
   const title = () =>
     !props.conversation || props.conversation.kind === 'direct' ? 'the conversation' : `#${props.conversation.title}`
   createEffect(() => {
@@ -372,8 +374,8 @@ export function Messages(props: {
       fallback={
         <EmptyState
           icon="circle-alert"
-          title="These messages could not be read"
-          description={props.talk.error() ?? ''}
+          title={silent() ?? 'These messages could not be read'}
+          description={silent() ? 'What was said is here again when the chat runs.' : (props.talk.error() ?? '')}
           actions={<Button onPress={() => void props.talk.load()}>Try again</Button>}
         />
       }
@@ -381,10 +383,25 @@ export function Messages(props: {
       <List
         testTag={props.thread ? 'replies' : 'messages'}
         weight={1}
-        anchor="bottom"
+        anchor={goesOn ? null : 'bottom'}
         contentPadding={[8, 12]}
         source={list}
         onStartReached={() => void props.talk.older()}
+        onEndReached={props.talk.ended}
+        header={
+          <Show when={goesOn && props.talk.hasEarlier()}>
+            <Row padding={[4, 0]}>
+              <Button
+                testTag="earlier"
+                small
+                icon="arrow-up"
+                onPress={() => void props.talk.show(props.talk.found(), 'before')}
+              >
+                Earlier messages
+              </Button>
+            </Row>
+          </Show>
+        }
         templates={[
           (row) => (
             <Column padding={[12, 0, 2, 0]}>
@@ -419,8 +436,8 @@ export function Messages(props: {
             </Column>
           ),
           (row) => (
-            <Row gap={GAP} padding={[4, 0, 2, INDENT]} align="start">
-              <Column weight={1}>
+            <Row gap={GAP} padding={[0, 0, 0, INDENT]} align="start">
+              <Column weight={1} padding={[4, 0]}>
                 <Body row={row} />
               </Column>
               <More />
@@ -450,11 +467,14 @@ export function Messages(props: {
             </Column>
           ),
           (row) => (
-            <Row visible={row.hasLine} gap={10} padding={[14, 0, 2, 0]} align="center">
-              <Divider weight={1} alignSelf="center" />
-              <Text role="smallStrong" tone={row.lineTone} text={row.line} />
-              <Divider weight={1} alignSelf="center" />
-            </Row>
+            <Column>
+              <Spacer size={1} />
+              <Row visible={row.hasLine} gap={10} padding={[14, 0, 2, 0]} align="center">
+                <Divider weight={1} alignSelf="center" />
+                <Text role="smallStrong" tone={row.lineTone} text={row.line} />
+                <Divider weight={1} alignSelf="center" />
+              </Row>
+            </Column>
           ),
         ]}
         empty={

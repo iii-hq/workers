@@ -52,9 +52,9 @@ export function LinkChip({ to }: { to: LinkTo }) {
   const linked = answer && !c ? null : answer
   if (linked === null) {
     return (
-      <span className="tc-link-chip" data-gone="" title="This message is not in your chat.">
+      <span className="tc-link-chip" data-gone="" title="It is not in your chat.">
         <MessageSquareText size={16} />
-        <span>Not in your chat</span>
+        <span>{`A ${to.message ? 'message' : 'conversation'} you cannot read`}</span>
       </span>
     )
   }

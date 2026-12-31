@@ -1,6 +1,6 @@
 /** The marks of the buttons over the field. */
 import { expect, test } from 'vitest'
-import { closed, isOn, withMark } from '../src/marks'
+import { closed, goesOn, isOn, withMark } from '../src/marks'
 
 test('a mark goes around the last word, and off again', () => {
   expect(withMark('ship it now', 'bold')).toBe('ship it **now**')
@@ -29,4 +29,15 @@ test('what a button began is closed, and what the person wrote is theirs', () =>
   expect(closed('**all _of it', new Set(['bold', 'italic'] as const))).toBe('**all _of it_**')
   expect(closed('5 ** 2 and ~~', bold)).toBe('5 ** 2 and ~~**')
   expect(closed('5 ** 2 and ~~ or _x', new Set())).toBe('5 ** 2 and ~~ or _x')
+})
+
+test('a list goes on with the next line, and ends with one that has no words', () => {
+  const typed = (text: string) => goesOn(text, `${text}\n`)
+  expect(typed('- one')).toBe('- one\n- ')
+  expect(typed('first\n2. two')).toBe('first\n2. two\n3. ')
+  expect(typed('- one\n- ')).toBe('- one\n')
+  expect(typed('no list')).toBe('no list\n')
+  // Only at the end: the app does not say where the caret is.
+  expect(goesOn('- one\n- two', '- one\n\n- two')).toBe('- one\n\n- two')
+  expect(goesOn('- one', '- one\ntwo')).toBe('- one\ntwo')
 })

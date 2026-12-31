@@ -35,7 +35,7 @@ import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLeft, discards } from '../half-done'
-import { closed, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
+import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
 import { Paused } from '../paused'
 import { quoted, setQuoted } from '../quote'
@@ -101,6 +101,7 @@ export function Composer(props: {
   onBack: () => void
   /** Told when something comes or goes over the field, or the field grows. */
   onUnder: (what: string) => void
+  onSent: (message: string) => void
 }) {
   const key = props.thread ?? props.conversation.id
   const at = () => ({ conversation: props.conversation.id, ...(props.thread ? { thread: props.thread } : {}) })
@@ -249,6 +250,7 @@ export function Composer(props: {
     try {
       const ran = await call<Ran>('command::run', { ...at(), text: withEmoji(words, emoji()), ...place() })
       if (textIn(key).trim() === words) write(key, '')
+      if (ran.message) props.onSent(ran.message)
       if (ran.say) setAnswer({ words: ran.say, wrong: false })
       if (ran.open) {
         setOpen(ran.open)
@@ -300,14 +302,16 @@ export function Composer(props: {
       if (editing) {
         await call('message::edit', { message: editing.id, text: words })
         props.onEdited()
-      } else
-        await call('message::send', {
+      } else {
+        const { message } = await call<{ message: Message }>('message::send', {
           conversation: props.conversation.id,
           thread: props.thread,
           text: words,
           ...(took?.files.length ? { files: took.files } : {}),
           ...(both ? { also: true } : {}),
         })
+        props.onSent(message.id)
+      }
     } catch (error) {
       iii.ui.toast(silent() ? `${silent()} Your words stay here.` : say(error), 'error')
       // What the person wrote is not lost, and does not run over what they wrote since.
@@ -475,7 +479,7 @@ export function Composer(props: {
               : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
           }
           value={text()}
-          onChange={change}
+          onChange={(typed) => change(goesOn(text(), typed))}
         />
         <Button
           testTag={props.thread ? 'send-reply' : 'send'}

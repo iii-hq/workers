@@ -459,7 +459,7 @@ export function RootPage() {
               headline={silent() ?? 'Offline'}
               detail={
                 silent()
-                  ? 'You read what was here before. It goes on by itself when the chat runs again.'
+                  ? 'What was open can still be read. It goes on by itself when the chat runs again.'
                   : outside()
                     ? "You read what this machine has; it can be let in when the team's server is back."
                     : "You can read and write; messages go out when the team's server is back."

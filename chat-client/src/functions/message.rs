@@ -204,7 +204,7 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
     if own {
         // What was begun there is sent now, whichever page or machine it was begun on. Not after the links were read:
         // by then the next may be begun.
-        session.set_draft(&id, thread.as_deref(), "")?;
+        session.draft_went(&id, thread.as_deref(), &input.text)?;
     }
     let message = saying.end().await?;
     for file in &input.files {

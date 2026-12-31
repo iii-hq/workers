@@ -232,9 +232,9 @@ describe('marks', () => {
   })
 
   test('and whatever else comes over the field move the end of the list, which follows a new last row', async () => {
-    const { host } = await open(world(), { actionMenu: pick('Formatting') })
+    const { host, allKeys } = await open(world(), { actionMenu: pick('Formatting') })
     await into(host)
-    const last = () => host.keys('messages').at(-1)
+    const last = () => allKeys('messages').at(-1)
     const [before, seen] = [last(), new Set<unknown>()]
     for (const text of ['@b', 'b', 'b\nb\nb', 'b\nb\nb\nb']) {
       await type(host, text)

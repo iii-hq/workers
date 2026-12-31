@@ -178,6 +178,16 @@ describe('a conversation', () => {
     expect(text).toBe('> yours  \n> too  \n\nmine  \n\n> again  \n\n```\n> a\nb\n```')
   })
 
+  test('what follows a list is not in it, but what is set in under an item is', async () => {
+    const w = world()
+    w.messages = [message('a', 1, '- one\n  more of it\n- two\nafter\n1. first\n> yours')]
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    const { text } = host.items('messages')[0] as { text: string }
+    expect(text).toBe('- one  \n  more of it  \n- two  \n\nafter  \n1. first  \n\n> yours  ')
+  })
+
   test('a line break stays one, and code stays as it was written', async () => {
     const w = world()
     w.messages = [message('a', 1, 'one\ntwo\n```\nx\ny\n```')]
@@ -433,7 +443,7 @@ describe('what a message carries', () => {
       await app.host.itemPress('messages', key, { testTag: 'menu' })
       await app.host.tick(20)
     }
-    return { ...app, menu }
+    return { ...app, w, menu }
   }
 
   test('all of it stands with its message', async () => {
@@ -526,28 +536,153 @@ describe('what a message carries', () => {
     const shown = (host.items('messages')[0] as { text: string }).text
     expect(shown).toContain(`see [#general, Caio Lima, 9:41](${linkOf('far')})`)
     expect(shown).toContain(`\`${linkOf('far')}\``)
-    expect(shown).toContain(`[not in your chat](${linkOf('gone')})`)
+    expect(shown).toContain(`[a message you cannot read](${linkOf('gone')})`)
     await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('gone')])
     await host.tick(20)
     expect(host.toasts.at(-1)?.text).toBe('This message is not in your chat.')
     await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('far')])
     await host.tick(20)
     expect(host.opened).toEqual([])
-    // It ends at the message, for more follows than fits on a screen, and goes on to the latest when asked.
-    expect(host.keys('messages').at(-1)).toBe('far')
+    // It begins there, for more follows than fits on a screen, and goes to the latest when asked.
+    expect(host.keys('messages')).toEqual(['a', 'new', 'found', 'far', 'z'])
+    expect(host.find('messages')?.props?.anchor).toBeUndefined()
     await host.press('to-latest')
     await host.tick(20)
     expect(host.keys('messages').at(-1)).toBe('z')
+    expect(host.find('messages')?.props?.anchor).toBe('bottom')
     expect(host.findAll('to-latest')).toHaveLength(0)
   })
 
-  test('while it ends at an older message nothing is read, and what comes waits', async () => {
+  /** 300 messages, opened at the 20th by a link in the last one. */
+  const atOld = async () => {
     const w = world()
     w.messages = Array.from({ length: 300 }, (_, i) => message(`m${i + 1}`, i + 1, `n ${i + 1}`))
     w.messages[299].text = linkOf('m20')
     w.links = { m20: { message: 'm20' } }
-    const { host, say, did } = await general(w)
-    await host.itemEmit('messages', 'm300', { testTag: 'words' }, 'link', [linkOf('m20')])
+    w.scrolled = true
+    const opened = await general(w)
+    await opened.host.itemEmit('messages', 'm300', { testTag: 'words' }, 'link', [linkOf('m20')])
+    await opened.host.tick(20)
+    return opened
+  }
+
+  test('opened at an older message, what follows it is there, and goes on to the last one', async () => {
+    const { host, did, atEnd } = await atOld()
+    expect(host.keys('messages').slice(0, 5)).toEqual(['m18', 'm19', 'found', 'm20', 'm21'])
+    const before = did('conversation::read').length
+    const last = () => host.keys('messages').at(-1)
+    const ends = [last()]
+    while (last() !== 'm300') {
+      await atEnd()
+      ends.push(last())
+    }
+    expect(ends).toEqual(['m69', 'm119', 'm169', 'm219', 'm269', 'm300'])
+    // It is read when the person is at the end of it, where it is a list like any other.
+    expect(did('conversation::read')).toHaveLength(before)
+    expect(host.findAll('to-latest')).toHaveLength(1)
+    await atEnd()
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    expect(host.find('messages')?.props?.anchor).toBe('bottom')
+    expect(did('conversation::read').at(-1)).toEqual({ conversation: 'general', seq: 300 })
+  })
+
+  test('opened at an older message, what was said before it is one press away, and so is the way back', async () => {
+    const { host } = await atOld()
+    await host.press('earlier')
+    await host.tick(20)
+    expect(host.keys('messages').slice(-2)).toEqual(['found', 'm20'])
+    expect(host.find('messages')?.props?.anchor).toBe('bottom')
+    expect(host.findAll('earlier')).toHaveLength(0)
+    await host.press('later')
+    await host.tick(20)
+    expect(host.keys('messages').slice(0, 4)).toEqual(['m18', 'm19', 'found', 'm20'])
+  })
+
+  test('who reads on after an older message stays there when the app comes back', async () => {
+    const { host, atEnd } = await atOld()
+    await atEnd()
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(50)
+    expect([host.keys('messages')[0], host.keys('messages').at(-1)]).toEqual(['m18', 'm217'])
+  })
+
+  test('who scrolled up is told of what comes, which is not read before they see it', async () => {
+    const { host, w, say, did, atEnd } = await general(world())
+    const before = did('conversation::read').length
+    w.scrolled = true
+    await say({ type: 'messages', conversation: 'general', messages: [message('n', 4, 'below')], gone: [] })
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    await host.tick(500)
+    expect(host.findAll('to-latest')).toHaveLength(1)
+    // The line stands over what they did not see.
+    expect(host.keys('messages').slice(-2)).toEqual(['new', 'n'])
+    expect(did('conversation::read')).toHaveLength(before)
+    await atEnd()
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    expect(did('conversation::read').at(-1)).toEqual({ conversation: 'general', seq: 4 })
+    // Or they go there with the button, which asks the worker for nothing: all of it is here.
+    await say({ type: 'messages', conversation: 'general', messages: [message('o', 5, 'more')], gone: [] })
+    await host.tick(500)
+    const list = host.find('messages')?.id
+    await host.press('to-latest')
+    await host.tick(20)
+    expect(host.find('messages')?.id).not.toBe(list)
+    expect(host.keys('messages').at(-1)).toBe('o')
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    expect(did('conversation::read').at(-1)).toEqual({ conversation: 'general', seq: 5 })
+  })
+
+  test('who scrolled up and writes is taken to what they wrote', async () => {
+    const { host, w, say } = await general(world())
+    w.scrolled = true
+    const list = host.find('messages')?.id
+    const mine = message('mine', 0, 'here', { person: ana, mine: true, sending: 'waiting' as never })
+    w.messages.push(mine)
+    await say({ type: 'messages', conversation: 'general', messages: [mine], gone: [] })
+    await host.tick(500)
+    // The app opens a new list at its end.
+    expect(host.find('messages')?.id).not.toBe(list)
+    expect(host.keys('messages').at(-1)).toBe('mine')
+    expect(host.findAll('to-latest')).toHaveLength(0)
+  })
+
+  test('also when it was sent before the page heard of it', async () => {
+    const { host, w, say } = await general(world())
+    w.scrolled = true
+    const mine = message('mine', 4, 'here', { person: ana, mine: true })
+    const event = { type: 'messages' as const, conversation: 'general', messages: [mine], gone: [] }
+    const list = () => host.find('messages')?.id
+    const before = list()
+    w.sends = mine
+    await host.type('message', 'here')
+    await host.press('send')
+    w.messages.push(mine)
+    await say(event)
+    await host.tick(500)
+    expect(list()).not.toBe(before)
+    expect(host.findAll('to-latest')).toHaveLength(0)
+    // From another machine of theirs it is one like any other.
+    const [again, there] = [list(), message('there', 5, 'there', { person: ana, mine: true })]
+    await say({ ...event, messages: [there] })
+    await host.tick(500)
+    expect(list()).toBe(again)
+    expect(host.findAll('to-latest')).toHaveLength(1)
+    // It was sent after they were told of that one.
+    w.sends = message('more', 6, 'more', { person: ana, mine: true })
+    w.messages.push(there, w.sends)
+    await host.type('message', 'more')
+    await host.press('send')
+    await host.tick(20)
+    await say({ ...event, messages: [w.sends] })
+    expect(host.keys('messages').at(-1)).toBe('more')
+    expect(list()).not.toBe(again)
+    expect(host.findAll('to-latest')).toHaveLength(0)
+  })
+
+  test('while it ends at an older message nothing is read, and what comes waits', async () => {
+    const { host, w, say, did } = await atOld()
+    await host.press('earlier')
     await host.tick(20)
     expect(host.keys('messages').at(-1)).toBe('m20')
     const before = did('conversation::read').length
@@ -572,10 +707,11 @@ describe('what a message carries', () => {
     const { host } = await general(w)
     await host.itemEmit('messages', 'a', { testTag: 'words' }, 'link', [linkOf('r1')])
     await host.tick(20)
-    expect(host.keys('replies')).toEqual(['a', 'found', 'r1'])
+    expect(host.keys('replies')).toEqual(['a', 'found', 'r1', 'r2'])
+    expect(host.findAll('earlier')).toHaveLength(0)
     await host.press('to-latest')
     await host.tick(20)
-    expect(host.keys('replies')).toContain('r2')
+    expect(host.find('replies')?.props?.anchor).toBe('bottom')
   })
 
   test('of a short thread all of it is there, and the one that was looked for is told from the others', async () => {
@@ -593,6 +729,13 @@ describe('what a message carries', () => {
     expect((host.items('replies')[1] as { line: string }).line).toBe('The message you opened')
     expect(host.findAll('to-latest')).toHaveLength(0)
     expect(did('thread::read')).toEqual([{ message: 'a' }])
+  })
+
+  test('what is done to oneself says so', async () => {
+    const w = world()
+    w.messages = [message('a', 1, '', { happened: 'added Ana and Caio Lima' })]
+    const { host } = await general(w)
+    expect(host.items('messages').at(-1)).toMatchObject({ name: 'Bia added you and Caio Lima' })
   })
 
   test('long code is cut until the person asks for all of it', async () => {
@@ -862,6 +1005,39 @@ describe('new conversations, search and people', () => {
     await host.tick(20)
     expect(host.prop('conversation', 'title')).toBe('#general')
     expect(host.keys('messages')).toContain('b')
+  })
+
+  test('somebody is taken out of a channel, once it is confirmed', async () => {
+    let yes = false
+    const asked: unknown[] = []
+    const confirm = (q: unknown) => {
+      asked.push(q)
+      return yes
+    }
+    const w = world()
+    // Everybody is in the first one, and stays there.
+    w.conversations[0].main = false
+    const { host, did } = await open(w, { actionMenu: pick('Details'), confirm })
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    await host.press('conversation-menu')
+    await host.tick(20)
+    await host.select('tabs', 1)
+    expect(host.prop('remove-ana', 'visible')).toBe(false)
+    await host.press('remove-bia')
+    await host.tick(20)
+    expect(asked[0]).toMatchObject({
+      title: 'Remove Bia from #general?',
+      message: 'They can still read it, and join again.',
+      destructive: true,
+    })
+    expect(did('conversation::remove')).toEqual([])
+    yes = true
+    await host.press('remove-bia')
+    await host.tick(20)
+    expect(did('conversation::remove')).toEqual([{ conversation: 'general', person: 'bia' }])
+    // Pressing that opens nobody's page.
+    expect(host.findAll('see-safety')).toHaveLength(0)
   })
 
   test('two people compare their number', async () => {

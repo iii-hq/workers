@@ -27,6 +27,7 @@ mod when;
 use std::future::Future;
 use std::sync::Arc;
 
+use iii_chat_protocol::api::Member;
 use iii_chat_protocol::conversation::Kind;
 use iii_chat_protocol::{ChatError, Res};
 use iii_sdk::RegisterFunction;
@@ -37,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::chat::Chat;
+use crate::query::bare;
 use crate::session::Session;
 use crate::view::{self, ConversationView};
 use crate::when::Clock;
@@ -174,21 +176,18 @@ fn missing(what: &str) -> ChatError {
 
 /// A person by their name, however it is written.
 pub(crate) fn person(session: &Session, name: &str) -> Res<String> {
-    let wanted = name.trim().trim_start_matches('@').to_lowercase();
+    let typed = name.trim().trim_start_matches('@');
+    let (exact, wanted) = (typed.to_lowercase(), bare(typed));
     let core = session.core();
-    let found = core
-        .team
-        .iter()
-        .find(|m| m.name.to_lowercase() == wanted)
-        .or_else(|| {
-            let mut named = core
-                .team
-                .iter()
-                .filter(|m| m.display_name.to_lowercase() == wanted);
-            // Two people of one name can not be told apart by it.
-            named.next().filter(|_| named.next().is_none())
-        });
-    found
+    // Two people of one name can not be told apart by it.
+    let only = |is: &dyn Fn(&Member) -> bool| {
+        let mut named = core.team.iter().filter(|m| is(m));
+        named.next().filter(|_| named.next().is_none())
+    };
+    only(&|m| m.name.to_lowercase() == exact)
+        .or_else(|| only(&|m| m.display_name.to_lowercase() == exact))
+        // Without its accents, as one types in a hurry.
+        .or_else(|| only(&|m| bare(&m.display_name) == wanted))
         .map(|m| m.name.clone())
         .ok_or_else(|| missing(&format!("{name} on the team")))
 }

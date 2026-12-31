@@ -32,7 +32,7 @@ function saved(key: string) {
 export const drafts: DraftSync = new DraftSync({ text: textIn, put, saved })
 drafts.saves(async (draft) => {
   try {
-    await call('draft::set', draft)
+    return await call<{ text: string }>('draft::set', draft)
   } catch (error) {
     keep(draft, draft.text)
     throw error

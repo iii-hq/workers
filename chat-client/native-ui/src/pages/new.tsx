@@ -7,6 +7,7 @@ import {
   EmptyState,
   For,
   Icon,
+  IconButton,
   iii,
   type JsonObject,
   ListRow,
@@ -238,9 +239,27 @@ export function Members(props: { conversation: string }) {
     people().filter((p) => conversation(props.conversation)?.people.some((q) => q.name === p.name)),
   )
   /** As for the other changes of a channel: who is in it, with the server at hand. */
-  const mayAdd = () => {
+  const mayChange = () => {
     const c = conversation(props.conversation)
     return !!c && c.kind !== 'direct' && c.member && !c.archived && online() && !outside()
+  }
+  const takeOut = async (p: Person) => {
+    const c = conversation(props.conversation)
+    if (!c) return
+    const yes = await iii.ui.confirm({
+      title: `Remove ${p.display_name} from #${c.title}?`,
+      message:
+        c.kind === 'private'
+          ? 'They cannot read it any more. What they read here goes from their machines, too.'
+          : 'They can still read it, and join again.',
+      confirm: 'Remove',
+      destructive: true,
+    })
+    if (!yes) return
+    await act(async () => {
+      await call('conversation::remove', { conversation: c.id, person: p.name })
+      await readLists()
+    }, `remove ${c.id} ${p.name}`)
   }
   const says = (p: Person): [string | null, Tone] => {
     if (p.key_changed) return ['Security key changed', 'warning']
@@ -253,7 +272,7 @@ export function Members(props: { conversation: string }) {
     <>
       <Scroll weight={1}>
         <Column padding={[8, 0]}>
-          <Show when={mayAdd()}>
+          <Show when={mayChange()}>
             <Row padding={[4, 16, 8, 16]} align="center">
               <Text
                 role="small"
@@ -281,6 +300,17 @@ export function Members(props: { conversation: string }) {
                 chevron
                 onPress={() => void iii.nav.push('person', { person: p.name })}
                 leading={<Avatar name={p.display_name} status={dot(p)} size={LEAD} />}
+                trailing={
+                  <IconButton
+                    testTag={`remove-${p.name}`}
+                    icon="x"
+                    label={`Remove ${p.display_name} from this channel`}
+                    size={28}
+                    tone="faint"
+                    visible={mayChange() && !p.me && !conversation(props.conversation)?.main}
+                    onPress={() => void takeOut(p)}
+                  />
+                }
               />
             )}
           </For>

@@ -8,6 +8,7 @@ use iii_chat_client::commands::{Line, Ran, list};
 use iii_chat_client::personal::{LATER, Later, PREFS, REMIND, Reminder};
 use iii_chat_client::when::{Clock, SAY_WHEN};
 use iii_chat_protocol::Res;
+use iii_chat_protocol::api::Member;
 use serde_json::{Value, json};
 use support::{Device, Hub, people};
 
@@ -218,6 +219,56 @@ async fn reminders_for_oneself_and_for_others() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_name_typed_in_full_is_the_person() {
+    let hub = Hub::new();
+    let member = |(name, display_name): (&str, &str)| Member {
+        name: name.into(),
+        display_name: display_name.into(),
+        active: true,
+        ..Member::default()
+    };
+    let team = [
+        ("ana", "Ana Souza"),
+        ("bia", "Bia Ramos"),
+        ("dani", "Dani de Sá"),
+        ("jose", "José"),
+        ("zeh", "Jose"),
+    ];
+    hub.service.set_team(team.map(member).to_vec()).unwrap();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    let line = "/remind @Bia Ramos in 5 minutes to call";
+    let ran = run(&ana, &general, line).await.unwrap();
+    let said = ran.say.unwrap();
+    assert!(
+        said.starts_with("The reminder goes to Bia Ramos "),
+        "{said}"
+    );
+    assert_eq!(kept::<Later>(&ana, LATER).text, "Reminder: call");
+    let ran = run(&ana, &general, "/msg @bia ramos Olá").await.unwrap();
+    assert_eq!(ana.said(&ran.open.unwrap()), ["ana: Olá"]);
+
+    let launch = ana.session.create_channel("launch", "", false, &[]);
+    let launch = launch.await.unwrap();
+    let line = "/invite @Bia Ramos, @dani de sa";
+    run(&ana, &launch, line).await.unwrap();
+    let there = ana.session.conversation(&launch).unwrap().members;
+    assert_eq!(there, people(&["ana", "bia", "dani"]).into_iter().collect());
+    // As it is written comes first, and the name they came in with before the one that is shown.
+    for (name, who) in [("José", "José"), ("Jose", "José"), ("zeh", "Jose")] {
+        let line = format!("/invite @{name}");
+        run(&ana, &launch, &line).await.unwrap();
+        let again = run(&ana, &launch, &line).await.unwrap();
+        assert_eq!(
+            again.say.unwrap(),
+            format!("{who} is in this channel already.")
+        );
+    }
 }
 
 #[tokio::test]

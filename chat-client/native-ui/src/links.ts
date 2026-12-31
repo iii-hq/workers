@@ -54,7 +54,8 @@ export function askLinks(texts: readonly string[]): void {
         .catch((error) => {
           // It may be on its way here still.
           asked.delete(idOf(to))
-          return error?.code === 'NOT_FOUND' ? 'not in your chat' : ''
+          if (error?.code !== 'NOT_FOUND') return ''
+          return `a ${to.message ? 'message' : 'conversation'} you cannot read`
         })
         .then((words) => words && setFound((now) => new Map(now).set(idOf(to), words)))
     }

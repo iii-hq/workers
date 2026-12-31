@@ -218,6 +218,10 @@ export function world() {
       sort: null,
       unread_only: false,
     } as Prefs,
+    /** What a message is once it was sent. */
+    sends: null as Message | null,
+    /** The person scrolled up in the messages. */
+    scrolled: false,
     /** What the worker says of somebody in words. */
     about: { there: null, status_until: null, paused_until: null } as AboutPerson,
     /** Where this person's account leads. */
@@ -290,6 +294,10 @@ export async function open(
       reads('recovery::pending', () => ({ recovery_code: w.code })),
       reads('message::list', (p) => {
         const all = w.messages.filter((m) => m.conversation === p.conversation && (!m.thread || m.also))
+        if (p.after) {
+          const later = all.filter((m) => m.seq > p.after)
+          return { messages: later.slice(0, p.limit), more_before: true, more_after: later.length > p.limit }
+        }
         const at = p.around ? all.findIndex((m) => m.id === p.around) : -1
         const end =
           at >= 0 ? at + Math.ceil(p.limit / 2) : p.before ? all.findIndex((m) => m.seq >= p.before) : all.length
@@ -314,11 +322,14 @@ export async function open(
       reads('emoji::list', () => ({ emoji: w.emoji })),
       reads('draft::list', () => ({ drafts: w.drafts })),
       does('draft::set', (p) => {
-        w.drafts = w.drafts.filter((d) => (d.thread ?? d.conversation) !== (p.thread ?? p.conversation))
+        const isThere = (d: DraftItem) => (d.thread ?? d.conversation) === (p.thread ?? p.conversation)
+        const there = w.drafts.find(isThere)?.text ?? ''
+        if (!p.text.trim() && p.was !== undefined && p.was !== there) return { text: there }
+        w.drafts = w.drafts.filter((d) => !isThere(d))
         const of = w.conversations.find((c) => c.id === p.conversation)
         if (p.text && of)
           w.drafts.unshift({ ...p, thread: p.thread ?? null, title: of.title, kind: of.kind, at: 1_798_000_100_000 })
-        return { ok: true }
+        return { text: p.text }
       }),
       reads('schedule::list', () => ({ scheduled: w.scheduled })),
       does('schedule::add'),
@@ -395,6 +406,7 @@ export async function open(
       does('conversation::star'),
       does('conversation::notify'),
       does('conversation::update'),
+      does('conversation::remove'),
       does('conversation::bookmarks'),
       does('section::set', () => ({ id: 's9', sections: w.sections })),
       does('section::remove'),
@@ -408,7 +420,7 @@ export async function open(
         return made
       }),
       does('conversation::open-direct', () => w.conversations.find((c) => c.id === 'dm')),
-      does('message::send'),
+      does('message::send', () => ({ message: w.sends ?? w.messages[w.messages.length - 1] })),
       does('message::edit'),
       does('message::react'),
       does('message::delete'),
@@ -442,10 +454,22 @@ export async function open(
   })
   await host.mount('root')
   await host.tick(20)
+  // The rows that only the app counts, to know that the end is in view.
+  const isSeen = (key: unknown) => !String(key).startsWith('end ')
+  const [keys, items] = [host.keys.bind(host), host.items.bind(host)]
+  host.keys = (target) => keys(target).filter(isSeen)
+  host.items = (target) => items(target).filter((item) => isSeen((item as { key?: unknown }).key))
+  /** The last row of the list came into view, as when somebody scrolls there. */
+  const atEnd = async () => {
+    for (const list of ['messages', 'replies']) if (host.findAll(list).length > 0) await host.emit(list, 'endReached')
+    await host.tick(20)
+  }
   const say = async (event: ChatEvent) => {
     await host.emitObserved('chat-client::on-event', event as never)
     await host.tick(20)
+    // A list that is at its end follows.
+    if (!w.scrolled) await atEnd()
   }
   const did = (name: string) => w.done.filter(([n]) => n === name).map(([, p]) => p)
-  return { host, say, did }
+  return { host, say, did, atEnd, allKeys: keys }
 }

@@ -73,12 +73,12 @@ async fn add_one(chat: Arc<Chat>, input: AddInput) -> Res<One> {
     let id = session.send_at(NewLater {
         conversation: conversation.clone(),
         thread: thread.clone(),
-        text: input.text,
+        text: input.text.clone(),
         at: input.at,
         agent,
     })?;
     if !agent {
-        session.set_draft(&conversation, thread.as_deref(), "")?;
+        session.draft_went(&conversation, thread.as_deref(), &input.text)?;
     }
     Ok(One {
         scheduled: Some(session.scheduled(&id, &clock)?),

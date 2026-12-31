@@ -112,6 +112,13 @@ export function OwnFace(props: { visible: boolean }) {
   let face: NodeRef | undefined
   const open = async () => {
     const away = !!prefs()?.away
+    const me = mine()
+    const until = me?.paused
+      ? await call<AboutPerson>('person::get', { person: me.name, ...place() }).then(
+          (about) => about.paused_until,
+          () => null,
+        )
+      : null
     const entries: [string, IconName, () => unknown][] = []
     if (known()) entries.push(['Set a status…', 'message-circle', setAStatus])
     entries.push(
@@ -125,7 +132,7 @@ export function OwnFace(props: { visible: boolean }) {
     entries.push(['Your machines', 'laptop', () => iii.nav.push('machines')])
     const which = await iii.ui.actionMenu(face ?? null, {
       title: mine()?.display_name,
-      subtitle: standing(),
+      subtitle: [standing(), until && `No notices until ${until}`].filter(Boolean).join(' · ') || undefined,
       actions: entries.map(([label, icon]) => ({ label, icon })),
     })
     void entries[which]?.[2]()

@@ -56,7 +56,7 @@ describe('me', () => {
 
   test('a pause begins with one press, and ends with one', async () => {
     const w = world()
-    const { ui } = menus('Pause notifications…', 'Resume notifications')
+    const { offered, ui } = menus('Pause notifications…', 'Resume notifications')
     const { host, did, say } = await open(w, ui)
     await host.press('me')
     await host.tick(20)
@@ -65,8 +65,10 @@ describe('me', () => {
     expect(did('prefs::set')).toEqual([{ paused_until: 3_600 }])
     expect(host.prop('pause-sheet', 'open')).toBe(false)
     await say({ type: 'people', people: [{ ...w.people[0], paused: true }] })
+    w.about.paused_until = '15:30'
     await host.press('me')
     await host.tick(20)
+    expect(offered[1].subtitle).toBe('Paused · No notices until 15:30')
     expect(did('prefs::set').at(-1)).toEqual({ paused_until: 0 })
   })
 

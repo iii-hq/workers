@@ -2,7 +2,7 @@
  * Marks at the end of what is written. The app's field does not say where its caret is or what is selected, so a mark
  * goes around the last word. After a space it begins where one writes on, and pressed again it ends.
  */
-import { format, type Mark, marksAt } from '../../ui/src/format'
+import { format, type Mark, marksAt, newLine } from '../../ui/src/format'
 
 const PAIRS = { bold: '**', italic: '_', strike: '~~', code: '`' } as const
 type Pair = keyof typeof PAIRS
@@ -34,6 +34,10 @@ export function isOn(text: string, mark: Mark): boolean {
   }
   return count % 2 === 1
 }
+
+/** What a person typed, after `before`: a new line at the end of a list or a quote goes on with it, or ends it. */
+export const goesOn = (before: string, typed: string): string =>
+  (typed === `${before}\n` && newLine(atEnd(before))?.text) || typed
 
 export function withMark(text: string, mark: Mark): string {
   if (!isPair(mark)) return format(atEnd(text), mark).text

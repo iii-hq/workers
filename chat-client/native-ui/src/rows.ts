@@ -1,5 +1,6 @@
 import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
+import { changeOf } from '../../ui/src/telling'
 import type { Day, Message, Person, PersonRef, TeamEmoji } from './api'
 import { isToday } from './days'
 import { literal, withLinks } from './links'
@@ -155,26 +156,32 @@ export function fileIcon(f: { mime: string; name: string }): IconName {
 }
 
 /**
- * A line break of the person is a line break: in Markdown it would be a space, and what follows a quote would be in it.
+ * A line break of the person is a line break: in Markdown it would be a space, and what follows a quote or a list would
+ * be in it.
  * Code stays as it is.
  */
 export function markdown(text: string): string {
   let code = false
-  let quoted = false
+  let before: 'quote' | 'item' | null = null
   return text
     .split('\n')
     .map((line) => {
-      const out = quoted && line.trim() !== '' && !QUOTE.test(line) ? '\n' : ''
-      quoted = !code && QUOTE.test(line)
-      if (/^\s*```/.test(line)) {
+      const isBlank = line.trim() === ''
+      const isIn = before === 'item' && /^\s/.test(line)
+      const is = QUOTE.test(line) ? 'quote' : ITEM.test(line) ? 'item' : null
+      const out = !before || isBlank || isIn || is === before ? '' : '\n'
+      const isFence = /^\s*```/.test(line)
+      before = code || isFence || isBlank ? null : isIn ? before : is
+      if (isFence) {
         code = !code
         return out + line
       }
-      return code || line.trim() === '' ? line : `${out}${line}  `
+      return code || isBlank ? line : `${out}${line}  `
     })
     .join('\n')
 }
 const QUOTE = /^ {0,3}>/
+const ITEM = /^\s*([-*+]|\d{1,9}[.)])\s/
 
 /** A block of code with more lines than this is cut, as in the ADE's page. */
 const LONG = 20
@@ -304,6 +311,12 @@ function also(m: Message, { inside, title }: Around): string {
   return `answered in a thread: ${named(m.about ?? '') || 'a message that was deleted'}`
 }
 
+/** What somebody did to a conversation: "Ana Souza added you". */
+export function happened(m: Message, people: readonly Person[]): string {
+  const { says, topic } = changeOf(m.happened ?? '', people)
+  return `${m.mine ? 'You' : m.person.display_name} ${says}${topic}`
+}
+
 export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {
   const { inside } = around
   const picture = m.deleted ? undefined : m.files.find(isPicture)
@@ -353,7 +366,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   return {
     key: m.id,
     kind: m.happened || does ? 2 : !first && follows(before, m) ? 1 : 0,
-    name: m.happened ? `${m.mine ? 'You' : m.person.display_name} ${m.happened}` : who,
+    name: m.happened ? happened(m, around.people) : who,
     status,
     hasStatus: status !== '',
     agent: m.agent && !m.app,
@@ -476,9 +489,18 @@ export function rows(messages: readonly Message[], newAfter: number, around: Aro
   return out
 }
 
+/** So many rows are the end of a list to the app, which says once for a number of rows that one of them is in view. */
+const END = 5
+
 /**
- * A list at its end goes there again only when its last row is another one, and not when it has less room: a row that
- * nobody sees, called by what stands under the list now.
+ * With an end that nobody sees, and that is in view only when the last message is. It is called by that message and by
+ * what stands under the list now: a list at its end goes there again only when its last row is another one, and not
+ * when it has less room.
  */
 export const withEnd = (all: readonly Row[], under: string): readonly Row[] =>
-  under && all.length > 0 ? [...all, line(`end ${all[all.length - 1].key} ${under}`, '', 'muted')] : all
+  all.length > 0
+    ? [
+        ...all,
+        ...Array.from({ length: END }, (_, i) => line(`end ${i} ${all[all.length - 1].key} ${under}`, '', 'muted')),
+      ]
+    : all

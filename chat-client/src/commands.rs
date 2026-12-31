@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::functions::{conversation, person};
 use crate::people::set_status;
 use crate::personal::Reminder;
+use crate::query;
 use crate::schedule::NewLater;
+use crate::search;
 use crate::session::Session;
 use crate::view::{self, PersonStatus};
 use crate::when::Clock;
@@ -113,6 +115,18 @@ fn first_word(text: &str) -> (&str, &str) {
     (&text[..end], text[end..].trim())
 }
 
+/// Who a command is for, and the words after it. A name that is typed in full is all of it: `@Bia Ramos at 9`.
+fn first_name<'a>(session: &Session, text: &'a str) -> (&'a str, &'a str) {
+    let full = text
+        .starts_with('@')
+        .then(|| query::in_full(text, &search::full_names(&session.core())))
+        .flatten();
+    full.map_or_else(
+        || first_word(text),
+        |end| (&text[..end], text[end..].trim()),
+    )
+}
+
 /// Every command, and whether it fits where the person writes.
 pub fn list(session: &Session, conversation: &str) -> Res<Vec<CommandView>> {
     let known = session.conversation(conversation)?;
@@ -198,7 +212,7 @@ impl Session {
     }
 
     async fn write_to(self: &Arc<Self>, rest: &str, id: Option<String>) -> Res<Ran> {
-        let (name, words) = first_word(rest);
+        let (name, words) = first_name(self, rest);
         if name.is_empty() {
             return Err(hint("Say to whom, like: /msg @ana."));
         }
@@ -221,8 +235,12 @@ impl Session {
 
     async fn invite(&self, to: &str, rest: &str) -> Res<Ran> {
         let mut people = Vec::new();
-        for word in rest.split_whitespace() {
-            let name = person(self, word.trim_end_matches(','))?;
+        let rest = rest.replace(',', " ");
+        let mut rest = rest.trim();
+        while !rest.is_empty() {
+            let (name, others) = first_name(self, rest);
+            let name = person(self, name)?;
+            rest = others;
             if !people.contains(&name) {
                 people.push(name);
             }
@@ -253,7 +271,7 @@ impl Session {
 
     async fn remind_of(self: &Arc<Self>, rest: &str, clock: &Clock) -> Res<Ran> {
         const SAY_WHAT: &str = "Say of what and when, like: /remind me call Bia tomorrow at 9.";
-        let (whom, words) = first_word(rest);
+        let (whom, words) = first_name(self, rest);
         let other = whom.starts_with(['@', '#']) && whom.len() > 1;
         // "/remind call Bia at 9" can only mean oneself.
         let words = if other || whom.eq_ignore_ascii_case("me") {

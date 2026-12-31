@@ -120,13 +120,18 @@ describe('a draft on two machines', () => {
     ({ conversation: 'c', title: 'launch', kind: 'open', thread, text, at: 1 }) as const
   const begin = async () => {
     const drafts = await load()
-    const saved: { conversation: string; thread?: string; text: string }[] = []
-    drafts.savesDrafts(async (draft) => saved.push(draft))
+    const saved: { conversation: string; thread?: string; text: string; was?: string }[] = []
+    const takes = async (draft: (typeof saved)[number]) => {
+      saved.push(draft)
+      return { text: draft.text }
+    }
+    drafts.savesDrafts(takes)
     drafts.placeDraft('c', 'c')
     drafts.placeDraft('t', 'c', 't')
     return {
       ...drafts,
       saved,
+      takes,
       type: (text: string, key = 'c') => drafts.setDraft(key, (d) => ({ ...d, text })),
       text: (key = 'c') => drafts.getDraft(key).text,
       /** What the worker answers, asked just now. */
@@ -247,14 +252,31 @@ describe('a draft on two machines', () => {
     expect(text()).toBe('one two')
   })
 
+  it('of the phone stays there when other words go from here', async () => {
+    const { type, text, savesDrafts, sendDraft, take, saved } = await begin()
+    type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    // The phone wrote at the same moment, and this page was not told.
+    savesDrafts(async (draft) => {
+      saved.push(draft)
+      return { text: 'of the phone' }
+    })
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved.at(-1)).toEqual({ conversation: 'c', text: '', was: 'mine' })
+    // It is the phone's, and does not come into the field that was just emptied.
+    take(item('of the phone'))
+    expect(text()).toBe('')
+  })
+
   it('stays when it could not go, and goes with the next connection', async () => {
-    const { type, text, savesDrafts, saveDrafts, saved, take } = await begin()
+    const { type, text, savesDrafts, saveDrafts, saved, takes, take } = await begin()
     savesDrafts(() => Promise.reject(new Error('away')))
     type('kept')
     await vi.advanceTimersByTimeAsync(PAUSE)
     take()
     expect(text()).toBe('kept')
-    savesDrafts(async (draft) => saved.push(draft))
+    savesDrafts(takes)
     saveDrafts()
     expect(saved).toEqual([{ conversation: 'c', text: 'kept' }])
   })
@@ -275,7 +297,7 @@ describe('a draft on two machines', () => {
     await vi.advanceTimersByTimeAsync(PAUSE)
     sendDraft(model as never, 'c', 'c', undefined)
     await vi.advanceTimersByTimeAsync(PAUSE)
-    expect(saved.at(-1)).toEqual({ conversation: 'c', text: '' })
+    expect(saved.at(-1)).toEqual({ conversation: 'c', text: '', was: 'hello' })
     type('for nobody')
     forgetDrafts()
     await vi.advanceTimersByTimeAsync(PAUSE)

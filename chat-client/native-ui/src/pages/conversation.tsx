@@ -110,10 +110,15 @@ const howIs = (person: Person) => {
 const sealed = (c: Conversation | undefined, words: string) =>
   c && c.kind !== 'open' ? [words, 'encrypted'].filter(Boolean).join(' · ') : words
 
-/** Over the field while the messages end at one that was asked for. */
+/** Over the field while the last message is not in view. */
 const ToLatest = (props: { talk: Talk }) => (
   <Show when={props.talk.behind()}>
-    <Row padding={[8, 12, 0, 12]}>
+    <Row gap={8} padding={[8, 12, 0, 12]}>
+      <Show when={props.talk.part() === 'before'}>
+        <Button testTag="later" small onPress={() => void props.talk.show(props.talk.found())}>
+          Later messages
+        </Button>
+      </Show>
       <Button testTag="to-latest" small icon="arrow-down" onPress={() => void props.talk.show(null)}>
         Jump to latest
       </Button>
@@ -225,6 +230,7 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
                 onEdited={() => setEditing(null)}
                 onBack={again}
                 onUnder={setStands}
+                onSent={talk.wrote}
               />
             </Show>
           )}
@@ -303,6 +309,7 @@ export function ThreadPage(props: { params: JsonObject }) {
                 onEdited={() => setEditing(null)}
                 onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
                 onUnder={setStands}
+                onSent={talk.wrote}
               />
             </Show>
           )}

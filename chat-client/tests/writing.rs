@@ -123,6 +123,31 @@ async fn a_draft_is_on_every_machine_until_it_is_sent() {
 }
 
 #[tokio::test]
+async fn what_is_sent_takes_only_its_own_draft_away() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    ana.hear().await;
+    let general = ana.general();
+    let session = &ana.session;
+    let kept = |thread: Option<&str>| session.draft(&general, thread).unwrap();
+    // The phone and the computer have other words in the same place: the last ones are kept.
+    session
+        .set_draft(&general, None, "of the computer")
+        .unwrap();
+    session.draft_went(&general, None, "of the phone").unwrap();
+    assert_eq!(kept(None), "of the computer");
+    session
+        .draft_went(&general, Some("m"), "of the computer")
+        .unwrap();
+    assert_eq!(kept(None), "of the computer");
+    // It was kept at a pause, and written on before it went.
+    session
+        .draft_went(&general, None, " of the computer, at last\n")
+        .unwrap();
+    assert_eq!(kept(None), "");
+}
+
+#[tokio::test]
 async fn a_draft_of_a_channel_the_person_is_out_of_is_still_theirs() {
     let hub = Hub::new();
     let (ana, _) = hub.person("ana").await;
