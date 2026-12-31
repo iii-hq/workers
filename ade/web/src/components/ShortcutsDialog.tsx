@@ -151,11 +151,14 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
       entries,
     })),
   ]
-  const unread = ({ id, commands = [id] }: ShortcutRow) => [
-    ...new Set(
-      commands.flatMap((command) => own[command]?.unread?.[platform] ?? []),
-    ),
-  ]
+  const noteOf = ({ id, commands = [id], fixed }: ShortcutRow) => {
+    if (fixed)
+      return own[id] && 'These keys are fixed. The settings can’t change them.'
+    const unread = commands.flatMap(
+      (command) => own[command]?.unread?.[platform] ?? [],
+    )
+    return unread.length > 0 ? unreadText([...new Set(unread)]) : undefined
+  }
   // A page that isn't open has no row, and a mistyped name never gets one.
   const listed = new Set(
     groups.flatMap(({ entries }) =>
@@ -248,9 +251,9 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                         digitIndex={entry.digitIndex}
                         own={
                           own[entry.id]?.[platform] !== undefined ||
-                          unread(entry).length > 0
+                          noteOf(entry) !== undefined
                         }
-                        unread={unread(entry)}
+                        note={noteOf(entry)}
                         pages={offered}
                         onChange={entry.fixed || !save ? undefined : change}
                       />

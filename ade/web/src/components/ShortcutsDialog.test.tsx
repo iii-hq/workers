@@ -227,6 +227,7 @@ describe('ShortcutsDialog', () => {
       keybindings: {
         'workspace.create': ['Hyper+J', 'Alt+J'],
         'app.settings': 'Alt+',
+        'palette.next': 'Alt+J',
         'chat.nobody': 7,
       },
     }
@@ -239,6 +240,7 @@ describe('ShortcutsDialog', () => {
     expect(document.body.textContent).toContain(
       'chat.nobody: The settings have “7”',
     )
+    expect(document.body.textContent).toContain('These keys are fixed.')
     // Put back, it is gone from the settings.
     await act(async () =>
       labelled('Put the default keys back: Open settings')?.click(),

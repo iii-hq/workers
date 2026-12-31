@@ -18,8 +18,8 @@ interface ShortcutKeysProps {
   digitIndex?: boolean
   /** They are the person's own: the default can be put back. */
   own?: boolean
-  /** What the settings have for it that is no key. */
-  unread?: readonly string[]
+  /** What is wrong with the settings' entry for it. */
+  note?: string
   /** What the open pages offer, and by which keys. */
   pages?: readonly TakenKeys[]
   /** `null`: the default. Without it the keys are only shown. */
@@ -38,7 +38,7 @@ export function ShortcutKeys({
   platform,
   digitIndex,
   own = false,
-  unread = [],
+  note,
   pages,
   onChange,
 }: ShortcutKeysProps) {
@@ -78,17 +78,14 @@ export function ShortcutKeys({
     ) : (
       <span className="text-xs text-muted-foreground">None</span>
     )
-  const notRead =
-    unread.length > 0 ? (
-      <span className="basis-full pb-1 text-right text-xs text-alert">
-        {unreadText(unread)}
-      </span>
-    ) : null
+  const wrong = note ? (
+    <span className="basis-full pb-1 text-right text-xs text-alert">{note}</span>
+  ) : null
   if (!onChange)
     return (
       <>
         <span className="flex shrink-0 items-center gap-1.5">{keys}</span>
-        {notRead}
+        {wrong}
       </>
     )
 
@@ -162,7 +159,7 @@ export function ShortcutKeys({
           {problem ?? 'Esc cancels, backspace takes them away'}
         </span>
       ) : (
-        notRead
+        wrong
       )}
     </>
   )

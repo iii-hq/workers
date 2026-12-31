@@ -39,7 +39,11 @@ test.describe('own keyboard shortcuts', () => {
     await openSession(other, stack)
     const keys = (at: Page) =>
       at.getByRole('button', { name: 'Change the keys: New workspace' })
-    const tabs = () => page.getByRole('tab').count()
+    const tabs = () =>
+      page
+        .getByRole('tablist', { name: 'Workspace tabs' })
+        .getByRole('tab')
+        .count()
 
     await page.keyboard.press('Control+/')
     await keys(page).click()
@@ -54,9 +58,11 @@ test.describe('own keyboard shortcuts', () => {
 
     // The new keys work, and the default ones don't any more.
     const before = await tabs()
-    await page.keyboard.press('Alt+T')
     await page.keyboard.press('Alt+J')
     await expect.poll(tabs).toBe(before + 1)
+    await page.keyboard.press('Alt+T')
+    await page.keyboard.press('Alt+J')
+    await expect.poll(tabs).toBe(before + 2)
 
     // The other device has them without a reload.
     await other.keyboard.press('Control+/')

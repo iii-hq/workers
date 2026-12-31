@@ -710,9 +710,7 @@ export function TabStrip({
                       />
                       <TooltipContent side="bottom">
                         Close workspace
-                        {tab.id === activeTabId ? (
-                          <Kbd>{closeKeys}</Kbd>
-                        ) : null}
+                        {tab.id === activeTabId ? <Kbd>{closeKeys}</Kbd> : null}
                       </TooltipContent>
                     </Tooltip>
                   </span>
@@ -758,9 +756,7 @@ export function TabStrip({
           {createDisabled
             ? (createDisabledTitle ?? 'Tab limit reached')
             : 'New workspace'}
-          {createDisabled ? null : (
-            <Kbd>{createKeys}</Kbd>
-          )}
+          {createDisabled ? null : <Kbd>{createKeys}</Kbd>}
         </TooltipContent>
       </Tooltip>
 
