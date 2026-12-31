@@ -4479,7 +4479,13 @@ export function ChatView({
         handleWorkingDirChange(path)
         return true
       }),
-    [conversation.id, handleWorkingDirChange, workingDirEnabled, canMoveFolder, turnRunning],
+    [
+      conversation.id,
+      handleWorkingDirChange,
+      workingDirEnabled,
+      canMoveFolder,
+      turnRunning,
+    ],
   )
 
   /* Same shape as the working-directory request above: the page asks, the
