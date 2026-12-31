@@ -761,8 +761,11 @@ export type ChatEvent =
   | { type: 'arrived'; conversation: string; title: string; message: Message; sound: boolean }
   /** These are as they are here now: who is active, their statuses and titles. Nobody comes or goes by it. */
   | { type: 'people'; people: Person[] }
-  /** Somebody speaks into this machine: `words` is all that was heard until now, `level` is 0 to 100. */
-  | { type: 'voice'; id: string; words: string; seconds: number; level: number }
+  /**
+   * Somebody speaks into this machine: `words` is all that was heard until now, `level` is 0 to 100. The engine may
+   * bring them in another order: leave out one whose `seq` is lower than the last.
+   */
+  | { type: 'voice'; id: string; seq: number; words: string; seconds: number; level: number }
   /** What waits for the person to send is another now, in this conversation or in this thread of it. */
   | { type: 'held'; conversation: string; thread: string | null }
   /** A reminder is due. */

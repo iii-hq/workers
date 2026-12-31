@@ -228,8 +228,13 @@ async fn several_answers_and_how_many_of_each() {
     answer(bia, &id, 1, true, Some(1)).await;
     answer(bia, &id, 0, true, Some(30)).await;
     answer(caio, &id, 0, true, Some(999)).await;
-    // Without its number it is an answer that says no number.
-    answer(ana, &id, 1, true, None).await;
+    // A reaction with the digit alone is an answer that says no number.
+    let digit = Content::React {
+        target: id.clone(),
+        emoji: iii_chat_protocol::parts::answer(1, None),
+        on: true,
+    };
+    ana.send(place, digit).await;
     team.hear().await;
     let there = question(ana, place, &id);
     assert_eq!(chosen(&there), ["bia caio", "bia ana"]);
@@ -244,10 +249,13 @@ async fn several_answers_and_how_many_of_each() {
     );
 
     let target = bia.session.core().store.message(&id).unwrap().unwrap();
-    for (option, number) in [(2, None), (0, Some(0)), (0, Some(1000))] {
+    for (option, number) in [(2, Some(1)), (0, Some(0)), (0, Some(1000)), (0, None)] {
         let refused = bia.session.answer(&target, option, true, number);
         assert_eq!(refused.unwrap_err().code, "INVALID");
     }
+    // What she said before stays.
+    let own = question(bia, place, &id);
+    assert_eq!(own.options[0].my_number, Some(30));
     let plain = ana.say(place, "no question").await;
     team.hear().await;
     let plain = bia.session.core().store.message(&plain).unwrap().unwrap();

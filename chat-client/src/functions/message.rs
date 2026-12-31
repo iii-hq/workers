@@ -235,7 +235,7 @@ struct AnswerInput {
     /// False takes it back.
     #[serde(default = "yes")]
     on: bool,
-    /// How many, 1 to 999, when the question asks that.
+    /// How many, 1 to 999. Needed when the question asks that (`ask.count`), and refused when it does not.
     #[serde(default)]
     number: Option<u32>,
 }

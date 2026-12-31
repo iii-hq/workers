@@ -739,7 +739,12 @@ fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
 }
 
 /// What a message begins with, or the first file it brings, on one line.
-pub(crate) fn opening(core: &Core, m: &Message) -> Res<String> {
+fn opening(core: &Core, m: &Message) -> Res<String> {
+    Ok(line(&words(core, m)?, 120))
+}
+
+/// What a message says for itself, in all of its lines, or the first file it brings.
+pub(crate) fn words(core: &Core, m: &Message) -> Res<String> {
     let (said, parts) = core.said(m)?;
     let said = match &m.more.forward {
         Some(_) => crate::forward::split(&said).1,
@@ -748,7 +753,7 @@ pub(crate) fn opening(core: &Core, m: &Message) -> Res<String> {
     let text = parts.brief(&said);
     Ok(match m.files.as_slice() {
         [file, ..] if text.trim().is_empty() => file_name(&file.name),
-        _ => line(&text, 120),
+        _ => text,
     })
 }
 

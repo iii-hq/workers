@@ -166,6 +166,13 @@ fn short(words: &str, most: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// The first line that says something. That code begins says nothing.
+fn first_line(words: &str) -> String {
+    let mut lines = words.lines().map(str::trim);
+    let line = lines.find(|line| !line.is_empty() && !line.starts_with("```"));
+    line.unwrap_or_default().to_owned()
+}
+
 /// A card that can be sent. What another worker wrote may be anything.
 fn made(mut thing: Thing) -> Res<Thing> {
     if thing.title.is_empty() {
@@ -950,8 +957,8 @@ impl Chat {
                 .talk(&message.conversation)?
                 .and_then(|talk| talk.conversation)
                 .is_some_and(|c| c.kind == Talk::Open);
-            let opening = view::opening(&core, message)?;
-            (core.text_of(message)?, opening, link, open)
+            let words = view::words(&core, message)?;
+            (core.text_of(message)?, first_line(&words), link, open)
         };
         let title = short(title.unwrap_or_default(), MAX_TITLE);
         let title = if title.is_empty() {
@@ -1146,6 +1153,16 @@ mod tests {
             ]
         );
         assert_eq!(card.text, "The first 3 rows.");
+    }
+
+    #[test]
+    fn a_ticket_is_called_as_the_message_begins() {
+        assert_eq!(
+            first_line("\n The header is cut\nSee page 2."),
+            "The header is cut"
+        );
+        assert_eq!(first_line("```ts\nretry()\n```"), "retry()");
+        assert_eq!(first_line(" \n"), "");
     }
 
     #[test]

@@ -139,8 +139,8 @@ pub fn follow(chat: &Arc<Chat>) {
     let observer = chat.iii.observe(Source::function(CHANGED), ON_CHANGE);
     let chat = Arc::downgrade(chat);
     tokio::spawn(async move {
-        // What changes before that is seen by the first look.
-        let _ = observer.ready().await;
+        // What changes before that is seen by the first look, which comes even when the engine tells of no changes.
+        let _ = tokio::time::timeout(Duration::from_millis(LOOK_MS), observer.ready()).await;
         loop {
             let Some(chat) = chat.upgrade() else { return };
             chat.look_and_tell().await;

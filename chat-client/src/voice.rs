@@ -5,6 +5,7 @@
 //! Who listens is what the person chose in the settings of `voice`; where nobody does, the message is its sound alone.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use iii_chat_protocol::{ChatError, Res};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
@@ -80,8 +81,8 @@ struct Recording {
     seq: u64,
     /// What was heard in the end. Then the dictation is over.
     text: Option<String>,
-    /// Of the part that came last.
-    level: u8,
+    /// What became of it, for who asks again because the answer was lost.
+    ended: Option<(As, Ended)>,
     /// On to `voice`, one part after the other and beside the calls of the page.
     listener: Option<Listener>,
 }
@@ -111,7 +112,6 @@ impl Recording {
         }
         self.sound.extend_from_slice(part);
         self.seq += 1;
-        self.level = loud(part);
         Ok(true)
     }
 
@@ -204,22 +204,38 @@ fn as_words(text: &str) -> String {
 struct One {
     /// The dictation of `voice`, when somebody listens.
     dictation: Option<String>,
-    /// By themselves: `voice` ends a dictation once its last words were taken here, and who ends it holds the rest.
-    words: Mutex<Words>,
+    /// By itself: `voice` ends a dictation once its last words were taken here, and who ends it holds the rest.
+    shown: Mutex<Shown>,
+    /// It ended, and only its answer is kept.
+    over: AtomicBool,
     recording: tokio::sync::Mutex<Recording>,
 }
 
+/// What a page shows while somebody speaks.
+#[derive(Default)]
+struct Shown {
+    words: Words,
+    seconds: u32,
+    /// Of the part that came last.
+    level: u8,
+    /// How often it was told.
+    seq: u64,
+}
+
 impl One {
-    fn words(&self) -> MutexGuard<'_, Words> {
-        self.words.lock().unwrap_or_else(|p| p.into_inner())
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn event(&self, id: &str, recording: &Recording) -> ChatEvent {
+    fn event(&self, id: &str) -> ChatEvent {
+        let mut shown = self.shown();
+        shown.seq += 1;
         ChatEvent::Voice {
             id: id.to_owned(),
-            words: self.words().text(),
-            seconds: recording.seconds(),
-            level: recording.level,
+            seq: shown.seq,
+            words: shown.words.text(),
+            seconds: shown.seconds,
+            level: shown.level,
         }
     }
 }
@@ -245,6 +261,13 @@ impl Recordings {
 
     fn remove(&self, id: &str) -> Option<Shared> {
         self.all().remove(id).map(|(_, one)| one)
+    }
+
+    /// How many are not over yet.
+    fn open(&self) -> usize {
+        let all = self.all();
+        let over = |one: &Shared| one.over.load(Ordering::Relaxed);
+        all.values().filter(|(_, one)| !over(one)).count()
     }
 
     /// Those that nobody touched for a while leave.
@@ -276,7 +299,7 @@ pub struct Spoken {
 }
 
 /// What becomes of a recording.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum As {
     /// A voice message.
@@ -288,7 +311,7 @@ pub enum As {
 }
 
 /// One of them is there: `voice` for a voice message, `text` for words, none for what is dropped.
-#[derive(Debug, Default, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 pub struct Ended {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<Spoken>,
@@ -336,7 +359,7 @@ impl Chat {
     pub async fn voice_begin(self: &Arc<Self>, conversation: &str, words: bool) -> Res<Begun> {
         self.session()?.may_write(conversation)?;
         self.throw_away().await;
-        if self.recordings.all().len() >= AT_ONCE {
+        if self.recordings.open() >= AT_ONCE {
             return Err(ChatError::new(
                 "TOO_MANY",
                 "Something else is being recorded on this machine.",
@@ -416,7 +439,7 @@ impl Chat {
 
     pub async fn voice_audio(&self, id: &str, seq: u64, part: Vec<u8>) -> Res<()> {
         let one = self.recordings.of(id)?;
-        let event = {
+        {
             let mut recording = one.recording.lock().await;
             if recording.text.is_some() {
                 return Err(unknown());
@@ -424,13 +447,16 @@ impl Chat {
             if !recording.take(seq, &part, self.most_sound())? {
                 return Ok(());
             }
+            let mut shown = one.shown();
+            shown.seconds = recording.seconds();
+            shown.level = loud(&part);
+            drop(shown);
             if let Some((listener, _)) = &recording.listener {
                 // One that stopped listening is told of in the end by what it did not hear.
                 let _ = listener.send(part);
             }
-            one.event(id, &recording)
-        };
-        self.emit(event).await;
+        }
+        self.emit(one.event(id)).await;
         Ok(())
     }
 
@@ -445,18 +471,13 @@ impl Chat {
         };
         let of = |(_, one): &(String, Shared)| one.dictation.as_deref() == Some(of);
         for (id, one) in all.into_iter().filter(of) {
-            one.words().hear(event);
-            // Held by the next part, which tells the words as well, or by the end.
-            let said = one.recording.try_lock().ok();
-            let said = said.map(|recording| one.event(&id, &recording));
-            if let Some(said) = said {
-                self.emit(said).await;
-            }
+            one.shown().words.hear(event);
+            self.emit(one.event(&id)).await;
         }
     }
 
     /// Ends a recording. It stays until what becomes of it is done, so that it can be asked for again when the server
-    /// was away.
+    /// was away, and what became of it stays for a while after that: who did not get the answer asks again.
     pub async fn voice_end(&self, id: &str, what: As) -> Res<Ended> {
         if what == As::Drop {
             if let Some(one) = self.recordings.remove(id) {
@@ -466,6 +487,13 @@ impl Chat {
         }
         let one = self.recordings.of(id)?;
         let mut recording = one.recording.lock().await;
+        if let Some((was, ended)) = &recording.ended {
+            return if *was == what {
+                Ok(ended.clone())
+            } else {
+                Err(unknown())
+            };
+        }
         if recording.sound.is_empty() {
             return Err(ChatError::invalid("Nothing was recorded."));
         }
@@ -502,8 +530,9 @@ impl Chat {
                 }
             }
         };
-        drop(recording);
-        self.recordings.remove(id);
+        recording.sound = Vec::new();
+        recording.ended = Some((what, ended.clone()));
+        one.over.store(true, Ordering::Relaxed);
         Ok(ended)
     }
 
@@ -522,7 +551,7 @@ impl Chat {
             _ => json!({}),
         };
         let answer = stop(&self.iii, dictation, how).await;
-        let heard = as_words(&one.words().text());
+        let heard = as_words(&one.shown().words.text());
         match answer {
             Ok(answer) => {
                 let text = as_words(answer["text"].as_str().unwrap_or_default());

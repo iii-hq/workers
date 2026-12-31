@@ -231,7 +231,10 @@ impl Session {
         if number.is_some() && !ask.count {
             return Err(ChatError::invalid("This question does not ask how many."));
         }
-        if number.is_some_and(|n| !(1..=iii_chat_protocol::parts::MAX_NUMBER).contains(&n)) {
+        // Without one it would take the place of the number that this person said before.
+        let missing = on && ask.count && number.is_none();
+        let numbers = 1..=iii_chat_protocol::parts::MAX_NUMBER;
+        if missing || number.is_some_and(|n| !numbers.contains(&n)) {
             return Err(ChatError::invalid("Say how many: 1 to 999."));
         }
         let new = answer(option, number);

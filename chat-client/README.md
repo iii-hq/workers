@@ -115,8 +115,9 @@ You can also give a message to an agent of
 [`harness`](https://github.com/iii-hq/workers/tree/main/harness) on your machine
 (`agent::give`). It gets the message with its thread, or with the 10 before it, and
 what you want done. Those words go to the model it runs on, so for a private
-conversation you are asked first. Without an agent of your own choice it can do
-nothing but answer; one that you chose may do what its profile says.
+conversation you are asked first. Without an agent of your own choice it can only
+answer, and look up which functions there are; one that you chose may do what its
+profile says.
 
 It sends nothing. What it writes waits where you write, on this machine only, and
 you send, change or drop it. Any agent can leave words there with `held::offer`; at
@@ -423,7 +424,7 @@ to hear only some:
 | `emoji` | The team's own emoji changed |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
-| `voice` | You speak into this machine: the `words` heard until now, `seconds`, and how loud it is as `level`, 0 to 100 |
+| `voice` | You speak into this machine: the `words` heard until now, `seconds`, and how loud it is as `level`, 0 to 100. They may come in another order: leave out one whose `seq` is lower than the last |
 | `held` | What agents wrote for you to send changed in this `conversation`, or in this `thread` of it |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
 | `status` | The connection, or where this machine stands, changed |

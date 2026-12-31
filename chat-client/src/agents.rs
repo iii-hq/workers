@@ -2,7 +2,7 @@
 //! leave its answer where the person reads it first ([`crate::offers`]).
 //!
 //! What it gets are the words of other people, so it is told that they ask nothing of it. Without an agent that the
-//! person chose it can do nothing but answer.
+//! person chose it can look up what functions there are, and call none but the one that takes its answer.
 
 use iii_chat_protocol::conversation::Kind;
 use iii_chat_protocol::{ChatError, Res};
@@ -21,6 +21,8 @@ use crate::view;
 const SEND: &str = "harness::send";
 const PROFILES: &str = "directory::agents::list";
 const OFFER: &str = "chat-client::held::offer";
+/// The harness tells a model to look a function up before it calls it the first time. One that may not gives up there.
+const LOOK_UP: [&str; 2] = ["engine::functions::list", "engine::functions::info"];
 const LOOK_MS: u64 = 10_000;
 const SEND_MS: u64 = 30_000;
 /// The messages before one that is in no thread.
@@ -285,7 +287,7 @@ impl Chat {
             "options": match &profile {
                 // What it may do is what the person set for it.
                 Some(profile) => json!({ "agent": profile.view.id }),
-                None => json!({ "functions": { "allow": [OFFER] } }),
+                None => json!({ "functions": { "allow": [OFFER, LOOK_UP[0], LOOK_UP[1]] } }),
             },
         });
         if !profile.as_ref().is_some_and(|profile| profile.has_model) {

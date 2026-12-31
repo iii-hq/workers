@@ -57,7 +57,7 @@ struct SendInput {
 struct GiveInput {
     /// A message, by its id.
     message: String,
-    /// One of `chat-client::agent::list`. Left out: the harness as it is by itself, which can only answer.
+    /// One of `chat-client::agent::list`. Left out: the harness as it is by itself, which can answer and call nothing else.
     #[serde(default)]
     agent: Option<String>,
     /// What to do with it. Left out: write the answer.
@@ -117,7 +117,11 @@ pub(super) fn register(chat: &Arc<Chat>) {
         async |chat: Arc<Chat>, input: ListInput| {
             let session = chat.session()?;
             let id = conversation(&session, &input.conversation, false).await?;
-            let thread = thread(&session, input.thread.as_ref())?;
+            // Of one that was just deleted nothing waits, and whoever looks again hears no error.
+            let thread = input.thread.map(|id| match the_message(&session, &id) {
+                Ok(message) => message.thread.unwrap_or(message.id),
+                Err(_) => id,
+            });
             let held = session.core().store.offers(&id, thread.as_deref())?;
             Ok(Waiting { held })
         },

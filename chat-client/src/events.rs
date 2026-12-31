@@ -48,6 +48,9 @@ pub enum ChatEvent {
     /// Somebody speaks into this machine for a message (`chat-client::voice::begin`).
     Voice {
         id: String,
+        /// Rises with each event of a recording. The engine may bring them in another order: one that is lower than
+        /// the last came late, and says what is over.
+        seq: u64,
         /// What was heard so far. Empty when nobody listens.
         words: String,
         seconds: u32,
