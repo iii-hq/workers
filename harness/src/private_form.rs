@@ -160,6 +160,17 @@ async fn call_within(
     if deps.function_known_absent(function_id).await {
         return Err(Failed::Absent);
     }
+    call_there(deps, function_id, payload, timeout_ms).await
+}
+
+/// The same for a function that is there, whatever the list this harness keeps
+/// of them says.
+async fn call_there(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, Failed> {
     deps.iii
         .call(iii_sdk::protocol::CallRequest {
             function_id: function_id.into(),

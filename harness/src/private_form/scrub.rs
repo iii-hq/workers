@@ -30,7 +30,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::lists::{self, Known as Lists};
-use super::{Failed, Inner, SCRUB_ID, away, call, call_within};
+use super::{Failed, Inner, SCRUB_ID, away, call, call_there, call_within};
 use crate::call::ResultData;
 use crate::deps::Deps;
 use crate::hooks::runner::HookChainOutcome;
@@ -351,6 +351,10 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         true => Err(Failed::Unreachable("it did not answer a moment ago".into())),
         false => call(deps, SCRUB_ID, payload.clone()).await,
     };
+    if matches!(answer, Err(Failed::Absent)) && back_already(deps, session_id).await {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        answer = call_there(deps, SCRUB_ID, payload.clone(), timeout).await;
+    }
     if !silent && matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
         tokio::time::sleep(RETRY_AFTER).await;
         answer = call(deps, SCRUB_ID, payload.clone()).await;
@@ -391,6 +395,24 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         Some(why) => Err(Kept { why, clean: None }),
         None => Ok(payload["value"].take()),
     }
+}
+
+/// Whether `secrets` is there although this harness does not know it yet: its
+/// list of the engine's functions is read again after each change, which takes
+/// a moment, and seconds on an engine with many. Until then what a worker says
+/// would be held back, and its sender refused, for a worker that answers. The
+/// engine is only asked where that matters, not by each answer on an engine
+/// that never had it.
+async fn back_already(deps: &Deps, session_id: &str) -> bool {
+    let stored = deps
+        .private_forms
+        .with(|inner| matches!(inner.known, Known::Some));
+    if !stored && !given_here(deps, session_id).await {
+        return false;
+    }
+    let engine = crate::clients::EngineClient::new(deps.iii.clone(), THERE_IN.as_millis() as u64);
+    let there = engine.internal_function_ids().await;
+    there.is_some_and(|there| there.contains(SCRUB_ID))
 }
 
 /// Whether words that `secrets` did not check are held back. While something

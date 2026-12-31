@@ -324,6 +324,42 @@ async fn a_conversation_without_a_form_goes_on_only_while_secrets_is_away() {
     }
 }
 
+/// The list of functions that the harness keeps is read again after `secrets`
+/// comes back, and until then it is missing there. Nothing is held back or
+/// refused for that, nor goes on unchecked, and nobody reads that it is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secrets_that_came_back_is_asked_before_the_list_has_it() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    for id in [MAIN, "s_other"] {
+        ready(&fake, id).await;
+    }
+    fake.data.lock().unwrap().private = Some(KEY);
+    scrub::filled(&fake.deps, MAIN);
+    let old = crate::clients::FunctionDescriptor {
+        function_id: "state::get".into(),
+        namespace: "default".into(),
+        description: None,
+        parameters: None,
+    };
+    crate::discovery::apply(&fake.deps.functions, vec![old]).await;
+    assert!(fake.deps.function_known_absent(SCRUB_ID).await);
+    for id in [MAIN, "s_other"] {
+        let said = json!(format!("Paid with {KEY}."));
+        let read = clean_value(&fake.deps, Reader::agent(id), said).await;
+        assert_eq!(read, Ok(json!("Paid with [private].")), "{id}");
+        assert_eq!(notices_in(&fake, id), Vec::<String>::new());
+    }
+    // While it is away it is not called, which would be an error each time.
+    fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
+    fake.data.lock().unwrap().calls.clear();
+    let read = clean_value(&fake.deps, Reader::agent(MAIN), json!("Paid.")).await;
+    assert_eq!(read, Err(Held::Unchecked));
+    let read = clean_value(&fake.deps, Reader::agent("s_other"), json!("Paid.")).await;
+    assert_eq!(read, Ok(json!("Paid.")));
+    assert!(fake.calls_to(SCRUB_ID).is_empty());
+}
+
 /// A list with the value in it is held back, and the same list without it goes
 /// through: that is an answer, and a few of them say the number. So the first
 /// one that is held back closes the conversation to all.

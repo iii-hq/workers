@@ -126,7 +126,13 @@ impl Data {
                 json!({ "swapped": swapped, "current": old })
             }
             "state::claim-namespace" => json!({ "claimed": true }),
-            "engine::functions::list" => json!({ "functions": [] }),
+            // `secrets` alone, where a test gives it something to keep.
+            "engine::functions::list" => {
+                let away = self.scrub_fails == Some("function_not_found");
+                let there = p["include_internal"] == true && self.private.is_some() && !away;
+                let scrub = json!({ "function_id": "secrets::form::scrub" });
+                json!({ "functions": if there { vec![scrub] } else { vec![] } })
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
