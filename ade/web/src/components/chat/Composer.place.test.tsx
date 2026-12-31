@@ -59,5 +59,5 @@ describePlaces(Composer, {
     )
   },
   // A selected chip leaves this box no caret: the words go to the end.
-  saidOnChip: 'see  now it',
+  saidOnChip: 'see  now it!',
 })

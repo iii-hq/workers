@@ -48,9 +48,9 @@ export function readCaret(view: EditorView): void {
   if (view.isDestroyed || !view.hasFocus()) return
   // Not in ProseMirror's types, and it has no public way to ask for this.
   const { domObserver } = view as unknown as {
-    domObserver: { forceFlush(always: boolean): void }
+    domObserver?: { forceFlush?(always: boolean): void }
   }
-  domObserver.forceFlush(true)
+  domObserver?.forceFlush?.(true)
 }
 
 /** Keeps each marked place where it is in the words while they change. */

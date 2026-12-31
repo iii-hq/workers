@@ -162,11 +162,12 @@ function putWords(
   }
 }
 
-/** A press on a chip selects it, and the words would take its place. */
-function leaveChip({ state, view }: Editor): void {
-  const { doc, selection, tr } = state
-  if (!(selection instanceof NodeSelection) || !selection.node.isInline) return
-  view.dispatch(tr.setSelection(TextSelection.create(doc, selection.to)))
+/** Behind the chip that is selected: a press on one does that. */
+function behindChip({ state }: Editor): number | null {
+  const { selection } = state
+  return selection instanceof NodeSelection && selection.node.isInline
+    ? selection.to
+    : null
 }
 
 /** The caret or selection, or a place in the saved text, for text to come. */
@@ -175,10 +176,7 @@ export function holdEditorPlace(
   opened: () => OpenedDraft,
   saved?: SavedPlace | null,
 ): EditorPlace {
-  if (saved === undefined) {
-    readCaret(editor.view)
-    leaveChip(editor)
-  }
+  if (saved === undefined) readCaret(editor.view)
   const { state } = editor
   const end = TextSelection.atEnd(state.doc).from
   const read =
@@ -186,10 +184,15 @@ export function holdEditorPlace(
     ([saved.start, saved.end].map((each) =>
       readBack(state.doc, each, saved.behind),
     ) as Array<ReturnType<typeof readBack>>)
+  // The words would take the chip's place. It stays selected until they come:
+  // without them nothing has happened, and the next key still finds it.
+  const chip = saved === undefined ? behindChip(editor) : null
   const place = markPlace(
     editor,
     saved === undefined
-      ? undefined
+      ? chip === null
+        ? undefined
+        : { from: chip, to: chip }
       : {
           from: read?.[0] && read[1] ? read[0].pos : end,
           to: read?.[0] && read[1] ? read[1].pos : end,
@@ -201,13 +204,21 @@ export function holdEditorPlace(
     around: () => place.around(),
     insert(text: string) {
       readCaret(editor.view)
-      const range = place.range()
+      let range = place.range()
+      const onChip = chip !== null && behindChip(editor) === range.from
+      if (onChip) {
+        editor.commands.setTextSelection(range.from)
+        // Styled words show their marks to a caret, which moves all of it.
+        const { from, to } = editor.state.selection
+        range = { from, to }
+      }
       const marks = place.marksAt(range)
       const write = () => writeWords(editor, text, range, marks)
       // The caret goes along only for who left it there.
-      const put = place.followed()
-        ? write
-        : () => keepingSelection(editor, write)
+      const put =
+        onChip || place.followed()
+          ? write
+          : () => keepingSelection(editor, write)
       return putWords(editor, text, range, put)
     },
     saved() {

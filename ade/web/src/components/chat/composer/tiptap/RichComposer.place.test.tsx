@@ -14,6 +14,8 @@ for (const prototype of [Range.prototype, Element.prototype]) {
   })
 }
 
+Object.assign(document, { elementFromPoint: () => null })
+
 const editorOf = (dom: HTMLElement) =>
   (dom as unknown as { editor: Editor }).editor
 const letters = (editor: Editor, to: number) =>
@@ -71,14 +73,18 @@ const driver: EditorDriver = {
   },
   selectAll: (dom) => editorOf(dom).commands.selectAll(),
   selectChip(dom) {
-    const { state, view } = editorOf(dom)
+    const { view } = editorOf(dom)
     view.focus()
+    // Outside its box, so ProseMirror sets no caret: only the button is held.
+    dom.dispatchEvent(new MouseEvent('mousedown', { clientX: 99, clientY: 99 }))
+    const { state } = view
     state.doc.descendants((node, at) => {
       if (node.type.name !== COMPOSER_ATTACHMENT_NODE) return
       view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, at)))
     })
+    window.dispatchEvent(new MouseEvent('mouseup'))
   },
-  saidOnChip: 'see  it now',
+  saidOnChip: 'see  it! now',
 }
 
 describePlaces(RichComposerFromProps as never, driver)

@@ -22,7 +22,7 @@ export interface EditorDriver {
   selectAll(dom: HTMLElement): void
   /** As a press on it does. */
   selectChip(dom: HTMLElement): void
-  /** `see [chip] now` once ` it` was said with the chip selected. */
+  /** `see [chip] now` once ` it` was said with the chip selected, and `!` typed. */
   saidOnChip: string
   /** Nest the list item the caret is in, where the box has that. */
   nest?(dom: HTMLElement): void
@@ -186,7 +186,11 @@ export function describePlaces(
       await run(() => {
         moveUnheard(box(), 6)
         mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        // jsdom takes the caret along to the button; a browser leaves it.
+        const caret = getSelection()?.getRangeAt(0).cloneRange() as Range
         mic.focus()
+        getSelection()?.removeAllRanges()
+        getSelection()?.addRange(caret)
       })
       expect(document.activeElement).toBe(mic)
       const place = await hold()
@@ -709,11 +713,34 @@ export function describePlaces(
       expect(draft()).toBe('see  it now')
     })
 
+    it.runIf(driver.bold).each([
+      // The caret is behind the last word: styled ones hide their marks then.
+      ['in styled words', '**see  now** a', 6, ' it', '**see  it now** a'],
+      ['before styled words', '**now** a', 0, 'it ', 'it **now** a'],
+    ])(
+      'goes behind a selected file %s',
+      async (_, text, offset, said, left) => {
+        drafts.set('one', text)
+        await show(chat('one', { initialAttachments: [{ ...plan, offset }] }))
+        await run(() => driver.selectChip(box()))
+        await put(await hold(), said)
+        expect(draft()).toBe(left)
+        expect((await hold()).around().before).toMatch(
+          new RegExp(`\uFFFC${said}$`),
+        )
+      },
+    )
+
     it('leaves a file alone that is selected', async () => {
       drafts.set('one', 'see  now')
       await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
       await run(() => driver.selectChip(box()))
-      await put(await hold(), ' it')
+      const selected = driver.selection(box())
+      const place = await hold()
+      // Until words come nothing has happened.
+      expect(driver.selection(box())).toEqual(selected)
+      await put(place, ' it')
+      await type('!')
       expect(draft()).toBe(driver.saidOnChip)
       const { before, after } = (await hold()).around()
       expect(before + after).toContain('\uFFFC')
