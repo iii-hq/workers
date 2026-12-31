@@ -35,6 +35,7 @@ const names: Names = {
   person: (id) => ({ fe: 'Frontend Engineer', be: 'Backend Engineer' })[id] ?? id,
   project: (id) => (id === 'p1' ? 'Webhooks v2' : 'a project that is gone'),
   release: (id) => (id === 'r1' ? 'Phase 2' : 'a release that is gone'),
+  milestone: (id) => ({ m2: 'Signed payloads', m3: 'Security audit' })[id] ?? 'a milestone that is gone',
 }
 
 describe('the stages of a board', () => {
@@ -108,6 +109,7 @@ describe('the list’s way of looking', () => {
       ['t6', 100],
       ['t7', 200],
     ]),
+    busy: new Set(),
   }
   const order = (by: Parameters<typeof ordered>[1]) => ordered(rows, by, scene).map((t) => t.id)
 
@@ -262,6 +264,14 @@ describe('a ticket as a row', () => {
     sending: new Map(),
     selected: 'KAN-1',
     chosen: new Set(),
+    milestones: new Map([
+      ['m2', { id: 'm2', n: 2, name: 'Signed payloads' }],
+      ['m3', { id: 'm3', n: 3, name: 'Security audit' }],
+      ['m4', { id: 'm4', n: 4, name: 'Dashboard GA' }],
+    ]),
+    today: 20_727,
+    needs: new Map(),
+    work: new Map(),
     ...fields,
   })
 
@@ -339,6 +349,8 @@ describe('a ticket as a row', () => {
     const first = rowOf(a, context(), base)
     expect(rowOf(a, context(), base)).toBe(first)
     expect(rowOf(a, context({ chosen: new Set(['a']) }), base)).not.toBe(first)
+    // A window that gets narrow gives it its buttons.
+    expect(rowOf(a, context({ acts: true }), base)).not.toBe(rowOf(a, context(), base))
     rowOf(card('b', 'todo', 2), context(), base)
     expect(rowOf.size()).toBe(2)
     rowOf.prune(new Set(['a']))
@@ -348,7 +360,7 @@ describe('a ticket as a row', () => {
 
 describe('the sentence of a ticket', () => {
   const say = (fields: Parameters<typeof ticket>[0], still = false) =>
-    stateSentence(ticket(fields), COLUMNS, names, still)
+    stateSentence(ticket(fields), COLUMNS, names, still, 20_727)
 
   it('says its state, whose it is, and only where it belongs', () => {
     expect(

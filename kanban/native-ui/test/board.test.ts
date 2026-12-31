@@ -2,6 +2,7 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import {
+  boardReads,
   callsOf,
   cards,
   countOf,
@@ -58,21 +59,31 @@ describe('the header', () => {
     const name = 'A project whose name says far more than a header has room for'
     long.projects.push({ id: 'p3', name, color: 'amber', lead: null, archived_at: null })
     long.add({ title: 'A page per worker', status: 'todo', project_id: 'p3' })
-    // [the header's width, the name's, whether the name gives way]
+    // [the header's width, the name's, whether the name gives way, whether the views are in it]
     const shape = async (width: number, windowClass: 'compact' | 'wide', fake: FakeKanban, project?: string) => {
       const filters = { projects: project ? [project] : [] }
       const { host } = await start({ fake, storage: { filters }, env: { windowClass, width } })
-      return [host.prop('header', 'width'), host.prop('project-row', 'width'), host.prop('project', 'weight')]
+      const inIt = !!host.findAll('views-wide').length
+      expect(host.findAll('views')).toHaveLength(inIt ? 0 : 1)
+      return [host.prop('header', 'width'), host.prop('project-row', 'width'), host.prop('project', 'weight'), inIt]
     }
     for (const width of [360, 402, 440]) {
-      expect(await shape(width, 'compact', sample())).toEqual([width - 190, undefined, undefined])
-      expect(await shape(width, 'compact', long, 'p3')).toEqual([width - 190, width - 190, 1])
+      expect(await shape(width, 'compact', sample())).toEqual([width - 190, undefined, undefined, false])
+      expect(await shape(width, 'compact', long, 'p3')).toEqual([width - 190, width - 190, 1, false])
     }
-    // Wide the views come after it, on the narrowest page too: a window of 720 less the app's own rail.
-    for (const width of [636, 675, 1320]) {
-      const most = Math.min(360, Math.round(width * 0.3))
-      expect(await shape(width, 'wide', sample())).toEqual([most + 170, undefined, undefined])
-      expect(await shape(width, 'wide', long, 'p3')).toEqual([most + 170, most, 1])
+    // Wide, the four views come after the name where both fit, and stand under the bar until then: on the narrowest page
+    // (a window of 720 less the app's own rail), on an iPad held upright.
+    for (const [width, name, inIt] of [
+      [636, 360, false],
+      [675, 360, false],
+      [812, 360, false],
+      [813, 200, true],
+      [948, 335, true],
+      [1320, 360, true],
+    ] as const) {
+      const most = name + (inIt ? 354 : 0)
+      expect(await shape(width, 'wide', sample()), `${width}`).toEqual([most, undefined, undefined, inIt])
+      expect(await shape(width, 'wide', long, 'p3'), `${width}`).toEqual([most, name, 1, inIt])
     }
   })
 
@@ -126,10 +137,10 @@ describe('the header', () => {
     expect(labels.at(-1)).toBe('More projects…')
   })
 
-  it('Board and List are kept, and the rest is behind the menu', async () => {
+  it('the view is kept, and the rest is behind the menu', async () => {
     const started = await start()
     const { host, answers } = started
-    await host.select('views', 1)
+    await host.select('views', 3)
     expect(host.findAll('lanes')).toHaveLength(0)
     expect(host.findAll('list')).toHaveLength(1)
     expect(host.storage.get('view')).toBe('list')
@@ -140,8 +151,10 @@ describe('the header', () => {
     expect((host.menus.at(-1) as unknown as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([
       'New ticket',
       'Filters',
+      'Inbox',
       'Releases',
       'Projects',
+      'Team',
       'Refresh',
     ])
   })
@@ -280,8 +293,16 @@ describe('the board', () => {
   it('observes kanban::on-change, then reads the board with a first page per column', async () => {
     const { host } = await start()
     const subs = [...host.subscriptions.values()]
-    expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary' }, filters: {} }])
-    expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
+    // The worker tells of plans, projects and who works only to who names them (events.rs `selects_event`).
+    const events = [
+      ...['ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored', 'ticket.progress'],
+      ...['comment.created', 'config.updated', 'plan.updated', 'working.updated'],
+    ]
+    expect(subs).toEqual([
+      { fn: 'kanban::on-change', args: { ticket: 'summary', events }, filters: {} },
+      { fn: 'kanban::on-notice', args: {}, filters: {} },
+    ])
+    expect(boardReads(host)).toEqual([{ limit: 50 }])
     expect(callsOf(host, 'question::list')).toEqual([{ state: 'open', limit: 200 }])
     // A phone: a lane per page, the work first, the backlog and what was canceled last.
     expect(host.lanes('lanes').titles).toEqual(['To do', 'In progress', 'In review', 'Done', 'Backlog', 'Canceled'])
@@ -291,16 +312,38 @@ describe('the board', () => {
 
   it('on a wide screen the backlog stands aside until it is asked for, and that is kept', async () => {
     const { host } = await start({ env: wide })
-    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
-    // An empty one says nothing: no Canceled.
-    expect(host.findAll('aside:canceled')).toHaveLength(0)
-    expect(host.prop('aside:backlog', 'a11yLabel')).toBe('Backlog, 1. Show the column')
-    await host.press('aside:backlog')
+    // Folded in its place, with its count. An empty one says nothing: no Canceled.
     expect(laneOrder(host)).toEqual(['backlog', 'todo', 'in_progress', 'in_review', 'done'])
+    expect(host.prop('lanes', 'folded')).toEqual([true, false, false, false, false])
+    expect(countOf(host, 'backlog')).toBe('1')
+    await host.select('lanes', 0)
+    expect(host.prop('lanes', 'folded')).toEqual([false, false, false, false, false])
     expect(keysOf(host, 'backlog')).toEqual(['KAN-5'])
     expect(host.storage.get('unfolded')).toEqual(['backlog'])
-    await host.press('aside:backlog')
-    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
+    await host.press('fold:backlog')
+    expect(host.prop('lanes', 'folded')).toEqual([true, false, false, false, false])
+    expect(host.storage.get('unfolded')).toEqual([])
+  })
+
+  it('a window that narrows shows the lane the person chose; with none chosen, what waits, or the first one', async () => {
+    const narrowed = async (host: Awaited<ReturnType<typeof start>>['host']) => {
+      await host.env({ windowClass: 'compact', width: 640 })
+      await host.settle()
+      // At its default, the first, the host has no prop.
+      return host.lanes('lanes').titles[(host.prop('lanes', 'selected') as number | undefined) ?? 0]
+    }
+    const { host } = await start({ env: wide })
+    expect(await narrowed(host)).toBe('To do')
+    // The backlog stands aside; whoever unfolds it wants to see it.
+    await host.env(wide)
+    await host.settle()
+    await host.select('lanes', 0)
+    expect(await narrowed(host)).toBe('Backlog')
+
+    const fake = sample()
+    fake.ask('KAN-2', { header: 'Keys', question: 'How long?', options: [{ label: '7 days' }, { label: '30 days' }] })
+    const { host: asked } = await start({ env: wide, fake })
+    expect(await narrowed(asked)).toBe('For you')
   })
 
   it('draws a card with its title, who, its key and what is above the rest, computed in the script', async () => {
@@ -340,12 +383,14 @@ describe('the board', () => {
     const fake = sample()
     for (let i = 0; i < 120; i++) fake.add({ title: `Done ${i}`, status: 'done' })
     const { host } = await start({ fake })
+    await host.tick(5)
     expect(countOf(host, 'done')).toBe('121')
     expect(cards(host, 'done')).toHaveLength(50)
     expect(host.find('more:done').props).toMatchObject({ text: 'Load more' })
     expect(host.findAll({ type: 'Text', text: 'Showing 50 of 121' })).toHaveLength(1)
     await host.emit('lane:done', 'endReached')
     await host.settle()
+    await host.tick(5)
     expect(callsOf(host, 'ticket::list')).toEqual([{ status: 'done', offset: 50, limit: 100 }])
     expect(cards(host, 'done')).toHaveLength(121)
     // KAN-3 is the first done ticket; the page boundary falls between KAN-54 and KAN-55, nothing lost or repeated.
@@ -365,6 +410,7 @@ describe('the board', () => {
       throw new Error('board file is locked')
     }
     const { host } = await start({ fake })
+    await host.tick(5)
     await host.press('more:done')
     await host.settle()
     expect(host.toasts.at(-1)).toEqual({ text: "Couldn't read more of Done: board file is locked", kind: 'error' })
@@ -399,7 +445,7 @@ describe('the board', () => {
     fake.add({ title: 'While away', status: 'backlog' })
     await host.env({ visible: true })
     await host.settle()
-    expect(host.subscriptions.size).toBe(1)
+    expect(host.subscriptions.size).toBe(2)
     expect(keysOf(host, 'backlog')).toEqual(['KAN-5', 'KAN-6'])
     const reads = callsOf(host, 'board::get').length
     await host.env({ online: false })

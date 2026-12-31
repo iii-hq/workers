@@ -5,19 +5,23 @@
  * a row beside a ticket. Pure: no `iii`.
  */
 
+import type { Block, Hue } from '@iii-dev/native-ui'
 import type { OpenAsk, Summary } from './api'
 import { headline, quickAnswers } from './asks'
 import { movedAt } from './board'
 import { isChangedSinceVisit, type MatchContext } from './filters'
 import { cut, pillIcon, priorityLabel, priorityRank, projectHue } from './format'
-import { faceHue } from './look'
-import { type Block, blockOf, isOpen, type Stage, squareOf } from './stages'
+import { faceHue, type Place } from './look'
+import type { Milestone, Need, PlanCount, Working } from './overview'
+import { blocksOf, milestoneSaid, needTitle, type When } from './progress'
+import { blockOf, isOpen, type Stage, squareOf } from './stages'
+import { afterWords } from './ties'
 
 export interface TicketRow {
   /** The ticket's id: the List key, and what a drop names. */
   key: string
-  /** 0 a ticket, 1 one that waits for the person, 2 a section's title. */
-  kind: 0 | 1 | 2
+  /** 0 a ticket, 1 one that asks the person, 2 a section's title, 3 a milestone over its tickets. */
+  kind: 0 | 1 | 2 | 3
   status: string
   ticketKey: string
   title: string
@@ -27,7 +31,35 @@ export interface TicketRow {
   /** The line under the title: what waits, what an agent put on it, whose subtask it is. */
   line: string
   lineIcon: string
+  lineTone: string
   hasLine: boolean
+  hasLineIcon: boolean
+  /** The mark of what waits, or comes after another, in a list. */
+  nowIcon: string
+  hasNowIcon: boolean
+  /** Somebody is at work on it: the mark turns. */
+  busy: boolean
+  /** Every thing done means is met, and only the person is missing. */
+  ready: boolean
+  /** The steps of its plan. */
+  plan: Block[]
+  planWords: string
+  hasPlan: boolean
+  /** The numbers of the milestones it is in, the first two, and how many more. */
+  n0: number | null
+  n1: number | null
+  nMore: string
+  hasN0: boolean
+  hasN1: boolean
+  hasMore: boolean
+  pinHue: string
+  /** Where the lane isn't the column and there is no other milestone to say: the column. */
+  state: string
+  hasState: boolean
+  /** On a phone, a ticket that is ready can be approved where it is. */
+  acts: boolean
+  /** The milestone it is in, when it is only one; `No milestone` where a project has some. */
+  milestone: string
   /** What happens now, in the list: what waits, or the column. */
   now: string
   nowTone: string
@@ -83,13 +115,21 @@ export interface TicketRow {
 }
 
 export interface RowContext {
-  agents: ReadonlyMap<string, { name: string; color: string | null }>
+  /** Agents and, on a team's board, its people. */
+  agents: ReadonlyMap<string, { name: string; color: string | null; person?: boolean }>
   projects: ReadonlyMap<string, { name: string; color: string | null }>
   columns: ReadonlyMap<string, string>
   stages: ReadonlyMap<string, Stage>
   priorities: readonly string[]
   /** The board shows one project: a card doesn't say whose it is. */
   oneProject: boolean
+  milestones: ReadonlyMap<string, Place>
+  /** The person's own day. */
+  today: number
+  /** What a card can't show under its column's title: the milestone of the column, and that it says the state. */
+  under?: { milestone: string | null }
+  /** A ready ticket says Approve and Send it back. */
+  acts?: boolean
   // What a ticket looks up; a change here touches only the rows it is about.
   match: MatchContext
   /** Ticket id → key: a parent the app does not hold is not named. */
@@ -97,6 +137,11 @@ export interface RowContext {
   /** Parent id → its subtasks; null while the board is partial (the counts would be short). */
   subs: ReadonlyMap<string, { done: number; total: number }> | null
   asks: ReadonlyMap<string, readonly OpenAsk[]>
+  /** Ticket id → how many of its open questions wait for somebody else of the team. */
+  others?: ReadonlyMap<string, number>
+  /** Ticket id → what waits for the person in it, besides a question; and who is at work on it. */
+  needs: ReadonlyMap<string, Need>
+  work: ReadonlyMap<string, Working>
   /** Question id → the answer on its way. */
   sending: ReadonlyMap<string, string>
   selected: string | null
@@ -116,7 +161,27 @@ const BLANK: Omit<TicketRow, 'key'> = {
   stage: '',
   line: '',
   lineIcon: 'corner-down-right',
+  lineTone: 'muted',
   hasLine: false,
+  hasLineIcon: false,
+  nowIcon: 'hand',
+  hasNowIcon: false,
+  busy: false,
+  ready: false,
+  plan: [],
+  planWords: '',
+  hasPlan: false,
+  n0: null,
+  n1: null,
+  nMore: '',
+  hasN0: false,
+  hasN1: false,
+  hasMore: false,
+  pinHue: 'none',
+  state: '',
+  hasState: false,
+  acts: false,
+  milestone: '',
   now: '',
   nowTone: 'muted',
   waits: false,
@@ -153,49 +218,132 @@ export const sectionRow = (id: string, title: string, count: string, waits: bool
   count,
 })
 
+/** A milestone over its tickets in the list: how much of it is done and how it goes. */
+export function milestoneRow(m: Milestone, hue: Hue, now: When): TicketRow {
+  const { count, label, due, health } = milestoneSaid(m, now)
+  const blocks = blocksOf(m)
+  return {
+    ...BLANK,
+    key: `@${m.id}`,
+    kind: 3,
+    ticketKey: m.id,
+    heading: m.name,
+    count,
+    n0: m.n,
+    hasN0: true,
+    pinHue: hue,
+    plan: blocks ?? [],
+    hasPlan: !!blocks,
+    planWords: label,
+    line: health.text,
+    lineIcon: health.icon,
+    lineTone: health.tone,
+    under: due ? `${count}, d${due.slice(1)}` : count,
+    project: m.state === 'completed' ? '' : due,
+  }
+}
+
 /** Said when a ticket has an open question and the app doesn't have its words. */
 export const WAITS = 'Waits for your answer'
 
+/** The most steps of a plan that a card has room for. */
+const STEPS = 12
+
+/** A plan as blocks: what is done, the step it is at, and what comes. */
+export function planBlocks({ done, total, doing }: PlanCount): Block[] {
+  const scale = Math.max(1, total / STEPS)
+  return Array.from({ length: Math.min(total, STEPS) }, (_, i) => ({
+    state: (i + 1) * scale <= done ? 'done' : i * scale <= done && doing ? 'doing' : 'todo',
+  }))
+}
+export const planWords = ({ done, total }: PlanCount) =>
+  done < total ? `Step ${done + 1} of ${total}` : `${total === 1 ? '1 step' : `All ${total} steps`} done`
+
+/** What the row says is going on, before what it is part of: what waits for the person, who works, what it comes after. */
+function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, today: number, open: boolean) {
+  if (need?.kind === 'ready')
+    return { words: `Ready for you, ${t.met.met} of ${t.met.total} met`, icon: 'circle-check', at: need.at }
+  if (need) return { words: needTitle(need, '', today), icon: 'flag', at: 0 }
+  if (work) return { words: work.doing || t.plan?.doing || 'Being worked on', icon: '', at: work.since ?? 0 }
+  const after = open && afterWords(t.after)
+  return after ? { words: after, icon: 'corner-down-right', at: 0 } : null
+}
+
 export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const ask = ctx.asks.get(t.id)?.[0]
-  const waits = !!ask || t.open_questions > 0
+  const asks = !!ask || t.open_questions > (ctx.others?.get(t.id) ?? 0)
+  const need = asks ? undefined : ctx.needs.get(t.id)
+  const work = ctx.work.get(t.id)
   const stage = ctx.stages.get(t.status)
+  const going = asks ? null : goingOn(t, need, work, ctx.today, isOpen(stage))
+  const waits = asks || !!need
   const column = ctx.columns.get(t.status) ?? t.status
   const project = t.project_id ? ctx.projects.get(t.project_id) : undefined
   const hue = projectHue(project?.color)
   const rank = priorityRank(t.priority, ctx.priorities)
   const agent = t.assignee ? ctx.agents.get(t.assignee) : undefined
   const mine = t.assignee === 'user'
-  const who = mine ? 'You' : (agent?.name ?? t.assignee ?? '')
+  const name = agent?.name ?? t.assignee ?? ''
+  const owner = t.assignee_owner
+  // Two of a team can have an agent of the same name.
+  const theirs = owner && owner !== 'user' && owner !== t.assignee ? ` · ${ctx.agents.get(owner)?.name ?? owner}` : ''
+  const who = mine ? 'You' : `${name}${theirs}`
   const parent = t.parent_id ? ctx.keys.get(t.parent_id) : undefined
   const subs = ctx.subs?.get(t.id)
-  const question = ask ? cut(headline(ask), 200) : WAITS
+  const question = going?.words ?? (ask ? cut(headline(ask), 200) : WAITS)
+  const says = asks || !!going
+  // A number says which milestone only where there is one project.
+  const placed = (ctx.oneProject ? t.milestone_ids : [])
+    .flatMap((id) => ctx.milestones.get(id) ?? [])
+    .sort((a, b) => a.n - b.n)
+  const others = placed.filter((m) => m.id !== ctx.under?.milestone)
   const pill = t.pills[0]
   const calm = parent ? `Part of ${parent}` : (pill?.text ?? '')
   const at = movedAt(t)
   return {
     ...BLANK,
     key: t.id,
-    kind: waits ? 1 : 0,
+    kind: asks ? 1 : 0,
     status: t.status,
     ticketKey: t.key,
     title: t.title || t.key,
     titleTone: isOpen(stage) ? 'default' : 'muted',
     block: blockOf(stage, hue),
     stage: column,
-    line: waits ? question : calm,
-    lineIcon: parent || !pill ? 'corner-down-right' : pillIcon(pill.icon),
-    hasLine: waits || !!calm,
-    now: waits ? question : column,
+    line: says ? question : calm,
+    lineIcon: going?.icon || (parent || !pill ? 'corner-down-right' : pillIcon(pill.icon)),
+    lineTone: waits ? 'attention' : 'muted',
+    hasLine: says || !!calm,
+    hasLineIcon: !!going?.icon || (!says && !!calm),
+    nowIcon: going?.icon || 'hand',
+    hasNowIcon: waits || !!going?.icon,
+    busy: !!going && !going.icon,
+    ready: need?.kind === 'ready',
+    plan: t.plan ? planBlocks(t.plan).map((b) => (hue === 'none' ? b : { ...b, hue })) : [],
+    planWords: t.plan ? planWords(t.plan) : '',
+    // Beside who works on it: what waits says what for, and the rest stands still.
+    hasPlan: !!t.plan && !!going && !going.icon,
+    n0: others[0]?.n ?? null,
+    n1: others[1]?.n ?? null,
+    nMore: others.length > 2 ? `+${others.length - 2}` : '',
+    hasN0: others.length > 0,
+    hasN1: others.length > 1,
+    hasMore: others.length > 2,
+    pinHue: hue,
+    state: column,
+    hasState: !!ctx.under && !others.length,
+    acts: !!ctx.acts && need?.kind === 'ready',
+    milestone: placed.length === 1 ? placed[0].name : placed.length || !t.project_id ? '' : 'No milestone',
+    now: says ? question : column,
     nowTone: waits ? 'attention' : 'muted',
     waits,
-    under: waits
+    under: says
       ? question
       : [ctx.titled ? '' : column, who || 'Nobody yet', ctx.oneProject ? '' : (project?.name ?? '')]
           .filter(Boolean)
           .join(', '),
-    at: ask?.asked_at || (Number.isNaN(at) ? null : at),
-    hasAt: !!ask,
+    at: ask?.asked_at || going?.at || (Number.isNaN(at) ? null : at),
+    hasAt: !!ask || !!going?.at,
     priority: rank < 0 ? '' : `${priorityLabel(t.priority)} priority`,
     priorityIcon: rank ? 'signal-high' : 'triangle-alert',
     priorityTone: rank ? 'default' : 'danger',
@@ -203,8 +351,8 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     who: who || 'Nobody yet',
     // An Avatar with a name and no colour picks one from it: the person's stays plain.
     whoName: mine ? '' : who,
-    whoIcon: mine ? 'user-round' : 'bot',
-    whoHue: mine ? 'none' : faceHue(who, agent?.color),
+    whoIcon: mine || agent?.person ? 'user-round' : 'bot',
+    whoHue: mine ? 'none' : faceHue(name, agent?.color),
     nobody: !t.assignee,
     somebody: !!t.assignee,
     project: project?.name ?? '',
@@ -216,7 +364,7 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     selected: ctx.selected === t.key,
     chosen: ctx.chosen.has(t.id),
     picking: ctx.picking === true,
-    ...(waits ? answersRow(ask, ask && ctx.sending.get(ask.id)) : null),
+    ...(asks ? answersRow(ask, ask && ctx.sending.get(ask.id)) : null),
   }
 }
 
@@ -261,10 +409,14 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     base: object
     ask: OpenAsk | undefined
     going: string | undefined
+    need: Need | undefined
+    work: Working | undefined
     parent: string | undefined
     done: number
     total: number
     titled: boolean | undefined
+    acts: boolean | undefined
+    others: number
     row: TicketRow
   }
   const cache = new Map<string, Entry>()
@@ -273,6 +425,8 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     const stats = ctx.subs?.get(id)
     const ask = ctx.asks.size ? ctx.asks.get(id)?.[0] : undefined
     const going = ask && ctx.sending.get(ask.id)
+    const need = ctx.needs.get(id)
+    const work = ctx.work.get(id)
     const parent = ticket.parent_id ? ctx.keys.get(ticket.parent_id) : undefined
     const done = stats?.done ?? 0
     const total = stats?.total ?? 0
@@ -280,7 +434,8 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
     const selected = ctx.selected === ticket.key
     const chosen = ctx.chosen.size > 0 && ctx.chosen.has(id)
     const picking = ctx.picking === true
-    const { titled } = ctx
+    const { titled, acts } = ctx
+    const others = ctx.others?.get(id) ?? 0
     const hit = cache.get(id)
     if (
       !hit ||
@@ -288,13 +443,17 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
       hit.base !== base ||
       hit.ask !== ask ||
       hit.going !== going ||
+      hit.need !== need ||
+      hit.work !== work ||
       hit.parent !== parent ||
       hit.done !== done ||
       hit.total !== total ||
-      hit.titled !== titled
+      hit.titled !== titled ||
+      hit.acts !== acts ||
+      hit.others !== others
     ) {
       const row = ticketRow(ticket, ctx)
-      cache.set(id, { ticket, base, ask, going, parent, done, total, titled, row })
+      cache.set(id, { ticket, base, ask, going, need, work, parent, done, total, titled, acts, others, row })
       return row
     }
     // Only a mark on it changed: all of them can at once (choose all), so the words aren't worked out again.

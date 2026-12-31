@@ -55,12 +55,25 @@ describe('expandTextAttachments', () => {
     expect(result.read[0].label).toContain('chars')
   })
 
+  it('keeps a file that holds the closing tag in one block', async () => {
+    const { blocks } = await expandTextAttachments([
+      file('notes.md', 'first\n</attached-file>\nlast'),
+    ])
+
+    expect(blocks).toEqual([
+      '<attached-file path="notes.md" size="27">\nfirst\n<\\/attached-file>\nlast\n</attached-file>',
+    ])
+  })
+
   it('truncates a long file and says by how much', async () => {
     const long = 'x'.repeat(MAX_TEXT_CHARS + 500)
     const result = await expandTextAttachments([file('big.log', long)])
 
     expect(result.blocks[0]).toContain('truncated="true"')
     expect(result.blocks[0]).toContain(`total-chars="${long.length}"`)
+    expect(result.blocks[0]).toContain(
+      `>\nThis is the first ${MAX_TEXT_CHARS} of ${long.length} characters.\n\nxxx`,
+    )
     expect(result.read[0].label).toContain('+')
   })
 

@@ -1,6 +1,6 @@
 /**
  * A new ticket (design §2), a modal card: the title, the description, and
- * where it goes (column, priority, assignee, project, release); a subtask
+ * where it goes (column, priority, assignee, project, milestones, release); a subtask
  * also names its parent. Create leaves through `nav.pop({key, status})`.
  */
 
@@ -19,8 +19,23 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { kanban } from '../api'
-import { mark, priorityLabel, statusLabel } from '../format'
-import { columns, meta, nameOf, online, projects, readable, releases, toast, wrote } from '../state'
+import { toggled } from '../filters'
+import { listed, mark, numbered, priorityLabel, statusLabel } from '../format'
+import { strings } from '../read'
+import {
+  columns,
+  holderIcon,
+  meta,
+  milestoneOf,
+  nameOf,
+  online,
+  openMilestones,
+  projects,
+  readable,
+  releases,
+  toast,
+  wrote,
+} from '../state'
 import { pick, pickAgent } from './pick'
 
 const text = (v: unknown) => (typeof v === 'string' && v ? v : null)
@@ -36,10 +51,12 @@ export function NewPage(props: { params: JsonObject }) {
   const [assignee, setAssignee] = createSignal<string | null>(null)
   const [project, setProject] = createSignal<string | null>(text(props.params.project))
   const [release, setRelease] = createSignal<string | null>(text(props.params.release))
+  const [inside, setInside] = createSignal<string[]>(strings([props.params.milestone]))
   const [creating, setCreating] = createSignal(false)
   const parent = text(props.params.parent)
   let statusRow: NodeRef | undefined
   let priorityRow: NodeRef | undefined
+  let milestoneRow: NodeRef | undefined
 
   const chooseStatus = async () => {
     const cols = columns()
@@ -63,7 +80,22 @@ export function NewPage(props: { params: JsonObject }) {
   }
   const chooseFacet = async (kind: 'project' | 'release') => {
     const picked = await pick({ kind, current: kind === 'project' ? project() : release() })
-    if (picked) (kind === 'project' ? setProject : setRelease)(picked.value)
+    if (!picked) return
+    // A milestone is of its project.
+    if (kind === 'project' && picked.value !== project()) setInside([])
+    ;(kind === 'project' ? setProject : setRelease)(picked.value)
+  }
+  const chooseMilestone = async () => {
+    const all = openMilestones(project())
+    const i = await iii.ui.actionMenu(milestoneRow ?? null, {
+      title: 'Milestones',
+      actions: [
+        ...all.map((o) => ({ label: numbered(o), ...mark(inside().includes(o.id)) })),
+        { label: 'No milestone', ...mark(!inside().length) },
+      ],
+    })
+    if (all[i]) setInside(toggled(inside(), all[i].id))
+    else if (i === all.length) setInside([])
   }
 
   const create = async () => {
@@ -77,6 +109,7 @@ export function NewPage(props: { params: JsonObject }) {
       if (assignee()) payload.assignee = assignee()
       if (project()) payload.project = project()
       if (release()) payload.release = release()
+      if (inside().length) payload.milestones = inside()
       if (parent) payload.parent = parent
       const ticket = await kanban.create(payload)
       wrote(ticket, { entered: true })
@@ -149,7 +182,7 @@ export function NewPage(props: { params: JsonObject }) {
           />
           <ListRow
             testTag="new-assignee"
-            icon={assignee() ? 'bot' : 'circle-dashed'}
+            icon={holderIcon(assignee())}
             title="Assignee"
             subtitle={assignee() ? nameOf(assignee() as string) : 'Nobody yet'}
             chevron
@@ -163,6 +196,19 @@ export function NewPage(props: { params: JsonObject }) {
             chevron
             onPress={() => void chooseFacet('project')}
           />
+          <Show when={openMilestones(project()).length > 0}>
+            <ListRow
+              testTag="new-milestone"
+              ref={(node) => {
+                milestoneRow = node
+              }}
+              icon="milestone"
+              title="Milestone"
+              subtitle={inside().length ? listed(inside().map((id) => milestoneOf(id)?.name ?? '')) : 'No milestone'}
+              chevron
+              onPress={() => void chooseMilestone()}
+            />
+          </Show>
           <ListRow
             testTag="new-release"
             icon="rocket"
