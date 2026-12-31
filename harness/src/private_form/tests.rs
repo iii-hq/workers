@@ -246,7 +246,7 @@ async fn an_answer_is_stored_as_secrets_gives_it_back_and_pictures_stay() {
     let cut = json!({ "value": { "content": ["the key is [private]", null],
         "details": { "key": "[private]" } }, "cut": 2, "any": true });
     let (deps, sent) = deps(Some(Ok(cut))).await;
-    let clean = clean(&deps, "s1", answer()).await;
+    let clean = clean(&deps, Reader::agent("s1"), answer()).await;
     assert_eq!(clean.content[0], ContentBlock::text("the key is [private]"));
     assert_eq!(clean.content[1], answer().content[1]);
     assert_eq!(clean.details, json!({ "key": "[private]" }));
@@ -261,11 +261,11 @@ async fn secrets_is_asked_again_only_once_it_may_have_something() {
         "details": null }, "cut": 0, "any": false });
     let (deps, sent) = deps(Some(Ok(nothing))).await;
     for _ in 0..3 {
-        clean(&deps, "s1", answer()).await;
+        clean(&deps, Reader::agent("s1"), answer()).await;
     }
     assert_eq!(sent.lock().unwrap().len(), 1);
     scrub::filled(&deps, "s1");
-    clean(&deps, "s2", answer()).await;
+    clean(&deps, Reader::agent("s2"), answer()).await;
     assert_eq!(sent.lock().unwrap().len(), 2, "a form was filled");
 }
 
@@ -273,17 +273,25 @@ async fn secrets_is_asked_again_only_once_it_may_have_something() {
 async fn an_answer_nobody_checked_is_held_back_only_where_a_form_was_filled() {
     for broken in [None, Some(Err("VAULT_ERROR"))] {
         let (deps, _) = deps(broken).await;
-        assert_eq!(clean(&deps, "s1", answer()).await, answer(), "no form yet");
+        assert_eq!(
+            clean(&deps, Reader::agent("s1"), answer()).await,
+            answer(),
+            "no form yet"
+        );
         scrub::filled(&deps, "s1");
-        let held = clean(&deps, "s1", answer()).await;
+        let held = clean(&deps, Reader::agent("s1"), answer()).await;
         assert!(held.is_error);
         assert_eq!(
             held.details,
             json!({ "error": "private_value_check_failed" })
         );
         assert!(!format!("{held:?}").contains("made_up"));
-        let event = clean_event(&deps, "s1", json!({ "key": "qy_live_made_up" })).await;
-        assert!(event["held_back"].is_string() && !event.to_string().contains("made_up"));
+        // Whoever reads events is told that nobody looked, not a clean event.
+        let event = json!({ "key": "qy_live_made_up" });
+        for reader in [Reader::agent("s1"), Reader::widgets("s1")] {
+            let held = clean_value(&deps, reader, event.clone()).await;
+            assert_eq!(held, Err(Held::Unchecked));
+        }
     }
 }
 
@@ -450,7 +458,7 @@ async fn an_answer_that_tells_the_value_by_what_is_missing_is_held_back() {
             "cut": 1, "secrets": 1, "many": many, "any": true })
     };
     let (engine, _) = deps(Some(Ok(answered(true)))).await;
-    let held = clean(&engine, "s1", answer()).await;
+    let held = clean(&engine, Reader::agent("s1"), answer()).await;
     assert!(
         held.is_error && !format!("{held:?}").contains("4000"),
         "{held:?}"
@@ -464,16 +472,49 @@ async fn an_answer_that_tells_the_value_by_what_is_missing_is_held_back() {
     };
     // The same words again tell nothing new: ten observers of one event.
     for n in [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 5] {
-        assert!(!clean(&engine, "s1", said(n)).await.is_error, "{n}");
+        assert!(
+            !clean(&engine, Reader::agent("s1"), said(n)).await.is_error,
+            "{n}"
+        );
     }
     for n in [6, 7, 1] {
-        let held = clean(&engine, "s1", said(n)).await;
+        let held = clean(&engine, Reader::agent("s1"), said(n)).await;
         assert_eq!(held.details, json!({ "error": "private_value_repeated" }));
     }
+    // A widget of the conversation has its own count, and all of them that one.
+    let widgets = Reader::widgets("s1");
+    for n in 1..=5 {
+        assert!(!clean(&engine, widgets, said(n)).await.is_error, "{n}");
+    }
+    let held = clean(&engine, widgets, said(6)).await;
+    assert_eq!(held.details, json!({ "error": "private_value_repeated" }));
     // Another conversation has not read any, and a new form starts again.
-    assert!(!clean(&engine, "s2", answer()).await.is_error);
+    assert!(!clean(&engine, Reader::agent("s2"), answer()).await.is_error);
     scrub::filled(&engine, "s1");
-    assert!(!clean(&engine, "s1", answer()).await.is_error);
+    assert!(!clean(&engine, Reader::agent("s1"), answer()).await.is_error);
+    assert!(!clean(&engine, widgets, answer()).await.is_error);
+}
+
+/// Nobody reads up what the other one may read.
+#[tokio::test]
+async fn a_busy_widget_leaves_the_agent_its_own_count() {
+    let answered = json!({ "value": { "content": ["[private]", null], "details": null },
+        "cut": 1, "secrets": 1, "many": false, "any": true });
+    let (engine, _) = deps(Some(Ok(answered))).await;
+    let said = |n: usize| ResultData {
+        details: json!({ "event": n }),
+        ..answer()
+    };
+    let mut held = 0;
+    for n in 0..40 {
+        held += usize::from(
+            clean(&engine, Reader::widgets("s1"), said(n))
+                .await
+                .is_error,
+        );
+    }
+    assert_eq!(held, 35);
+    assert!(!clean(&engine, Reader::agent("s1"), said(99)).await.is_error);
 }
 
 /// One that hangs is waited for once, not by every line of a conversation.
@@ -482,7 +523,7 @@ async fn a_secrets_that_does_not_answer_is_not_waited_for_each_time() {
     let (deps, sent) = deps(Some(Err("VAULT_ERROR"))).await;
     scrub::filled(&deps, "s1");
     for _ in 0..4 {
-        assert!(clean(&deps, "s1", answer()).await.is_error);
+        assert!(clean(&deps, Reader::agent("s1"), answer()).await.is_error);
     }
     assert_eq!(sent.lock().unwrap().len(), 2, "asked, and once more");
 }

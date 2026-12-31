@@ -567,6 +567,26 @@ mod tests {
         }
     }
 
+    /// The engine compares the call as it was made. From which of its observers
+    /// fire, an agent would read a value letter by letter.
+    #[test]
+    fn the_engine_gets_no_filter_that_reads_a_value() {
+        let source = |filters: Value| {
+            let spec = SourceSpec {
+                function_id: "shop::on-sale".into(),
+                namespace: None,
+                args: None,
+                filters: Some(filters),
+            };
+            spec.to_source()
+        };
+        let known = json!({ "output.status": { "$eq": "paid" } });
+        let sent = |filters: &Value| source(Value::Null).filters(filters.clone());
+        assert_eq!(source(known.clone()), sent(&known));
+        let guess = json!({ "output.status": { "$eq": "paid" }, "output.key": { "$gte": "qy" } });
+        assert_eq!(source(guess), sent(&known));
+    }
+
     /// A binding's observer captures the call metadata, where delivery reads
     /// the session stamp, beside the default parts.
     #[test]

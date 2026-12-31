@@ -537,7 +537,8 @@ pub async fn invoke(
         result.content.push(ContentBlock::text(note));
     }
     // Before the cap: a value cut in half would not be recognised.
-    let result = Box::pin(crate::private_form::clean(deps, session_id, result)).await;
+    let agent = crate::private_form::Reader::agent(session_id);
+    let result = Box::pin(crate::private_form::clean(deps, agent, result)).await;
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 

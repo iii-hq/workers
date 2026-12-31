@@ -27,6 +27,7 @@ use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capt
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::filesystem_scope::is_scoped_function;
+use crate::private_form::{Reader, clean_outcome, for_the_log};
 use crate::types::content::ContentBlock;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 
@@ -253,37 +254,37 @@ impl HookRegistry {
     /// schema) out and back once more per point per step.
     async fn call_point(
         &self,
-        deps: &Deps,
         point: HookPoint,
         input: Value,
+        deps: &Deps,
+        reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
         let observers = self.iii.observers(point.function_id());
-        self.call_point_with(deps, point, input, observers, None)
+        self.call_point_with(point, input, observers, None, deps, reader)
             .await
     }
 
     /// [`Self::call_point`] over the `observers` the caller read, and for the
     /// turn loop's pre_generate call, which hands the Memory hook the
     /// transcript the step already loaded and the Memory ownership its turn
-    /// already proved.
+    /// already proved, and for its post_turn call, whose `deps` say what an
+    /// agent's validator may do.
     ///
-    /// Everything a hook says to a turn passes here, and no private value
-    /// passes with it ([`cleaned`]).
+    /// Everything a hook says passes here on its way to `reader`, and no
+    /// private value passes with it.
     async fn call_point_with(
         &self,
-        deps: &Deps,
         point: HookPoint,
         input: Value,
         observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
+        deps: &Deps,
+        reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
         if observers.is_empty() {
             return None;
         }
-        let session_id = input["session_id"].as_str().unwrap_or_default().to_owned();
-        // What an agent's validator may do is up to its session.
-        let judges = (point == HookPoint::PostTurn).then_some(deps);
         // A hook function returns its input, so the call a filter sees has
         // the input as its output too.
         let call = Call {
@@ -296,11 +297,12 @@ impl HookRegistry {
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
+            let judges = (point == HookPoint::PostTurn).then_some(deps);
             deliver_outcome(self.iii.clone(), point, call, observers, trusted, judges)
         });
         let failure =
             match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-                Ok(outcome) => return Some(cleaned(deps, &session_id, outcome).await),
+                Ok(outcome) => return Some(clean_outcome(deps, reader, outcome).await),
                 Err(_) => format!("{function_id} chain timed out"),
             };
         if point.default_fail_closed() {
@@ -320,7 +322,11 @@ impl HookRegistry {
         step: u64,
     ) -> Result<(), String> {
         let input = self.envelope(HookPoint::PreTurn, record, step);
-        match self.call_point(deps, HookPoint::PreTurn, input).await {
+        let agent = Reader::agent(&record.session_id);
+        match self
+            .call_point(HookPoint::PreTurn, input, deps, agent)
+            .await
+        {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -365,11 +371,12 @@ impl HookRegistry {
         let observers = self.iii.observers(HookPoint::PreGenerate.function_id());
         match self
             .call_point_with(
-                deps,
                 HookPoint::PreGenerate,
                 input,
                 observers,
                 Some(entries),
+                deps,
+                Reader::agent(&record.session_id),
             )
             .await
         {
@@ -403,7 +410,10 @@ impl HookRegistry {
     ) {
         let mut input = self.envelope(HookPoint::PostGenerate, record, step);
         input["generated"] = serde_json::json!({ "message": message });
-        let _ = self.call_point(deps, HookPoint::PostGenerate, input).await;
+        let agent = Reader::agent(&record.session_id);
+        let _ = self
+            .call_point(HookPoint::PostGenerate, input, deps, agent)
+            .await;
     }
 
     /// `pre_call`: deny / hold / rewrite arguments. Only observers whose
@@ -448,7 +458,8 @@ impl HookRegistry {
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let chain = self.call_point_with(deps, HookPoint::PreCall, input, observers, None);
+        let agent = Reader::agent(&record.session_id);
+        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, deps, agent);
         let Some(outcome) = chain.await else {
             return PreCallOutcome::Continue {
                 arguments: arguments.clone(),
@@ -503,7 +514,9 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let Some(outcome) = self.call_point(deps, HookPoint::PostCall, input).await else {
+        let agent = Reader::agent(&record.session_id);
+        let chain = self.call_point(HookPoint::PostCall, input, deps, agent);
+        let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,
                 annotations: Map::new(),
@@ -555,7 +568,9 @@ impl HookRegistry {
         let mut input = self.envelope(HookPoint::PostTurn, record, step);
         input["result"] = result.clone();
         let observers = self.iii.observers(HookPoint::PostTurn.function_id());
-        let outcome = self.call_point_with(deps, HookPoint::PostTurn, input, observers, None);
+        let agent = Reader::agent(&record.session_id);
+        let outcome =
+            self.call_point_with(HookPoint::PostTurn, input, observers, None, deps, agent);
         match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome
@@ -565,63 +580,6 @@ impl HookRegistry {
             }),
             _ => Ok(()),
         }
-    }
-}
-
-/// What a chain gave back, without private values. A hook is a worker: its
-/// reasons quote what it read, and what it adds to a prompt reaches the model
-/// without being written anywhere. `arguments` stay: they are the model's, and
-/// a hook that puts a value in them gives it to the called worker.
-async fn cleaned(deps: &Deps, session_id: &str, outcome: HookChainOutcome) -> HookChainOutcome {
-    let said = json!({
-        "reason": outcome.reason,
-        "prompt": outcome.prompt,
-        "system_prompt": outcome.system_prompt,
-        "append_messages": outcome.append_messages,
-        "result": outcome.result,
-        "annotations": outcome.annotations,
-    });
-    let nothing = said.as_object().is_none_or(|said| {
-        said.values().all(|said| match said {
-            Value::Array(items) => items.is_empty(),
-            Value::Object(fields) => fields.is_empty(),
-            other => other.is_null(),
-        })
-    });
-    if nothing {
-        return outcome;
-    }
-    let held = match crate::private_form::clean_value(deps, session_id, said).await {
-        Ok(mut said) => {
-            let text = |said: &mut Value| said.as_str().map(str::to_owned);
-            return HookChainOutcome {
-                reason: text(&mut said["reason"]),
-                prompt: text(&mut said["prompt"]),
-                system_prompt: text(&mut said["system_prompt"]),
-                append_messages: serde_json::from_value(said["append_messages"].take())
-                    .unwrap_or_default(),
-                result: Some(said["result"].take()).filter(|result| !result.is_null()),
-                annotations: serde_json::from_value(said["annotations"].take()).unwrap_or_default(),
-                ..outcome
-            };
-        }
-        Err(held) => held,
-    };
-    HookChainOutcome {
-        reason: outcome.reason.map(|_| held.told().into()),
-        prompt: None,
-        system_prompt: None,
-        append_messages: Vec::new(),
-        append_sources: Vec::new(),
-        result: outcome.result.map(|_| {
-            json!({
-                "content": [ContentBlock::text(held.told())],
-                "details": null,
-                "is_error": true,
-            })
-        }),
-        annotations: Map::new(),
-        ..outcome
     }
 }
 
@@ -1438,7 +1396,7 @@ fn copy_path(src: &Value, dst: &mut Value, segments: &[&str]) {
 }
 
 fn on_error(binding: &HookBinding, message: String) -> HookOutcome {
-    let said = crate::private_form::for_the_log(&message);
+    let said = for_the_log(&message);
     if binding.fail_closed {
         tracing::warn!(target = %binding.target, message = %said, "hook failed closed (deny)");
         HookOutcome::Deny(message)

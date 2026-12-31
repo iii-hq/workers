@@ -38,11 +38,12 @@ use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bindings::{Binding, filters};
+use crate::bindings::Binding;
 use crate::clients::engine::{SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
+use crate::private_form::{Held, Reader, clean_text, clean_value};
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
@@ -481,11 +482,21 @@ async fn fire(
     // From here on nothing reads a private value: not a filter, not a
     // condition, not the target, not the record.
     let owner = &binding.owner.session_id;
-    let event = match readable(deps, &binding, origin, event).await {
-        Some(event) => event,
+    let agent = Reader::agent(owner);
+    let filters = binding
+        .source
+        .as_ref()
+        .and_then(|source| source.filters.as_ref())
+        // The harness's own, on the ids of two sessions.
+        .filter(|_| crate::child_report::mode(&binding).is_none());
+    let event = match readable(deps, agent, filters, origin, event).await {
+        Readable::Event(event) => event,
+        Readable::Held(held) => held.event(),
         // Nobody is told, or the agent would read a value from which of its
         // filters matched.
-        None => return Ok(DeliverResult::stopped("filter", "not a call it observes")),
+        Readable::Unmatched => {
+            return Ok(DeliverResult::stopped("filter", "not a call it observes"));
+        }
     };
 
     // A child report's event only points at an ending: the gate rebuilds the report.
@@ -497,7 +508,7 @@ async fn fire(
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
         Err(mut skip) => {
-            skip.reason = crate::private_form::clean_text(deps, owner, skip.reason).await;
+            skip.reason = clean_text(deps, agent, skip.reason).await;
             // A skipped fire does NOT consume the lifecycle: a barrier that
             // answers "not yet" ten times still gets its one delivery.
             let e = json!({ "skipped": skip.reason });
@@ -582,14 +593,16 @@ async fn fire(
     let event = match binding.conditions.is_empty() && crate::child_report::mode(&claimed).is_none()
     {
         true => event,
-        false => crate::private_form::clean_event(deps, owner, event).await,
+        false => clean_value(deps, agent, event)
+            .await
+            .unwrap_or_else(Held::event),
     };
 
     let (delivered, outcome) = dispatch(deps, &claimed, &event).await;
     // The target is a worker, and its error quotes what it likes.
     let outcome = match outcome {
         Ok(()) => Ok(()),
-        Err(error) => Err(crate::private_form::clean_text(deps, owner, error).await),
+        Err(error) => Err(clean_text(deps, agent, error).await),
     };
 
     if retiring && !retire(deps, &claimed).await {
@@ -641,23 +654,36 @@ async fn fire(
     })
 }
 
-/// The event as the owner's agent may read it, or `None` when what its filters
-/// compare is not so: see [`crate::bindings::filters`].
-async fn readable(
+/// What is left of an observed event for who reads it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Readable {
+    /// The event, without private values.
+    Event(Value),
+    /// Its filters do not match what may be read of it: no event at all, and
+    /// nobody is told that there was one.
+    Unmatched,
+    /// Nobody could check it, or it would tell a value even with it cut out.
+    /// An agent reads why ([`Held::event`]); a widget hears nothing.
+    Held(Held),
+}
+
+/// An observed event as `reader` may read it: the one place that cuts the
+/// private values out of an event and compares its filters without them (see
+/// [`crate::bindings::filters`]). The engine compared only a part of
+/// `filters`, so they are given whole here. `origin` is the call that made
+/// the event, as [`delivered`] reads it.
+pub(crate) async fn readable(
     deps: &Deps,
-    binding: &Binding,
+    reader: Reader<'_>,
+    filters: Option<&Value>,
     origin: Option<&Origin>,
     event: Value,
-) -> Option<Value> {
-    let owner = &binding.owner.session_id;
-    let filters = binding
-        .source
-        .as_ref()
-        .and_then(|source| source.filters.as_ref())
-        // The harness's own, on the ids of two sessions.
-        .filter(|_| crate::child_report::mode(binding).is_none());
-    let Some(filters) = filters else {
-        return Some(crate::private_form::clean_event(deps, owner, event).await);
+) -> Readable {
+    let Some(filters) = filters.filter(|filters| !filters.is_null()) else {
+        return match clean_value(deps, reader, event).await {
+            Ok(event) => Readable::Event(event),
+            Err(held) => Readable::Held(held),
+        };
     };
     let call = match origin {
         Some(origin) => origin.call.clone(),
@@ -665,10 +691,13 @@ async fn readable(
         // what it returns.
         None => json!({ "output": event, "input": event }),
     };
-    match crate::private_form::clean_value(deps, owner, call.clone()).await {
-        Ok(clean) => filters::reads(filters, &call, &clean).then(|| event_of(clean)),
+    match clean_value(deps, reader, call.clone()).await {
+        Ok(clean) if crate::bindings::filters::reads(filters, &call, &clean) => {
+            Readable::Event(event_of(clean))
+        }
+        Ok(_) => Readable::Unmatched,
         // Nobody could look: that there was something is all it says.
-        Err(held) => Some(json!({ "held_back": held.told() })),
+        Err(held) => Readable::Held(held),
     }
 }
 
@@ -2322,6 +2351,44 @@ mod tests {
         assert!(result.delivered, "{result:?}");
         let kept = kept(&fake);
         assert!(kept.contains("700") && !kept.contains(KEY), "{kept}");
+    }
+
+    /// What observes for a conversation without a binding, a widget's events,
+    /// reads by the same rule, and can tell why there is no event.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_is_read_without_a_binding() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        let known = ["secrets::form::scrub"].map(|id| crate::clients::engine::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        });
+        crate::discovery::apply(&fake.deps.functions, known.to_vec()).await;
+        let sale = json!({ "key": KEY, "total": 700 });
+        let (_, event, origin) = delivered(envelope_of("widget", sale.clone()), None);
+        let read = |filters: Value| {
+            let (deps, origin, event) = (&fake.deps, origin.as_ref(), event.clone());
+            async move { readable(deps, Reader::widgets(MAIN), Some(&filters), origin, event).await }
+        };
+        let clean = Readable::Event(json!({ "key": "[private]", "total": 700 }));
+        assert_eq!(read(Value::Null).await, clean);
+        assert_eq!(
+            read(json!({ "output.total": { "$gte": 500 } })).await,
+            clean
+        );
+        for filters in [
+            json!({ "output.key": { "$gte": "qy" } }),
+            json!({ "output.key": { "$eq": KEY } }),
+        ] {
+            assert_eq!(
+                read(filters.clone()).await,
+                Readable::Unmatched,
+                "{filters}"
+            );
+        }
     }
 
     /// iii's delivery: the envelope's output is the event, and the sidecar

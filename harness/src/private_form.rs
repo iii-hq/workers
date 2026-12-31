@@ -25,11 +25,11 @@ use iii_sdk::{Capture, RegisterFunction, Source};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-pub use scrub::Known;
 pub(crate) use scrub::{
-    clean, clean_entry, clean_event, clean_message, clean_text, clean_value, for_the_log,
+    Held, clean, clean_entry, clean_message, clean_outcome, clean_text, clean_value, for_the_log,
     may_be_kept,
 };
+pub use scrub::{Known, Reader};
 
 use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObjects};
 use crate::ask_store::{Entry, Outcome};
@@ -99,9 +99,9 @@ struct Inner {
     known: Known,
     /// Until when nobody waits for `secrets`, which did not answer.
     silent_until: Option<std::time::Instant>,
-    /// By the conversation a person is in: how often its answers had a key in
-    /// them.
-    shown: BTreeMap<String, scrub::Shown>,
+    /// By the conversation a person is in, and who reads there: the answers
+    /// that had a key in them.
+    shown: BTreeMap<(String, scrub::Counted), scrub::Shown>,
 }
 
 impl Forms {
@@ -603,7 +603,7 @@ pub(crate) async fn forget(deps: &Deps, session_id: &str) {
     }
     deps.private_forms.with(|inner| {
         inner.waiting.retain(|_, session| session != session_id);
-        inner.shown.remove(session_id);
+        inner.forget_shown(session_id);
         if let Some(filled) = &mut inner.filled {
             filled.remove(session_id);
         }

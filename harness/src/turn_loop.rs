@@ -4613,7 +4613,8 @@ async fn finalize_failed(
     // What failed it may be a worker's own words: they go into the record, the
     // event, the telemetry and the conversation.
     let id = record.session_id.clone();
-    let clean = |text: &str| crate::private_form::clean_text(deps, &id, text.to_owned());
+    let agent = crate::private_form::Reader::agent(&id);
+    let clean = |text: &str| crate::private_form::clean_text(deps, agent, text.to_owned());
     let public_message = &*clean(public_message).await;
     let detail = match failure.detail {
         Some(detail) => Some(clean(detail).await),

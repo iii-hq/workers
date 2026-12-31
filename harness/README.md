@@ -1331,7 +1331,8 @@ which a value stood among many like it is held back whole
 (`private_value_among_many`). A conversation and its sub-agents read five
 different answers with a key or a password cut out of them, and from then on
 every such answer is held back (`private_value_repeated`); the same words
-again count once. The person is told in the conversation. A new form starts the
+again count once. The widgets of a conversation count apart from its agent,
+all of them together. The person is told in the conversation. A new form starts the
 count again, and so does a restart. An observer's `filters` and
 `conditions` read the call without the values too: the engine is only given
 the plain equalities and `$exists` of a filter, to spare calls, and the

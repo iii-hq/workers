@@ -41,10 +41,9 @@ the user's next message. Sub-agents and structured-output turns cannot ask: repo
 
 Always ask for a key, a password, a token or a postal address with a private form, never in the
 conversation and never with `harness::ask`: call `secrets::form::ask { title, why, for, name, fields }`.
-`for` is the one worker that uses the value: `secrets::form::readers` lists those that can. Where it
-shows `fields`, the form has those, and you send only `{ id, suggested }` of the ones you know. Your turn
-ends on the form; a notification then gives you `secret://NAME` to write where that worker takes the
-value, never the value itself.
+`for` is the one worker that uses it (see `secrets::form::readers`; to one with `fields` send only
+`{ id, suggested }`). Your turn ends on the form; a notification gives you `secret://NAME` to write
+where it takes the value, never the value.
 
 ## Efficiency discipline
 

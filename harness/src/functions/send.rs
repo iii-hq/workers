@@ -633,9 +633,11 @@ async fn without_private_values(
     session_id: &str,
     message: MessageInput,
 ) -> MessageInput {
-    use crate::private_form::{clean_message, clean_text};
+    use crate::private_form::{Reader, clean_message, clean_text};
     match message {
-        MessageInput::Text(text) => MessageInput::Text(clean_text(deps, session_id, text).await),
+        MessageInput::Text(text) => {
+            MessageInput::Text(clean_text(deps, Reader::agent(session_id), text).await)
+        }
         MessageInput::Message(message) => {
             let clean = clean_message(deps, session_id, &message).await;
             MessageInput::Message(clean.map_or(message, Box::new))

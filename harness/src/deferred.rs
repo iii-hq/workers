@@ -80,7 +80,7 @@ pub async fn resolve(
             // `observe::invoke` did not see it either.
             let delivered = Box::pin(crate::private_form::clean(
                 deps,
-                &record.session_id,
+                crate::private_form::Reader::agent(&record.session_id),
                 delivered,
             ))
             .await;

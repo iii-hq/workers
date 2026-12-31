@@ -26,11 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Failed, Inner, SCRUB_ID, call};
 use crate::call::ResultData;
 use crate::deps::Deps;
+use crate::hooks::runner::HookChainOutcome;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -85,6 +86,48 @@ impl Inner {
         self.known = known;
         MAY_HOLD.store(!matches!(known, Known::None { .. }), Ordering::Relaxed);
     }
+
+    /// Start the counts of this conversation again.
+    pub(super) fn forget_shown(&mut self, session_id: &str) {
+        self.shown.retain(|(root, _), _| root != session_id);
+    }
+}
+
+/// Who reads what a worker said: the conversation, and who of it is counted
+/// ([`SHOWN`]). The agent reads what comes into the conversation; the widgets
+/// it wrote read the events and answers they ask for, and a busy one must not
+/// use up what the agent may still read.
+///
+/// All the widgets of a conversation are one reader. They are the agent's own
+/// code: by its name or its version, each new one would start from nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Reader<'a> {
+    session_id: &'a str,
+    counted: Counted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Counted {
+    Agent,
+    Widgets,
+}
+
+impl<'a> Reader<'a> {
+    /// The agent of this conversation, or of one it started.
+    pub fn agent(session_id: &'a str) -> Self {
+        Self {
+            session_id,
+            counted: Counted::Agent,
+        }
+    }
+
+    /// What the agent of this conversation wrote to run in the app.
+    pub fn widgets(session_id: &'a str) -> Self {
+        Self {
+            session_id,
+            counted: Counted::Widgets,
+        }
+    }
 }
 
 /// Why words were held back whole.
@@ -130,19 +173,34 @@ impl Held {
         }
     }
 
+    /// An event that says that it was held back, for the agent.
+    pub(crate) fn event(self) -> Value {
+        json!({ "held_back": self.told() })
+    }
+
     /// What the person reads in the conversation, the first time.
-    fn notice(self) -> Option<&'static str> {
-        match self {
-            Self::Unchecked => None,
-            Self::Guesses => Some(
+    fn notice(self, counted: Counted) -> Option<&'static str> {
+        Some(match (self, counted) {
+            (Self::Unchecked, _) => return None,
+            (Self::Guesses, Counted::Agent) => {
                 "A worker's answer had something private of yours among many values like it. \
-                 That can be a long list, or an agent that guesses. The agent did not get it.",
-            ),
-            Self::Again => Some(
+                 That can be a long list, or an agent that guesses. The agent did not get it."
+            }
+            (Self::Again, Counted::Agent) => {
                 "Workers keep repeating a key or a password you gave. It was cut out each time. \
-                 From now on the agent does not get those answers at all.",
-            ),
-        }
+                 From now on the agent does not get those answers at all."
+            }
+            (Self::Guesses, Counted::Widgets) => {
+                "A worker's answer to a widget had something private of yours among many values \
+                 like it. That can be a long list, or a widget that guesses. The widget did not \
+                 get it."
+            }
+            (Self::Again, Counted::Widgets) => {
+                "Workers keep repeating a key or a password you gave to the widgets of this \
+                 conversation. It was cut out each time. From now on the widgets do not get those \
+                 answers at all."
+            }
+        })
     }
 }
 
@@ -150,7 +208,7 @@ impl Held {
 pub(super) fn filled(deps: &Deps, session_id: &str) {
     deps.private_forms.with(|inner| {
         inner.know(Known::Some);
-        inner.shown.remove(session_id);
+        inner.forget_shown(session_id);
         inner
             .filled
             .get_or_insert_default()
@@ -227,15 +285,12 @@ fn nothing_stored(deps: &Deps) -> bool {
 
 /// `value` without private values, or why it must be held back. Boxed: it is
 /// inside every write of a conversation.
-fn cut<'a>(
-    deps: &'a Deps,
-    session_id: &'a str,
-    value: Value,
-) -> BoxFuture<'a, Result<Value, Held>> {
-    Box::pin(cut_now(deps, session_id, value))
+fn cut<'a>(deps: &'a Deps, reader: Reader<'a>, value: Value) -> BoxFuture<'a, Result<Value, Held>> {
+    Box::pin(cut_now(deps, reader, value))
 }
 
-async fn cut_now(deps: &Deps, session_id: &str, value: Value) -> Result<Value, Held> {
+async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value, Held> {
+    let session_id = reader.session_id;
     if nothing_stored(deps) || value.is_null() {
         return Ok(value);
     }
@@ -265,7 +320,7 @@ async fn cut_now(deps: &Deps, session_id: &str, value: Value) -> Result<Value, H
             let secret = answer["secrets"].as_u64().is_some_and(|n| n > 0);
             let words = secret.then(|| APART.hash_one(payload["value"].to_string()));
             let many = answer["many"] == json!(true);
-            match guessed(deps, session_id, words, many).await {
+            match guessed(deps, reader, words, many).await {
                 Some(held) => Err(held),
                 None => Ok(answer["value"].take()),
             }
@@ -288,7 +343,11 @@ async fn cut_now(deps: &Deps, session_id: &str, value: Value) -> Result<Value, H
 /// counted over a conversation and its sub-agents. What is cut is missing,
 /// and an agent that has a worker repeat its guesses reads which one it is.
 /// `words`: which answer it is, when a key or a password was in it.
-async fn guessed(deps: &Deps, session_id: &str, words: Option<u64>, many: bool) -> Option<Held> {
+async fn guessed(deps: &Deps, reader: Reader<'_>, words: Option<u64>, many: bool) -> Option<Held> {
+    let Reader {
+        session_id,
+        counted,
+    } = reader;
     if words.is_none() && !many {
         return None;
     }
@@ -296,7 +355,7 @@ async fn guessed(deps: &Deps, session_id: &str, words: Option<u64>, many: bool) 
         .await
         .root_session_id;
     let (held, first) = deps.private_forms.with(|inner| {
-        let shown = inner.shown.entry(root.clone()).or_default();
+        let shown = inner.shown.entry((root.clone(), counted)).or_default();
         if let Some(words) = words
             && shown.answers.len() <= SHOWN
             && !shown.answers.contains(&words)
@@ -316,14 +375,14 @@ async fn guessed(deps: &Deps, session_id: &str, words: Option<u64>, many: bool) 
         (Some(held), first)
     });
     let held = held?;
-    tracing::warn!(%session_id, why = held.code(), "a worker's words were held back: a private value was in them");
+    tracing::warn!(%session_id, ?counted, why = held.code(), "a worker's words were held back: a private value was in them");
     if first {
-        tell_the_person(deps, session_id, root, held);
+        tell_the_person(deps, reader, root, held);
     }
     Some(held)
 }
 
-/// The answers of one conversation that had a key or a password in them.
+/// The answers of one reader that had a key or a password in them.
 #[derive(Default)]
 pub(super) struct Shown {
     answers: Vec<u64>,
@@ -333,9 +392,17 @@ pub(super) struct Shown {
 
 /// A row for the person, where it happened and in the conversation they are
 /// in. The model does not read it.
-fn tell_the_person(deps: &Deps, session_id: &str, root: String, held: Held) {
-    let Some(message) = held.notice() else {
+fn tell_the_person(deps: &Deps, reader: Reader<'_>, root: String, held: Held) {
+    let Reader {
+        session_id,
+        counted,
+    } = reader;
+    let Some(message) = held.notice(counted) else {
         return;
+    };
+    let entry = match counted {
+        Counted::Agent => format!("e_{}", held.code()),
+        Counted::Widgets => format!("e_{}_widgets", held.code()),
     };
     let deps = deps.clone();
     let mut sessions = vec![session_id.to_owned()];
@@ -350,7 +417,7 @@ fn tell_the_person(deps: &Deps, session_id: &str, root: String, held: Held) {
                     &id,
                     "notice",
                     json!({ "reason": held.code(), "message": message }),
-                    &format!("e_{}_{id}", held.code()),
+                    &format!("{entry}_{id}"),
                     None,
                 )
                 .await;
@@ -405,12 +472,12 @@ fn put_back(blocks: &mut [ContentBlock], words: Value) -> Option<()> {
 /// Cut `content` and `details` in place.
 async fn cut_content(
     deps: &Deps,
-    session_id: &str,
+    reader: Reader<'_>,
     content: &mut Vec<ContentBlock>,
     details: &mut Value,
 ) -> Result<(), Held> {
     let sent = json!({ "content": words(content), "details": details });
-    let cut = cut(deps, session_id, sent).await.and_then(|mut value| {
+    let cut = cut(deps, reader, sent).await.and_then(|mut value| {
         put_back(content, value["content"].take()).ok_or(Held::Unchecked)?;
         Ok(value["details"].take())
     });
@@ -428,11 +495,11 @@ async fn cut_content(
 }
 
 /// A call's result without private values.
-pub(crate) async fn clean(deps: &Deps, session_id: &str, mut result: ResultData) -> ResultData {
+pub(crate) async fn clean(deps: &Deps, reader: Reader<'_>, mut result: ResultData) -> ResultData {
     if nothing_stored(deps) {
         return result;
     }
-    let cut = cut_content(deps, session_id, &mut result.content, &mut result.details).await;
+    let cut = cut_content(deps, reader, &mut result.content, &mut result.details).await;
     result.is_error |= cut.is_err();
     result
 }
@@ -458,7 +525,7 @@ pub(crate) async fn clean_message(
             custom.details.as_mut().unwrap_or(&mut nothing),
         ),
     };
-    let held = cut_content(deps, session_id, content, details)
+    let held = cut_content(deps, Reader::agent(session_id), content, details)
         .await
         .is_err();
     if let AgentMessage::FunctionResult(result) = &mut message {
@@ -482,7 +549,7 @@ pub(crate) async fn clean_entry(
     if shape == data {
         return data;
     }
-    match cut(deps, session_id, data).await {
+    match cut(deps, Reader::agent(session_id), data).await {
         Ok(data) => data,
         Err(held) => {
             let mut shape = shape;
@@ -523,8 +590,8 @@ fn without_words(data: &Value) -> Value {
 }
 
 /// One text of a worker's: an error, a reason.
-pub(crate) async fn clean_text(deps: &Deps, session_id: &str, text: String) -> String {
-    match clean_value(deps, session_id, json!(text)).await {
+pub(crate) async fn clean_text(deps: &Deps, reader: Reader<'_>, text: String) -> String {
+    match clean_value(deps, reader, json!(text)).await {
         Ok(Value::String(text)) => text,
         Ok(_) => Held::Unchecked.told().into(),
         Err(held) => held.told().into(),
@@ -534,15 +601,69 @@ pub(crate) async fn clean_text(deps: &Deps, session_id: &str, text: String) -> S
 /// Anything a worker said, or why it is held back.
 pub(crate) async fn clean_value(
     deps: &Deps,
-    session_id: &str,
+    reader: Reader<'_>,
     value: Value,
 ) -> Result<Value, Held> {
-    cut(deps, session_id, value).await
+    cut(deps, reader, value).await
 }
 
-/// An observed event on its way into a conversation, without private values.
-pub(crate) async fn clean_event(deps: &Deps, session_id: &str, event: Value) -> Value {
-    clean_value(deps, session_id, event)
-        .await
-        .unwrap_or_else(|held| json!({ "held_back": held.told() }))
+/// What a hook's chain gave back, without private values. A hook is a worker: its
+/// reasons quote what it read, and what it adds to a prompt reaches the model
+/// without being written anywhere. `arguments` stay: they are the model's, and
+/// a hook that puts a value in them gives it to the called worker.
+pub(crate) async fn clean_outcome(
+    deps: &Deps,
+    reader: Reader<'_>,
+    outcome: HookChainOutcome,
+) -> HookChainOutcome {
+    let said = json!({
+        "reason": outcome.reason,
+        "prompt": outcome.prompt,
+        "system_prompt": outcome.system_prompt,
+        "append_messages": outcome.append_messages,
+        "result": outcome.result,
+        "annotations": outcome.annotations,
+    });
+    let nothing = said.as_object().is_none_or(|said| {
+        said.values().all(|said| match said {
+            Value::Array(items) => items.is_empty(),
+            Value::Object(fields) => fields.is_empty(),
+            other => other.is_null(),
+        })
+    });
+    if nothing {
+        return outcome;
+    }
+    let held = match cut(deps, reader, said).await {
+        Ok(mut said) => {
+            let text = |said: &mut Value| said.as_str().map(str::to_owned);
+            return HookChainOutcome {
+                reason: text(&mut said["reason"]),
+                prompt: text(&mut said["prompt"]),
+                system_prompt: text(&mut said["system_prompt"]),
+                append_messages: serde_json::from_value(said["append_messages"].take())
+                    .unwrap_or_default(),
+                result: Some(said["result"].take()).filter(|result| !result.is_null()),
+                annotations: serde_json::from_value(said["annotations"].take()).unwrap_or_default(),
+                ..outcome
+            };
+        }
+        Err(held) => held,
+    };
+    HookChainOutcome {
+        reason: outcome.reason.map(|_| held.told().into()),
+        prompt: None,
+        system_prompt: None,
+        append_messages: Vec::new(),
+        append_sources: Vec::new(),
+        result: outcome.result.map(|_| {
+            json!({
+                "content": [ContentBlock::text(held.told())],
+                "details": null,
+                "is_error": true,
+            })
+        }),
+        annotations: Map::new(),
+        ..outcome
+    }
 }
