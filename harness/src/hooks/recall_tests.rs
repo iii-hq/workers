@@ -1342,6 +1342,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
         },
@@ -1770,7 +1771,12 @@ async fn pre_generate_input_carries_the_turns_parent() {
     assert_eq!(input["parent_session_id"], json!("s_root"));
 
     for point in HookPoint::all() {
-        if point == HookPoint::PreGenerate {
+        if matches!(
+            point,
+            HookPoint::PostSessionStart | HookPoint::PreGenerate | HookPoint::PostTurn
+        ) {
+            let input = stack.deps.hooks.envelope(point, &child, 0);
+            assert_eq!(input["parent_session_id"], json!("s_root"), "{point:?}");
             continue;
         }
         let input = stack.deps.hooks.envelope(point, &child, 0);

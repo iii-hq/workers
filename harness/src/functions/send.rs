@@ -315,9 +315,17 @@ pub struct SendResponse {
     /// True when `idempotency_key` matched an earlier send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplicated: Option<bool>,
-    /// What `options.reasoning` resolved to; absent when the send named none.
+    /// What `options.reasoning` resolved to; absent when the send named none,
+    /// and beside `model_kept`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ResolvedReasoning>,
+    /// The model the new turn runs on, set only when it isn't the one this
+    /// send would have run on: the conversation moved on meanwhile, and
+    /// `harness::hook::on-pre-model-switch` had not judged this switch. The
+    /// turn before gives the reasoning too. Name the model again with the next
+    /// send to ask. A `deduplicated` answer doesn't repeat it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_kept: Option<crate::hooks::ModelRef>,
     /// Set when the message was the `/compact` command: nothing was appended
     /// and no turn ran. The compaction runs in the background; its start and
     /// outcome reach every client through the transcript and
@@ -344,9 +352,27 @@ pub struct StartOutcome {
     pub deduplicated: bool,
     /// What `options.reasoning` resolved to, when the send named a preset.
     pub reasoning: Option<ResolvedReasoning>,
+    /// See [`SendResponse::model_kept`].
+    pub model_kept: Option<crate::hooks::ModelRef>,
 }
 
 impl StartOutcome {
+    /// The new turn runs on `kept`, not on the model of the send.
+    fn keeping(self, kept: Option<crate::hooks::ModelRef>) -> Self {
+        if let Some(model) = &kept {
+            tracing::warn!(
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                ?model,
+                "the conversation moved on before its pre_model_switch hook judged this switch; it keeps its model"
+            );
+        }
+        Self {
+            model_kept: kept,
+            ..self
+        }
+    }
+
     /// The answer to a send that was already taken in.
     fn deduplicated(first: &IdemRecord) -> Self {
         Self {
@@ -356,6 +382,7 @@ impl StartOutcome {
             queued: false,
             deduplicated: true,
             reasoning: None,
+            model_kept: None,
         }
     }
 }
@@ -569,6 +596,8 @@ async fn handle_with_delivery_lock(
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    // Boxed: a send's future is deep.
+    Box::pin(ask_command(deps, &req, &route)).await?;
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
@@ -616,6 +645,7 @@ async fn handle_with_delivery_lock(
         queued: out.queued.then_some(true),
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
+        model_kept: out.model_kept,
         compaction: None,
     })
 }
@@ -693,6 +723,62 @@ fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
 }
 
+/// Ask the `pre_command` hook about the slash command `req` starts with, before
+/// anything of it is stored or done.
+async fn ask_command(
+    deps: &Deps,
+    req: &SendRequest,
+    route: &super::harnesses::Route,
+) -> Result<(), HarnessError> {
+    let session_id = req.session_id.as_deref();
+    let point = crate::hooks::HookPoint::PreCommand;
+    if spoken(req) || !deps.hooks.judges(point, session_id.unwrap_or_default()) {
+        return Ok(());
+    }
+    let foreign = match route {
+        super::harnesses::Route::Foreign(target) => Some(target.harness.as_str()),
+        super::harnesses::Route::Iii => None,
+    };
+    let text = match &req.message {
+        // Another harness reads a command in a worker's message too.
+        MessageInput::Message(message) => {
+            crate::types::content::ContentBlock::join_text(message.content())
+        }
+        MessageInput::Text(text) => text.clone(),
+    };
+    let harness = foreign.unwrap_or(super::harnesses::III);
+    let Some(command) = crate::hooks::SlashCommand::of(&text, harness) else {
+        return Ok(());
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let prior = match session_id {
+        Some(id) if foreign.is_none() => {
+            crate::state::get_turn_unhydrated(&deps.iii, id, timeout).await?
+        }
+        _ => None,
+    };
+    // A retry of a send that went through is answered as one, not judged again.
+    if let Some(key) = &req.idempotency_key {
+        let known = match foreign {
+            Some(_) => super::ext_turn::known_send(deps, key, session_id).await?,
+            None => known_send(deps, key, prior.as_ref(), timeout).await?,
+        };
+        if known.is_some() {
+            return Ok(());
+        }
+    }
+    let agent = req.options.as_ref().and_then(|o| o.agent.as_deref());
+    let hooks = &deps.hooks;
+    let asked = hooks.run_pre_command(session_id, prior.as_ref(), agent, &command);
+    asked.await.map_err(|reason| {
+        HarnessError::rejected(
+            "command_refused",
+            format!("A hook stopped /{}: {reason}", command.name),
+            json!({ "session_id": session_id, "command": command }),
+        )
+    })
+}
+
 /// Whether the send compacts its chat, whichever harness runs it. Another one
 /// than iii may read the command beside a file, too.
 fn compacts(req: &SendRequest) -> bool {
@@ -732,6 +818,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            model_kept: None,
             compaction: None,
         });
     }
@@ -779,6 +866,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            model_kept: None,
             compaction: None,
         });
     }
@@ -847,6 +935,7 @@ async fn start_compaction(
         queued: None,
         deduplicated: None,
         reasoning: None,
+        model_kept: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,
@@ -1223,6 +1312,16 @@ async fn start_with_delivery_lock(
         )
     });
 
+    // Before anything of this send is stored.
+    let allowed = match req.session_id.as_deref() {
+        Some(id) => Box::pin(ask_model_switch(deps, id, prev.as_ref(), &options)).await?,
+        None => None,
+    };
+    let model_switch = match req.session_id.as_deref() {
+        Some(id) => deps.hooks.switch_check(id, allowed.as_ref()),
+        None => Default::default(),
+    };
+
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
         .session
@@ -1408,6 +1507,7 @@ async fn start_with_delivery_lock(
                 written_at,
                 keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
+                model_switch,
                 budget_ledger: req
                     .options
                     .as_ref()
@@ -1432,7 +1532,8 @@ async fn start_with_delivery_lock(
     }
 
     Ok(StartOutcome {
-        reasoning: resolved_reasoning,
+        // What was resolved is about the model that was not taken.
+        reasoning: resolved_reasoning.filter(|_| outcome.model_kept.is_none()),
         ..outcome
     })
 }
@@ -1531,6 +1632,7 @@ pub async fn inject(
             written_at: None,
             keyed: false,
             inherits_prompt: true,
+            model_switch: deps.hooks.switch_check(session_id, None),
             budget_ledger: None,
             voice: None,
         },
@@ -1921,6 +2023,7 @@ async fn try_enqueue(
             queued: true,
             deduplicated: false,
             reasoning: None,
+            model_kept: None,
         };
         return Ok(Some((outcome, entry_id)));
     }
@@ -1933,6 +2036,7 @@ async fn try_enqueue(
         queued: true,
         deduplicated: false,
         reasoning: None,
+        model_kept: None,
     };
     let outcome = match recheck {
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
@@ -2132,6 +2236,9 @@ pub(crate) struct Delivery<'a> {
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
+    /// The model switch the send's hook allowed: a seed that would make
+    /// another one keeps the model of the record it seeds over.
+    pub model_switch: crate::hooks::SwitchCheck<'a>,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
@@ -2323,6 +2430,50 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     (!preview.is_empty()).then_some(preview)
+}
+
+/// Ask the `pre_model_switch` hook whether the conversation `session_id`, whose
+/// last turn is `prev`, may take the model of `options`. A copy that no turn ran
+/// in yet goes on from the conversation whose words it has.
+/// Answers the switch it allowed, if there is one: a running turn keeps its
+/// model.
+pub(crate) async fn ask_model_switch(
+    deps: &Deps,
+    session_id: &str,
+    prev: Option<&TurnRecord>,
+    options: &TurnOptions,
+) -> Result<Option<crate::hooks::ModelSwitch>, HarnessError> {
+    let copy = match prev {
+        None if deps
+            .hooks
+            .judges(crate::hooks::HookPoint::PreModelSwitch, session_id) =>
+        {
+            Box::pin(before_a_copy(deps, session_id, None)).await?
+        }
+        _ => None,
+    };
+    let (from, prior) = match (prev, &copy) {
+        (Some(prev), _) if prev.status.is_terminal() => {
+            (crate::hooks::ModelRef::of(&prev.options), Ok(prev))
+        }
+        (_, Some(copy)) => (
+            copy.from.clone(),
+            copy.turn.as_ref().map_err(Option::as_deref),
+        ),
+        _ => return Ok(None),
+    };
+    let Some(switch) = from.switch_to(options) else {
+        return Ok(None);
+    };
+    let hooks = &deps.hooks;
+    match hooks.run_pre_model_switch(session_id, prior, &switch).await {
+        Ok(()) => Ok(Some(switch)),
+        Err(reason) => Err(HarnessError::rejected(
+            "model_switch_refused",
+            format!("A hook stopped the switch to {}: {reason}", switch.to.model),
+            json!({ "session_id": session_id, "switch": switch }),
+        )),
+    }
 }
 
 /// The model and provider a send runs on. A profile's model is
@@ -3128,6 +3279,76 @@ async fn hold_of_a_copy(
     Ok(None)
 }
 
+/// A session's first turn goes on from another conversation when the session is
+/// a copy: the hook hears of the model it took. A function of its own:
+/// `seed_new` ends a deep stack.
+fn tell_a_copys_model_switch(deps: &Deps, record: &TurnRecord) {
+    let point = crate::hooks::HookPoint::PostModelSwitch;
+    if !deps.hooks.judges(point, &record.session_id) {
+        return;
+    }
+    let (deps, record) = (deps.clone(), record.clone());
+    tokio::spawn(async move {
+        // The turn writes its own reply meanwhile.
+        let copy = before_a_copy(&deps, &record.session_id, Some(&record.turn_id));
+        match copy.await {
+            Ok(copy) => {
+                let switch = copy.and_then(|copy| copy.from.switch_to(&record.options));
+                if let Some(switch) = switch {
+                    deps.hooks.tell_post_model_switch(&record, &switch);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");
+            }
+        }
+    });
+}
+
+/// What a copied conversation goes on from, for the model-switch hooks.
+struct BeforeACopy {
+    /// The model that wrote the copy's last reply. The copy alone says it: the
+    /// conversation it was made from may run on another one by now, or be gone.
+    from: crate::hooks::ModelRef,
+    /// The last turn of the nearest conversation up the chain of copies that ran
+    /// one, as the copy's own; without one, the agent the copy runs as.
+    turn: Result<TurnRecord, Option<String>>,
+}
+
+/// `None` when `session_id` is no copy, or holds no reply but those of
+/// `but_turn`.
+async fn before_a_copy(
+    deps: &Deps,
+    session_id: &str,
+    but_turn: Option<&str>,
+) -> Result<Option<BeforeACopy>, HarnessError> {
+    let session = deps.session().await;
+    let Some((Some(mut source), metadata)) = session.origin(session_id).await? else {
+        return Ok(None);
+    };
+    let Some(from) = session.last_reply_model(session_id, but_turn).await? else {
+        return Ok(None);
+    };
+    let agent = metadata.get("agent_profile");
+    let agent = agent.and_then(|profile| profile["id"].as_str());
+    let mut turn = Err(agent.map(str::to_string));
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut seen = std::collections::BTreeSet::from([session_id.to_string()]);
+    while seen.insert(source.clone()) {
+        let last = crate::state::get_turn_unhydrated(&deps.iii, &source, timeout).await?;
+        if let Some(mut last) = last {
+            last.session_id = session_id.to_string();
+            turn = Ok(last);
+            break;
+        }
+        let Some((Some(next), _)) = session.origin(&source).await? else {
+            break;
+        };
+        source = next;
+    }
+    Ok(Some(BeforeACopy { from, turn }))
+}
+
 /// Write what holds this turn into its session's metadata, for the copies a
 /// person makes of it, and give a copy that says it only reads its own name
 /// there. Best effort: a copy also looks at the conversation it came from.
@@ -3200,6 +3421,7 @@ async fn seed_or_merge(
                     check_hold(&r, &options)?;
                     // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
+                    let folder = r.options.filesystem_root().map(str::to_string);
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
@@ -3221,6 +3443,7 @@ async fn seed_or_merge(
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
+                    deps.hooks.tell_post_folder_change(&r, folder.as_deref());
                     Ok(StartOutcome {
                         session_id: session_id.to_string(),
                         turn_id: r.turn_id,
@@ -3228,12 +3451,13 @@ async fn seed_or_merge(
                         queued: false,
                         deduplicated: false,
                         reasoning: None,
+                        model_kept: None,
                     })
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
-                    rebase_seed_options(&mut options, Some(previous), d)?;
-                    seed_new(
+                    let kept = rebase_seed_options(&mut options, Some(previous), d)?;
+                    let started = seed_new(
                         deps,
                         cfg,
                         session_id,
@@ -3242,13 +3466,14 @@ async fn seed_or_merge(
                         Opening::of(session_id, d, queued),
                         d.lineage,
                     )
-                    .await
+                    .await?;
+                    Ok(started.keeping(kept))
                 }
             }
         }
         previous => {
-            rebase_seed_options(&mut options, previous.as_ref(), d)?;
-            seed_new(
+            let kept = rebase_seed_options(&mut options, previous.as_ref(), d)?;
+            let started = seed_new(
                 deps,
                 cfg,
                 session_id,
@@ -3257,19 +3482,22 @@ async fn seed_or_merge(
                 Opening::of(session_id, d, queued),
                 d.lineage,
             )
-            .await
+            .await?;
+            Ok(started.keeping(kept))
         }
     }
 }
 
 /// A seed takes what the record it seeds over holds now, not what the send
 /// read at its start: the skill state and, for a send that inherited it, the
-/// prompt identity, which that turn may have extended in between.
+/// prompt identity, which that turn may have extended in between. So does a
+/// model the `pre_model_switch` hook was not asked about, which is returned.
 fn rebase_seed_options(
     options: &mut TurnOptions,
     previous: Option<&TurnRecord>,
     d: &Delivery<'_>,
-) -> Result<(), HarnessError> {
+) -> Result<Option<crate::hooks::ModelRef>, HarnessError> {
+    let mut kept = None;
     // Only while that record runs as the agent the send inherited: the
     // send's function ceiling was clamped to that agent at its start.
     if d.inherits_prompt
@@ -3278,10 +3506,18 @@ fn rebase_seed_options(
     {
         inherit_prior_identity(options, &previous.options);
     }
+    if let Some(previous) = previous
+        && !d.model_switch.covers(&previous.options, options)
+    {
+        options.model = previous.options.model.clone();
+        options.provider = previous.options.provider.clone();
+        inherit_prior_reasoning(options, &previous.options);
+        kept = Some(crate::hooks::ModelRef::of(options));
+    }
     if !d.skills_explicit {
         rebase_terminal_skill_options(options, previous, false)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn rebase_terminal_skill_options(
@@ -3475,6 +3711,8 @@ pub(crate) async fn seed_new(
         pre_generate_hook_tokens: prior.and_then(|record| record.pre_generate_hook_tokens),
         result: None,
         result_error: None,
+        task_refused_step: None,
+        resolved_step: None,
         stop_reason: None,
         failure: None,
         account: None,
@@ -3505,6 +3743,17 @@ pub(crate) async fn seed_new(
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    match prior {
+        Some(prior) => {
+            let switch = crate::hooks::ModelSwitch::between(&prior.options, &record.options);
+            if let Some(switch) = switch {
+                deps.hooks.tell_post_model_switch(&record, &switch);
+            }
+            deps.hooks
+                .tell_post_folder_change(&record, prior.options.filesystem_root());
+        }
+        None => tell_a_copys_model_switch(deps, &record),
+    }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
     if let Some(asked_at) = stopped_since() {
@@ -3535,6 +3784,7 @@ pub(crate) async fn seed_new(
         queued: false,
         deduplicated: false,
         reasoning: None,
+        model_kept: None,
     })
 }
 
@@ -4607,6 +4857,8 @@ mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,

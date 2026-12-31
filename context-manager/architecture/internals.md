@@ -127,7 +127,9 @@ Load-bearing details:
    compaction is additionally gated on `allow_compaction` and is the expensive
    one of the two (an LLM call). Each step re-counts. When a compaction was
    tried, the response's `compaction {trigger, status, failure?}` says which
-   threshold fired and how it ended.
+   threshold fired and how it ended. With `defer_compaction` the call stops
+   there instead (`status: "deferred"`), before the summary and before
+   emergency reduction, for a caller that decides first.
    A request with no media-normalization replacements, nothing large enough to
    cap, nothing aged enough to prune, and nothing to compact passes through
    byte-identical —

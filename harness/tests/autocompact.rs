@@ -58,6 +58,10 @@ struct Store {
     /// and its compare-and-swap.
     log_interference: Option<Value>,
     unexpected: Vec<String>,
+    /// What the `on-pre-compact` observer answers.
+    hook_reply: Value,
+    /// What `context::assemble` answers to `defer_compaction`; null: as without it.
+    deferred_reply: Value,
 }
 
 impl Store {
@@ -197,7 +201,10 @@ impl Store {
                 }))
             }
             "context::assemble" => {
-                let mut reply = self.assemble_reply.clone();
+                let mut reply = match data["options"]["defer_compaction"] == true {
+                    true if !self.deferred_reply.is_null() => self.deferred_reply.clone(),
+                    _ => self.assemble_reply.clone(),
+                };
                 reply["system_prompt"] = json!(data["system_prompt"].as_str().unwrap_or_default());
                 reply["messages"] = data["messages"].clone();
                 Ok(reply)
@@ -220,6 +227,7 @@ impl Store {
             "router::abort" => Ok(json!({ "aborted": true })),
             "engine::observers::dispose" => Ok(json!({ "disposed": true })),
             "approval::get-settings" => Ok(json!({ "source": "defaults" })),
+            "test::compact-hook" => Ok(self.hook_reply.clone()),
             _ => {
                 self.unexpected.push(function.to_string());
                 Err(format!("unexpected mock RPC {function}"))
@@ -759,6 +767,93 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
             "context_before": 162_000, "context_after": AFTER, "rule": acme_rule(),
         }])
     );
+}
+
+/// A hook refuses the end-of-turn compaction: nothing is summarised, the turn
+/// completes, and the next turns leave it alone as after a failure. One that
+/// says what to keep replaces the instructions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_compaction_or_says_what_it_keeps() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let run = |reply: Value| async move {
+        let mut world = ended_world(150_000, 12_000, 916_000);
+        world.hook_reply = reply;
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+        stack.push.send(observer).unwrap();
+        let iii = stack.deps.iii.clone();
+        wait_until("the hook is observed", || iii.is_observed(hook)).await;
+        stack.run(S, 3).await;
+        let done = stack.completions(1).await;
+        stack.turn_completed().await;
+        (done[0].clone(), stack.copy())
+    };
+
+    let deny = json!({ "decision": "deny", "reason": "The release is running." });
+    let (done, store) = run(deny).await;
+    let message = "A hook stopped auto-compact: The release is running. The conversation goes on and may still compact during a later turn.";
+    assert_eq!(done["status"], "refused");
+    assert_eq!(done["message"], message);
+    assert!(store.sent("context::compact").is_empty());
+    assert!(store.custom(S, "compaction", None).is_none(), "no record");
+    let notice = store.custom(S, "notice", Some("compaction_refused"));
+    assert_eq!(notice.expect("a notice")["data"]["message"], message);
+    assert_eq!(turn_record(&store, S)["status"], "completed");
+    let backoff = store.get(autocompact::BACKOFF_SCOPE, S);
+    assert_eq!(backoff["reason"], "refused");
+    let asked = &store.sent("test::compact-hook")[0];
+    assert_eq!(asked["point"], "pre_compact");
+    assert_eq!(asked["session_id"], S);
+    assert_eq!(asked["compact"]["trigger"], "auto");
+    assert_eq!(asked["compact"]["instructions"], INSTRUCTIONS);
+    assert_eq!(asked["compact"]["context_before"], 162_000);
+
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let (done, store) = run(keep).await;
+    assert_eq!(done["status"], "ok");
+    let compact = &store.sent("context::compact")[0];
+    assert_eq!(compact["options"]["instructions"], "Keep the ticket ids.");
+}
+
+/// A turn starts while the hook decides about a `/compact`, and waits on a
+/// call: the call stays out of the summary, or its result would be orphaned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_starts_during_the_hook_keeps_its_open_call() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let mut world = ended_world(150_000, 12_000, 916_000);
+    let mut turn = world.get("harness_turn", S);
+    turn["status"] = json!("completed");
+    world.put("harness_turn", S, turn.clone());
+    world.hold = Some("test::compact-hook");
+    let stack = Arc::new(Stack::new(world, projects(), global(None)).await);
+    let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+    stack.push.send(observer).unwrap();
+    let iii = stack.deps.iii.clone();
+    wait_until("the hook is observed", || iii.is_observed(hook)).await;
+    let compacting = tokio::spawn({
+        let stack = stack.clone();
+        let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+        let request = serde_json::from_value(request).unwrap();
+        async move { harness::functions::compact::handle(&stack.deps, request).await }
+    });
+    stack.held("test::compact-hook").await;
+    {
+        let mut store = stack.store();
+        turn["turn_id"] = json!("t_new");
+        turn["status"] = json!("awaiting_functions");
+        store.put("harness_turn", S, turn);
+        let mut waiting = reply("e_t_new_0_assistant", "");
+        waiting["message"]["content"] = json!([{ "type": "function_call", "id": "c_open",
+            "function_id": "shell::exec", "arguments": {} }]);
+        let messages = store.messages.get_mut(S).unwrap();
+        messages.extend([user("u3", "Run it."), waiting, user("u4", "And then?")]);
+    }
+    stack.release();
+    compacting.await.unwrap().expect("the compaction ends");
+    let sent = &stack.copy().sent("context::compact")[0]["messages"];
+    assert!(sent.to_string().contains("Run it."), "{sent}");
+    assert!(!sent.to_string().contains("c_open"), "{sent}");
+    assert!(!sent.to_string().contains("And then?"), "{sent}");
 }
 
 /// No compaction at the end of a turn: below the threshold, a setting above
@@ -1578,6 +1673,90 @@ async fn a_failed_inline_attempt_drops_the_budget_for_the_rest_of_the_turn() {
         assert!(store.events_of(ON_COMPACTION_FN).is_empty(), "{status}");
         assert!(store.get(autocompact::BACKOFF_SCOPE, S).is_null());
     }
+}
+
+/// Inside a turn the hook decides before context-manager summarises. A refusal
+/// at the budget leaves the step as it is and the turn tries no other; at the
+/// model's limit the turn needs the summary, and only what it keeps counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_is_asked_about_a_compaction_inside_a_turn() {
+    let hook = harness::hooks::ON_PRE_COMPACT_FN;
+    let run = |trigger: &'static str, answer: Value, reply: Value| async move {
+        let mut world = generate_world(reply);
+        let usable = if trigger == "budget" {
+            916_000
+        } else {
+            175_000
+        };
+        world.deferred_reply = json!({
+            "token_count": 181_000, "usable": usable, "effective_max_output_tokens": 64_000,
+            "applied": { "initial_token_count": 181_000 },
+            "compaction_budget": usable.min(180_000),
+            "compaction": { "trigger": trigger, "status": "deferred" },
+        });
+        world.hook_reply = answer;
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let observer = host::observer_added("o", hook, "test::compact-hook", json!({}), json!({}));
+        stack.push.send(observer).unwrap();
+        let iii = stack.deps.iii.clone();
+        wait_until("the hook is observed", || iii.is_observed(hook)).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        let assembled = store.sent("context::assemble");
+        assert_eq!(assembled.len(), 2, "one question, one answer");
+        assert_eq!(assembled[0]["options"]["defer_compaction"], true);
+        assert!(assembled[1]["options"].get("defer_compaction").is_none());
+        let asked = store.sent("test::compact-hook");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["turn_id"], TURN);
+        (
+            asked[0]["compact"].clone(),
+            assembled[1]["options"].clone(),
+            store,
+        )
+    };
+    let deny = json!({ "decision": "deny", "reason": "Not now." });
+
+    // As it is: under `usable` without a summary.
+    let as_it_is = json!({
+        "token_count": 181_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+        "applied": { "initial_token_count": 181_000 }, "compaction_budget": null,
+    });
+    let (asked, again, store) = run("budget", deny.clone(), as_it_is).await;
+    assert_eq!(asked["trigger"], "inline");
+    assert_eq!(asked["threshold_tokens"], 160_000);
+    assert_eq!(asked["context_before"], 181_000);
+    assert_eq!(asked["instructions"], INSTRUCTIONS);
+    assert!(again.get("compaction_budget").is_none(), "{again}");
+    assert!(store.custom(S, "compaction", None).is_none(), "no record");
+    assert_eq!(turn_record(&store, S)["autocompact"]["paused"], true);
+
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let summary = compacted_assembly(Some(json!(180_000)));
+    let (_, again, store) = run("budget", keep, summary).await;
+    assert_eq!(again["compaction_instructions"], "Keep the ticket ids.");
+    assert_eq!(again["compaction_budget"], 180_000);
+    assert!(store.custom(S, "compaction", None).is_some());
+
+    let mut summary = compacted_assembly(Some(json!(175_000)));
+    summary["usable"] = json!(175_000);
+    summary["compaction"]["trigger"] = json!("usable");
+    // The limit moved below the conversation while the hook refused the budget.
+    let (_, _, store) = run("budget", deny.clone(), summary.clone()).await;
+    let record = store.custom(S, "compaction", None).unwrap();
+    assert_eq!(record["data"]["trigger"], "limit");
+    // The refusal still counts for the rest of the turn.
+    assert_eq!(turn_record(&store, S)["autocompact"]["paused"], true);
+
+    let (asked, again, store) = run("usable", deny, summary.clone()).await;
+    assert_eq!(asked["trigger"], "limit");
+    assert!(asked.get("threshold_tokens").is_none(), "{asked}");
+    assert_eq!(again["compaction_budget"], 180_000);
+    let record = store.custom(S, "compaction", None).unwrap();
+    assert_eq!(record["data"]["trigger"], "limit");
+    let keep = json!({ "mutations": { "instructions": "Keep the ticket ids." } });
+    let (_, again, _) = run("usable", keep, summary).await;
+    assert_eq!(again["compaction_instructions"], "Keep the ticket ids.");
 }
 
 /// A side chat reads its conversation's metadata as it is: one with no

@@ -411,8 +411,39 @@ fn hook_inputs_validate_against_their_published_formats() {
 
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
-    let cases: [(HookPoint, Value); 6] = [
-        (HookPoint::PreTurn, json!({})),
+    let task = json!({ "label": "ship", "status": "completed" });
+    let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
+    let cases: [(HookPoint, Value); 22] = [
+        (
+            HookPoint::PostInstall,
+            json!({ "version": "2", "first": false }),
+        ),
+        (
+            HookPoint::PreCommand,
+            json!({ "command": { "name": "compact", "arguments": "keep the ids", "harness": "iii" } }),
+        ),
+        (HookPoint::PreModelSwitch, json!({ "switch": switch })),
+        (HookPoint::PostModelSwitch, json!({ "switch": switch })),
+        (
+            HookPoint::PreTurn,
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
+                "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
+        (
+            HookPoint::PostFileChange,
+            json!({ "files": [
+                { "path": "/work/p/a.rs", "writer": { "session_id": "s_2" }, "changed_at": 1_765_200_000_000_i64 },
+                { "path": "/work/p/b.rs", "changed_at": 1_765_200_000_000_i64 },
+            ] }),
+        ),
+        (
+            HookPoint::PostFolderOpened,
+            json!({ "folder": { "path": "/work/p" } }),
+        ),
+        (
+            HookPoint::PostSessionStart,
+            json!({ "session": { "model": "m", "working_directory": "/work/p" } }),
+        ),
         (
             HookPoint::PreGenerate,
             json!({ "generate": {
@@ -432,6 +463,10 @@ fn hook_inputs_validate_against_their_published_formats() {
             json!({ "generated": { "message": { "role": "assistant" } } }),
         ),
         (
+            HookPoint::PreMessageShown,
+            json!({ "message": { "entry_id": "e_1", "text": "It is 42." } }),
+        ),
+        (
             HookPoint::PreCall,
             json!({ "call": call, "resume_after": "gate::hold" }),
         ),
@@ -445,7 +480,44 @@ fn hook_inputs_validate_against_their_published_formats() {
                 "details": null,
             } }),
         ),
+        (
+            HookPoint::PostCallBatch,
+            json!({ "calls": [{ "id": "c_1", "function_id": "shell::run", "namespace": "default",
+                "arguments": {}, "is_error": false, "content": [] }] }),
+        ),
+        (
+            HookPoint::PostFolderChange,
+            json!({ "folder": { "from": "/work/p", "to": "/work/p.feature" } }),
+        ),
+        (
+            HookPoint::PreSubagent,
+            json!({ "subagent": { "task": "Fix it", "harness": "iii" } }),
+        ),
+        (
+            HookPoint::PreTaskCreate,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
+        (
+            HookPoint::PreTaskComplete,
+            json!({ "tasks": [task], "items": [task] }),
+        ),
+        (
+            HookPoint::PostCallRefused,
+            json!({
+                "call": call,
+                "refusal": { "by": "holder", "held_by": "approval::gate", "reason": "No." },
+            }),
+        ),
         (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+        (
+            HookPoint::PostTurnFailed,
+            json!({ "failure": { "outcome": "failed", "reason": "The model is overloaded.",
+                "code": "router/provider_transient", "retryable": true, "continues": false } }),
+        ),
+        (
+            HookPoint::PreCompact,
+            json!({ "compact": { "compaction_id": "cmp_1", "trigger": "auto", "model": "m" } }),
+        ),
     ];
     for (point, extra) in cases {
         let mut input = json!({

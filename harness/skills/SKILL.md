@@ -450,16 +450,22 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
-observer may answer):
-`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
-`harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
-`harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
+The harness hosts synchronous, in-path hook functions, `harness::hook::on-*`;
+`harness::hooks::list` (internal, but may be called by id) names each in the order
+a turn reaches them, with what an observer may answer, and in `events` what is
+announced once it has happened (settings, skills, files, worktrees, a turn's
+end), which may only be watched. A sibling
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
-where the harness acts on their answers (veto / hold / mutate).
-`on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
+where the harness acts on their answers (veto / hold / mutate). A point that
+lists no answers only observes, and no turn waits for `on-post-install` (once
+per installation, without a conversation), `on-post-model-switch`,
+`on-post-file-change`, `on-post-folder-change` and `on-post-turn-failed`. An
+`on-post-call-refused` target may answer `mutations.note`, which the model reads
+below the refusal; the call stays refused. After a holder's refusal, such as a
+person's no, it is only told.
+`on-pre-call` / `on-post-call` / `on-post-call-batch` / `on-post-call-refused` observers take a `functions` glob list to scope
 which calls they gate. An `on-post-call` target that removes something from a
 result answers both `content` and `details` and asks for
 `on_error: "fail_closed"`. Each hook function's `request_format` and

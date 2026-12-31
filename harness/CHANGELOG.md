@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **A `hold` no hook point can keep is a failed hook.** Only `on-pre-call` and
+  `on-post-call` can hold. Anywhere else the answer was read as `continue`; now
+  it follows the observer's `on_error`, which denies at the points that gate
+  something, `on-pre-turn`, `on-pre-generate` and `on-post-turn` included.
+
 ### Added
 
 - **The Chat shows what an iii agent left running** (chat-activity D8). iii's
@@ -14,7 +21,80 @@
   cannot call these, nor the shell worker's `shell::background::*` behind them.
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
-
+- **Hooks for a turn that failed and a call that was refused.**
+  `harness::hook::on-post-turn-failed` hears of a turn that failed or was
+  stopped, with the reason and the failure's code, and
+  `harness::hook::on-post-call-refused` of a call that did not run, with who
+  refused it. The first only watches.
+- **A hook may say something about a refused call.** An observer of
+  `harness::hook::on-post-call-refused` may answer `mutations.note`: what to do
+  instead, or that the agent may ask again. The model reads it below the
+  refusal, under the hook's name. The call stays refused, and a person's no
+  gets no note.
+- **`harness::hooks::list` names notices, notifications and every worktree.** The
+  rows `notice`, `notification_sent` and `worktree_changed`, with
+  `harness::notices::on-changed`, `notifications::on-changed` and
+  `shell::on-worktree-changed` to observe where a worker here announces them.
+- **`harness::hooks::list` names the other events too.** Settings, skills,
+  projects, a file or a worktree that changed (also one made with plain
+  `git`), a question for the person and more, with the function to observe and
+  whether a worker here announces it.
+- **A hook before a slash command.** `harness::hook::on-pre-command` gets the
+  name and the arguments of the command a message starts with, in iii and in
+  another harness, and may refuse the send (`command_refused`): no `/init` in
+  this project, say. Nothing of a refused message is stored.
+- **A hook after a conversation moved to another folder.**
+  `harness::hook::on-post-folder-change` hears of the folder it left and the
+  one it works in now, whether a message named it or a call moved it there.
+- **A hook when a file the agent read was changed by somebody else.**
+  `harness::hook::on-post-file-change` hears of the files the `file-changed`
+  notice is about, with the conversation and the turn, and with the other
+  conversation that wrote a file when the harness knows it. It only watches.
+- **A hook that sets a folder up once.** `harness::hook::on-post-folder-opened`
+  runs the first time a conversation works in a folder, a new git worktree
+  included, and not again there: install the dependencies, copy a `.env`.
+- **A hook that runs once per installation.** `harness::hook::on-post-install`
+  prepares a machine or a test run, with no conversation needed: at the
+  harness's start, or when its observer connects later. It runs again only
+  after a failure, or when the observer's args name another `version`.
+- **A hook that decides what is shown of a reply.**
+  `harness::hook::on-pre-message-shown` may hide or rewrite the text of a
+  model's reply before anybody reads it, in every client. The model goes on
+  from what it wrote. A watched conversation's replies appear finished, not
+  word by word.
+- **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
+  may refuse a send, or another task by `harness::spawn`, that would give an iii
+  conversation another model (`model_switch_refused`), and
+  `on-post-model-switch` hears of every new turn that took another one.
+  When the conversation moved on before the hook could judge the switch, it
+  keeps its model, and the answer names it in `model_kept`.
+- **A hook at a session's start.** `harness::hook::on-post-session-start` runs
+  before the model is asked for the first time and may tell it something that
+  stays in the conversation: the open tickets, the state of the build.
+- **A hook before a sub-agent starts, and one that knows whose it is at the
+  end.** `harness::hook::on-pre-subagent` may refuse a sub-agent or add to its
+  task. `on-post-turn` now names the parent (`parent` if a turn spawned the
+  sub-agent, `parent_session_id` if a direct spawn named one), so a validator
+  can select iii's sub-agents and send one back to work.
+- **A hook after a batch of calls.** `harness::hook::on-post-call-batch` runs
+  once when every call of a model reply is done, before the model reads the
+  results: lint once, not after each edit. It may tell the model something or
+  end the turn, and `functions` globs select the batches.
+- **A hook before a compaction.** `harness::hook::on-pre-compact` runs before
+  `/compact`, `harness::compact` and autocompact at the end of a turn. It may
+  stop the compaction (outcome `refused`, with the hook's reason) or say what
+  the summary keeps. One inside a turn asks it too; at the model's limit, where
+  the turn cannot go on without a summary, a refusal is ignored.
+- **Two hooks for the agent's tasks.** `harness::hook::on-pre-task-create` and
+  `on-pre-task-complete` run before `harness::todo` saves a list that adds or
+  completes tasks, and may refuse it: run the tests before a task closes, say
+  (with a `timeout_ms` that lets them finish). The agent reads the reason and
+  the turn goes on, unless the same step submits its result or asks the person.
+- **`on-pre-turn` gets the message.** Its input carries `prompt`, the messages
+  the turn opens with (`entry_id`, `text`, `attachments?`, `origin?`), so a hook
+  can decide by what was written and which files came with it. They are read only when an observer judges the session.
+  A refused message stays in the transcript, so the next turn's hook is asked
+  about it again, until a turn answers it or a compaction summarises it.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

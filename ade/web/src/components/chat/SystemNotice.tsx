@@ -167,6 +167,7 @@ const CATEGORY_ICON: Record<TurnFailureCategory, LucideIcon> = {
   rejected: Ban,
   send: Unplug,
   preparing: Clock,
+  refused: Ban,
   internal: ServerCrash,
   unknown: CircleAlert,
 }

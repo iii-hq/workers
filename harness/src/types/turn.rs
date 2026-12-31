@@ -522,6 +522,10 @@ pub struct CallCheckpoint {
     pub child_session_reused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
+    /// The function ran before the hold, which a `post_call` hook made: a
+    /// holder's no refuses what became of it, not the call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ran: bool,
     /// The call's arguments as mutated by the hook chain up to the hold, so a
     /// release executes the mutated call — not the model's original arguments
     /// re-read from the transcript. Absent on records written before this
@@ -746,6 +750,14 @@ pub struct TurnRecord {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_error: Option<String>,
+    /// The step in which a hook refused a change of the agent's list: reply
+    /// text beside that call is no final reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_refused_step: Option<u64>,
+    /// The step whose last held call was decided while a `post_call_batch` hook
+    /// waits for it: its delivery finishes the stored reply, which asks the hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_step: Option<u64>,
     /// Why a `completed` turn stopped when it was not the model's own
     /// end-of-turn: `max_turns` when the step cap ended it. Absent for an
     /// ordinary completion, so `status: completed` alone never hides an
@@ -1056,6 +1068,8 @@ pub(crate) mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,
@@ -1238,6 +1252,7 @@ pub(crate) mod tests {
             child_turn_id: child.map(|_| "t_child".to_string()),
             child_session_reused: reused,
             held_by: None,
+            ran: false,
             held_arguments: None,
             reconciled: None,
             pending_timeout_ms: None,

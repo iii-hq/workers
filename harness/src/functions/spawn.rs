@@ -196,6 +196,10 @@ pub struct SpawnResponse {
     /// whose last turn was stopped), or the task joined a running turn that
     /// reports to another parent.
     pub report: String,
+    /// The model the named session's new turn runs on, set only when it isn't
+    /// the one this spawn would have run on; as `harness::send` answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_kept: Option<crate::hooks::ModelRef>,
 }
 
 /// Direct-call entry (a consumer starting a linked child). Dispatched from a
@@ -210,6 +214,7 @@ pub async fn handle(deps: &Deps, req: SpawnRequest) -> Result<SpawnResponse, Har
         child_turn_id: ids.turn_id,
         reused: ids.reused,
         report: ids.report.as_str().into(),
+        model_kept: ids.model_kept,
     })
 }
 

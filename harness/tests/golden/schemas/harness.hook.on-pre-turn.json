@@ -5,7 +5,7 @@
     "description": "The args of an observer of a `harness::hook::on-<point>` function.",
     "properties": {
       "functions": {
-        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "description": "on-pre-call, on-post-call, on-post-call-batch and on-post-call-refused only: called function id globs to consult on; a batch matches when one of its calls does. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
         "items": {
           "type": "string"
         },
@@ -74,11 +74,18 @@
         ]
       },
       "timeout_ms": {
-        "description": "Per-call timeout (default 5000ms).",
+        "description": "Per-call timeout (default 5000ms, for on-post-install 300000ms).",
         "format": "uint64",
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "on-post-install only: the version of what the target sets up. The target runs again when it last finished with another one.",
+        "type": [
+          "string",
           "null"
         ]
       }
@@ -89,6 +96,62 @@
   "function_id": "harness::hook::on-pre-turn",
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "description": "Its words, without its files and pictures.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-pre-turn` input.",
     "properties": {
       "agent_id": {
@@ -117,6 +180,14 @@
       "point": {
         "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
+      },
+      "prompt": {
+        "default": [],
+        "description": "The messages the turn opens with, oldest first: every one nothing has answered yet, one an earlier turn was refused included until a compaction summarises it. Empty when a turn continues without a new one. A message a running turn takes in opens none, so this point does not see it before the model does.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
       },
       "session_id": {
         "type": "string"
@@ -142,6 +213,62 @@
   },
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "description": "Its words, without its files and pictures.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-pre-turn` input.",
     "properties": {
       "agent_id": {
@@ -170,6 +297,14 @@
       "point": {
         "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
+      },
+      "prompt": {
+        "default": [],
+        "description": "The messages the turn opens with, oldest first: every one nothing has answered yet, one an earlier turn was refused included until a compaction summarises it. Empty when a turn continues without a new one. A message a running turn takes in opens none, so this point does not see it before the model does.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
       },
       "session_id": {
         "type": "string"

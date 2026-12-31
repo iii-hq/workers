@@ -4,6 +4,8 @@
 //! finalises the turn. Steps are at-least-once: the stale-step guard,
 //! deterministic entry ids, and per-call checkpoints make redelivery safe.
 
+mod deciding_compaction;
+
 use async_trait::async_trait;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
@@ -815,7 +817,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = Box::pin(pre_turn(deps, &session, &record, payload.step)).await? {
             return finalize_failed(
                 deps,
                 &session,
@@ -850,7 +852,8 @@ async fn generate_step(
     // max_turns guard: cap runaway loops with a synthetic notice.
     if record.turn_count >= record.options.max_turns {
         // At the cap too, a reply whose calls already ran replays: a replay is no new generation.
-        let entries = session.messages(&record.session_id, false).await?;
+        let entries = session.messages(&record.session_id, true).await?;
+        let entries = crate::shown_reply::as_written(entries);
         if crate::window::dispatched(
             &entries,
             &ids::assistant_entry_id(&record.turn_id, payload.step),
@@ -946,7 +949,7 @@ async fn generate_step(
         .await?
     };
     let partial_path = context.partial;
-    let entries = context.entries;
+    let entries = crate::shown_reply::as_written(context.entries);
     // A reply whose calls already ran replays: regenerating would orphan their logged results.
     if crate::window::dispatched(
         &entries,
@@ -1162,6 +1165,29 @@ async fn generate_step(
     } else {
         None
     };
+    let folder_opened = {
+        let timeout = cfg.session_timeout_ms;
+        let hooks = &deps.hooks;
+        let asked = hooks.run_post_folder_opened(&record, payload.step, &deps.locks, timeout);
+        let told = unless_stopped(deps, &record.turn_id, Box::pin(asked)).await;
+        crate::window::folder_opened_text(&told.unwrap_or_default())
+    };
+    // A partial path starts at a compaction, which can also come before the
+    // first reply (refused turns, then /compact): the whole path tells.
+    let session_starts = deps.hooks.judges(
+        crate::hooks::HookPoint::PostSessionStart,
+        &record.session_id,
+    ) && crate::window::session_starts(&entries)
+        && (!partial_path
+            || crate::window::session_starts(&session.messages(&record.session_id, true).await?));
+    let session_start = if session_starts {
+        let asked = Box::pin(deps.hooks.run_post_session_start(&record, payload.step));
+        // Stopped: the check before the request ends the turn.
+        let told = unless_stopped(deps, &record.turn_id, asked).await;
+        crate::window::session_start_text(&told.unwrap_or_default())
+    } else {
+        None
+    };
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
@@ -1180,6 +1206,8 @@ async fn generate_step(
             summary_notice,
         ),
         (crate::todo::NOTICE_KIND, todo_notice),
+        (crate::window::FOLDER_OPENED_NOTICE_KIND, folder_opened),
+        (crate::window::SESSION_START_NOTICE_KIND, session_start),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -1308,6 +1336,13 @@ async fn generate_step(
             Ok(assembled) => {
                 after_assembly(deps, &session, &mut record, &assembled, &mut inline_emitted).await;
                 assembled
+            }
+            // Stopped while a hook decided about a compaction.
+            Err(_) if deps.cancels.is_fired(&record.turn_id) => {
+                record.abort = true;
+                return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                    .await
+                    .map(PreparedStep::Finished);
             }
             Err(HarnessError::ContextOverflow(reason)) => {
                 let failure = overflow_failure(deps, &record).await;
@@ -1742,6 +1777,7 @@ async fn generate_step(
         session_id: record.session_id.clone(),
         entry_id: assistant_id.clone(),
         turn_id: record.turn_id.clone(),
+        hooks: deps.hooks.clone(),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
     // stable prefix, it goes out as sections plus the prefix digest so
@@ -2038,12 +2074,26 @@ async fn generate_step(
         assistant_origin["generation_id"] = json!(outcome.generation_id);
     }
 
-    // Persist the final assistant message into the streamed entry.
+    // Persist the final assistant message into the streamed entry, as a hook
+    // lets it be shown.
+    let finished_at = AgentMessage::now_ms();
+    let shown = Box::pin(crate::shown_reply::content(
+        deps,
+        &session,
+        &record,
+        payload.step,
+        &assistant_id,
+        &outcome.message,
+        finished_at,
+    ))
+    .await?;
     Box::pin(save_reply(
         &session,
         &record,
         &assistant_id,
         &outcome.message,
+        &shown,
+        finished_at,
         &assistant_origin,
     ))
     .await?;
@@ -2105,7 +2155,8 @@ async fn generate_step(
     })))
 }
 
-/// Writes the finished reply into its entry, again while the session store is
+/// Writes the finished reply into its entry, with the content `shown` of it
+/// ([`crate::shown_reply`]), again while the session store is
 /// away for a moment: the reply is billed and nowhere else, and the step's own
 /// retry would generate it anew. Nothing holds the session's lock here, so this
 /// can wait out a restart.
@@ -2116,12 +2167,13 @@ async fn save_reply(
     record: &TurnRecord,
     entry_id: &str,
     reply: &AssistantMessage,
+    shown: &[ContentBlock],
+    finished_at: i64,
     origin: &Value,
 ) -> Result<(), HarnessError> {
     /// No new wait begins after it: the last try starts up to 5 s later and may
     /// last `session_timeout_ms` more.
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
-    let finished_at = AgentMessage::now_ms();
     let started = std::time::Instant::now();
     let mut attempt = 0;
     loop {
@@ -2130,7 +2182,7 @@ async fn save_reply(
             .update_message(
                 &record.session_id,
                 entry_id,
-                &reply.content,
+                shown,
                 reply.usage.as_ref(),
                 Some(reply.stop_reason),
                 false,
@@ -2207,7 +2259,9 @@ fn superseded_generation(entries: &[LoadedEntry], turn_id: &str, step: u64) -> O
 }
 
 /// This step's stored reply when one of its calls was dispatched and never
-/// returned (checkpoint still `Dispatched`). Calls are dispatched only after
+/// returned (checkpoint still `Dispatched`), or when the step is delivered
+/// again because its last held call was decided. A message queued meanwhile then
+/// stays queued, for the next step or the next turn. Calls are dispatched only after
 /// the final reply is written, so a partially streamed reply never matches:
 /// nothing of it ran, and the step regenerates as before. The checkpoints a
 /// rolled-back record lost come back first ([`restore_checkpoints`]).
@@ -2222,16 +2276,18 @@ async fn dispatched_reply(
             .get(id)
             .is_some_and(|c| c.state == CallState::Dispatched)
     };
+    let resolved = record.resolved_step == Some(step);
     // Spares every ordinary step the transcript read.
-    if !record.calls.keys().any(|id| dispatched(record, id)) {
+    if !resolved && !record.calls.keys().any(|id| dispatched(record, id)) {
         return Ok(None);
     }
     let own = ids::assistant_entry_id(&record.turn_id, step);
-    let entries = session.messages(&record.session_id, false).await?;
+    let entries = session.messages(&record.session_id, true).await?;
+    let entries = crate::shown_reply::as_written(entries);
     let ran = entries.iter().any(|entry| {
         entry.entry_id == own
             && matches!(&entry.message, Some(AgentMessage::Assistant(message))
-                if message.content.iter().any(|block| matches!(block,
+                if resolved || message.content.iter().any(|block| matches!(block,
                     ContentBlock::FunctionCall { id, .. } if dispatched(record, id))))
     });
     Ok(if ran {
@@ -2338,6 +2394,11 @@ fn restore_checkpoints(
             record.ask_step = Some(record.step);
             record.ask_seen_step = Some(record.step);
         }
+        if result.function_id == crate::todo::TODO_ID
+            && result.details["reason"] == crate::todo::HOOK_REFUSED
+        {
+            record.task_refused_step = Some(record.step);
+        }
     }
     // shortcut: a call a post_call hook held, whose Pending write was lost, still reads as in
     // flight, so the call after it can run twice; closing that needs a durable checkpoint write.
@@ -2355,6 +2416,7 @@ fn restore_checkpoints(
                     child_turn_id: None,
                     child_session_reused: false,
                     held_by: None,
+                    ran: false,
                     held_arguments: None,
                     reconciled: None,
                     pending_timeout_ms: None,
@@ -2729,12 +2791,21 @@ async fn finish_step(
                 let functions = deps.functions().await;
                 let did_you_mean =
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
-                let data = call::denied_result_with_hint(
+                let mut data = call::denied_result_with_hint(
                     &call.function_id,
                     record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
                     &call::permitted_namespaces(&call.function_id, &policy, &functions),
                 );
+                deps.hooks
+                    .run_post_call_refused(
+                        deps,
+                        &record,
+                        (&call.id, &call.function_id, &namespace, &call.arguments),
+                        (crate::hooks::RefusedBy::Rule, None),
+                        &mut data,
+                    )
+                    .await;
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -2913,14 +2984,26 @@ async fn finish_step(
             if call.function_id == crate::todo::TODO_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // Stored before the result is appended: no result claims an unsaved list.
-                let mut data = Box::pin(todo_result(
-                    &deps.iii,
-                    &record.session_id,
+                let answered = Box::pin(todo_result(
+                    deps,
+                    &record,
                     call_args,
                     cfg.session_timeout_ms,
                 ))
                 .await;
-                if let Some(key) = &failure_key {
+                let Some((mut data, refused)) = answered else {
+                    let data = crate::todo::stopped();
+                    append_unreturned(&session, &mut record, call, data).await?;
+                    mark_done(&mut record, &call.id, &entry_id);
+                    record.abort = true;
+                    return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                        .await;
+                };
+                // Never counted as a failing call: what the hook checks can
+                // change while the list stays the same, so it is asked again.
+                if refused {
+                    record.task_refused_step = Some(record.step);
+                } else if let Some(key) = &failure_key {
                     call::note_call_result(&mut record.failed_calls, key, &data);
                 }
                 let mut annotations = serde_json::Map::new();
@@ -3065,7 +3148,18 @@ async fn finish_step(
             };
             let refusal =
                 match call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate) {
-                    Some(data) => Some(data),
+                    Some(mut data) => {
+                        deps.hooks
+                            .run_post_call_refused(
+                                deps,
+                                &record,
+                                (&call.id, &call.function_id, &namespace, call_args),
+                                (crate::hooks::RefusedBy::Rule, None),
+                                &mut data,
+                            )
+                            .await;
+                        Some(data)
+                    }
                     None => {
                         let data = Box::pin(unregistered_refusal(
                             deps,
@@ -3164,6 +3258,15 @@ async fn finish_step(
                             &call.function_id,
                         );
                     }
+                    deps.hooks
+                        .run_post_call_refused(
+                            deps,
+                            &record,
+                            (&call.id, &call.function_id, &namespace, &trusted_call_args),
+                            (crate::hooks::RefusedBy::Hook, None),
+                            &mut data,
+                        )
+                        .await;
                     let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                     append_function_result(
                         &session,
@@ -3259,6 +3362,7 @@ async fn finish_step(
                         child_turn_id: child.as_ref().map(|c| c.turn_id.clone()),
                         child_session_reused: child.as_ref().is_some_and(|c| c.reused),
                         held_by: None,
+                        ran: false,
                         held_arguments: None,
                         reconciled: None,
                         pending_timeout_ms: None,
@@ -3287,6 +3391,7 @@ async fn finish_step(
                     child_turn_id: None,
                     child_session_reused: false,
                     held_by: None,
+                    ran: false,
                     held_arguments: None,
                     reconciled: None,
                     pending_timeout_ms: None,
@@ -3346,6 +3451,9 @@ async fn finish_step(
                         child_turn_id: None,
                     };
                     checkpoint_pending(&mut record, &call.id, call, &info);
+                    if let Some(checkpoint) = record.calls.get_mut(&call.id) {
+                        checkpoint.ran = true;
+                    }
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     continue;
                 }
@@ -3408,6 +3516,7 @@ async fn finish_step(
             mark_done(&mut record, &call.id, &entry_id);
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
             if let Some(from) = moved_from {
+                deps.hooks.tell_post_folder_change(&record, Some(&from));
                 mirror_moved_root(&session, &record, &from).await;
             }
         }
@@ -3471,16 +3580,23 @@ async fn finish_step(
             && !(has_user_after_watermark(&session, &record).await?
                 || has_queued(deps, &record).await?)
         {
-            return Box::pin(finalize_with_contract(
-                deps,
-                &session,
-                &mut record,
-                &strategy,
-                &outcome.message,
-            ))
-            .await;
+            if record.task_refused_step != Some(record.step) {
+                return Box::pin(finalize_with_contract(
+                    deps,
+                    &session,
+                    &mut record,
+                    &strategy,
+                    &outcome.message,
+                ))
+                .await;
+            }
+            // A hook refused a task beside the reply: the model reads why, and
+            // the reply stays the answer if the next step ends with no text.
+            if matches!(strategy, crate::contract::OutputStrategy::Text) {
+                record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
+            }
         }
-        return advance(deps, &mut record).await;
+        return Box::pin(go_on_after_calls(deps, &session, &mut record)).await;
     }
 
     // No function calls: steering check, then finalise per the contract.
@@ -3554,30 +3670,53 @@ async fn set_description_result(
 /// Answer one in-turn `harness::todo` for the turn's own session: decide,
 /// then store the list with the session's finished lists carried over (the
 /// key is cleared when nothing is left). Every failure is the model's to
-/// read, never the step's.
+/// read, never the step's. The hooks before a task is added or completed run
+/// first; the flag says that one refused, so nothing was saved. `None`: the
+/// person stopped the turn while a hook ran, and nothing was saved either.
 async fn todo_result(
-    iii: &IIIClient,
-    session_id: &str,
+    deps: &Deps,
+    record: &TurnRecord,
     args: &Value,
     timeout_ms: u64,
-) -> call::ResultData {
+) -> Option<(call::ResultData, bool)> {
+    use crate::hooks::HookPoint::{PreTaskComplete, PreTaskCreate};
+    let (iii, session_id) = (&deps.iii, record.session_id.as_str());
     let list = match crate::todo::decide(args, AgentMessage::now_ms()) {
         Ok(list) => list,
-        Err(reason) => return crate::todo::refused(&reason),
+        Err(reason) => return Some((crate::todo::refused(&reason), false)),
     };
     // Never write over a row that could not be read: it may hold finished lists.
     let prev = match crate::todo::get(iii, session_id, timeout_ms).await {
         Ok(prev) => prev,
-        Err(error) => return crate::todo::write_failed(&error),
+        Err(error) => return Some((crate::todo::write_failed(&error), false)),
     };
+    let before = prev
+        .as_ref()
+        .map(|prev| prev.items.as_slice())
+        .unwrap_or_default();
+    let changes = crate::todo::changes(before, &list.items);
+    for (point, verb, tasks) in [
+        (PreTaskCreate, "add", &changes.created),
+        (PreTaskComplete, "complete", &changes.completed),
+    ] {
+        if tasks.is_empty() {
+            continue;
+        }
+        let asked = deps.hooks.run_pre_task(point, record, tasks, &list.items);
+        if let Err(reason) = unless_stopped(deps, &record.turn_id, asked).await? {
+            let data = crate::todo::refused_by_hook(verb, tasks, &reason);
+            return Some((data, true));
+        }
+    }
     let stored = match crate::todo::carry(prev, list.clone()) {
         Some(row) => crate::todo::put(iii, session_id, &row, timeout_ms).await,
         None => crate::todo::delete(iii, session_id, timeout_ms).await,
     };
-    match stored {
+    let result = match stored {
         Ok(()) => crate::todo::result(&list),
         Err(error) => crate::todo::write_failed(&error),
-    }
+    };
+    Some((result, false))
 }
 
 /// Answer one in-turn `harness::agent::extend`: decide against the turn's
@@ -4088,6 +4227,10 @@ async fn retry_or_giveup_with(
     nudge_override: Option<String>,
 ) -> Result<TurnStepResult, HarnessError> {
     if record.validation_retries < record.options.max_validation_retries {
+        // The model reads the results of the calls beside its result too.
+        if let Some(ended) = Box::pin(after_call_batch(deps, session, record)).await? {
+            return Ok(ended);
+        }
         let attempt = record.validation_retries + 1;
         let nudge = AgentMessage::user_text(nudge_override.unwrap_or_else(|| {
             format!(
@@ -4131,6 +4274,138 @@ async fn retry_or_giveup_with(
     }
 }
 
+/// Every call of the step is done and the model reads the results next: run
+/// the `post_call_batch` hook, then [`advance`], unless the turn ended there.
+async fn go_on_after_calls(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+) -> Result<TurnStepResult, HarnessError> {
+    if let Some(ended) = Box::pin(after_call_batch(deps, session, record)).await? {
+        return Ok(ended);
+    }
+    advance(deps, record).await
+}
+
+/// The `post_call_batch` hook over the step's logged calls, which are read
+/// only when an observer judges this session. What it tells the model is
+/// logged after the results. `Some`: it ended the turn, or the person stopped
+/// the turn while it ran.
+async fn after_call_batch(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+) -> Result<Option<TurnStepResult>, HarnessError> {
+    let point = crate::hooks::HookPoint::PostCallBatch;
+    if !deps.hooks.judges(point, &record.session_id) {
+        return Ok(None);
+    }
+    let own_reply = ids::assistant_entry_id(&record.turn_id, record.step);
+    let view = crate::context_path::StepView {
+        prev_watermark: None,
+        own_entries: &[own_reply.as_str()],
+    };
+    let context = crate::context_path::read(session, &record.session_id, &view).await?;
+    let Some((_, reply, results)) = crate::window::logged_results(&context.entries, &own_reply)
+    else {
+        tracing::warn!(session_id = %record.session_id, %own_reply, "post_call_batch hook not asked: the step's reply is not on the path");
+        if !deps.hooks.fails_closed(point, &record.session_id) {
+            return Ok(None);
+        }
+        let reason = "the calls of this step could not be read";
+        return batch_denied(deps, session, record, reason).await.map(Some);
+    };
+    let expose = record
+        .options
+        .functions
+        .as_ref()
+        .map(|functions| functions.expose)
+        .unwrap_or(ExposeMode::AgentCall);
+    let mut planned = policy::plan_calls(reply, expose);
+    if expose == ExposeMode::Native {
+        policy::resolve_native_names(&mut planned, &record.native_names);
+    }
+    let calls: Vec<crate::hooks::BatchCall> = results
+        .iter()
+        .filter(|(_, result)| {
+            !crate::description::is_bookkeeping(&result.function_id)
+                && result.function_id != policy::SUBMIT_RESULT_NAME
+        })
+        .map(|(_, result)| {
+            let call = planned
+                .iter()
+                .find(|call| call.id == result.function_call_id);
+            crate::hooks::BatchCall {
+                id: result.function_call_id.clone(),
+                function_id: result.function_id.clone(),
+                namespace: crate::clients::engine::resolve_namespace(
+                    &result.function_id,
+                    call.and_then(|call| call.namespace.as_deref()),
+                ),
+                arguments: call.map(|call| call.arguments.clone()).unwrap_or_default(),
+                is_error: result.is_error,
+                content: result.content.iter().map(|block| json!(block)).collect(),
+            }
+        })
+        .collect();
+    if calls.is_empty() {
+        return Ok(None);
+    }
+    let asked = deps.hooks.run_post_call_batch(record, &calls);
+    let answered = unless_stopped(deps, &record.turn_id, asked).await;
+    let (messages, annotations) = match answered {
+        Some(Ok(told)) => told,
+        Some(Err(reason)) => {
+            return batch_denied(deps, session, record, &reason).await.map(Some);
+        }
+        None => {
+            record.abort = true;
+            return finalize_cancelled(deps, session, record, "cancelled")
+                .await
+                .map(Some);
+        }
+    };
+    let messages = messages.iter().filter_map(crate::window::replayed);
+    for (index, message) in messages.enumerate() {
+        session
+            .append_custom(
+                &record.session_id,
+                crate::window::MODEL_NOTICE,
+                crate::window::notice_data(HOOK_NOTICE_KIND, &message),
+                &ids::call_batch_entry_id(&record.turn_id, record.step, index),
+                Some(&origin_with(&record.turn_id, &annotations)),
+            )
+            .await?;
+    }
+    Ok(None)
+}
+
+/// End the turn the `post_call_batch` hook denied.
+async fn batch_denied(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    reason: &str,
+) -> Result<TurnStepResult, HarnessError> {
+    finalize_failed(
+        deps,
+        session,
+        record,
+        &format!("post_call_batch hook denied: {reason}"),
+        FailureInfo {
+            code: "harness.post_call_batch_denied",
+            phase: "post_call_batch",
+            retryable: false,
+            kind: None,
+            detail: None,
+            provider: None,
+            model: None,
+            limit: None,
+        },
+    )
+    .await
+}
+
 /// Persist the advanced step and re-enqueue the next `harness::turn`.
 pub(crate) async fn advance(
     deps: &Deps,
@@ -4161,7 +4436,12 @@ async fn persist_next_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), H
     record.step += 1;
     record.status = TurnStatus::Running;
     record.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+    let stored = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await;
+    if stored.is_err() {
+        // Still the step the store has.
+        record.step -= 1;
+    }
+    stored
 }
 
 /// A completing turn is terminal unless its session is still observing (an
@@ -4654,6 +4934,8 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    deps.hooks
+        .tell_post_turn_failed(record, record.result_error.as_deref());
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5061,6 +5343,8 @@ pub(crate) async fn finalize_cancelled(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    // Before the event, whose count of open questions may not be readable.
+    deps.hooks.tell_post_turn_failed(record, Some(reason));
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5239,6 +5523,9 @@ pub(crate) async fn end_stopped_exchange(
         record.status = TurnStatus::Cancelled;
         record.updated_at = now;
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+        // One that failed or was stopped before was told then.
+        deps.hooks
+            .tell_post_turn_failed(record, Some("cancelled by user"));
     }
     if record.status == TurnStatus::Cancelled {
         append_stopped_notice(&session, record).await;
@@ -5359,6 +5646,7 @@ fn checkpoint_pending(
             child_turn_id: info.child_turn_id.clone(),
             child_session_reused: false,
             held_by: info.held_by.clone(),
+            ran: false,
             held_arguments: info.held_arguments.clone(),
             reconciled: info.reconciled.clone(),
             pending_timeout_ms: info.pending_timeout_ms,
@@ -5382,6 +5670,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             child_turn_id: None,
             child_session_reused: false,
             held_by: None,
+            ran: false,
             held_arguments: None,
             reconciled: None,
             pending_timeout_ms: None,
@@ -5608,6 +5897,22 @@ where
     }
 }
 
+/// What `hook` answers, unless `harness::stop` fires first (`None`). The step
+/// holds the session lock while a hook runs, so a stop that waited for it would
+/// wait as long as the hook takes.
+pub(crate) async fn unless_stopped<T>(
+    deps: &Deps,
+    turn_id: &str,
+    hook: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let mut stop = deps.cancels.watch(turn_id);
+    tokio::select! {
+        biased;
+        Ok(_) = stop.wait_for(|fired| *fired) => None,
+        answer = hook => Some(answer),
+    }
+}
+
 async fn append_unreturned(
     session: &SessionClient,
     record: &mut TurnRecord,
@@ -5630,6 +5935,40 @@ async fn append_unreturned(
         Vec::new(),
     );
     Ok(())
+}
+
+/// The `pre_turn` hook with the messages the turn opens with, which are read
+/// only when an observer judges this session. The inner `Err` is a refusal.
+async fn pre_turn(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+) -> Result<Result<(), String>, HarnessError> {
+    let point = crate::hooks::HookPoint::PreTurn;
+    if !deps.hooks.judges(point, &record.session_id) {
+        return Ok(Ok(()));
+    }
+    let view = crate::context_path::StepView {
+        prev_watermark: record.watermark_entry_id.as_deref(),
+        own_entries: &[],
+    };
+    let entries = crate::context_path::read(session, &record.session_id, &view)
+        .await?
+        .entries;
+    // A reply a hook hid still answered its message.
+    let entries = crate::shown_reply::as_written(entries);
+    let anchor = compaction_anchor(&record.session_id, &entries);
+    let window = crate::window::build(
+        &record.session_id,
+        &entries,
+        anchor.window_start,
+        &anchor.files,
+        record.watermark_entry_id.as_deref(),
+        None,
+    );
+    let prompt = crate::hooks::opening_prompt(&entries, &window, &record.turn_id);
+    Ok(deps.hooks.run_pre_turn(record, step, &prompt).await)
 }
 
 /// Steering: are there user-role entries after the assemble-time watermark?
@@ -5742,6 +6081,7 @@ async fn assemble_context(
         // model that binds thinking to the prefix that drops the reasoning
         // of every later step. Compaction still bounds the window.
         allow_prune: crate::window::binds_thinking(&record.options.model).then_some(false),
+        defer_compaction: false,
         provenance: capture,
         compaction_budget,
         compaction_instructions,
@@ -5749,7 +6089,11 @@ async fn assemble_context(
         notice_indices: crate::window::notice_indices(entries, candidate),
     };
 
-    let mut out = match context.assemble(params).await {
+    // Boxed: a step's future is deep, and few steps ask a hook.
+    let assembled = Box::pin(deciding_compaction::assemble(
+        deps, &context, record, step, params,
+    ));
+    let mut out = match assembled.await {
         Ok(out) => out,
         Err(error) if is_context_overflow_error(&error) => {
             return Err(HarnessError::ContextOverflow(error));
@@ -6491,8 +6835,8 @@ fn warn_no_budget_echo(session_id: &str) {
     }
 }
 
-/// After an assembly (D160): an inline attempt that failed or was busy
-/// pauses the budget for the rest of the turn (no notice, no back-off), as
+/// After an assembly (D160): an inline attempt that failed, was busy or was
+/// stopped by a hook pauses the budget for the rest of the turn (no notice, no back-off), as
 /// does one that gained less than 10 % (it would fire again every step); a
 /// persisted inline or limit compaction emits its completed phase (no
 /// started phase) once, and an inline one joins the autocompact log.
@@ -7193,18 +7537,26 @@ struct SessionStreamSink {
     session_id: String,
     entry_id: String,
     turn_id: String,
+    /// Asked at every write whether the text waits for the
+    /// `pre_message_shown` hook: an observer may come while it is written.
+    hooks: crate::hooks::HookRegistry,
 }
 
 #[async_trait]
 impl StreamSink for SessionStreamSink {
     async fn on_update(&self, message: &AssistantMessage) {
         let origin = origin(&self.turn_id);
+        let content = if crate::shown_reply::waits(&self.hooks, &self.session_id) {
+            crate::shown_reply::without_text(&message.content)
+        } else {
+            message.content.clone()
+        };
         if let Err(e) = self
             .session
             .update_message(
                 &self.session_id,
                 &self.entry_id,
-                &message.content,
+                &content,
                 message.usage.as_ref(),
                 None,
                 true,
@@ -7226,6 +7578,7 @@ impl Clone for SessionStreamSink {
             session_id: self.session_id.clone(),
             entry_id: self.entry_id.clone(),
             turn_id: self.turn_id.clone(),
+            hooks: self.hooks.clone(),
         }
     }
 }
@@ -8675,6 +9028,7 @@ mod tests {
             timeout_ms: 1_000,
             fail_closed: false,
             input: None,
+            version: None,
         };
         let bindings = [hook(Some("memory rules")), hook(None)];
         let (stable, full) = super::with_runtime_context(

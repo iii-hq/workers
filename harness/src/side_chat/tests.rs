@@ -1813,6 +1813,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             caller_holds_session_lock: false,
             skills_explicit: false,
             inherits_prompt: true,
+            model_switch: Default::default(),
             budget_ledger: None,
             written_at: None,
             voice: Some(&voice),

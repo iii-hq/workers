@@ -27,6 +27,32 @@ fn apply_deferred_contract_updates_after_append(
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
 }
 
+/// The `post_call_refused` hook for a held call: `result` is its holder's
+/// refusal, or that of a hook asked once the holder released it. One that ran
+/// was not refused.
+async fn ask_refused(
+    deps: &Deps,
+    record: &crate::types::turn::TurnRecord,
+    call_id: &str,
+    checkpoint: &crate::types::turn::CallCheckpoint,
+    by: crate::hooks::RefusedBy,
+    result: &mut crate::call::ResultData,
+) {
+    if checkpoint.ran {
+        return;
+    }
+    let function_id = checkpoint.function_id.as_deref().unwrap_or_default();
+    let namespace =
+        crate::clients::engine::resolve_namespace(function_id, checkpoint.namespace.as_deref());
+    let arguments = checkpoint.held_arguments.as_ref().unwrap_or(&Value::Null);
+    let held_by = checkpoint.held_by.as_deref();
+    let held_by = held_by.filter(|_| by == crate::hooks::RefusedBy::Holder);
+    let call = (call_id, function_id, namespace.as_str(), arguments);
+    deps.hooks
+        .run_post_call_refused(deps, record, call, (by, held_by), result)
+        .await;
+}
+
 /// Settle a pending call and resume the parked turn.
 pub async fn resolve(
     deps: &Deps,
@@ -86,6 +112,11 @@ pub async fn resolve(
             origin.insert("turn_id".into(), json!(record.turn_id));
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
+            }
+            if delivered.is_error && checkpoint.held_by.is_some() {
+                let holder = crate::hooks::RefusedBy::Holder;
+                let id = &req.function_call_id;
+                ask_refused(deps, &record, id, &checkpoint, holder, &mut delivered).await;
             }
             let delivered = crate::side_chat::consult::mask::result(&record, delivered);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
@@ -154,9 +185,12 @@ pub async fn resolve(
             } else {
                 None
             };
-            if let Some(data) =
+            if let Some(mut data) =
                 crate::call::old_gate_refusal(&function_id, &namespace, &implicit, gate)
             {
+                let rule = crate::hooks::RefusedBy::Rule;
+                let id = &req.function_call_id;
+                ask_refused(deps, &record, id, &checkpoint, rule, &mut data).await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                 let data = crate::side_chat::consult::mask::result(&record, data);
@@ -241,6 +275,9 @@ pub async fn resolve(
                             &function_id,
                         );
                     }
+                    let hook = crate::hooks::RefusedBy::Hook;
+                    let id = &req.function_call_id;
+                    ask_refused(deps, &record, id, &checkpoint, hook, &mut data).await;
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                     let data = crate::side_chat::consult::mask::result(&record, data);
@@ -473,6 +510,7 @@ pub async fn resolve(
                 } => {
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.state = CallState::Pending;
+                        cp.ran = true;
                         cp.held_by = Some(held_by);
                         cp.held_arguments = Some(arguments.clone());
                         cp.pending_at = Some(AgentMessage::now_ms());
@@ -580,6 +618,7 @@ pub async fn resolve(
             // and a retried resolve skips a call that is no longer pending.
             let resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await;
             if let Some(from) = moved_from {
+                deps.hooks.tell_post_folder_change(&record, Some(&from));
                 crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
             }
             let turn_resumed = resumed?;
@@ -595,7 +634,8 @@ pub async fn resolve(
 }
 
 /// Persist the record; if no calls remain pending, resume the turn (bump step,
-/// re-enqueue) and report `true`.
+/// re-enqueue) and report `true`. With a `post_call_batch` hook the same step is
+/// queued instead, which asks it.
 async fn persist_and_maybe_resume(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
@@ -608,8 +648,42 @@ async fn persist_and_maybe_resume(
         crate::session_status::write_phase(deps, record, crate::session_status::PARKED_PHASE).await;
         return Ok(false);
     }
-    crate::turn_loop::advance(deps, record).await?;
-    Ok(true)
+    if !deps
+        .hooks
+        .judges(crate::hooks::HookPoint::PostCallBatch, &record.session_id)
+    {
+        crate::turn_loop::advance(deps, record).await?;
+        return Ok(true);
+    }
+    // The hook can take minutes, and whoever decided the call (the approval
+    // worker) waits seconds for this answer. So this step is delivered again:
+    // it finds its calls done and asks the hook.
+    let step = record.step;
+    record.resolved_step = Some(step);
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await {
+        // It may have landed all the same.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, step);
+        return Err(error);
+    }
+    crate::session_status::write_phase(deps, record, "queueing next step").await;
+    let queued = crate::turn_loop::enqueue_step(
+        &deps.iii,
+        &record.session_id,
+        &record.turn_id,
+        step,
+        record.message_preview.as_deref(),
+        record.depth,
+    )
+    .await;
+    if let Err(error) = &queued {
+        // The call is resolved and stored so: an error would have the approval
+        // worker ask the person again about a call that ran. `enqueue_step`
+        // noted the step, so it is delivered later.
+        tracing::warn!(session_id = %record.session_id, %error, "a resolved call's step could not be queued; it is delivered again");
+    }
+    Ok(queued.is_ok())
 }
 
 /// Recover a held call's (unwrapped) arguments from the transcript — the
@@ -1008,6 +1082,7 @@ mod tests {
             },
             child_session_reused: false,
             held_by: held_by.map(str::to_string),
+            ran: false,
             held_arguments: None,
             reconciled: None,
             pending_timeout_ms: timeout_ms,

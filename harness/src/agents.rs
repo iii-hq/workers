@@ -837,18 +837,22 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
     }
 }
 
+/// A catalog key (`provider::model`) as its model and provider; a plain router
+/// id names no provider.
+pub(crate) fn split_catalog_key(key: &str) -> (String, Option<String>) {
+    match key.split_once("::") {
+        Some((provider, id)) if !provider.is_empty() && !id.is_empty() => {
+            (id.to_string(), Some(provider.to_string()))
+        }
+        _ => (key.to_string(), None),
+    }
+}
+
 impl ResolvedAgent {
     /// Split the Console catalog key (`provider::model`) when present. Plain
     /// router model ids remain valid and leave provider routing automatic.
     pub fn model_and_provider(&self) -> Option<(String, Option<String>)> {
-        let model = self.model.as_deref()?.trim();
-        let split = model
-            .split_once("::")
-            .filter(|(provider, id)| !provider.is_empty() && !id.is_empty());
-        Some(match split {
-            Some((provider, id)) => (id.to_string(), Some(provider.to_string())),
-            None => (model.to_string(), None),
-        })
+        Some(split_catalog_key(self.model.as_deref()?.trim()))
     }
 
     /// Apply the profile's effort as both the compatibility enum (when it is

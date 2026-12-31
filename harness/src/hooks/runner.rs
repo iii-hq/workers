@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use globset::{Glob, GlobSetBuilder};
+use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use iii_sdk::{Call, CallRequest, IIIClient, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,30 +30,38 @@ use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::filesystem_scope::is_scoped_function;
 use crate::types::content::ContentBlock;
-use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::types::turn::{FunctionPolicy, TurnRecord, TurnStatus};
 
 /// Bounds the harness's call of a hook function. Each target call inside the
 /// chain has its own `timeout_ms`; this only catches a chain that never
 /// answers.
-const CHAIN_TIMEOUT_MS: u64 = 600_000;
+pub(super) const CHAIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Mutations a `continue` hook may return.
 #[derive(Default)]
-struct HookMutations {
+pub(super) struct HookMutations {
     system_prompt: Option<String>,
-    append_messages: Vec<Value>,
+    pub(super) append_messages: Vec<Value>,
     arguments: Option<Value>,
     content: Option<Vec<ContentBlock>>,
     /// The answer has a `content` that is no list of content blocks.
     content_unreadable: bool,
     details: Option<Value>,
     is_error: Option<bool>,
+    /// pre_compact: what the summary keeps.
+    instructions: Option<String>,
+    /// pre_message_shown: the text to show.
+    text: Option<String>,
+    /// pre_subagent: text added to the task.
+    append_task: Option<String>,
+    /// post_call_refused: what the model reads below the refusal.
+    note: Option<String>,
     /// post_call: `fs_scope.root`, the session's new working directory.
     fs_scope_root: Option<String>,
     annotations: Map<String, Value>,
 }
 
-enum HookOutcome {
+pub(super) enum HookOutcome {
     Continue(HookMutations),
     Deny(String),
     // A holding hook may mutate as it holds (approval-gate: park the call AND
@@ -83,7 +92,15 @@ pub struct HookChainOutcome {
     /// on-pre-generate: the system prompt, when a hook changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// on-pre-generate: messages appended by the chain.
+    /// on-post-install, on-post-folder-opened: the target was called and did
+    /// not fail.
+    #[serde(skip)]
+    pub(crate) finished: bool,
+    /// The harness's own: the hooks of the point ran out of their time together.
+    #[serde(skip)]
+    pub(crate) timed_out: bool,
+    /// on-post-folder-opened, on-post-session-start, on-pre-generate,
+    /// on-post-call-batch: messages for the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub append_messages: Vec<Value>,
     /// Capture mode only: the trusted Memory source of each appended message.
@@ -98,6 +115,18 @@ pub struct HookChainOutcome {
     /// on-post-call: the working directory a scoped target moved the session to.
     #[serde(skip)]
     pub(crate) fs_scope_root: Option<String>,
+    /// on-pre-compact: what the summary keeps, when a hook said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// on-pre-message-shown: the text to show, when a hook changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// on-pre-subagent: what the chain added to the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append_task: Option<String>,
+    /// on-post-call-refused: what the model reads below the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +215,11 @@ impl HookRegistry {
         }
         // Memory's header must match what its turn-end does with
         // `harness::on-turn-completed`: the same fields from the same record.
-        if point == HookPoint::PreGenerate {
+        // A validator of a sub-agent's result selects by them.
+        if matches!(
+            point,
+            HookPoint::PostSessionStart | HookPoint::PreGenerate | HookPoint::PostTurn
+        ) {
             crate::events::put_parent(
                 &mut v,
                 record.parent.as_ref(),
@@ -254,7 +287,11 @@ impl HookRegistry {
     /// caller. Calling its own function through the engine sent the whole
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
-    async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
+    pub(super) async fn call_point(
+        &self,
+        point: HookPoint,
+        input: Value,
+    ) -> Option<HookChainOutcome> {
         let observers = self.iii.observers(point.function_id());
         self.call_point_with(point, input, observers, None, None)
             .await
@@ -291,16 +328,373 @@ impl HookRegistry {
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
             deliver_outcome(self.iii.clone(), point, call, observers, trusted, deps)
         });
-        match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
+        match tokio::time::timeout(self.chain_timeout, chain).await {
             Ok(outcome) => Some(outcome),
             Err(_) => chain_timed_out(point),
         }
     }
 
-    /// `pre_turn`: veto only. `Err(reason)` ends the turn.
-    pub async fn run_pre_turn(&self, record: &TurnRecord, step: u64) -> Result<(), String> {
-        let input = self.envelope(HookPoint::PreTurn, record, step);
-        match self.call_point(HookPoint::PreTurn, input).await {
+    /// `pre_turn`: veto only. `Err(reason)` ends the turn. `prompt`: the
+    /// messages it opens with ([`super::opening_prompt`]).
+    pub async fn run_pre_turn(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+        prompt: &[super::PromptMessage],
+    ) -> Result<(), String> {
+        let mut input = self.envelope(HookPoint::PreTurn, record, step);
+        input["prompt"] = json!(prompt);
+        self.gate(HookPoint::PreTurn, input).await
+    }
+
+    /// `pre_command`: veto only. `prior`: the conversation's latest turn, if it
+    /// had one here. `agent_id`: the profile the message names.
+    pub(crate) async fn run_pre_command(
+        &self,
+        session_id: Option<&str>,
+        prior: Option<&TurnRecord>,
+        agent_id: Option<&str>,
+        command: &super::SlashCommand,
+    ) -> Result<(), String> {
+        let point = HookPoint::PreCommand;
+        let mut input = match prior {
+            Some(prior) => self.envelope(point, prior, prior.step),
+            None => json!({
+                "point": point.input_name(),
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        if let Some(session_id) = session_id {
+            input["session_id"] = json!(session_id);
+        }
+        if let Some(agent_id) = agent_id {
+            input["agent_id"] = json!(agent_id);
+        }
+        input["command"] = json!(command);
+        self.gate(point, input).await
+    }
+
+    /// `pre_model_switch`: veto only. `prior`: the conversation's last turn, or
+    /// for a copy with none to name, the agent it runs as.
+    pub(crate) async fn run_pre_model_switch(
+        &self,
+        session_id: &str,
+        prior: Result<&TurnRecord, Option<&str>>,
+        switch: &super::ModelSwitch,
+    ) -> Result<(), String> {
+        let point = HookPoint::PreModelSwitch;
+        let mut input = match prior {
+            Ok(prior) => self.envelope(point, prior, prior.step),
+            Err(agent_id) => json!(super::HookTurn {
+                point: point.input_name().into(),
+                session_id: session_id.into(),
+                turn_id: String::new(),
+                step: 0,
+                depth: 0,
+                metadata: None,
+                own_namespace: Some(crate::clients::engine::own_namespace()),
+                agent_id: agent_id.map(str::to_string),
+            }),
+        };
+        input["switch"] = json!(switch);
+        self.gate(point, input).await
+    }
+
+    /// `point`, watched only: nothing waits for its observers.
+    fn tell(&self, point: HookPoint, session_id: &str, input: impl FnOnce() -> Value) {
+        if !self.judges(point, session_id) {
+            return;
+        }
+        let (hooks, input) = (self.clone(), input());
+        // Still part of the turn's trace, as every other hook call is.
+        tokio::spawn(
+            async move { hooks.call_point(point, input).await }.with_context(Context::current()),
+        );
+    }
+
+    /// `post_turn_failed`, for a turn that failed or was stopped, with why in
+    /// words.
+    pub(crate) fn tell_post_turn_failed(&self, record: &TurnRecord, reason: Option<&str>) {
+        let outcome = match record.status {
+            TurnStatus::Failed => super::FailedOutcome::Failed,
+            TurnStatus::Cancelled => super::FailedOutcome::Stopped,
+            _ => return,
+        };
+        let point = HookPoint::PostTurnFailed;
+        self.tell(point, &record.session_id, || {
+            let failure = record.failure.as_ref();
+            let mut input = self.envelope(point, record, record.step);
+            input["failure"] = json!(super::FailedTurn {
+                outcome,
+                reason: reason.map(str::to_string),
+                code: failure.map(|failure| failure.code.clone()),
+                retryable: failure.map(|failure| failure.retryable),
+                details: failure.and_then(|failure| failure.details.clone()),
+                continues: record.continues,
+            });
+            input
+        });
+    }
+
+    /// `post_call_refused`. `call`: its id, function, namespace and arguments;
+    /// `result` is what the model reads in place of one, and gets what the
+    /// observers have to say about it. It stays a refusal. Whoever held the call
+    /// has the last word, a person most of all: the observers only hear of that.
+    pub(crate) async fn run_post_call_refused(
+        &self,
+        deps: &crate::deps::Deps,
+        record: &TurnRecord,
+        (call_id, function_id, namespace, arguments): (&str, &str, &str, &Value),
+        (by, held_by): (super::RefusedBy, Option<&str>),
+        result: &mut crate::call::ResultData,
+    ) {
+        let point = HookPoint::PostCallRefused;
+        if !self.judges(point, &record.session_id) {
+            return;
+        }
+        let last_word = by == super::RefusedBy::Holder;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        input["refusal"] = json!(super::CallRefusal {
+            by,
+            held_by: held_by.map(str::to_string),
+            // What the model reads: a side chat's values are masked there.
+            reason: ContentBlock::join_text(
+                &crate::side_chat::consult::mask::result(record, result.clone()).content,
+            ),
+        });
+        if last_word {
+            self.tell(point, &record.session_id, || input);
+            return;
+        }
+        let asked = self.call_point(point, input);
+        let told = crate::turn_loop::unless_stopped(deps, &record.turn_id, asked).await;
+        if let Some(note) = told.flatten().and_then(|outcome| outcome.note) {
+            result
+                .content
+                .push(ContentBlock::text(format!("\n\n{note}")));
+        }
+    }
+
+    /// `post_model_switch`, watched only: nothing waits for its observers.
+    pub(crate) fn tell_post_model_switch(&self, record: &TurnRecord, switch: &super::ModelSwitch) {
+        let point = HookPoint::PostModelSwitch;
+        self.tell(point, &record.session_id, || {
+            let mut input = self.envelope(point, record, record.step);
+            input["switch"] = json!(switch);
+            input
+        });
+    }
+
+    /// `post_file_change`, for what one check of the read ledger found.
+    pub(crate) fn tell_post_file_change(
+        &self,
+        record: &TurnRecord,
+        changes: &[crate::file_ledger::Change],
+    ) {
+        let point = HookPoint::PostFileChange;
+        self.tell(point, &record.session_id, || {
+            let changed = |change: &crate::file_ledger::Change| super::ChangedFile {
+                path: change.path.clone(),
+                writer: change.changed_by.as_ref().map(|by| super::FileWriter {
+                    session_id: by.session_id.clone(),
+                }),
+                changed_at: change.mtime_ms,
+            };
+            let mut input = self.envelope(point, record, record.step);
+            input["files"] = json!(changes.iter().map(changed).collect::<Vec<_>>());
+            input
+        });
+    }
+
+    /// `post_folder_change`, if the turn of `record` left the folder `from`.
+    pub(crate) fn tell_post_folder_change(&self, record: &TurnRecord, from: Option<&str>) {
+        let to = record.options.filesystem_root();
+        if from == to {
+            return;
+        }
+        let point = HookPoint::PostFolderChange;
+        self.tell(point, &record.session_id, || {
+            let mut input = self.envelope(point, record, record.step);
+            input["folder"] = json!(super::FolderChange {
+                from: from.map(str::to_string),
+                to: to.map(str::to_string),
+            });
+            input
+        });
+    }
+
+    /// `post_session_start`: the messages for the model. It stops nothing.
+    pub(crate) async fn run_post_session_start(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+    ) -> Vec<Value> {
+        let point = HookPoint::PostSessionStart;
+        let mut input = self.envelope(point, record, step);
+        input["session"] = json!(super::SessionInput {
+            model: record.options.model.clone(),
+            provider: record.options.provider.clone(),
+            working_directory: record.options.filesystem_root().map(str::to_string),
+        });
+        self.call_point(point, input)
+            .await
+            .map(|outcome| outcome.append_messages)
+            .unwrap_or_default()
+    }
+
+    /// `post_call_batch`: `Ok` with the messages for the model and the
+    /// annotations of the hooks that ran, `Err` with the reason to end the turn.
+    pub(crate) async fn run_post_call_batch(
+        &self,
+        record: &TurnRecord,
+        calls: &[super::BatchCall],
+    ) -> Result<(Vec<Value>, Map<String, Value>), String> {
+        let point = HookPoint::PostCallBatch;
+        let mut input = self.envelope(point, record, record.step);
+        input["calls"] = json!(calls);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok((outcome.append_messages, outcome.annotations)),
+            // Out of time, or nobody observes. A check that has to judge these
+            // calls did not, so the turn must not go on as if it had passed.
+            None => {
+                let ran: Vec<(&str, &str)> = calls
+                    .iter()
+                    .map(|call| (call.namespace.as_str(), call.function_id.as_str()))
+                    .collect();
+                let unjudged = self.bindings(point).iter().any(|binding| {
+                    binding.fail_closed
+                        && sessions_match(binding, &record.session_id)
+                        && concerns(binding, &ran)
+                });
+                if !unjudged {
+                    return Ok(Default::default());
+                }
+                Err(format!(
+                    "the hooks after a batch of calls did not finish within {} minutes together, \
+                     and one of them has `on_error: fail_closed`. Make the check shorter, or set \
+                     `fail_open` to go on without it",
+                    CHAIN_TIMEOUT.as_secs() / 60
+                ))
+            }
+        }
+    }
+
+    /// `pre_subagent`: `Ok` with what the chain added to the task, `Err` with
+    /// the reason to start nothing. A direct spawn has no `parent` turn, at
+    /// most a `parent_session_id`.
+    pub(crate) async fn run_pre_subagent(
+        &self,
+        parent: Option<&TurnRecord>,
+        parent_session_id: Option<&str>,
+        subagent: &super::SubagentInput,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreSubagent;
+        let mut input = match parent {
+            Some(parent) => self.envelope(point, parent, parent.step),
+            None => json!({
+                "point": point.input_name(),
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        if let (None, Some(session_id)) = (parent, parent_session_id) {
+            input["session_id"] = json!(session_id);
+        }
+        input["subagent"] = json!(subagent);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.append_task),
+            None => Ok(None),
+        }
+    }
+
+    /// `pre_task_create` or `pre_task_complete`: veto only, before the
+    /// agent's list `items` is saved. `tasks`: the ones it adds or completes.
+    pub(crate) async fn run_pre_task(
+        &self,
+        point: HookPoint,
+        record: &TurnRecord,
+        tasks: &[crate::todo::TodoItem],
+        items: &[crate::todo::TodoItem],
+    ) -> Result<(), String> {
+        let mut input = self.envelope(point, record, record.step);
+        input["tasks"] = json!(tasks);
+        input["items"] = json!(items);
+        self.gate(point, input).await
+    }
+
+    /// `pre_compact`: `Ok` with the instructions a hook set (`None`: as they
+    /// were), `Err` with the reason it refused. `record`: the conversation's
+    /// latest turn, if it had one.
+    pub(crate) async fn run_pre_compact(
+        &self,
+        session_id: &str,
+        record: Option<&TurnRecord>,
+        compact: &super::CompactInput,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreCompact;
+        let mut input = match record {
+            Some(record) => self.envelope(point, record, record.step),
+            None => json!({
+                "point": point.input_name(),
+                "session_id": session_id,
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        input["compact"] = json!(compact);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.instructions),
+            None => Ok(None),
+        }
+    }
+
+    /// `pre_message_shown`: `Ok` with the text to show (`None`: as it was
+    /// written), `Err` with the reason to keep it back.
+    pub(crate) async fn run_pre_message_shown(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+        message: &super::ShownMessage,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreMessageShown;
+        let mut input = self.envelope(point, record, step);
+        input["message"] = json!(message);
+        match self.call_point(point, input).await {
+            // Out of time as a whole: its `on_error` was not asked. With
+            // another hook there, that one may have changed the text already.
+            Some(outcome)
+                if outcome.timed_out
+                    && !self.fails_closed(point, &record.session_id)
+                    && self.judges_alone(point, &record.session_id) =>
+            {
+                Ok(None)
+            }
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.text),
+            None => Ok(None),
+        }
+    }
+
+    /// Run a point that can only be denied; `Err` is the reason.
+    async fn gate(&self, point: HookPoint, input: Value) -> Result<(), String> {
+        match self.call_point(point, input).await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -555,7 +949,10 @@ fn chain_timed_out(point: HookPoint) -> Option<HookChainOutcome> {
         })
     } else if point.default_fail_closed() {
         tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
-        Some(HookChainOutcome::deny(failure))
+        Some(HookChainOutcome {
+            timed_out: true,
+            ..HookChainOutcome::deny(failure)
+        })
     } else {
         tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
         None
@@ -1008,9 +1405,21 @@ pub(crate) async fn run_chain(
         .and_then(|map| map.remove(RESUME_AFTER))
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
-        HookPoint::PreTurn => chain_pre_turn(invoker, &bindings, input).await,
+        HookPoint::PreCommand
+        | HookPoint::PreModelSwitch
+        | HookPoint::PreTurn
+        | HookPoint::PreTaskCreate
+        | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,
+        HookPoint::PostInstall | HookPoint::PostFolderOpened => {
+            super::folder_opened::chain(point, invoker, &bindings, input).await
+        }
+        HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
-        HookPoint::PostGenerate => {
+        HookPoint::PostModelSwitch
+        | HookPoint::PostFileChange
+        | HookPoint::PostFolderChange
+        | HookPoint::PostGenerate
+        | HookPoint::PostTurnFailed => {
             for binding in &bindings {
                 let _ = invoke(invoker, binding, input.clone()).await;
             }
@@ -1020,11 +1429,17 @@ pub(crate) async fn run_chain(
             chain_pre_call(invoker, bindings, input, resume_after.as_deref()).await
         }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
+        HookPoint::PostCallRefused => chain_post_call_refused(invoker, &bindings, input).await,
+        HookPoint::PostCallBatch => chain_post_call_batch(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
+        HookPoint::PreMessageShown => chain_pre_message_shown(invoker, &bindings, input).await,
+        HookPoint::PreCompact => chain_pre_compact(invoker, &bindings, input).await,
+        HookPoint::PreSubagent => chain_pre_subagent(invoker, &bindings, input).await,
     }
 }
 
-async fn chain_pre_turn(
+/// The first deny ends the chain; nothing else an observer answers counts.
+async fn chain_gate(
     invoker: &dyn HookInvoker,
     bindings: &[HookBinding],
     input: Value,
@@ -1035,6 +1450,168 @@ async fn chain_pre_turn(
         }
     }
     HookChainOutcome::default()
+}
+
+/// Whether `binding`'s `functions` globs select one of `calls`, each its
+/// namespace and function id.
+fn concerns(binding: &HookBinding, calls: &[(&str, &str)]) -> bool {
+    calls
+        .iter()
+        .any(|(namespace, function_id)| functions_match(binding, namespace, function_id))
+}
+
+async fn chain_post_session_start(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        // The session has started: nothing to deny or hold.
+        if let HookOutcome::Continue(m) = invoke(invoker, binding, input.clone()).await {
+            outcome.append_messages.extend(m.append_messages);
+        }
+    }
+    outcome
+}
+
+/// The most a hook's note on a refused call adds to what the model reads.
+const NOTE_CHARS: usize = 2_000;
+
+/// Each note under the name of its hook, so the model does not take it for the
+/// refusal's own words. The call is refused already: nothing else counts.
+async fn chain_post_call_refused(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let of_call = |key: &str| input["call"][key].as_str().unwrap_or_default();
+    let call = (of_call("namespace"), of_call("function_id"));
+    let mut notes: Vec<String> = Vec::new();
+    for binding in bindings {
+        if !concerns(binding, &[call]) {
+            continue;
+        }
+        let answer = invoke(invoker, binding, input.clone()).await;
+        let HookOutcome::Continue(HookMutations {
+            note: Some(note), ..
+        }) = answer
+        else {
+            continue;
+        };
+        if !note.trim().is_empty() {
+            let note: String = note.trim().chars().take(NOTE_CHARS).collect();
+            notes.push(format!("Note from the hook `{}`: {note}", binding.target));
+        }
+    }
+    HookChainOutcome {
+        note: (!notes.is_empty()).then(|| notes.join("\n\n")),
+        ..HookChainOutcome::default()
+    }
+}
+
+async fn chain_post_call_batch(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let calls: Vec<(&str, &str)> = input["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|call| Some((call["namespace"].as_str()?, call["function_id"].as_str()?)))
+        .collect();
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        if !concerns(binding, &calls) {
+            continue;
+        }
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                outcome.append_messages.extend(m.append_messages);
+                merge(&mut outcome.annotations, m.annotations);
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // the calls are done: nothing to hold
+        }
+    }
+    outcome
+}
+
+async fn chain_pre_subagent(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    let mut added: Vec<String> = Vec::new();
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                if let Some(text) = m.append_task.filter(|text| !text.trim().is_empty()) {
+                    let task = input["subagent"]["task"].as_str().unwrap_or_default();
+                    input["subagent"]["task"] = json!(format!("{task}\n\n{text}"));
+                    added.push(text);
+                }
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // a held spawn is on-pre-call's
+        }
+    }
+    HookChainOutcome {
+        append_task: (!added.is_empty()).then(|| added.join("\n\n")),
+        ..HookChainOutcome::default()
+    }
+}
+
+async fn chain_pre_message_shown(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(mutations) => {
+                if let Some(text) = mutations.text {
+                    input["message"]["text"] = json!(text);
+                    outcome.text = Some(text);
+                }
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // read as a failure before (`settle`)
+        }
+    }
+    outcome
+}
+
+async fn chain_pre_compact(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    // At the model's limit nothing can stop it, so every hook is asked.
+    let limit = json!(crate::compaction::Trigger::Limit);
+    let needed = input["compact"]["trigger"] == limit;
+    let mut instructions = None;
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                if let Some(kept) = m.instructions {
+                    input["compact"]["instructions"] = Value::String(kept.clone());
+                    instructions = Some(kept);
+                }
+            }
+            HookOutcome::Deny(reason) if needed => {
+                tracing::warn!(target = %binding.target, %reason, "a hook would stop a compaction at the model's limit; the turn cannot go on without it");
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // nothing waits for a compaction
+        }
+    }
+    HookChainOutcome {
+        instructions,
+        ..HookChainOutcome::default()
+    }
 }
 
 async fn chain_pre_generate(
@@ -1076,11 +1653,7 @@ async fn chain_pre_generate(
                 crate::clients::router::generation_capture::message_digest(v).is_some()
             })
         });
-        let outcome = match result {
-            Ok(value) => parse_output(value),
-            Err(error) => on_error(binding, error),
-        };
-        match outcome {
+        match settle("pre_generate", binding, result) {
             HookOutcome::Continue(m) => {
                 if m.system_prompt.is_some() {
                     system_prompt = m.system_prompt;
@@ -1330,6 +1903,26 @@ async fn chain_post_turn(
 /// and resolved by `on_error`. A redelivered step re-runs hooks — they must
 /// be idempotent.
 async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) -> HookOutcome {
+    let (point, result) = call_value(invoker, binding, input).await;
+    settle(&point, binding, result)
+}
+
+/// [`invoke`] for a point that has to know of a failure whatever `on_error`
+/// says.
+pub(super) async fn call_target(
+    invoker: &dyn HookInvoker,
+    binding: &HookBinding,
+    input: Value,
+) -> Result<HookOutcome, String> {
+    let (_, result) = call_value(invoker, binding, input).await;
+    result.map(parse_output)
+}
+
+async fn call_value(
+    invoker: &dyn HookInvoker,
+    binding: &HookBinding,
+    input: Value,
+) -> (String, Result<Value, String>) {
     let point = input
         .get("point")
         .and_then(Value::as_str)
@@ -1339,8 +1932,45 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
         Some(paths) => project(&input, paths),
         None => input,
     };
-    match invoker.invoke_value(binding, &point, input).await {
-        Ok(value) => parse_output(value),
+    let result = invoker.invoke_value(binding, &point, input).await;
+    (point, result)
+}
+
+/// What an observer's `result` means at `point`. A `hold` where nothing can be
+/// held is a failed hook: read as `continue` it would let pass what the
+/// observer wanted to stop.
+fn settle(point: &str, binding: &HookBinding, result: Result<Value, String>) -> HookOutcome {
+    let can_hold = || {
+        HookPoint::all()
+            .any(|p| p.input_name() == point && p.answers().contains(&super::HookAnswer::Hold))
+    };
+    // The sub-agent would start without what the hook meant to add, and a reply
+    // would be shown as it is although the hook meant to change it.
+    let text = if point == HookPoint::PreSubagent.input_name() {
+        Some("append_task")
+    } else if point == HookPoint::PreMessageShown.input_name() {
+        Some("text")
+    } else if point == HookPoint::PostCallRefused.input_name() {
+        Some("note")
+    } else {
+        None
+    };
+    let lost = text.filter(|text| {
+        result.as_ref().is_ok_and(|answer| {
+            let given = answer.get("mutations").and_then(|given| given.get(text));
+            given.is_some_and(|given| !given.is_null() && !given.is_string())
+        })
+    });
+    match result.map(parse_output) {
+        Ok(HookOutcome::Hold(_)) if !can_hold() => on_error(
+            binding,
+            format!("{point} cannot hold: answer `deny` or `continue`"),
+        ),
+        Ok(HookOutcome::Continue(mutations)) => match lost {
+            Some(text) => on_error(binding, format!("`mutations.{text}` must be a string")),
+            None => HookOutcome::Continue(mutations),
+        },
+        Ok(outcome) => outcome,
         Err(message) => on_error(binding, message),
     }
 }
@@ -1445,6 +2075,16 @@ fn parse_mutations(value: &Value) -> HookMutations {
         if let Some(arr) = m.get("append_messages").and_then(Value::as_array) {
             muts.append_messages = arr.clone();
         }
+        muts.instructions = m
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        muts.text = m.get("text").and_then(Value::as_str).map(str::to_string);
+        muts.append_task = m
+            .get("append_task")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        muts.note = m.get("note").and_then(Value::as_str).map(str::to_string);
         muts.arguments = m.get("arguments").cloned();
         let content = m.get("content").cloned();
         match content.map(serde_json::from_value).transpose() {
@@ -1776,6 +2416,7 @@ mod tests {
             timeout_ms: 5000,
             fail_closed: true,
             input: None,
+            version: None,
         }
     }
 
@@ -2165,6 +2806,105 @@ mod tests {
             "depth": 0,
             "call": { "id": "c_1", "function_id": function_id, "arguments": arguments },
         })
+    }
+
+    #[tokio::test]
+    async fn a_hold_where_nothing_can_be_held_is_a_failed_hook() {
+        let invoker = Scripted::new(&[("wait", Ok(json!({ "decision": "hold" })))]);
+        for point in HookPoint::all() {
+            let holds = point.answers().contains(&super::super::HookAnswer::Hold);
+            let denies = point.answers().contains(&super::super::HookAnswer::Deny);
+            for fail_closed in [true, false] {
+                let observer = HookBinding {
+                    functions: None,
+                    fail_closed,
+                    ..binding("wait", 0)
+                };
+                let input = json!({
+                    "point": point.input_name(), "session_id": "s_1",
+                    "call": { "id": "c_1", "function_id": "shell::exec", "arguments": {} },
+                    "calls": [{ "namespace": "default", "function_id": "shell::exec" }],
+                });
+                let outcome = run_chain(point, &invoker, vec![observer], input).await;
+                let expected = match (holds, denies && fail_closed) {
+                    (true, _) => ChainDecision::Hold,
+                    (_, true) => ChainDecision::Deny,
+                    _ => ChainDecision::Continue,
+                };
+                assert_eq!(outcome.decision, expected, "{point:?} {fail_closed}");
+                if expected == ChainDecision::Deny {
+                    let reason = outcome.reason.unwrap();
+                    assert!(reason.contains("cannot hold"), "{point:?}: {reason}");
+                }
+            }
+        }
+    }
+
+    /// `functions` globs select the batches with at least one matching call.
+    #[tokio::test]
+    async fn a_batch_asks_only_the_hooks_that_match_one_of_its_calls() {
+        let invoker = Scripted::new(&[]);
+        let on = |target: &str, functions: Option<&str>| HookBinding {
+            functions: functions.map(|glob| vec![glob.to_string()]),
+            ..binding(target, 0)
+        };
+        let observers = ordered(vec![
+            on("any", None),
+            on("lint", Some("coder::*")),
+            on("mail", Some("email::*")),
+        ]);
+        let call = |id: &str| json!({ "namespace": "default", "function_id": id });
+        let input = json!({ "point": "post_call_batch", "session_id": "s_1",
+            "calls": [call("shell::exec"), call("coder::write"), call("coder::write")] });
+        run_chain(HookPoint::PostCallBatch, &invoker, observers, input).await;
+        assert_eq!(ids_of(&invoker.calls()), vec!["any", "lint"]);
+
+        // The same choice when they run out of time: `mail` did not have to
+        // judge these calls.
+        let ran = [("default", "shell::exec"), ("default", "coder::write")];
+        assert!(concerns(&on("lint", Some("coder::*")), &ran));
+        assert!(!concerns(&on("mail", Some("email::*")), &ran));
+    }
+
+    /// Prevents: a hook's words read as the refusal's own, a hook that is not
+    /// asked about this function heard, and one that fails taken for a note.
+    #[tokio::test]
+    async fn a_note_on_a_refused_call_stands_under_its_hooks_name() {
+        let says = |note: Value| Ok(json!({ "mutations": { "note": note } }));
+        let long = "x".repeat(NOTE_CHARS + 1);
+        let invoker = Scripted::new(&[
+            ("tips", says(json!(" Ask for a draft first. "))),
+            ("empty", says(json!("  "))),
+            ("odd", says(json!(7))),
+            ("deny", Ok(json!({ "decision": "deny", "reason": "No." }))),
+            ("broken", Err("down".into())),
+            ("mail", says(json!("Not about this call."))),
+            ("long", says(json!(long))),
+        ]);
+        let on = |target: &str, functions: Option<&str>| HookBinding {
+            functions: functions.map(|glob| vec![glob.to_string()]),
+            ..binding(target, 0)
+        };
+        let ask = |observers: Vec<HookBinding>| {
+            let mut input = call_input("shell::exec", json!({}));
+            input["point"] = json!("post_call_refused");
+            run_chain(HookPoint::PostCallRefused, &invoker, observers, input)
+        };
+        let quiet = ["empty", "odd", "deny", "broken"].map(|target| on(target, None));
+        assert_eq!(ask(quiet.to_vec()).await, HookChainOutcome::default());
+
+        let mut observers = vec![on("tips", None), on("mail", Some("email::*"))];
+        observers.extend(quiet);
+        observers.push(on("long", Some("shell::*")));
+        let outcome = ask(observers).await;
+        assert_eq!(outcome.decision, ChainDecision::Continue);
+        let short = "x".repeat(NOTE_CHARS);
+        assert_eq!(
+            outcome.note,
+            Some(format!(
+                "Note from the hook `tips`: Ask for a draft first.\n\nNote from the hook `long`: {short}"
+            ))
+        );
     }
 
     #[tokio::test]

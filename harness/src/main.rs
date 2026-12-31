@@ -268,6 +268,9 @@ async fn main() -> Result<()> {
         let deps = deps.clone();
         tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
     }
+    // What prepares this installation (`harness::hook::on-post-install`), for
+    // the life of the worker: an observer may connect later. Non-blocking.
+    tokio::spawn(harness::hooks::installed::run(deps.clone()));
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes
     // or observes its stop instead of wedging the session. One pass after

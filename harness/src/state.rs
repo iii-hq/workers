@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 16] = [
+const PRIVATE_SCOPES: [&str; 18] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1025,6 +1025,10 @@ const PRIVATE_SCOPES: [&str; 16] = [
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
     crate::said::SCOPE,
+    // Which hooks already ran for a folder: the harness is its only writer.
+    crate::hooks::folder_opened::SCOPE,
+    // Which setups already ran on this installation, the same.
+    crate::hooks::installed::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
 ];
@@ -1047,6 +1051,8 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
+                | crate::hooks::folder_opened::SCOPE
+                | crate::hooks::installed::SCOPE
                 | crate::background::SCOPE
         )
 }
@@ -1925,6 +1931,8 @@ mod tests {
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
+            crate::hooks::folder_opened::SCOPE,
+            crate::hooks::installed::SCOPE,
             crate::background::SCOPE,
         ] {
             assert!(
@@ -1933,6 +1941,9 @@ mod tests {
             );
             assert!(PRIVATE_SCOPES.contains(&scope), "{scope} must be claimed");
         }
+        // Refused to the public functions, so its owner writes it by swapping.
+        assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
+        assert!(is_written_whole(crate::hooks::installed::SCOPE));
         for scope in [
             crate::functions::delete_session_tree::OPERATIONS,
             crate::functions::delete_session_tree::GUARDS,

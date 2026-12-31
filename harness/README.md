@@ -869,7 +869,7 @@ reaches the model and no turn runs: the send returns at once with
 `compaction: { compaction_id, entry_id }` and the harness compacts in the
 background. `harness::compact { session_id, model?, provider?, instructions? }`
 runs the same compaction and returns its outcome (`ok` / `busy` / `empty` /
-`failed`, the user-facing `message`, the token counts and the `entry_ids` it
+`failed` / `refused` by a hook, the user-facing `message`, the token counts and the `entry_ids` it
 wrote) for a caller that has to wait, such as the console's model switch.
 Both run the summary on the conversation's Claude Code account, resolved at
 the call as a turn's would be (a side chat uses its lock's); see
@@ -974,7 +974,7 @@ cap_tokens` with `compaction_instructions` and the turn's
 recorded with `trigger: "inline"` ("Auto-compacted during the turn at
 160k · …"), or `trigger: "limit"` when the model's `usable` fired it
 ("Compacted at the model's limit · …"); both get a `compaction_id` and emit
-only their `completed` phase. A failed or busy inline attempt writes no
+only their `completed` phase. A failed or busy inline attempt, or one a hook refused, writes no
 notice and drops the budget for the rest of the turn (so does one that
 gained less than 10 %). A context-manager without the echo is older: the
 turn runs without the budget, and the end of the turn still compacts.
@@ -985,8 +985,8 @@ model's limit." A usage limit names the account and no clock time
 ("Auto-compact failed: Personal reached its usage limit. The conversation goes
 on and compacts again after its next turn."); the completed event and the
 notice carry context-manager's `failure { kind, message, error_details? }`
-for a client to format the reset. After a failure, or a compaction that
-gained less than 10 %, the next attempt waits until the context grew by
+for a client to format the reset. After a failure, a hook's refusal, or a
+compaction that gained less than 10 %, the next attempt waits until the context grew by
 another 10 % of `effective_tokens` (`harness_autocompact/<session_id>`); a
 usage limit starts no back-off.
 
@@ -1322,8 +1322,11 @@ resolves the parent's added profiles again, under its own policy.
 `harness::todo { items }` lets an agent keep its own list of steps for the
 conversation. Like `harness::agent::extend` it is registered in the catalog
 but answered by the turn loop for the turn's own session: never dispatched,
-never parked, never seen by `on-pre-call` hooks. Argument reconciliation and
-the repeated-failure breaker still apply. A direct call fails with
+never parked, never seen by `on-pre-call` hooks; two hooks of its own run
+before a list that adds or completes tasks is saved
+([Hook points](#hook-points)). Argument reconciliation and the
+repeated-failure breaker still apply, but a hook's refusal does not count as a
+failure. A direct call fails with
 `harness/invalid_request: harness::todo only works inside an agent turn: the
 harness answers it for the turn's own session`.
 
@@ -1398,7 +1401,8 @@ rules of [`harness::set-description`](#chat-projects-saved-folders-and-descripti
 A call closes when its arguments are whole, the list would be accepted and
 no item is open (every item `completed`, or `items` empty). Reply text beside
 closing todo calls, alone or with descriptions that say `work_remains: false`,
-ends the turn on that text with no extra model step. A todo call with an
+ends the turn on that text with no extra model step. A list a hook
+refused goes back to the model instead. A todo call with an
 open item beside reply text goes on like any call step, and the text is kept
 as the reply if the next step ends with no text. A todo-only step with no
 text goes on and leaves a kept reply as it is. Under a `submit_result`
@@ -1697,7 +1701,8 @@ read. A change:
   again;
 - tells the model once, at the next step, as a `model_notice` of kind
   `file-changed`: "src/webhooks/retry.ts changed since you last read it; read
-  it again before editing it."
+  it again before editing it.";
+- is told to `harness::hook::on-post-file-change` ([Hook points](#hook-points)).
 
 The ledger takes the new `mtime`, so each change is told once. The ide reports
 `mtime` in whole seconds: a second write within the same second goes unseen.
@@ -2950,6 +2955,8 @@ stays the one it started in. A spawn of this kind is refused,
 - `invalid_session_id` `{ session_id }`: the named `session_id` is not
   letters, digits, `_` and `-` (at most 128).
 - `parent_stopping` `{ turn_id }`: the caller's turn is stopping.
+- `subagent_refused`: an `on-pre-subagent` hook refused it, or failed without
+  `on_error: fail_open`.
 - `iii_only_options` `{ harness, options }`: options that configure an iii
   agent (`agent`, `options.system_prompt`, `system_prompt_strategy`,
   `max_turns`, `max_output_tokens`, `output`, `max_validation_retries`,
@@ -3036,7 +3043,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
-| `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
+| `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled/refused, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
@@ -3147,7 +3154,9 @@ consumers re-read `harness::needs-you::list`.
 
 Synchronous hook points, each a private function. At each point the
 harness calls the function with the hook input and waits for the merged
-outcome. Its deliver hook runs the chain: the observers whose `sessions` and
+outcome, except at `on-post-install`, `on-post-model-switch`, `on-post-file-change`,
+`on-post-folder-change` and `on-post-turn-failed`, which nothing waits for. Its deliver
+hook runs the chain: the observers whose `sessions` and
 `functions` globs match the input and whose filters match the call, in
 `priority` order (ties by target), each called through its observer with the
 input as the previous one left it. A `<namespace>/<pattern>` entry in
@@ -3169,9 +3178,13 @@ metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, w
 call without a namespace goes; `metadata` is the turn's `options.metadata`;
 `agent_id` is the id of the agent profile the session runs as, absent when it
 runs as none, so an observer can filter on `input.agent_id`)
-plus the point's own fields. The harness gets back the merged outcome,
+plus the point's own fields. `on-post-install` belongs to no conversation, so
+of these its input has only `point` and `own_namespace`. Where no turn stands
+behind the call (a direct spawn, a command or a compaction before the first turn), the turn's fields are absent. The
+harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
-result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
+result?, prompt?, instructions?, text?, append_task?, annotations? }`, with `decision`
+`continue`, `deny` or `hold`.
 
 Each turn step also carries the namespace as the OpenTelemetry baggage
 `iii.own_namespace`, next to `iii.session.id`, so a worker the step calls (the
@@ -3186,23 +3199,54 @@ the default `on_error`, and the observers active now in the order they run. One
 with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
 target is never called.
 
+Its `events` are the moments that are announced once they have happened, by the
+harness or another worker: a turn that ended, a conversation compacted or
+deleted, a question or an approval for the person, settings, skills, agent
+profiles or projects that changed, a file that changed, a worktree made, moved
+or removed. A worker observes them like a hook, to watch only; what one carries and
+which args it takes is its own function's contract. An agent can't observe the
+`harness::*` ones. `available: false` says that no worker here
+announces it. `shell::on-worktree-changed` tells of every git worktree, also one
+somebody makes with plain `git`; `worktree::on-created` and `worktree::on-removed`
+only of the worktree worker's own. A question of an MCP server isn't announced,
+since `mcp-client` lets a server ask none.
+
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
-| `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
+| `harness::hook::on-post-install` | Once per installation, to prepare the machine or a test run: install a tool, pull an image, fill a database. It needs no conversation, and neither the harness's start nor a turn waits for it. A target runs when the harness starts, or when its observer is added later (its worker may start after the harness, and registers the target before it observes); those that wait run one after another in `priority` order. A target that finished without an error is noted in State, in the scope `harness_installed` with its function id as the key, and does not run again until its observer names another `version` in its args. One that fails, denies or runs out of time is not noted: it is called again at the next start, or when it is observed again. It is also called again when the note could not be written, and maybe while a call that ran out of time is still at work, so it must be safe to repeat. The scope is the harness's own: no agent writes it. When the note is damaged and the observer names no `version`, or when State cannot be read, it does not run. Each gets 5 minutes unless its `timeout_ms` says otherwise, at most 10. The args `sessions` and `functions` do not apply and are ignored with a warning. An empty State is a new installation, so a CI run or a test engine is prepared each time. To run a target again by hand, give its observer another `version`. | `version?` (from the observer's args), `first` (false when the target already ran here with another version); no `session_id`, `turn_id`, `step` or `depth` | nothing |
+| `harness::hook::on-pre-command` | Before a `harness::send` whose message starts with a slash command does anything, in iii or in another harness. `/compact` is one the harness carries out itself; any other name is read by the agent, or by the program behind the other harness. A deny refuses the send with `command_refused`, and nothing of the message is stored. Not asked for words said aloud, for a path of several parts (`/etc/hosts`; `/tmp` alone reads as a command), or for a message the page already turned into text, such as a prompt picked from the slash menu. A sub-agent's task for another harness cannot start with `/` at all. A send repeated with its `idempotency_key` after it went through is not asked again. `harness::compact`, which the terminal client calls for its `/compact`, is no command; `on-pre-compact` sees every compaction, and a `/compact` that is sent asks both. | `command { name, arguments?, harness }`, the name without its slash and as it was typed; the turn's fields are the latest turn's of an iii conversation, `session_id` is absent when the message opens a new one, and `agent_id` is the profile the message names, else that turn's | `decision`, `reason?` |
+| `harness::hook::on-pre-model-switch` | Before a `harness::send`, or a `harness::spawn` that names an existing session, gives an iii conversation between turns another model than its last turn had. A spawn from a turn that names no model brings its caller's. The same model with a provider named on one side only counts as a switch, since the router may have picked another. A deny refuses the call with `model_switch_refused` and starts nothing; nothing of a refused message is stored. A message that joins a running turn keeps that turn's model and does not ask. If that turn ends before the message lands and an observer judges this conversation, the message is accepted and runs on the conversation's model, and so does one whose conversation took another model while the hook ran. The answer then names that model in `model_kept`. The first message to a copy of a conversation counts too, by the model that wrote the copy's last reply; a copy without a reply asks nobody. A compaction names its own model, and the console's "Compact and switch" compacts with the new one before the send: a rule about models observes `on-pre-compact` (`compact.model`) too. | `switch { from, to }`, each `{ model, provider? }`; the turn is the conversation's last one, for a copy that of the conversation it was copied from (`turn_id` is empty when no turn of that one is left, and there is no `metadata`) | `decision`, `reason?` |
+| `harness::hook::on-post-model-switch` | After an iii conversation's new turn took another model than its last one had, or a copy's first turn another than wrote its last reply, whatever started it; a provider named on one side only counts here too. Watched only, and the turn does not wait for it. | `switch { from, to }`; the turn is the new one | nothing |
+| `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. A refused message stays in the transcript, so the next turn opens with it too and its hook is asked again, until a turn that is let through answers it or a compaction summarises it (`/compact` does not ask this hook). A reply that failed, was stopped or was never finished is no answer; a call's result is one. A message a running turn takes in opens no turn, so it is not checked before the model reads it. | `prompt [{ entry_id, text, attachments?, origin? }]`: the messages the turn opens with, oldest first, the files a text mentions by their names; `attachments [{ id?, name?, mime }]` are its files and pictures without their bytes, which `session::get-attachment` reads by `id` (a picture without one is only in the message, `session::get-message`); `origin` is absent on a person's and is a note, not proof | `decision`, `reason?` |
+| `harness::hook::on-post-file-change` | After the harness found that files the agent read have changed since, where it writes the `file-changed` notice ([Files that changed since they were read](#files-that-changed-since-they-were-read)). Each change is told once, together with all others the same look found; after a crash it may be told twice. This is no file watcher: the harness looks only at a turn's first step, at the 50 files read last with `coder::read-file`, and before a `coder::update-file`, at the files that call edits, and it compares whole seconds; a file that is gone is no change to it. To hear of every change in a folder when it happens, observe `shell::on-changed`. What the conversation and its sub-agents write with the file functions is not told; what they change by a shell command is, without a `writer`, since the harness can't tell it from anybody else's. Watched only, and the turn does not wait for it. | `files [{ path, writer?, changed_at }]`: `writer { session_id }` is the other conversation of this harness that wrote the file since it was read, absent when none is known (an editor, a terminal, another program); `changed_at` is the file's modification time in unix milliseconds | nothing |
+| `harness::hook::on-post-folder-opened` | Once for each folder, the first time an iii conversation works there, before the model is asked: install its dependencies, copy its settings. A new git worktree is a folder of its own. Which observers ran for a folder is kept (`harness_folder_opened`, the harness's own scope), by its path, so a restart runs none twice, one bound later runs once for every folder that is used again, and a new worktree at an old path is not set up again. When that note is damaged or cannot be read, none runs. They run one after another; the turn waits, and so does another conversation that opens the folder meanwhile, so a target must not wait for a conversation that works there. Each gets its `timeout_ms` (5 seconds unless it says more), at most 10 minutes. One that fails, denies, runs out of time or is cut off by Stop is not counted and is asked again by the next turn there, so it must be safe to repeat. What it says reaches the model like the text of `on-post-session-start`, but once: a step that fails before the model is asked loses it. | `folder { path }` | `decision`, `append_messages?` |
+| `harness::hook::on-post-session-start` | At a session's start: before the model is asked for the first time, after `on-pre-turn` let the turn begin. A sub-agent's session starts too. The text of `mutations.append_messages` is stored as one message after those the turn opens with, under a line saying that a hook wrote it and not the person, and stays in the conversation until a compaction summarises it. Anything but text is left out, and all hooks of this point together may say 10,000 characters: the rest is cut. A deny is ignored and a hook that fails is skipped. The turn waits for the hooks, which run one after another; if they take more than 10 minutes together, what they said is dropped. When a turn ends before the model is asked, the next one asks the hook again, unless what it said is already stored. A step delivered again may ask it twice too, so it must be safe to repeat; its text is stored once. Not called for a copy of a conversation that contains a reply, nor for a session in another harness. | `session { model, provider?, working_directory? }`, `parent?`, `parent_session_id?` | `decision`, `append_messages?` |
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
+| `harness::hook::on-pre-message-shown` | Before the text of a model reply is shown, to hide or rewrite some of it: a customer's number, a style. While an observer judges a conversation, its replies appear finished instead of word by word. Every client shows the changed text, since it is what the transcript has; the model goes on from what it wrote, which stays in the transcript as a `reply_as_written` row that no client shows. When that row can't be stored, neither is the reply, and the turn fails. So this keeps text from people who read the conversation, not from a worker or client that reads its raw records, nor from those that get the turn's result (`harness::on-turn-completed`, a sub-agent's parent). A compaction summarises what the model wrote, so a hidden text can come back in the summary the ADE shows on request; `on-pre-compact` can ask for it to be left out. A deny shows the reason instead of the text; so does a hook that fails, unless `on_error` is `fail_open`. The model's reasoning, its calls and their results are not part of it. Replies of another harness are not asked about. | `message { entry_id, text }`, the text as the previous target left it | `decision`, `reason?`, `text?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
 | `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, withhold it, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
-| `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
+| `harness::hook::on-post-call-refused` | After a call of an iii conversation was refused, so its function did not run: by the turn's own function rules (`rule`), by an `on-pre-call` observer, by the limits of a conversation whose policy asks the person or, in a side chat, by the rules of the conversation it asks (`hook`), or by whoever held it before it ran (`holder`: `held_by` names the hook function, such as an approval a person denied, or the harness's own holder of a permission card). For a rule that wants to know what an agent tried, tell somebody, or help the agent on. An observer may answer `mutations.note`, text of at most 2,000 characters for the model: what to do instead, or that it may ask again. It stands below the refusal, under the hook's name (``Note from the hook `mail::rules`: …``). The refusal and its reason stay as they are, nothing is called again, and a new call is judged like any other. A holder's refusal (`holder`) gets no note: when a person said no, that is the last word, and the observers only hear of it. Otherwise the turn waits for the answers, a stop does not; a target that fails or takes too long adds nothing. An id that no worker has is not refused but not found, and not told; neither is a call held after it ran. After a crash one may be asked twice. | `call`, as at `on-pre-call`; `refusal { by, held_by?, reason }`, the reason being what the model reads | `decision`, `note?` |
+| `harness::hook::on-post-call-batch` | Once after every call of a model reply is done, held ones included, before the model reads the results: run a linter once instead of after each edit. Not called when the turn ends there (an accepted result, a question, a final reply), nor when the reply only kept the description or the execution list. After an approval the hook runs once the approval has been answered. All hooks of this point together get 10 minutes; past that they are skipped, unless one that concerns these calls has `on_error: fail_closed`: then the turn ends, as with a deny. Stop does not wait for them. A deny ends the turn; `mutations.append_messages` are logged after the results, and the model reads them there. A step delivered again asks the hook again and keeps the messages of the first time. | `calls [{ id, function_id, namespace, arguments, is_error, content }]`, the arguments as the model wrote them | `decision`, `reason?`, `append_messages?`, `annotations?` |
+| `harness::hook::on-post-folder-change` | After an iii conversation moved to another working directory: a message named another one, or a call moved it there (`mutations.fs_scope` below, such as a `git worktree add`). For what belongs to a folder: load its environment, say who works there. The first folder of a new conversation or of a copy is no change; `on-post-session-start` has it. Watched only, and the turn does not wait for it. | `folder { from?, to? }`, one absent where the conversation had or has no folder; the turn is the one that works there now | nothing |
+| `harness::hook::on-pre-subagent` | Before `harness::spawn` starts a sub-agent or gives one another task, from a turn or by a direct call, in iii or in another harness. A message sent to a sub-agent with `harness::send` does not ask it. A deny starts nothing and tells the caller why, and nothing starts if the parent is stopped while the hook runs. `mutations.append_task` adds to the task (anything but a string is a failed hook); for another harness the task with the addition must pass the same check as before it (no control characters, no leading `!`, `/`, `&` or `#`). It runs after an approval, so what a hook adds was not on the card the person saw. The approval waits for it, and so does a direct caller, whose call may read as failed after 30 seconds although the sub-agent starts: keep these hooks short. The harness may still refuse the spawn afterwards, for an unknown model for example. | `subagent { task, harness, agent?, model?, provider?, session_id?, function_call_id? }`, the task as text, without its `options` and attachments, and `model` only if the caller names one (`on-pre-model-switch` sees the model an existing session would change to); the session and the turn are the parent's. A direct spawn has no turn, and a `session_id` only if it names a `parent_session_id` | `decision`, `reason?`, `append_task?` |
+| `harness::hook::on-pre-task-create` | Before the agent's execution list (`harness::todo`) takes new tasks. A deny saves nothing of that call and tells the agent why. | `tasks` (the ones the call adds), `items` (the whole list it wants to save), each `{ label, status, group?, detail? }` | `decision`, `reason?` |
+| `harness::hook::on-pre-task-complete` | Before the agent marks tasks of that list completed, so the work can be checked first. A check that takes longer than 5 seconds, such as a test run, must set `timeout_ms`, or it is refused as timed out. All hooks of this point together get 10 minutes, whatever `timeout_ms` says, and running into that is a refusal even with `on_error: fail_open`: keep the check shorter. Stop does not wait for the check, and nothing is saved then. A deny saves nothing of that call, tells the agent why and keeps the turn going, also when the reply beside the call says all is done, unless the same step submits the turn's structured result or asks the person. A task has no id: the same label is the same task, so a renamed one counts as new. | `tasks` (the ones the call completes), `items` | `decision`, `reason?` |
+| `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result), on an iii sub-agent's turn also its parent: `parent { session_id, turn_id, function_call_id }` if a turn spawned it, `parent_session_id` if a direct spawn named one, never both. A deny sends the sub-agent back to work before its parent hears of the end, as long as it has steps and retries left; one in another harness never reaches this hook | `decision`, `reason?`, `prompt?` |
+| `harness::hook::on-post-turn-failed` | After a turn of an iii conversation failed or was stopped, once its record says so. An attempt the harness makes again by itself is no failure. Watched only, and nothing waits for it; after a crash it may be told twice or not at all, and `harness::on-turn-completed` is the event to count on. | `failure { outcome, reason?, code?, retryable?, details?, continues }`: `outcome` is `failed` or `stopped`, `details` as on `harness::on-turn-completed`, `continues` true when another turn follows for a message that waited | nothing |
+| `harness::hook::on-pre-compact` | Before a conversation is summarised: by `/compact` or `harness::compact` (`trigger: "command"`), by autocompact at the end of a turn (`auto`) or inside one (`inline`), or at the model's limit (`limit`). A deny leaves the conversation as it is; autocompact then waits as after a failed one. `mutations.instructions` replaces what the summary was asked to keep (context-manager reads the first 2,000 characters). Refused inside a turn, the step goes out as it is and the turn tries no other until the model's limit, without a notice. At the limit every hook is asked and a deny is ignored, since the turn could not go on without a summary; the `mutations.instructions` of the others count. A step that has to be assembled anew asks again. A compaction inside a turn asks only with a context-manager that knows `defer_compaction`; an older one summarises there unasked. | `compact { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }`; the turn's fields are the conversation's latest turn's, absent when it had none | `decision`, `reason?`, `instructions?` |
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
-priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
-the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the
+priority?, timeout_ms?, on_error?, inject_prompt?, input?, version? }` — `functions` globs select
+the called functions (`on-pre-call`, `on-post-call`, and the batches with a
+matching call for `on-post-call-batch`, `on-post-call-refused`), `sessions` globs the
 sessions (omit for every session), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
-call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
-points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
-refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists the
+call (default 5000, for `on-post-install` 300000), another `version` makes
+`on-post-install` run its target again, and `on_error` is `fail_closed`
+(default for the `pre` points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
+refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`, and so does a
+`hold` answered to a point that cannot hold. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
 plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,

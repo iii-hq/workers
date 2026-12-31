@@ -16,7 +16,10 @@ pub const DESC: &str = "Internal control-plane: iii's hook points in the order a
      observer means unless its args say otherwise. `observers` are the ones active now, in the order \
      they run; one with `static_prompt` only adds its `inject_prompt` to the prompt, and its target is \
      never called. What a point's target is called with is its function's request_format \
-     (engine::functions::info).";
+     (engine::functions::info). `events` [{ moment, function_id, about, available }] are what iii and \
+     its other workers announce once it has happened: a worker observes them the same way, to watch \
+     only; an agent cannot observe the harness's own. \
+     `available` is false when no worker here announces it.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct HooksListRequest {}
@@ -24,7 +27,126 @@ pub struct HooksListRequest {}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HooksListResponse {
     pub hooks: Vec<HookRow>,
+    /// Moments that are no hook points: they are announced once they have
+    /// happened, some by other workers. Watched only.
+    pub events: Vec<EventRow>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventRow {
+    /// What happened (`settings_changed`).
+    pub moment: String,
+    /// The function to observe (`configuration::on-updated`).
+    pub function_id: String,
+    pub about: String,
+    /// False when no connected worker has the function.
+    pub available: bool,
+}
+
+/// One row per moment somebody would look for among the hooks. What an event
+/// carries is its own function's contract, so it is not repeated here.
+const EVENTS: [(&str, &str, &str); 20] = [
+    (
+        "turn_started",
+        "harness::on-turn-started",
+        "A turn of a conversation started.",
+    ),
+    (
+        "turn_ended",
+        "harness::on-turn-completed",
+        "A turn ended: completed, failed or stopped, as its status says.",
+    ),
+    (
+        "compacted",
+        "harness::on-compaction",
+        "Summarising a conversation's older messages started or ended: see `phase`, and `status` for how.",
+    ),
+    (
+        "session_ended",
+        "session::on-deleted",
+        "A conversation was deleted. iii ends none by itself.",
+    ),
+    (
+        "session_changed",
+        "session::on-meta-updated",
+        "A conversation's title, folder or other metadata changed.",
+    ),
+    (
+        "asked",
+        "harness::on-ask",
+        "An agent asks the person something, in iii or in another harness.",
+    ),
+    (
+        "approval_requested",
+        "approval::on-pending-created",
+        "A call waits for the person.",
+    ),
+    (
+        "approval_settled",
+        "approval::on-pending-resolved",
+        "It was allowed or denied, or its turn ended.",
+    ),
+    (
+        "needs_you",
+        "harness::on-needs-you",
+        "A conversation needs the person, or no longer does: what a notification is about.",
+    ),
+    (
+        "notice",
+        "harness::notices::on-changed",
+        "The harness tells the person about a conversation, or takes that back.",
+    ),
+    (
+        "notification_sent",
+        "notifications::on-changed",
+        "A notification an agent, a schedule or a worker sent was shown, changed or taken back.",
+    ),
+    (
+        "settings_changed",
+        "configuration::on-updated",
+        "A worker's settings changed.",
+    ),
+    (
+        "projects_changed",
+        "harness::projects::on-changed",
+        "A project was made, changed or deleted.",
+    ),
+    (
+        "skills_changed",
+        "directory::skills::on-change",
+        "The skills changed.",
+    ),
+    (
+        "agents_changed",
+        "directory::agents::on-change",
+        "The agent profiles changed.",
+    ),
+    (
+        "system_prompts_changed",
+        "directory::system-prompts::on-change",
+        "The system prompts changed.",
+    ),
+    (
+        "file_changed",
+        "shell::on-changed",
+        "Files in a folder changed, whoever wrote them. The observer's args name the folder: `path`.",
+    ),
+    (
+        "worktree_changed",
+        "shell::on-worktree-changed",
+        "A git worktree of a repository was made, moved or removed, by whatever way. The observer's args name the repository: `path`.",
+    ),
+    (
+        "worktree_created",
+        "worktree::on-created",
+        "The worktree worker made a worktree.",
+    ),
+    (
+        "worktree_removed",
+        "worktree::on-removed",
+        "The worktree worker removed one.",
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HookRow {
@@ -83,10 +205,18 @@ pub async fn handle(
     deps: &Deps,
     _req: HooksListRequest,
 ) -> Result<HooksListResponse, HarnessError> {
+    let registry = deps.functions().await;
+    let events = EVENTS.iter().map(|(moment, function_id, about)| EventRow {
+        moment: moment.to_string(),
+        function_id: function_id.to_string(),
+        about: about.to_string(),
+        available: !crate::discovery::known_absent(&registry, function_id),
+    });
     Ok(HooksListResponse {
         hooks: HookPoint::all()
             .map(|point| row(point, deps.hooks.bindings(point)))
             .collect(),
+        events: events.collect(),
     })
 }
 
@@ -134,6 +264,34 @@ mod tests {
                 "observers": [],
             })
         );
+    }
+
+    #[tokio::test]
+    async fn events_of_other_workers_are_listed_with_whether_they_are_there() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let events = async || {
+            let listed = handle(&deps, HooksListRequest {}).await.unwrap().events;
+            let there = listed.iter().filter(|event| event.available);
+            let there: Vec<String> = there.map(|event| event.function_id.clone()).collect();
+            (listed, there)
+        };
+        // Nothing read from the engine yet: nothing is known to be missing.
+        let (listed, there) = events().await;
+        assert_eq!(there.len(), listed.len());
+        let hooks: Vec<&str> = HookPoint::all().map(HookPoint::function_id).collect();
+        for (at, event) in listed.iter().enumerate() {
+            let id = event.function_id.as_str();
+            assert!(!hooks.contains(&id), "{id} is a hook point");
+            let twice = |other: &EventRow| other.function_id == id || other.moment == event.moment;
+            assert!(!listed[at + 1..].iter().any(twice), "{id} twice");
+        }
+
+        let mut registry = crate::discovery::snapshot_of(vec![]);
+        registry.generation = 1;
+        // Event functions are private, so they are no callable ones.
+        registry.internal_ids.insert("shell::on-changed".into());
+        *deps.functions.write().await = std::sync::Arc::new(registry);
+        assert_eq!(events().await.1, ["shell::on-changed"]);
     }
 
     #[test]

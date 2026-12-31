@@ -536,6 +536,24 @@
         ],
         "type": "object"
       },
+      "ModelRef": {
+        "description": "A model as a turn's options name it. Without a `provider` the router picks.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
       "ResolvedReasoning": {
         "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
         "properties": {
@@ -609,6 +627,17 @@
           "null"
         ]
       },
+      "model_kept": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ModelRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The model the new turn runs on, set only when it isn't the one this send would have run on: the conversation moved on meanwhile, and `harness::hook::on-pre-model-switch` had not judged this switch. The turn before gives the reasoning too. Name the model again with the next send to ask. A `deduplicated` answer doesn't repeat it."
+      },
       "queued": {
         "description": "True when the message was queued while a step was streaming; it lands in the transcript when the stream ends.",
         "type": [
@@ -625,7 +654,7 @@
             "type": "null"
           }
         ],
-        "description": "What `options.reasoning` resolved to; absent when the send named none."
+        "description": "What `options.reasoning` resolved to; absent when the send named none, and beside `model_kept`."
       },
       "session_id": {
         "type": "string"

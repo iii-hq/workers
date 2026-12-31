@@ -216,8 +216,12 @@ The response says what happened:
   dropped the option.
 - **`compaction`** is present only when the call tried an inline compaction:
   `{ trigger: "budget" | "usable", status: "compacted" | "failed" | "busy" |
-  "skipped", failure? }`. `trigger` names the threshold the request passed:
-  the budget while still within `usable`, or `usable` itself.
+  "skipped" | "deferred", failure? }`. `trigger` names the threshold the request
+  passed: the budget while still within `usable`, or `usable` itself.
+  `deferred` answers `defer_compaction: true`: the call stopped before the
+  summary so the caller can decide, reduced nothing, and `token_count` may be
+  over `usable`. The caller calls again without the option, with
+  `allow_compaction: false` or with other `compaction_instructions`.
 
 When the summariser fails, `context::compact`'s `overflow` and the assemble's
 `compaction.failure` say why:

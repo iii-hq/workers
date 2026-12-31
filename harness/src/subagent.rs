@@ -17,7 +17,7 @@ use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{self as send, TurnLineage, normalize_message};
+use crate::functions::send::{self as send, MessageInput, TurnLineage, normalize_message};
 use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
@@ -37,6 +37,8 @@ pub struct ChildIds {
     /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
     pub report: Report,
+    /// See [`send::SendResponse::model_kept`].
+    pub model_kept: Option<crate::hooks::ModelRef>,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -90,6 +92,9 @@ pub async fn spawn_from_turn(
         false
     };
     enforce_fanout(created, cfg.max_children, reuses_existing)?;
+    let req = Box::pin(ask_hook(deps, Some((parent, call_id)), req))
+        .await
+        .map_err(|e| is_error(e.code(), e.to_string()))?;
 
     let parent_link = ParentLink {
         session_id: parent.session_id.clone(),
@@ -178,6 +183,14 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
+    let kept = child.model_kept.as_ref().map(|kept| {
+        format!(
+            "\nmodel_kept: the session moved on meanwhile and runs on {}, not on the model this \
+             spawn would have used.",
+            json!(kept)
+        )
+    });
+    let kept = kept.unwrap_or_default();
     let wait = match child.report {
         Report::On(Mode::All) => {
             "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` \
@@ -205,15 +218,19 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
              child health; its transcript is partial while status is running."
         }
     };
+    let mut details = json!({
+        "child_session_id": child.session_id,
+        "child_turn_id": child.turn_id,
+        "reused": child.reused,
+        "report": child.report.as_str(),
+    });
+    if let Some(kept) = &child.model_kept {
+        details["model_kept"] = json!(kept);
+    }
     ResultData {
-        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
+        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{kept}{wait}"))],
         is_error: false,
-        details: json!({
-            "child_session_id": child.session_id,
-            "child_turn_id": child.turn_id,
-            "reused": child.reused,
-            "report": child.report.as_str(),
-        }),
+        details,
     }
 }
 
@@ -231,7 +248,92 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    let req = Box::pin(ask_hook(deps, None, req.clone())).await?;
+    seed_child(deps, &cfg, &req, parent, None, false).await
+}
+
+/// `req` as the `pre_subagent` hook lets it start, its additions in the task.
+/// `parent`: the live turn and its call.
+async fn ask_hook(
+    deps: &Deps,
+    parent: Option<(&TurnRecord, &str)>,
+    mut req: SpawnRequest,
+) -> Result<SpawnRequest, HarnessError> {
+    if !deps.iii.is_observed(crate::hooks::ON_PRE_SUBAGENT_FN) {
+        return Ok(req);
+    }
+    let mut task = normalize_message(req.task.clone())?;
+    let harness = crate::delegation::foreign_harness(&req).map(str::to_string);
+    let subagent = crate::hooks::SubagentInput {
+        task: ContentBlock::join_text(task.content_mut()),
+        harness: harness
+            .clone()
+            .unwrap_or_else(|| crate::functions::harnesses::III.into()),
+        agent: req.agent.clone(),
+        model: req.model.clone(),
+        provider: req.provider.clone(),
+        session_id: req.session_id.clone(),
+        function_call_id: parent.map(|(_, call_id)| call_id.to_string()),
+    };
+    let asked = deps.hooks.run_pre_subagent(
+        parent.map(|(record, _)| record),
+        req.parent_session_id.as_deref(),
+        &subagent,
+    );
+    let answer = unless_parent_stopped(
+        deps,
+        parent.map(|(record, _)| record),
+        req.parent_session_id.as_deref(),
+        asked,
+    )
+    .await?;
+    let added = answer.map_err(|reason| {
+        let message = format!("A hook refused to start this sub-agent: {reason}");
+        HarnessError::rejected("subagent_refused", message, json!({}))
+    })?;
+    if let Some(added) = added {
+        append_to_task(&mut req.task, &added);
+        // What a hook adds is typed into that harness like the task itself.
+        if let Some(harness) = harness {
+            let task = normalize_message(req.task.clone())?;
+            crate::delegation::typed_refusal(&task, &harness)?;
+        }
+    }
+    Ok(req)
+}
+
+/// What `hook` answers for a spawn. It is refused if the person stops the
+/// parent meanwhile: the live turn, or the session a direct spawn names.
+async fn unless_parent_stopped<T>(
+    deps: &Deps,
+    parent: Option<&TurnRecord>,
+    parent_session_id: Option<&str>,
+    hook: impl std::future::Future<Output = T>,
+) -> Result<T, HarnessError> {
+    use crate::delegation::{parent_stopping, stopping};
+    let Some(record) = parent else {
+        let asked_at = deps.cancels.tick(None);
+        let answer = hook.await;
+        return match parent_session_id {
+            Some(id) if deps.cancels.stopped_since(id, Some(asked_at)).is_some() => {
+                Err(parent_stopping(json!({ "session_id": id })))
+            }
+            _ => Ok(answer),
+        };
+    };
+    let answer = crate::turn_loop::unless_stopped(deps, &record.turn_id, hook).await;
+    stopping(deps, record)?;
+    answer.ok_or_else(|| parent_stopping(json!({ "turn_id": record.turn_id })))
+}
+
+fn append_to_task(task: &mut MessageInput, added: &str) {
+    match task {
+        MessageInput::Text(text) => {
+            text.push_str("\n\n");
+            text.push_str(added);
+        }
+        MessageInput::Message(message) => message.content_mut().push(ContentBlock::text(added)),
+    }
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -986,6 +1088,26 @@ async fn seed_child(
     } else {
         None
     };
+    // It may run on another model than the child's last turn: its caller's,
+    // when the spawn names none.
+    let answer = if reused {
+        let asked = Box::pin(send::ask_model_switch(
+            deps,
+            &child_session_id,
+            previous_child.as_ref(),
+            &options,
+        ));
+        let point = crate::hooks::HookPoint::PreModelSwitch;
+        if deps.iii.is_observed(point.function_id()) {
+            let parent_id = req.parent_session_id.as_deref();
+            Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
+        } else {
+            asked.await
+        }
+    } else {
+        Ok(None)
+    };
+    let allowed = answer?;
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1113,6 +1235,7 @@ async fn seed_child(
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: deps.hooks.switch_check(&child_session_id, allowed.as_ref()),
             budget_ledger: None,
             voice: None,
         },
@@ -1193,6 +1316,7 @@ async fn seed_child(
         turn_id: outcome.turn_id,
         reused,
         report,
+        model_kept: outcome.model_kept,
     })
 }
 
@@ -1649,6 +1773,8 @@ mod tests {
             pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
+            task_refused_step: None,
+            resolved_step: None,
             stop_reason: None,
             failure: None,
             account: None,
@@ -2742,7 +2868,27 @@ mod tests {
             turn_id: "t_child".into(),
             reused,
             report,
+            model_kept: None,
         }
+    }
+
+    #[test]
+    fn a_spawn_says_which_model_the_session_kept() {
+        let mut child = ids(true, Report::Off);
+        child.model_kept = Some(crate::hooks::ModelRef {
+            model: "m".into(),
+            provider: Some("p".into()),
+        });
+        let result = spawned_result(&child);
+        assert_eq!(
+            result.details["model_kept"],
+            json!({ "model": "m", "provider": "p" })
+        );
+        let text = ContentBlock::join_text(&result.content);
+        assert!(
+            text.contains(r#"runs on {"model":"m","provider":"p"}"#),
+            "{text}"
+        );
     }
 
     #[test]

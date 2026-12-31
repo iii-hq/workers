@@ -447,16 +447,20 @@ async fn rebuild(
             })
         })
         .collect::<Result<_, _>>()?;
+    // A hook may have changed what is shown of a reply; the model read its own.
+    let entries = harness::shown_reply::as_written(entries);
     let at = entries
         .iter()
         .position(|entry| entry.entry_id == decision_point)
         .ok_or_else(|| invalid(format!("{decision_point} is not in {session_id}")))?;
-    let original = raw[at]["message"].clone();
+    let mut original = raw[at]["message"].clone();
     if original["role"] != "assistant" {
         return Err(invalid(format!(
             "{decision_point} is not a reply of the model"
         )));
     }
+    // The samples are compared with what the model wrote, too.
+    original["content"] = json!(entries[at].message)["content"].take();
     let prefix = &entries[..at];
     if prefix.iter().any(|entry| {
         entry
@@ -653,6 +657,7 @@ async fn plan(
             tools: rebuilt.tools.clone(),
             request_overhead_tokens: 0,
             allow_prune: harness::window::binds_thinking(&rebuilt.model).then_some(false),
+            defer_compaction: false,
             provenance: false,
             // A reproduction rebuilds one request as it was sent: no
             // autocompact budget, and no summary (and so no account, and no

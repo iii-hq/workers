@@ -8,6 +8,32 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EventRow": {
+        "properties": {
+          "about": {
+            "type": "string"
+          },
+          "available": {
+            "description": "False when no connected worker has the function.",
+            "type": "boolean"
+          },
+          "function_id": {
+            "description": "The function to observe (`configuration::on-updated`).",
+            "type": "string"
+          },
+          "moment": {
+            "description": "What happened (`settings_changed`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "about",
+          "available",
+          "function_id",
+          "moment"
+        ],
+        "type": "object"
+      },
       "HookAnswer": {
         "description": "What an observer of a hook point may answer besides `continue`. A point with none is watched only.",
         "oneOf": [
@@ -142,6 +168,13 @@
       }
     },
     "properties": {
+      "events": {
+        "description": "Moments that are no hook points: they are announced once they have happened, some by other workers. Watched only.",
+        "items": {
+          "$ref": "#/definitions/EventRow"
+        },
+        "type": "array"
+      },
       "hooks": {
         "items": {
           "$ref": "#/definitions/HookRow"
@@ -150,6 +183,7 @@
       }
     },
     "required": [
+      "events",
       "hooks"
     ],
     "title": "HooksListResponse",

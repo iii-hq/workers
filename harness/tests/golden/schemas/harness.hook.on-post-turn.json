@@ -5,7 +5,7 @@
     "description": "The args of an observer of a `harness::hook::on-<point>` function.",
     "properties": {
       "functions": {
-        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "description": "on-pre-call, on-post-call, on-post-call-batch and on-post-call-refused only: called function id globs to consult on; a batch matches when one of its calls does. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
         "items": {
           "type": "string"
         },
@@ -74,11 +74,18 @@
         ]
       },
       "timeout_ms": {
-        "description": "Per-call timeout (default 5000ms).",
+        "description": "Per-call timeout (default 5000ms, for on-post-install 300000ms).",
         "format": "uint64",
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "on-post-install only: the version of what the target sets up. The target runs again when it last finished with another one.",
+        "type": [
+          "string",
           "null"
         ]
       }
@@ -89,6 +96,28 @@
   "function_id": "harness::hook::on-post-turn",
   "request_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ParentLink": {
+        "description": "Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).",
+        "properties": {
+          "function_call_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_call_id",
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-post-turn` input.",
     "properties": {
       "agent_id": {
@@ -109,6 +138,24 @@
       },
       "own_namespace": {
         "description": "The namespace the harness runs in; a call without a namespace goes there.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentLink"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it."
+      },
+      "parent_session_id": {
+        "description": "The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.",
         "type": [
           "string",
           "null"
@@ -146,6 +193,28 @@
   },
   "response_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ParentLink": {
+        "description": "Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).",
+        "properties": {
+          "function_call_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_call_id",
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`harness::hook::on-post-turn` input.",
     "properties": {
       "agent_id": {
@@ -166,6 +235,24 @@
       },
       "own_namespace": {
         "description": "The namespace the harness runs in; a call without a namespace goes there.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentLink"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it."
+      },
+      "parent_session_id": {
+        "description": "The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.",
         "type": [
           "string",
           "null"

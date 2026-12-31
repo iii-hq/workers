@@ -133,15 +133,20 @@ pub(crate) fn admit(
 
 /// A turn the person stopped starts no sub-agent: the stop's cascade may
 /// already have gone past its children.
-fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
+pub(crate) fn stopping(deps: &Deps, parent: &TurnRecord) -> Result<(), HarnessError> {
     if parent.abort || deps.cancels.is_fired(&parent.turn_id) {
-        return Err(HarnessError::rejected(
-            "parent_stopping",
-            "Your turn is stopping: no sub-agent starts now.",
-            json!({ "turn_id": parent.turn_id }),
-        ));
+        return Err(parent_stopping(json!({ "turn_id": parent.turn_id })));
     }
     Ok(())
+}
+
+/// `parent`: the turn or the session that was stopped.
+pub(crate) fn parent_stopping(parent: Value) -> HarnessError {
+    HarnessError::rejected(
+        "parent_stopping",
+        "The parent is stopping: no sub-agent starts now.",
+        parent,
+    )
 }
 
 /// The longest `session_id` an agent may name for a sub-agent in another
@@ -194,7 +199,7 @@ fn typed_text(message: &crate::types::message::AgentMessage) -> String {
 }
 
 /// Why `task` cannot be typed for a sub-agent in `harness`, if it cannot.
-fn typed_refusal(
+pub(crate) fn typed_refusal(
     task: &crate::types::message::AgentMessage,
     harness: &str,
 ) -> Result<(), HarnessError> {
@@ -461,6 +466,7 @@ pub(crate) async fn spawn(
         turn_id,
         reused,
         report: added.report(),
+        model_kept: None,
     })
 }
 

@@ -2551,12 +2551,15 @@ impl App {
             payload["instructions"] = json!(instructions);
         }
         self.notify("Compacting the conversation…", Tone::Info);
-        self.act(
-            "harness::compact",
-            payload,
-            "Conversation compacted",
-            Some(SLOW_CALL_TIMEOUT_MS),
-        );
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let call = engine.call_with_timeout("harness::compact", payload, SLOW_CALL_TIMEOUT_MS);
+            Reply::Done(
+                call.await
+                    .map_err(err)
+                    .and_then(|answer| compacted(&answer)),
+            )
+        });
     }
 
     fn fork(&mut self) {
@@ -4073,9 +4076,33 @@ impl App {
     }
 }
 
+/// What `harness::compact` answered: a call that went through may still have
+/// summarised nothing (a hook refused it, another one runs).
+fn compacted(answer: &Value) -> Result<String, String> {
+    let said = answer["message"].as_str().filter(|text| !text.is_empty());
+    match answer["status"].as_str() {
+        None | Some("ok") => Ok("Conversation compacted".into()),
+        Some(status @ ("empty" | "cancelled")) => Ok(said.unwrap_or(status).to_string()),
+        Some(status) => Err(said.unwrap_or(status).to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compaction_that_did_nothing_is_not_told_as_done() {
+        let refused = json!({ "status": "refused", "message": "A hook stopped it: not now." });
+        assert_eq!(
+            compacted(&refused),
+            Err("A hook stopped it: not now.".into())
+        );
+        let empty = json!({ "status": "empty", "message": "Nothing to compact." });
+        assert_eq!(compacted(&empty), Ok("Nothing to compact.".into()));
+        let done = json!({ "status": "ok", "message": "Compacted." });
+        assert_eq!(compacted(&done), Ok("Conversation compacted".into()));
+    }
 
     fn approval(session_id: &str, function_call_id: &str) -> Approval {
         Approval {

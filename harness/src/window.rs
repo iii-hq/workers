@@ -155,6 +155,61 @@ pub fn replayed(message: &Value) -> Option<Value> {
     serde_json::to_value(notice_message(&notice_data("", message))?).ok()
 }
 
+/// The [`MODEL_NOTICE`] kind of what the `post_session_start` hook said.
+pub const SESSION_START_NOTICE_KIND: &str = "session-start";
+
+/// Whether the model was never asked on this path: it holds no reply (an empty
+/// one is stored before the first request) and nothing the
+/// `post_session_start` hook said, which an earlier attempt may have stored.
+pub fn session_starts(entries: &[LoadedEntry]) -> bool {
+    !entries.iter().any(|e| {
+        matches!(e.message, Some(AgentMessage::Assistant(_)))
+            || e.custom.as_ref().is_some_and(|c| {
+                c.custom_type == MODEL_NOTICE
+                    && c.data.get("kind").and_then(Value::as_str) == Some(SESSION_START_NOTICE_KIND)
+            })
+    })
+}
+
+/// The [`MODEL_NOTICE`] kind of what the `post_folder_opened` hook said.
+pub const FOLDER_OPENED_NOTICE_KIND: &str = "folder-opened";
+
+/// The most the hooks of one such point may tell the model together, in
+/// characters.
+const SESSION_START_CHARS: usize = 10_000;
+
+/// What the `post_session_start` hooks said ([`hook_note`]).
+pub fn session_start_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "at the session's start")
+}
+
+/// What the `post_folder_opened` hooks said ([`hook_note`]).
+pub fn folder_opened_text(messages: &[Value]) -> Option<String> {
+    hook_note(messages, "that set this folder up")
+}
+
+/// What the hooks of a point said, under a line that names its source: the model reads it as a user message. Its text only, cut to
+/// [`SESSION_START_CHARS`]. It stays in the conversation, so an empty block, a
+/// stray call or a whole build log would fail this turn and every later one.
+fn hook_note(messages: &[Value], which: &str) -> Option<String> {
+    let texts = messages.iter().filter_map(|message| {
+        let data = notice_data("", &replayed(message)?);
+        let text = data["text"].as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    });
+    let said = texts.collect::<Vec<_>>().join("\n\n");
+    if said.is_empty() {
+        return None;
+    }
+    let kept = crate::functions::observer_deliver::truncate_chars(&said, SESSION_START_CHARS);
+    if kept != said {
+        tracing::warn!("cut what the hooks {which} said to {SESSION_START_CHARS} characters");
+    }
+    Some(format!(
+        "NOTE from a hook {which}, not from the person:\n{kept}"
+    ))
+}
+
 /// The latest [`MODEL_NOTICE`] text of `kind` still in `window`, if any: a
 /// notice a compaction summarized away no longer tells the model anything.
 pub fn latest_notice_text<'a>(
@@ -1159,6 +1214,46 @@ mod tests {
             ids(&build("s_test", &entries, 0, Some("r1"), Some("a2"))),
             ["u", "a1", "r1"]
         );
+    }
+
+    #[test]
+    fn a_session_starts_until_the_model_is_asked_or_the_hook_has_spoken() {
+        let mut entries = vec![msg("u", user("task"))];
+        let hook = json!({"role": "user", "content": [{"type": "text", "text": "A"}]});
+        entries.push(custom("n", MODEL_NOTICE, notice_data("hook", &hook)));
+        assert!(session_starts(&entries), "another notice is no start");
+        let mut told = entries.clone();
+        let start = notice_data(SESSION_START_NOTICE_KIND, &hook);
+        told.push(custom("s", MODEL_NOTICE, start));
+        assert!(!session_starts(&told));
+        entries.push(msg("a", reply("")));
+        assert!(!session_starts(&entries));
+    }
+
+    #[test]
+    fn what_the_start_hooks_say_is_one_text_the_model_can_take() {
+        let say = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let call = json!({"role": "user", "content": [
+            {"type": "function_call", "id": "c", "function_id": "a::b", "arguments": {}}]});
+        let nothing = [
+            say(" \n"),
+            call,
+            json!({"role": "user", "content": []}),
+            json!(1),
+        ];
+        assert_eq!(session_start_text(&nothing), None);
+        assert_eq!(session_start_text(&[]), None);
+
+        let mut messages = nothing.to_vec();
+        messages.extend([say("A"), say("B")]);
+        let text = session_start_text(&messages).unwrap();
+        let (source, said) = text.split_once('\n').unwrap();
+        assert!(source.contains("not from the person"), "{source}");
+        assert_eq!(said, "A\n\nB");
+
+        let long = session_start_text(&[say(&"é".repeat(SESSION_START_CHARS + 1))]).unwrap();
+        assert_eq!(long.matches('é').count(), SESSION_START_CHARS);
+        assert!(long.ends_with("(truncated)"), "the model sees the cut");
     }
 
     #[test]

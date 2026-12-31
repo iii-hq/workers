@@ -7,7 +7,7 @@ use crate::child_report::{Mode, Report};
 use crate::functions::ext_turn::tests::Stack;
 use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnReportRequest};
 use crate::types::turn::TurnStatus;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const REGISTRY: [&str; 4] = [
     "cc::harness::describe",
@@ -493,6 +493,97 @@ async fn an_effort_needs_the_harnesss_effort_control() {
     );
     assert!(message.contains("\"what\":\"thinking_level\""), "{message}");
     nothing_started(&stack);
+}
+
+/// The `pre_subagent` hook sees a task for another harness, whatever its role,
+/// and what it adds is typed there too: it passes the same check as the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_adds_to_a_task_for_another_harness_and_is_checked_like_it() {
+    let hooked = |added: Value| {
+        let answer = json!({ "mutations": { "append_task": added } });
+        async move {
+            let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+            on(stack, describe(true, true)).await
+        }
+    };
+    let stack = hooked(json!("Run the linter.")).await;
+    let message = json!({ "role": "custom", "custom_type": "x", "timestamp": 1,
+        "content": [{ "type": "text", "text": "Fix the form." }] });
+    started(spawn(&stack, task(json!({ "task": message }))).await);
+    let asked = &stack.calls("test::hook")[0];
+    assert_eq!(asked["subagent"]["task"], "Fix the form.", "{asked}");
+    assert_eq!(asked["subagent"]["harness"], "cc", "{asked}");
+    assert_eq!(asked["session_id"], "p", "{asked}");
+    let opening = stack.appended("s-new")[0]["message"].to_string();
+    assert!(opening.contains("Fix the form."), "{opening}");
+    assert!(opening.contains("Run the linter."), "{opening}");
+
+    let stack = hooked(json!("red: \u{1b}[31mno")).await;
+    refusal(spawn(&stack, task(json!({}))).await);
+    nothing_started(&stack);
+
+    // Not text: the sub-agent doesn't start without it.
+    let stack = hooked(json!([{ "type": "text", "text": "Run the linter." }])).await;
+    let message = refusal(spawn(&stack, task(json!({}))).await);
+    assert!(message.contains("must be a string"), "{message}");
+    nothing_started(&stack);
+}
+
+/// A Stop while the hook runs starts no sub-agent, and doesn't wait for a hook
+/// that never answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_the_hook_runs_starts_no_sub_agent() {
+    for answer in [
+        json!({}),
+        json!(crate::functions::ext_turn::tests::NO_REPLY),
+    ] {
+        let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+        let stack = on(stack, describe(true, true)).await;
+        stop_during_the_hook(&stack, "t_p");
+        // Less than a hook's own time limit.
+        let limit = std::time::Duration::from_secs(3);
+        let refused = tokio::time::timeout(limit, spawn(&stack, task(json!({}))))
+            .await
+            .expect("the stop doesn't wait for the hook");
+        assert_eq!(code_of(refused), "parent_stopping");
+        assert_eq!(stack.calls("test::hook").len(), 1);
+        assert!(stack.calls("cc::harness::models").is_empty());
+        nothing_started(&stack);
+    }
+}
+
+/// A direct spawn asks the hook too: without a turn, with the session it names
+/// as its parent. A refusal, or a Stop of that session while the hook runs,
+/// starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_spawn_asks_the_hook_and_heeds_a_stop() {
+    let deny = json!({ "decision": "deny", "reason": "Not during a release." });
+    for (answer, stopped, code) in [
+        (deny, false, "subagent_refused"),
+        (json!({}), true, "parent_stopping"),
+    ] {
+        let stack = Stack::with_hook(crate::hooks::HookPoint::PreSubagent, answer).await;
+        if stopped {
+            stop_during_the_hook(&stack, "p");
+        }
+        let request = json!({ "task": "Fix the form.", "model": "m", "parent_session_id": "p" });
+        let request: SpawnRequest = serde_json::from_value(request).unwrap();
+        let error = crate::functions::spawn::handle(&stack.deps, request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some(code), "{error}");
+        let asked = &stack.calls("test::hook")[0];
+        assert_eq!(asked["session_id"], "p", "{asked}");
+        assert!(asked.get("turn_id").is_none(), "{asked}");
+        assert_eq!(asked["subagent"]["task"], "Fix the form.", "{asked}");
+        nothing_started(&stack);
+    }
+}
+
+/// The person stops `stopped`, a turn or a session, while the hook runs.
+fn stop_during_the_hook(stack: &Stack, stopped: &str) {
+    let cancels = stack.deps.cancels.clone();
+    stack.data.lock().unwrap().stop_during = Some(("test::hook".into(), cancels, stopped.into()));
 }
 
 // Prevents: a parent link taken from a direct call's arguments (a guest's

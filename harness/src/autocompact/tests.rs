@@ -376,6 +376,7 @@ fn the_back_off_follows_the_outcome() {
     assert_eq!(set(Status::Empty, false, None), backoff("empty"));
     assert_eq!(set(Status::Busy, false, None), None);
     assert_eq!(set(Status::Cancelled, false, None), None);
+    assert_eq!(set(Status::Refused, false, None), backoff("refused"));
     let held = Backoff {
         at_tokens: 200_000,
         reason: "failed".into(),

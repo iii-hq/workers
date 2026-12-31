@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **A caller can decide before the summary.** `context::assemble` with
+  `options.defer_compaction: true` stops where it would summarise the head and
+  answers `compaction.status: "deferred"`, so the caller can ask somebody
+  first and call again. Nothing is reduced to fit then, so that answer's
+  `token_count` may be over `usable`. A call that would not summarise is
+  answered as before.
+
 ### Fixed
 
 - **A compaction keeps the last question when a notice came after it.** A

@@ -1012,6 +1012,7 @@ pub(crate) async fn inject(
         queued,
         deduplicated,
         reasoning: None,
+        model_kept: None,
     };
     // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
@@ -1198,7 +1199,7 @@ async fn queue_notification(
 
 /// The earlier send with this key: as it was noted, else as the session's
 /// turn runs it, when the harness died before noting it.
-async fn known_send(
+pub(super) async fn known_send(
     deps: &Deps,
     key: &str,
     session_id: Option<&str>,
@@ -1243,6 +1244,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         queued: None,
         deduplicated: None,
         reasoning: None,
+        model_kept: None,
         compaction: None,
     }
 }
@@ -2331,11 +2333,33 @@ pub(crate) async fn stop_with_deadline(
 ) -> Result<Option<StopResponse>, HarnessError> {
     let session_id = req.session_id.as_str();
     // Read before locking: an iii session's stop must not wait on its turn's lock.
-    if get_record(deps, session_id).await?.is_none() {
+    let Some(record) = get_record(deps, session_id).await? else {
         return Ok(None);
+    };
+    // One for a turn that is over stops nothing, not even for a moment. A turn's
+    // id is known only once its record is there.
+    if req.turn_id.as_ref().is_some_and(|id| *id != record.turn_id) {
+        return Ok(Some(StopResponse { stopping: false }));
     }
+    // Noted before the wait for the lock, which a turn that starts holds for
+    // seconds: a sub-agent on its way to this session must not start meanwhile.
+    let asked_at = deps.cancels.tick(None);
+    deps.cancels.note_stop(session_id, asked_at);
+    let stopped = stop_locked(deps, req, deadline_ms).await;
+    if !matches!(&stopped, Ok(StopResponse { stopping: true })) {
+        deps.cancels.forget_stop(session_id, asked_at);
+    }
+    stopped.map(Some)
+}
+
+async fn stop_locked(
+    deps: &Deps,
+    req: &StopRequest,
+    deadline_ms: i64,
+) -> Result<StopResponse, HarnessError> {
+    let session_id = req.session_id.as_str();
     let _guard = deps.locks.guard(session_id).await;
-    let answer = |stopping| Ok(Some(StopResponse { stopping }));
+    let answer = |stopping| Ok(StopResponse { stopping });
     let Some(record) = get_record(deps, session_id)
         .await?
         .filter(|r| r.status == TurnStatus::Running)

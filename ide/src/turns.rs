@@ -1949,13 +1949,17 @@ pub fn register(
     }
     // The harness hook observers stay pending until the harness registers
     // its hook functions; each lives as long as this worker's connection.
+    // `input`: the envelope is all they read, so the messages stay out of it.
     for (point, function_id) in [
         ("harness::hook::on-pre-turn", PRE_TURN_FN_ID),
         ("harness::hook::on-post-turn", POST_TURN_FN_ID),
     ] {
         iii.observe(
-            Source::function(point)
-                .args(json!({ "timeout_ms": SNAPSHOT_TIMEOUT_MS, "on_error": "fail_open" })),
+            Source::function(point).args(json!({
+                "timeout_ms": SNAPSHOT_TIMEOUT_MS,
+                "on_error": "fail_open",
+                "input": [],
+            })),
             function_id,
         );
     }
