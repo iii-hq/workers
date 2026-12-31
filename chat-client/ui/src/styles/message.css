@@ -206,6 +206,10 @@
   color: var(--color-ink-faint);
   cursor: pointer;
 }
+[data-iii-ui="chat-client"] .tc-tool--quick {
+  font-size: 15px;
+  line-height: 1;
+}
 [data-iii-ui="chat-client"] .tc-tool:hover,
 [data-iii-ui="chat-client"] .tc-tool[aria-expanded="true"] {
   background: var(--color-surface-hover);

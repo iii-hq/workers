@@ -123,8 +123,16 @@
   margin-left: 6px;
 }
 [data-iii-ui="chat-client"] .tc-composer__why {
-  padding: 6px 16px 0;
+  margin: 0;
+  padding: 0 18px 8px;
   color: var(--color-warn-strong);
+  font-size: var(--text-xs);
+}
+[data-iii-ui="chat-client"] .tc-menu__note {
+  max-width: 260px;
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--color-ink-faint);
   font-size: var(--text-xs);
 }
 [data-iii-ui="chat-client"] .tc-address {

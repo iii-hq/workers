@@ -1,6 +1,6 @@
 /** Channels and their people, and messages that are passed on. */
 import { expect, test } from 'vitest'
-import { message, open, person, pick, world } from './fake'
+import { message, open, person, world } from './fake'
 
 type Host = Awaited<ReturnType<typeof open>>['host']
 const bia = { name: 'bia', display_name: 'Bia Ramos' }
@@ -72,10 +72,11 @@ test('nobody is added to a direct message, or to a channel that one is not in', 
 
 test('a message is passed on: those chosen stand first, and it says where it went', async () => {
   const w = world()
-  const { host } = await open(w, { actionMenu: pick('Forward…', 'Forward…'), toast: () => true })
+  const { host } = await open(w, { toast: () => true })
   const forward = async (...to: string[]) => {
     await host.itemPress('messages', 'b', 'menu')
     await host.tick(20)
+    await press(host, 'menu-forward')
     for (const one of to) await press(host, `to-${one}`)
     const order = host.findAll({ type: 'ListRow' }).map((r) => String(r.props?.testTag))
     const first = order.filter((tag) => tag.startsWith('to-')).slice(0, to.length)

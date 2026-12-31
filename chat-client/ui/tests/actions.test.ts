@@ -18,30 +18,33 @@ const ids = (groups: { id: string }[][]) => groups.map((group) => group.map((a) 
 
 describe('the menu of a message', () => {
   it('of somebody else and of one’s own', () => {
-    expect(ids(menuOf(onMessage({})))).toEqual(['quote forward copy link', 'pin remind unread'])
-    expect(ids(menuOf(onMessage({ mine: true })))).toEqual(['edit', 'quote forward copy link', 'pin remind', 'delete'])
-    expect(barOf(onMessage({})).map((a) => a.id)).toEqual(['reply', 'save'])
+    expect(ids(menuOf(onMessage({})))).toEqual(['reply quote forward link copy', 'save remind pin unread'])
+    expect(ids(menuOf(onMessage({ mine: true })))).toEqual([
+      'reply quote forward link copy',
+      'save remind pin',
+      'edit delete',
+    ])
+    expect(barOf(onMessage({})).map((a) => a.id)).toEqual(['reply'])
   })
-  it('has what the buttons over it do, where a finger cannot reach them', () => {
-    expect(ids(menuOf(onMessage({}, { touch: true })))[0]).toBe('react reply save')
+  it('has the other reactions where a finger cannot reach the buttons over it', () => {
+    expect(ids(menuOf(onMessage({}, { touch: true })))[0]).toBe('react reply quote forward link copy')
   })
   it('where nothing can be written, and in a thread', () => {
-    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['forward copy link', 'remind'])
-    expect(barOf(onMessage({}, { canWrite: false })).map((a) => a.id)).toEqual(['save'])
+    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['forward link copy', 'save remind'])
+    expect(barOf(onMessage({}, { canWrite: false }))).toEqual([])
     expect(ids(menuOf(onMessage({ text: '' }, { actions: {} as MessageActions })))).toEqual([
       'quote forward link',
-      'pin remind',
+      'save remind pin',
     ])
   })
   it('on a machine that was not let in, and with a server that takes no pins', () => {
     const screen = { outside: true, status: { can: { pins: false } } } as Screen
-    expect(ids(menuOf(onMessage({}, { canWrite: false, screen })))).toEqual(['copy link', 'unread'])
+    expect(ids(menuOf(onMessage({}, { canWrite: false, screen })))).toEqual(['link copy', 'unread'])
     const old = { outside: false, status: { can: { pins: false } } } as Screen
     expect(ids(menuOf(onMessage({ mine: true }, { screen: old })))).toEqual([
-      'edit',
-      'quote forward copy link',
-      'remind',
-      'delete',
+      'reply quote forward link copy',
+      'save remind',
+      'edit delete',
     ])
   })
   it('of a deleted one has only the link to what stands under it', () => {

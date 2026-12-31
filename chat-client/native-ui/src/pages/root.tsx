@@ -34,7 +34,7 @@ import { useConversationMenu, useSectionMenu } from '../conversation-menu'
 import { fold, listOptions, setListOptions } from '../list-options'
 import { named } from '../names'
 import { dot } from '../own'
-import { firstName, LEAD } from '../parts'
+import { firstName } from '../parts'
 import {
   conversation,
   conversations,
@@ -60,6 +60,9 @@ import { textIn } from '../writing'
 import { ConversationView } from './conversation'
 import { OwnFace, OwnSheets } from './me'
 import { Setup } from './setup'
+
+/** The picture before a conversation, whose row has two lines. */
+const FACE = 40
 
 interface Line {
   key: string
@@ -322,7 +325,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
             selected={row.selected}
             onPress={(item: Line) => press(item.key)}
             onLongPress={(item: Line) => hold(item.key)}
-            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} status={row.active} size={LEAD} />}
+            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} status={row.active} size={FACE} />}
             trailing={
               <Row gap={8} align="center">
                 <Icon visible={row.draft} name="pencil" size={14} tone="faint" />

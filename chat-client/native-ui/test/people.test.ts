@@ -108,7 +108,7 @@ describe('who wrote', () => {
     }
     await host.itemLongPress('messages', 'm', 'author')
     await host.tick(20)
-    expect(host.menus).toHaveLength(1)
+    expect(host.prop('menu-sheet', 'open')).toBe(true)
   })
 })
 

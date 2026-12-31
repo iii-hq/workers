@@ -49,7 +49,7 @@ export interface OnMessage {
 }
 
 /** In the order they are listed, with a line between them. */
-const GROUPS = ['answer', 'change', 'pass', 'keep', 'delete'] as const
+const GROUPS = ['answer', 'keep', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -57,10 +57,8 @@ export interface MessageAction {
   /** Of the message: a pinned one shows how to unpin it. */
   icon(message: Message): ComponentType<{ size?: number }>
   group: (typeof GROUPS)[number]
-  /** A button that shows over the message. In the menu only where that is out of reach. */
+  /** A button over the message, too. */
   bar?: boolean
-  /** In the bar: it is on. */
-  on?(message: Message): boolean
   /** It is the submenu of moments to be reminded at, which does the rest. */
   reminds?: boolean
   when(on: OnMessage): boolean
@@ -91,28 +89,10 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: (on) => on.actions.reply?.(on.message),
   },
   {
-    id: 'save',
-    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
-    icon: (m) => (m.saved ? Bookmark : BookmarkPlus),
-    group: 'answer',
-    bar: true,
-    on: (m) => m.saved,
-    when: writes,
-    run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
-  },
-  {
-    id: 'edit',
-    label: 'Edit',
-    icon: () => PenLine,
-    group: 'change',
-    when: (on) => on.message.mine && on.canWrite,
-    run: (on) => on.actions.edit(on.message),
-  },
-  {
     id: 'quote',
     label: 'Quote',
     icon: () => MessageSquareQuote,
-    group: 'pass',
+    group: 'answer',
     when: (on) => on.canWrite,
     run: (on) => on.actions.quote(on.message),
   },
@@ -120,24 +100,15 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     id: 'forward',
     label: 'Forward…',
     icon: () => CornerDownRight,
-    group: 'pass',
+    group: 'answer',
     when: writes,
     run: (on) => on.actions.forward(on.message),
-  },
-  {
-    id: 'copy',
-    label: 'Copy text',
-    icon: () => Copy,
-    group: 'pass',
-    when: (on) => wordsOf(on.message) !== '',
-    run: (on) => copyText(wordsOf(on.message)),
-    done: 'Copied',
   },
   {
     id: 'link',
     label: 'Copy link',
     icon: () => Link,
-    group: 'pass',
+    group: 'answer',
     when: () => true,
     run: async ({ screen, message }) => {
       let copied = false
@@ -150,13 +121,21 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     done: 'Copied',
   },
   {
-    id: 'pin',
-    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
-    icon: (m) => (m.pinned ? PinOff : Pin),
+    id: 'copy',
+    label: 'Copy text',
+    icon: () => Copy,
+    group: 'answer',
+    when: (on) => wordsOf(on.message) !== '',
+    run: (on) => copyText(wordsOf(on.message)),
+    done: 'Copied',
+  },
+  {
+    id: 'save',
+    label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
+    icon: (m) => (m.saved ? Bookmark : BookmarkPlus),
     group: 'keep',
-    when: (on) => on.canWrite && on.screen.status.can.pins,
-    run: ({ screen, message: m }) =>
-      screen.act(() => screen.model.call('message::pin', { message: m.id, on: !m.pinned })),
+    when: writes,
+    run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
   },
   {
     id: 'remind',
@@ -168,6 +147,15 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: () => {},
   },
   {
+    id: 'pin',
+    label: (m) => (m.pinned ? 'Unpin' : 'Pin to channel'),
+    icon: (m) => (m.pinned ? PinOff : Pin),
+    group: 'keep',
+    when: (on) => on.canWrite && on.screen.status.can.pins,
+    run: ({ screen, message: m }) =>
+      screen.act(() => screen.model.call('message::pin', { message: m.id, on: !m.pinned })),
+  },
+  {
     id: 'unread',
     label: 'Mark unread from here',
     icon: () => EyeOff,
@@ -176,10 +164,18 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: (on) => on.actions.unread?.(on.message),
   },
   {
+    id: 'edit',
+    label: 'Edit',
+    icon: () => PenLine,
+    group: 'change',
+    when: (on) => on.message.mine && on.canWrite,
+    run: (on) => on.actions.edit(on.message),
+  },
+  {
     id: 'delete',
     label: 'Delete',
     icon: () => Trash2,
-    group: 'delete',
+    group: 'change',
     when: (on) => on.message.mine && on.canWrite,
     run: (on) => on.actions.remove(on.message),
   },
@@ -196,8 +192,6 @@ const allowed = (a: MessageAction, on: OnMessage) => (!on.message.deleted || a.i
 
 /** The menu of a message, by group. */
 export const menuOf = (on: OnMessage): MessageAction[][] =>
-  GROUPS.map((group) =>
-    MESSAGE_ACTIONS.filter((a) => a.group === group && (!a.bar || on.touch) && allowed(a, on)),
-  ).filter((g) => g.length > 0)
+  GROUPS.map((group) => MESSAGE_ACTIONS.filter((a) => a.group === group && allowed(a, on))).filter((g) => g.length > 0)
 
 export const barOf = (on: OnMessage): MessageAction[] => MESSAGE_ACTIONS.filter((a) => a.bar && allowed(a, on))

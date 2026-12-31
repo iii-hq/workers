@@ -19,18 +19,13 @@ const press = async (host: Host, tag: string) => {
   await host.press(tag)
   await host.tick(20)
 }
-const chips = (host: Host) =>
-  host
-    .findAll({ type: 'Chip' })
+/** What is offered over the field, each with what is said of it. */
+const offered = (host: Host) => {
+  const hints = host.findAll('hint').map((n) => n.props?.text)
+  return host
+    .findAll({ type: 'ListRow' })
     .filter((c) => String(c.props?.testTag).startsWith('choice-'))
-    .map((c) => c.props?.text)
-/** Answers the menus with the entries of these names. */
-const picks = (...labels: string[]) => {
-  const left = [...labels]
-  return (menu: { actions: { label: string }[] }) => {
-    const label = left.shift()
-    return menu.actions.findIndex((a) => a.label === label)
-  }
+    .map((c, i) => `${c.props?.title}: ${hints[i] ?? ''}`)
 }
 const draft = (text: string, more: Partial<DraftItem> = {}): DraftItem => ({
   conversation: 'general',
@@ -140,11 +135,12 @@ describe('a draft', () => {
   test('of a thread is one of its own', async () => {
     const w = world()
     w.drafts = [draft('to all'), draft('to them', { thread: 'a' })]
-    const { host, did } = await open(w, { actionMenu: picks('Reply in a thread') })
+    const { host, did } = await open(w)
     await into(host)
     expect(field(host)).toBe('to all')
     await host.itemPress('messages', 'a', 'menu')
     await host.tick(20)
+    await press(host, 'menu-reply')
     expect(field(host, 'reply')).toBe('to them')
     await type(host, 'to them, too', 'reply')
     await host.tick(PAUSE)
@@ -174,12 +170,17 @@ describe('what is offered over the field', () => {
     const { host } = await open(w)
     await into(host)
     await type(host, 'thanks @')
-    expect(chips(host)).toEqual(['@Bia', '@Caio Lima', '@channel, 2 people', '@here, 1 person'])
+    expect(offered(host)).toEqual([
+      'Bia: In this conversation',
+      'Caio Lima: In this conversation',
+      '@channel: Everyone here, 2 people',
+      '@here: Who is active now, 1 person',
+    ])
     await type(host, 'thanks @ca')
-    expect(chips(host)).toEqual(['@Caio Lima'])
+    expect(offered(host)).toEqual(['Caio Lima: In this conversation'])
     await press(host, 'choice-caio')
     expect(field(host)).toBe('thanks @caio ')
-    expect(chips(host)).toEqual([])
+    expect(offered(host)).toEqual([])
   })
 
   test('emoji, those of the team first and as a name', async () => {
@@ -188,7 +189,7 @@ describe('what is offered over the field', () => {
     const { host } = await open(w)
     await into(host)
     await type(host, 'done :ro')
-    expect(chips(host).slice(0, 2)).toEqual([':robot-team:', '🚀 rocket'])
+    expect(offered(host).slice(0, 2)).toEqual([':robot-team:: Team', ':rocket:: '])
     await press(host, 'choice-:robot-team:')
     expect(field(host)).toBe('done :robot-team: ')
   })
@@ -199,8 +200,9 @@ describe('what is offered over the field', () => {
     const { host } = await open(w)
     await into(host)
     await type(host, '/m')
-    expect(chips(host)).toEqual(['/me', '/msg', '/mute'])
-    expect(host.prop('over', 'text')).toBe('/me  Say what you do, in one line in italics')
+    expect(offered(host)[0]).toBe('/me: Say what you do, in one line in italics')
+    expect(offered(host).map((c) => c.split(':')[0])).toEqual(['/me', '/msg @ana', '/mute'])
+    expect(host.findAll('over')).toHaveLength(0)
     expect(host.prop('send', 'enabled')).toBe(false)
     await press(host, 'choice-me')
     expect(field(host)).toBe('/me ')
@@ -495,5 +497,62 @@ describe("the team's emoji", () => {
     w.emoji = []
     await say({ type: 'emoji' })
     expect(row('a')?.text).toContain('It is :lgtm: and')
+  })
+})
+
+describe('what stands around the field', () => {
+  test('who writes and the rule, only where a conversation has one', async () => {
+    const { host } = await open(world())
+    await into(host)
+    expect(host.findAll('tray')).toHaveLength(0)
+    await host.itemPress('conversations', 'dm')
+    await host.tick(20)
+    expect(host.findAll('tray')).toHaveLength(1)
+    expect(host.findAll({ type: 'Text' }).map((t) => t.props?.text)).toContain('Encrypted end to end')
+  })
+
+  test('a computer sends with its keys: Enter alone is a new line', async () => {
+    const { host, did } = await open(world())
+    await into(host)
+    await host.shortcut('mod+enter')
+    expect(did('message::send')).toEqual([])
+    await type(host, 'by hand')
+    await host.shortcut('mod+enter')
+    await host.tick(20)
+    expect(did('message::send')).toMatchObject([{ conversation: 'general', text: 'by hand' }])
+  })
+
+  test('what is said of a command stands under its name where there is little room', async () => {
+    const { host } = await open(world())
+    await into(host)
+    await host.env({ width: 1280, windowClass: 'wide' })
+    await type(host, '/m')
+    const me = () => host.findAll('choice-me')[0].props
+    expect([me()?.title, me()?.subtitle]).toEqual(['/me', ''])
+    await host.env({ width: 390, windowClass: 'compact' })
+    expect([me()?.title, me()?.subtitle]).toEqual(['/me', 'Say what you do, in one line in italics'])
+  })
+
+  test('how much room is left, when it is little, and nothing goes that is too long', async () => {
+    const { host, did } = await open(world())
+    await into(host)
+    await type(host, 'a'.repeat(9000))
+    expect(host.prop('left', 'visible')).toBe(false)
+    await type(host, 'a'.repeat(11_990))
+    expect([host.prop('left', 'visible'), host.prop('left', 'text')]).toEqual([true, '10 left'])
+    // An emoji is one letter, as the worker counts them.
+    await type(host, `${'a'.repeat(11_990)}${'👍'.repeat(10)}`)
+    expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['0 left', true])
+    await type(host, 'a'.repeat(12_001))
+    expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['-1 left', false])
+    // Of a command, what others will read of it.
+    await type(host, `/me ${'a'.repeat(12_000)}`)
+    expect([host.prop('left', 'text'), host.prop('send', 'enabled')]).toEqual(['0 left', true])
+    // What is no command goes as a message, but not when it is too long for one.
+    const sent = did('message::send').length
+    await type(host, `/nothing ${'a'.repeat(12_001)}`)
+    await host.press('as-message')
+    await host.tick(20)
+    expect(did('message::send')).toHaveLength(sent)
   })
 })
