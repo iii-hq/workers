@@ -4051,9 +4051,10 @@ async fn drain_queued_best_effort(
     })
     .await;
     // What the turn answered already asked nothing of the one these start. A second
-    // sweep adds to the first.
+    // sweep adds to the first, and before a turn of their own the record says whether a
+    // person let them go ([`alone::start_waiting`]).
     let unanswered = sweep != Sweep::OwnTurn && (failure.is_some() || record.continues);
-    record.asked_now &= unanswered || sweep == Sweep::Second;
+    record.asked_now &= unanswered || sweep != Sweep::First;
     // Nor did a stopped one, whose message is not carried on. What came after the stop
     // says so itself.
     let stopped = record.stopped_at.is_some() && sweep == Sweep::First;
@@ -4062,7 +4063,7 @@ async fn drain_queued_best_effort(
     if sweep == Sweep::OwnTurn {
         // Whatever Stop came before: they go on because the person let them.
         record.options.carry_on = rows.iter().any(|row| row.carry_on);
-        record.asked_now = rows
+        record.asked_now |= rows
             .iter()
             .any(|row| row.written_at.is_some() && !row.carry_on);
     }
@@ -4119,10 +4120,15 @@ async fn reseed_after_finalize_drain(
     deps: &Deps,
     record: &mut TurnRecord,
 ) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
     if record.queue_next {
+        if record.asked_now {
+            // For the message of the turn that ended, not for the next one.
+            record.asked_now = false;
+            crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+        }
         return alone::go_on(deps, record).await;
     }
-    let cfg = deps.cfg().await;
     // Carry the finalized turn's lineage onto the reseeded one: it is the same
     // session continuing, so its depth still counts against the spawn budget
     // and its console nesting must not flatten.

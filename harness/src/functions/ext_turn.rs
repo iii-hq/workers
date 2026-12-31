@@ -2814,8 +2814,9 @@ async fn start_queued(
         // Nobody sits in front of news.
         opts.carry_on |= row.channel == Some(DeliveryChannel::Notification)
             && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
-        // Held, it would hold what somebody wrote after it too.
-        opts.asked_now = queued.iter().any(wants_an_answer_now);
+        // Held, it would hold what somebody wrote after it too. And whoever let it go is
+        // there.
+        opts.asked_now = asked_at.is_some() || queued.iter().any(wants_an_answer_now);
         let (next, failed) = launch(
             deps,
             &target,
