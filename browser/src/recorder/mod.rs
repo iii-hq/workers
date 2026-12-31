@@ -4,7 +4,10 @@
 //!   lasts as long as the recording did;
 //! - [`encoder`] is ffmpeg: the film while it is made, the video at the end;
 //! - [`library`] keeps the videos until somebody decides about them;
-//! - [`keep`] puts one in Storage.
+//! - [`marks`] draws where somebody pressed into the film;
+//! - [`moments`] says what was done on the page, and when in the film;
+//! - [`keep`] puts one in Storage;
+//! - [`starter`] says who began one.
 //!
 //! A recording takes the pictures from the tab's own channel of frames, as
 //! any viewer does, and holds the screencast on while it lasts. It runs on
@@ -15,11 +18,14 @@ pub mod clock;
 pub mod encoder;
 pub mod keep;
 pub mod library;
+pub mod marks;
+pub mod moments;
+pub mod starter;
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -32,6 +38,9 @@ use crate::events::RecordingChange;
 use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
 use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
+use marks::{Marked, Marks};
+use moments::Moments;
+use starter::{StartedBy, Starter};
 
 /// The longest `requested_by` and title a record keeps.
 const LABEL_CHARS: usize = 200;
@@ -74,13 +83,19 @@ pub struct Plan {
     pub url: String,
     pub incognito: bool,
     pub requested_by: Option<String>,
+    pub by: Starter,
+    /// The same for whoever reads the recording.
+    pub started_by: StartedBy,
 }
 
 /// A recording under way. Dropping it stops it.
 pub struct Recording {
     pub info: RecordingInfo,
+    by: Starter,
     /// The process to look at when a recording goes wrong.
     pub ffmpeg_pid: Option<u32>,
+    /// What the film is told of. Gone with the film.
+    pub marks: Weak<Marks>,
     library: Arc<Library>,
     stop: watch::Sender<Option<Instant>>,
     outcome: Outcome,
@@ -130,6 +145,8 @@ impl Recording {
             url: (!plan.incognito).then_some(plan.url),
             incognito: plan.incognito,
             requested_by: plan.requested_by.as_deref().and_then(label),
+            started_by: Some(plan.started_by),
+            taps_drawn: true,
             started_ms: now_ms(),
             ended_ms: None,
             duration_ms: 0,
@@ -142,14 +159,16 @@ impl Recording {
             missing: false,
         };
         let encoded = Arc::new(AtomicU64::new(0));
+        let moments = Arc::new(Moments::new(plan.incognito));
         let running = Running {
             began: Instant::now(),
             encoded: encoded.clone(),
+            moments: moments.clone(),
             place,
         };
         library.begin(info.clone(), running)?;
         let film = library.film_path(&id);
-        let (encoding, mut feed) = ffmpeg
+        let (encoding, feed) = ffmpeg
             .encode(plan.format, size, &film, encoded.clone())
             .inspect_err(|_| library.forget(&id))?;
         if !plan.incognito {
@@ -161,11 +180,21 @@ impl Recording {
             });
         }
 
+        // An agent's film never tells what a person presses, whoever has the page: on a
+        // keypad that the page draws it may be a PIN, which the page itself never shows.
+        // To show an agent something, they record it themselves.
+        let tells_of_a_person = plan.by == Starter::Person;
+        let marks = Marks::new(tells_of_a_person, moments.clone());
+        let is_told = Arc::downgrade(&marks);
+        let mut feed = Marked::new(feed, marks, {
+            let (library, id) = (library.clone(), id.clone());
+            move || library.draws_no_taps(&id)
+        });
         let ffmpeg_pid = encoding.pid();
         let (stop, stopped) = watch::channel(None);
         let (done, outcome) = watch::channel(None);
-        library.changed(&id, &info.session_id, RecordingChange::Started);
-        library.follow(&info.session_id, outcome.clone());
+        library.changed(&info, RecordingChange::Started);
+        library.follow(&info, &plan.by, outcome.clone());
         let keeper = library.clone();
         tokio::spawn(async move {
             let mut released = Some(released);
@@ -183,6 +212,7 @@ impl Recording {
                     // Asked to stop, and ffmpeg does not even take the picture
                     // it is being given.
                     _ = overdue(stopped.clone(), &left) => false,
+                    never = library.saves(&id, &moments) => match never {},
                 };
                 // The end of its input is what tells ffmpeg to finish.
                 drop(feed);
@@ -219,7 +249,9 @@ impl Recording {
         });
         Ok(Self {
             info,
+            by: plan.by,
             ffmpeg_pid,
+            marks: is_told,
             library: keeper,
             stop,
             outcome,
@@ -232,15 +264,19 @@ impl Recording {
     }
 
     /// Stop, and wait for the video. A video cut short is an error, which
-    /// says what was kept of it.
-    pub async fn stop(self) -> Result<RecordingInfo, String> {
-        self.library.take_outcome(&self.info.session_id);
+    /// says what was kept of it. Unless it `is_theirs` who stops it, the one who
+    /// began it can still ask for it.
+    pub async fn stop(self, is_theirs: bool) -> Result<RecordingInfo, String> {
+        self.library.told(&self.info.recording_id, is_theirs);
         self.close().await
     }
 
     /// The same when nobody asked: the tab closed. The next stop of that
     /// tab is still told how it came out.
     pub async fn close(self) -> Result<RecordingInfo, String> {
+        if let Some(marks) = self.marks.upgrade() {
+            marks.stops();
+        }
         let _ = self.stop.send(Some(Instant::now()));
         came_out(self.outcome.clone()).await
     }
@@ -365,6 +401,7 @@ impl Sessions {
         format: Option<&str>,
         path: Option<&str>,
         requested_by: Option<String>,
+        by: &Starter,
     ) -> Result<RecordingInfo, String> {
         let path = path.map(|p| check_path(p, &self.recordings)).transpose()?;
         let format = Format::choose(format, path.as_deref())?;
@@ -407,6 +444,8 @@ impl Sessions {
             url: session.tab.url(),
             incognito: session.incognito,
             requested_by,
+            by: by.clone(),
+            started_by: self.shown_starter(by),
         };
         let recording =
             Recording::start(self.recordings.clone(), ffmpeg, plan, frames, released).await;
@@ -417,21 +456,53 @@ impl Sessions {
                 return Err(error);
             }
         };
+        session.tab.is_filmed(recording.marks.clone());
         let info = recording.info.clone();
         *slot = Some(recording);
+        drop(slot);
+        self.learn_starter(&info, by);
         Ok(info)
     }
 
     /// Stop a tab's recording and wait for its video. One that ended because
-    /// the tab closed is told once too. None when there was none.
-    pub async fn stop_recording(&self, session_id: &str) -> Option<Result<RecordingInfo, String>> {
-        let running = match self.get(session_id) {
-            Some(session) => session.recording.lock().await.take(),
+    /// the tab closed is told once too, and to who began it also when somebody
+    /// else stopped it. None when there was none.
+    pub async fn stop_recording(
+        &self,
+        session_id: &str,
+        by: &Starter,
+    ) -> Option<Result<RecordingInfo, String>> {
+        let is_theirs = |starter: &Starter| self.is_same_starter(starter, by);
+        let session = self.get(session_id);
+        let mut running = match &session {
+            Some(session) => Some(session.recording.lock().await),
             None => None,
         };
-        match running {
-            Some(recording) => Some(recording.stop().await),
-            None => Some(came_out(self.recordings.take_outcome(session_id)?).await),
+        let now = running.as_deref().and_then(Option::as_ref);
+        let of_another = now.filter(|recording| !is_theirs(&recording.by));
+        // An agent asks for the one it began, which somebody stopped meanwhile.
+        // They may have begun another, which is not its to end. A person ends what
+        // they see.
+        if let (Some(other), Starter::Agent(_)) = (of_another, by)
+            && let Some(outcome) =
+                self.recordings
+                    .own_outcome(session_id, is_theirs, Some(&other.info.recording_id))
+        {
+            drop(running);
+            return Some(came_out(outcome).await);
         }
+        let recording = running.as_deref_mut().and_then(Option::take);
+        drop(running);
+        if let Some(recording) = recording {
+            let is_theirs = is_theirs(&recording.by);
+            return Some(recording.stop(is_theirs).await);
+        }
+        let own = match by {
+            Starter::Agent(_) => self.recordings.own_outcome(session_id, is_theirs, None),
+            // What closed last is what they saw, whoever began it.
+            Starter::Person => None,
+        };
+        let outcome = own.or_else(|| self.recordings.untold_outcome(session_id, is_theirs))?;
+        Some(came_out(outcome).await)
     }
 }

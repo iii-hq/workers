@@ -413,6 +413,7 @@ async function releaseHeldScheduleCalls(host: Host, sessionId: string): Promise<
         session_id: sessionId,
         function_call_id: callId,
         decision: 'allow',
+        ...(typeof row.pending_at === 'number' ? { pending_at: row.pending_at } : {}),
       })
     }
   } catch {

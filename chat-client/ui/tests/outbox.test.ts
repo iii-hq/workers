@@ -49,6 +49,14 @@ const message = (id: string, more: Partial<Message> = {}): Message => ({
   error: null,
   outbox_id: null,
   doubt: null,
+  also: false,
+  me: false,
+  previews: [],
+  forward: null,
+  app: null,
+  pinned: null,
+  saved: false,
+  reminder: null,
   ...more,
 })
 
@@ -122,6 +130,30 @@ beforeEach(() => {
     removeEventListener() {},
     visibilityState: 'visible',
   })
+})
+
+describe('an answer that also goes to the conversation', () => {
+  it('waits in both, and says so to the worker', async () => {
+    const { model, sent, texts } = await started(() => new Promise(() => {}))
+    model.send({ conversation: 'c', thread: 'r', also: true, text: 'Both', files: [] })
+    model.send({ conversation: 'c', thread: 'r', also: false, text: 'Only there', files: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(texts()).toEqual(['Both (waiting)'])
+    expect(sent[0]).toMatchObject({ thread: 'r', also: true })
+  })
+})
+
+it('goes to the first message since a day, else to the last one', async () => {
+  const { model, answers } = await started(async () => ({ message: null }))
+  answers['message::list'] = {
+    messages: [message('a', { at: 10 }), message('b', { at: 20, seq: 2 }), message('d', { at: 40, seq: 3 })],
+    more_before: false,
+    more_after: false,
+  }
+  await model.since('c', 15)
+  expect(model.state.talks.c?.focus?.id).toBe('b')
+  await model.since('c', 50)
+  expect(model.state.talks.c?.focus?.id).toBe('d')
 })
 
 describe('what was sent and is not there yet', () => {
@@ -246,5 +278,52 @@ describe('what the others and the worker say meanwhile', () => {
     expect(model.state.status).toMatchObject({ stage: 'ready', online: true })
     hear({ type: 'status', status: { ...status, stage: 'removed' } })
     expect(model.state.status?.stage).toBe('removed')
+  })
+})
+
+describe('another team on this machine', () => {
+  it('shows nothing of the one before, nor what was asked of it', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    const ids = () => model.state.conversations?.map((c) => c.id) ?? null
+    answers['conversation::list'] = { conversations: [{ id: 'c' }] }
+    hear({ type: 'lists' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids()).toEqual(['c'])
+
+    let late: (value: unknown) => void = () => {}
+    answers['conversation::list'] = new Promise((ok) => {
+      late = ok
+    })
+    hear({ type: 'lists' })
+    answers['conversation::list'] = { conversations: [{ id: 'd' }] }
+    hear({ type: 'status', status: { ...status, team: { id: 't2', name: 'Other' } } })
+    expect(ids()).toBeNull()
+    expect(model.state.talks).toEqual({})
+    late({ conversations: [{ id: 'c' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids()).toEqual(['d'])
+  })
+
+  it('nothing stays when a machine that comes back to the page reads that it was turned away', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    answers['conversation::list'] = { conversations: [{ id: 'c' }] }
+    hear({ type: 'lists' })
+    await vi.advanceTimersByTimeAsync(0)
+    answers.status = { ...status, stage: 'refused' }
+    await model.refresh()
+    expect(model.state.conversations).toBeNull()
+  })
+
+  it('a list that comes after this machine was turned away is not kept', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    let late: (value: unknown) => void = () => {}
+    answers['conversation::list'] = new Promise((ok) => {
+      late = ok
+    })
+    hear({ type: 'lists' })
+    hear({ type: 'status', status: { ...status, stage: 'refused' } })
+    late({ conversations: [{ id: 'c' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.conversations).toBeNull()
   })
 })

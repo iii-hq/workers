@@ -12,26 +12,34 @@ import {
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Conversation as ConversationInfo } from './api'
-import { Conversation, Thread } from './conversation'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
+import { Conversation } from './conversation'
+import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
+import { askLink } from './link-chip'
+import { type LinkTo, linkTo, pageAlone } from './links'
+import { listOptions } from './list-options'
+import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
-import { listed } from './order'
-import { Details, Machines, PersonPanel, Team } from './panels'
+import { beside } from './panels'
 import { say } from './say'
-import { type Screen, ScreenContext, type Side } from './screen'
+import { type Screen, ScreenContext, type Side, WIDE } from './screen'
+import { forgetSearches, useFind } from './search'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { TakenOut, TakenOutOfOpen } from './taken-out'
 import { askedToJoin, hostOf } from './team'
-import { Threads } from './threads'
+import { VIEWS } from './views'
+import { usePlace } from './when'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
 const ONE_COLUMN = 640
 const TWO_COLUMNS = 1000
 
 const NONE: readonly ConversationInfo[] = []
+const MACHINES: Side = { is: 'machines' }
 
 /** Where the hands are, a caret is welcome; on a phone it would open the keyboard. */
 const typing = () => matchMedia('(pointer: fine)').matches
@@ -74,15 +82,27 @@ export function ChatPage({
   /** On a narrow screen, whether the list is in front. */
   const [listing, setListing] = useState(true)
   const [searching, setSearching] = useState(0)
+  const find = useFind()
+  const { change: look } = find
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
+  const [question, setQuestion] = useState<ReactNode>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   /** What had the focus before a panel or a dialog took it. */
   const before = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    model.onForget = forgetDrafts
+    model.onForget = () => {
+      forgetDrafts()
+      forgetSearches()
+      forgetPictures()
+    }
   }, [model])
+
+  const clock = usePlace()
+  useEffect(() => {
+    model.clock = clock
+  }, [model, clock.zone, clock.hour12])
 
   const remember = useCallback(() => {
     const focused = document.activeElement
@@ -134,16 +154,17 @@ export function ChatPage({
     }
   }, [])
 
+  const both = !narrow && !medium
   const openConversation = useCallback(
-    (id: string, message?: string) => {
+    (id: string, message?: string, stay?: boolean) => {
       setFailure(null)
       setSelected(id)
       setListing(false)
-      setSideState(null)
+      if (!stay || !both) setSideState(null)
       before.current = null
       void model.open(id, message)
     },
-    [model, setSelected],
+    [model, setSelected, both],
   )
   const openDirect = useCallback(
     async (name: string) => {
@@ -152,7 +173,24 @@ export function ChatPage({
     },
     [model, openConversation],
   )
-  const openThread = useCallback((id: string) => setSide({ is: 'thread', id }), [setSide])
+  const ask = useCallback(
+    (next: ReactNode | null) => {
+      if (next) remember()
+      else comeBack()
+      setQuestion(next)
+    },
+    [remember, comeBack],
+  )
+  const openThread = useCallback((id: string, message?: string) => setSide({ is: 'thread', id, message }), [setSide])
+  const openLink = useCallback(
+    (to: LinkTo) =>
+      act(async () => {
+        const { conversation, message, thread } = await askLink(model, to)
+        openConversation(conversation, thread ?? message ?? undefined)
+        if (thread) openThread(thread, message ?? undefined)
+      }),
+    [act, model, openConversation, openThread],
+  )
   const openPerson = useCallback((name: string) => setSide({ is: 'person', name }), [setSide])
 
   // The team's link asks for a yes, once this machine's teams are known and nothing else waits for one.
@@ -162,8 +200,32 @@ export function ChatPage({
   const joining = asked && !waits && status.team?.id !== hostOf(asked) ? asked : null
 
   // The conversation of before, else the one everyone is in.
-  const ready = status?.stage === 'ready' && !recovery && !joining && known !== null
-  const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
+  const outside = onlyLooks(status)
+  const [lettingIn, setLettingIn] = useState(false)
+  const letIn = useCallback(() => setLettingIn(true), [])
+  // What was open beside the chat, and the ways in, are of where the machine stood before.
+  const place = `${status?.team?.id} ${outside}`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another place closes them
+  useEffect(() => {
+    setLettingIn(false)
+    setSideState(null)
+  }, [place])
+  const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
+  // Somebody took the person out of what is on screen. They are not taken elsewhere: here is where they are told.
+  const out = useChat(model, (s) => s.out.find((c) => c.id === selected))
+  // An open channel can still be read.
+  const lost = out && !conversations.some((c) => c.id === out.id) ? out : undefined
+  useEffect(() => {
+    if (lost) setSideState((now) => (now?.is === 'thread' ? null : now))
+  }, [lost])
+  const shown = useRef(selected)
+  useEffect(() => {
+    if (shown.current && shown.current !== selected) model.toldOut(shown.current)
+    shown.current = selected
+  }, [selected, model])
+  const current = lost
+    ? undefined
+    : (conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0])
   const currentId = current?.id
   useEffect(() => {
     if (ready && currentId && !model.state.talks[currentId]) void model.open(currentId)
@@ -174,19 +236,41 @@ export function ChatPage({
   useEffect(() => {
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
-    const wanted = panelContext.context as {
-      conversation?: string
-      message?: string
-      thread?: string | null
-      machines?: boolean
-    } | null
-    if (wanted?.machines) setSide({ is: 'machines' })
-    if (typeof wanted?.conversation !== 'string') return
-    openConversation(wanted.conversation, wanted.thread ?? wanted.message)
-    if (wanted.thread) openThread(wanted.thread)
-  }, [ready, panelContext, openConversation, openThread, setSide])
+    const wanted = panelContext.context as { machines?: boolean; view?: string } | null
+    // It was asked for once: a page that is loaded again stays where the person went since.
+    const opened = () => {
+      const alone = pageAlone(location.hash)
+      if (alone) history.replaceState(history.state, '', alone)
+    }
+    const view = VIEWS.find((v) => v.id === wanted?.view)?.side ?? (wanted?.machines && !outside ? MACHINES : null)
+    if (view) {
+      setSide(view)
+      opened()
+    }
+    // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
+    const to = linkTo(wanted)
+    if (!to) return
+    const { conversation } = to
+    const known = conversations.some((c) => c.id === conversation)
+    if (conversation && known && !to.message) {
+      openConversation(conversation)
+      if (to.thread) openThread(to.thread)
+      opened()
+      return
+    }
+    void openLink(to).then((found) => {
+      if (found) opened()
+      // What a notice was about can be deleted by now; the conversation is still the one that was asked for.
+      if (found || !conversation || !known) return
+      setSelected(conversation)
+      setListing(false)
+      void model.open(conversation)
+      opened()
+    })
+  }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
   const search = useCallback(() => {
+    look({ open: true })
     setListing(true)
     setSearching((n) => n + 1)
     setSideState((now) => (narrow ? null : now))
@@ -200,16 +284,19 @@ export function ChatPage({
         if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
       })
     enter(20)
-  }, [narrow])
+  }, [narrow, look])
   const step = useCallback(
     (by: 1 | -1) => {
-      const { channels, directs } = listed(conversations, currentId ?? null)
-      const all = [...channels, ...directs]
+      // As the list shows them now, in its order.
+      const options = listOptions()
+      const here = currentId ?? null
+      const parts = listed(conversations, model.state.sections, options, here)
+      const all = parts.flatMap((part) => rowsOf(part, options.folded, here))
       const at = all.findIndex((c) => c.id === currentId)
       const next = all[(at + by + all.length) % all.length]
       if (next && next.id !== currentId) openConversation(next.id)
     },
-    [conversations, currentId, openConversation],
+    [conversations, currentId, model, openConversation],
   )
 
   useEffect(
@@ -221,11 +308,16 @@ export function ChatPage({
           run: search,
           enabled: () => ready,
         },
-        { id: 'threads', title: 'Your threads', run: () => setSide({ is: 'threads' }), enabled: () => ready },
-        { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready },
-        { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready },
+        ...VIEWS.map(({ id, command, side }) => ({
+          id,
+          title: command,
+          run: () => setSide(side),
+          enabled: () => ready,
+        })),
+        { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready && !outside },
+        { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready && !outside },
       ]),
-    [commands, ready, search, setSide, openDialog],
+    [commands, ready, outside, search, setSide, openDialog],
   )
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     // Menus and dialogs are drawn elsewhere and have keys of their own.
@@ -253,11 +345,16 @@ export function ChatPage({
         people,
         conversations,
         narrow,
+        outside,
+        letIn,
         openConversation,
         openThread,
+        openLink,
         openPerson,
         openDirect,
         show: setSide,
+        create: openDialog,
+        ask,
         act,
       },
     [
@@ -268,11 +365,16 @@ export function ChatPage({
       people,
       conversations,
       narrow,
+      outside,
+      letIn,
       openConversation,
       openThread,
+      openLink,
       openPerson,
       openDirect,
       setSide,
+      openDialog,
+      ask,
       act,
     ],
   )
@@ -281,25 +383,13 @@ export function ChatPage({
     setDialog(null)
     openConversation(c.id)
   }
-  const sidePanel = !side ? null : side.is === 'thread' ? (
-    <Thread id={side.id} key={side.id} onClose={closeSide} visible={visible} />
-  ) : side.is === 'threads' ? (
-    <Threads onClose={closeSide} />
-  ) : side.is === 'details' ? (
-    current ? (
-      <Details conversation={current} onClose={closeSide} />
-    ) : null
-  ) : side.is === 'team' ? (
-    <Team onClose={closeSide} />
-  ) : side.is === 'machines' ? (
-    <Machines onClose={closeSide} />
-  ) : (
-    <PersonPanel key={side.name} name={side.name} onClose={closeSide} />
-  )
+  const sidePanel = side ? beside(side, { conversation: current, visible, onClose: closeSide }) : null
 
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
-  const showTalk = narrow ? !listing && !showSide : !(medium && showSide)
+  const wide = side !== null && WIDE.has(side.is) ? side.is : null
+  const alone = medium || wide !== null
+  const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
 
   return (
     // A recording of the console never holds the chat.
@@ -311,9 +401,11 @@ export function ChatPage({
               <IconButton label="Team" onClick={() => setSide({ is: 'team' })} size="sm">
                 <Users size={16} />
               </IconButton>
-              <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
-                <Laptop size={16} />
-              </IconButton>
+              {outside ? null : (
+                <IconButton label="Your machines" onClick={() => setSide({ is: 'machines' })} size="sm">
+                  <Laptop size={16} />
+                </IconButton>
+              )}
             </>
           ) : null
         }
@@ -325,7 +417,7 @@ export function ChatPage({
       {status && !connected ? (
         <StatusPanel
           className="tc-offline"
-          detail={ready ? 'What you write waits here and goes out by itself.' : undefined}
+          detail={ready && !outside ? 'What you write waits here and goes out by itself.' : undefined}
           headline={`No connection to ${status.machine || 'your machine'}`}
           icon={<WifiOff size={16} />}
           role="status"
@@ -334,12 +426,39 @@ export function ChatPage({
       ) : ready && status && !status.online ? (
         <StatusPanel
           className="tc-offline"
-          detail="You can read and write; messages go out when the team's server is back."
+          detail={
+            outside
+              ? "You read what this machine has; it can be let in when the team's server is back."
+              : "You can read and write; messages go out when the team's server is back."
+          }
           headline="Offline"
           icon={<WifiOff size={16} />}
           role="status"
           variant="warn"
         />
+      ) : ready && status && outside ? (
+        <StatusPanel
+          action={
+            <Button onClick={letIn} size="sm" variant="secondary">
+              Other ways
+            </Button>
+          }
+          className="tc-offline"
+          detail={
+            <>
+              Open Team chat on another machine of yours, see that it shows{' '}
+              <strong className="tc-pairing">{status.pairing_code}</strong>, and let this one in.
+              {status.locked ? ` ${lockedWords(status)} ${status.locked === 1 ? 'opens' : 'open'} then, too.` : ''}
+            </>
+          }
+          headline="You can read here, not write yet"
+          icon={<Laptop size={16} />}
+          role="status"
+          variant="warn"
+        />
+      ) : null}
+      {ready && out && !lost ? (
+        <TakenOutOfOpen conversation={out} model={model} onSeen={() => model.toldOut(out.id)} show={setSide} />
       ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
         {failure ? (
@@ -388,13 +507,18 @@ export function ChatPage({
             <PageBody side={panelSide}>
               {showList ? (
                 <Sidebar
-                  onNewChannel={() => openDialog('channel')}
-                  onNewDirect={() => openDialog('direct')}
+                  find={find}
                   onSearch={search}
+                  open={side?.is ?? null}
                   searching={searching}
-                  selected={narrow ? null : (currentId ?? null)}
+                  selected={showTalk ? (currentId ?? null) : null}
                   side={panelSide}
                 />
+              ) : null}
+              {showTalk && lost ? (
+                <PageMain>
+                  <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                </PageMain>
               ) : null}
               {showTalk && current ? (
                 <PageMain>
@@ -414,12 +538,20 @@ export function ChatPage({
                 <PageMain>{sidePanel}</PageMain>
               )}
             </PageBody>
+            {question}
             {dialog === 'channel' ? <NewChannel onClose={closeDialog} onMade={made} /> : null}
             {dialog === 'direct' ? <NewDirect onClose={closeDialog} onMade={made} /> : null}
           </ScreenContext.Provider>
         ) : (
           <PageMain>
-            <Setup model={model} recovery={recovery} status={status} />
+            <Setup
+              model={model}
+              onBack={outside ? () => setLettingIn(false) : undefined}
+              onSignIn={() => host.panels?.open({ pageId: 'iii-cloud' })}
+              recovery={recovery}
+              status={status}
+              visible={visible}
+            />
           </PageMain>
         )}
       </div>

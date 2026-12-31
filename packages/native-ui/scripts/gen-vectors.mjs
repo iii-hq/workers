@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
- * vectors/surface.json and vectors/parts.json: what the hosts' own code for
- * these rules of catalog.json must find, worked out by the reference
- * implementations here (region's and surface's are in src/surface.mjs, those
- * of parts in src/parts.mjs and its cases in parts-vectors.mjs).
+ * vectors/surface.json, vectors/parts.json, vectors/screen.json and
+ * vectors/files.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs, those of parts in
+ * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
+ * screen-vectors.mjs, those of the person's files in
+ * src/testing/person-files.mjs and its cases in files-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -148,6 +151,79 @@
  *     hidden, the ids of children with visible false; height, the node's
  *     own. place: which layout holds, how tall its rows are together, and
  *     the tiles in its order, before they are rounded to pixels.
+ * screen.json, `remoteScreen` (foot, drag, sight) and `media.mark`: an
+ *   object, a list of cases for each rule. Lengths in dp, times in ms,
+ *   rectangles [x, y, w, h], colours #rrggbb. A key that isn't there: the
+ *   case has none. Doubles compare within 1e-6, colours within 2 of each of
+ *   r, g and b.
+ *   drags: [{name, slop, hold?, path: [[ms, [x, y] of each finger that is
+ *     down...]], says: [[ms, "up" | "down"]]}], remoteScreen.drag. No finger
+ *     at a time: the last is off, and what follows is another gesture. hold:
+ *     how long a finger rests to be a long press, for a script that listens
+ *     to it. says: at which of those times the event comes. A host whose
+ *     slop is its platform's gives its own code this one.
+ *   feet: [{name, foot, height, is}], the prop as it came, the node's height
+ *     and how high the foot is.
+ *   rows: [{name, box: [w, h], picture: [w, h], region, place}], the row the
+ *     foot goes on from: box is the page's, picture in px, region what is in
+ *     view (placed as region.json has it; null: the whole picture). place:
+ *     {row, pixels: [first, last], at: [from, to]}, its number and pixels in
+ *     the picture, from 0, and where it is across the box; null: the ground
+ *     is the app's. A host that works in whole px of its own may be 1 off.
+ *   inks: [{name, pixels, colours, drawn: [[at, colour]]}], a row's eight
+ *     colours, and what is seen of them at a place across it (0: its left, 1:
+ *     its right).
+ *   reads: [{name, news, reads}]: news, when there is another picture or
+ *     another row; reads, when the row is read. A reading takes no time here.
+ *   marks: [{name, box, picture, region, mark, part, line?, open?}],
+ *     media.mark: the prop as it came, the part that is left of it, or null;
+ *     line, the inner edge of the outline in the box; open: the box's end
+ *     cuts it, so it has no line there.
+ *   sights: [{name, steps: [{t, box, within, near}], runs: [[ms, runs]]}],
+ *     remoteScreen.sight: where the node is from t on, all of its ports, the
+ *     window first and then what scrolls it, in one place's dp; near: in
+ *     all of them, or as near as 120 dp to each, on each side by itself;
+ *     runs: when the view starts and stops, the last step staying as it is.
+ * files.json, `media.files` and `media.pieces` (iii.files): an object, a list
+ *   of cases for each rule. Sizes and offsets in bytes, times in ms. JSON
+ *   compares as JSON: the order of the keys of an object says nothing.
+ *   names: [{name, given, mime, at?, ending?, told}]: given, what the system
+ *     calls the file (null: nothing); told, what the script is told. at and
+ *     ending are there when no name is left: when it was chosen, in the
+ *     device's own time, and what the system has as the ending of mime
+ *     (null: nothing). before: the names told of the files of the same pick
+ *     chosen before it, none when it is missing. What nobody sees is written
+ *     \uXXXX.
+ *   types: [{name, said, ending, mime}]: said, the system's word for the
+ *     file; ending, the type it has for the name's ending; null: none. mime:
+ *     what the script is told.
+ *   accepts: [{name, accept, valid, files?: [{name, mime, fits}]}], `accept`
+ *     as it came (null: missing); valid false: the pick answers invalid.
+ *     files: whether each fits, its name and mime as the script is told.
+ *   ways: [{name, accept, ways, takes?}]: what the sheet of a phone or a
+ *     tablet with a camera offers, of photos, camera and files, in this
+ *     order; with one alone it opens at once. takes: what Camera takes,
+ *     photo or video. A computer has no use for them.
+ *   picks: [{name, accept?, max?, maxBytes?, kept?: {files, bytes}, chosen:
+ *     [{name, mime, size, opens?}], files?, refused?, quota?}]: kept, what
+ *     the app keeps of this worker already (missing: nothing); chosen, in
+ *     that order, each as the script would be told of it, opens false for
+ *     one that can't be opened and for a folder. files: the places in chosen
+ *     of those that are taken; refused: as the answer has it. quota true:
+ *     the pick fails with quota and keeps none of them.
+ *   fills: [{name, file: {name, mime, size, width?, height?}, offset, data,
+ *     args, gets?, invalid?}]: the piece of file at offset, whose base64 is
+ *     data (short here, whatever the piece's length); args of filesSend's to,
+ *     and the input the function gets, or invalid true: filesSend answers so.
+ *   pieces: [{name, size, offset, valid, count?, first?, last?}]: the pieces
+ *     of a file of size bytes from offset to its end, all in one go: how
+ *     many, and the first and the last, [where it begins, how long it is].
+ *     valid false: filesSend answers invalid.
+ *   turns: [{name, size, offset, waited, took, begin, sent, ended}], one
+ *     filesSend: waited, how long after it came its first piece goes; took,
+ *     how long each piece takes to be answered, of more pieces than go.
+ *     begin: where each that goes begins; sent, as the answer has it; ended:
+ *     it was all of the file, and the answer has the function's too.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -157,8 +233,10 @@ import * as surface from '../src/surface.mjs'
 
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
+import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
 import { partsVectors } from './parts-vectors.mjs'
+import { screenVectors } from './screen-vectors.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { limits } = JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8'))
@@ -1449,6 +1527,8 @@ export function generateVectors() {
     ['vectors/chat.json', `${formatJson(chats).replace(UNSEEN, escaped)}\n`],
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
+    ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
+    ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
   ]
 }
 
