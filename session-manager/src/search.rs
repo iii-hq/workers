@@ -51,7 +51,7 @@ use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_m
 mod branch;
 mod pull_request;
 
-use pull_request::{ChatPullRequests, PullRequest, Reference, links_in};
+use pull_request::{ChatPullRequests, PullRequest, Reference, linked_in};
 pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
 
 /// How strongly one query word matched one transcript word.
@@ -450,18 +450,17 @@ impl SearchDocBuilder {
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        if text.trim().is_empty() {
-            return;
-        }
         let linked: Vec<PullRequest> = content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Text { text } => Some(linked_in(text)),
                 _ => None,
             })
-            .flat_map(links_in)
-            .map(|(pull_request, _)| pull_request)
+            .flatten()
             .collect();
+        if text.trim().is_empty() && linked.is_empty() {
+            return;
+        }
         if !linked.is_empty() {
             self.linked.insert(id.as_str().into(), linked);
         }

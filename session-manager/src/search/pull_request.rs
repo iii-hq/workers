@@ -13,6 +13,7 @@
 //! pane also counts links in other functions' results; a search leaves them
 //! out, since one list of pull requests names dozens.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -22,7 +23,7 @@ use serde::Serialize;
 use super::branch::match_words_or_branch;
 use super::{
     DocMatch, DocMessage, Query, SearchDoc, Tier, Vocabulary, mark, match_messages, needs_texts,
-    words,
+    without_addresses, words,
 };
 use crate::types::{AgentMessage, ContentBlock, SessionMeta};
 
@@ -191,11 +192,26 @@ fn pull_request_at(path: &str) -> Option<(PullRequest, usize)> {
 
 /// The pull request links in `text`, in order, each with the byte offset of
 /// its number.
-pub(super) fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
+fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
     text.match_indices(GITHUB).filter_map(|(at, _)| {
         let path = at + GITHUB.len();
         pull_request_at(&text[path..]).map(|(pr, number)| (pr, path + number))
     })
+}
+
+/// The pull requests a message with `text` links. An address behind other words is only
+/// read here, so it counts in any way that opens GitHub.
+pub(super) fn linked_in(text: &str) -> Vec<PullRequest> {
+    let as_opened = without_addresses(text) != text;
+    let text = match as_opened {
+        true => text
+            .to_lowercase()
+            .replace("http://", "https://")
+            .replace("https://www.", "https://")
+            .into(),
+        false => Cow::Borrowed(text),
+    };
+    links_in(&text).map(|(pull_request, _)| pull_request).collect()
 }
 
 /// The ids of the calls in `content` that create a pull request, also through

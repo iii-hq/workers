@@ -93,6 +93,17 @@ fn a_link_with_words_of_its_own_is_found_by_its_pull_request() {
             assert_eq!(snippet.ranges.len(), marked, "{text}");
         }
     }
+    // However the address is written, and with nothing else to read.
+    for text in [
+        "[the fix](http://github.com/acme/shop/pull/2616)",
+        "[the fix](https://www.github.com/acme/shop/pull/2616)",
+        "[the fix](https://GitHub.com/Acme/Shop/pull/2616#top)",
+        "[1]: https://github.com/acme/shop/pull/2616",
+        "[](https://github.com/acme/shop/pull/2616)",
+    ] {
+        let found = find("acme/shop#2616", &[said(1, "assistant", text)]).expect(text);
+        assert_eq!(found.tier, Tier::PullRequestMentioned, "{text}");
+    }
     // Its words are what it is searched by.
     let chat = [said(1, "assistant", &format!("Opened [the fix]({LINK})."))];
     assert!(find("acme", &chat).is_none());
