@@ -1157,7 +1157,7 @@ ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
 ```
 
 Each case is written three times, and the run fails when fewer than 90 % of the
-texts pass the checks of their case. The checks are plain code, such as the
+texts pass the checks of their case, or when none of one case does. The checks are plain code, such as the
 length or a word that must or must not be there, so they don't say whether a
 title is a good one. The script runs them a second time without the editorial
 rules, and that has to fail: if it passes, the cases don't notice the rules. CI

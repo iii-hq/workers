@@ -5,7 +5,8 @@
 //! --ignored --nocapture`. Needs an engine with a provider and any
 //! `llm-router`: the prompts come from this build, not from that one. Every
 //! case is written [`RUNS`] times, and the run fails when fewer than
-//! [`PASS_PERCENT`] of the texts pass all checks of their case.
+//! [`PASS_PERCENT`] of the texts pass all checks of their case, or when no text
+//! of one case does.
 //!
 //! `WRITING_WITHOUT_RULES=1` leaves the editorial rules out of the prompts.
 //! That run has to fail: if it passes, the cases don't notice the rules.
@@ -107,7 +108,9 @@ async fn real_models_pass_the_cases() {
     };
     let cases = cases::all();
     let (mut passed, mut not_written) = (0, 0);
+    let mut never = Vec::new();
     for case in &cases {
+        let before = passed;
         for _ in 0..RUNS {
             // Only what failed, never the text: it can be long.
             match write(&router, &model, case).await {
@@ -125,6 +128,9 @@ async fn real_models_pass_the_cases() {
                 }
             }
         }
+        if passed == before {
+            never.push(case.id);
+        }
     }
     router.iii.shutdown_async().await;
 
@@ -139,6 +145,8 @@ async fn real_models_pass_the_cases() {
         "{rules} the rules, {not_written} of {total} texts were not written"
     );
     println!("{model}, {rules} the rules: {passed} of {total} texts passed");
+    // The few hostile cases could all fail within the percentage.
+    assert!(never.is_empty(), "no text passed of: {never:?}");
     assert!(
         passed * 100 >= total * PASS_PERCENT,
         "{passed} of {total} texts passed, {PASS_PERCENT} % are needed"
