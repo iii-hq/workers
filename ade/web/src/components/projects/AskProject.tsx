@@ -42,6 +42,11 @@ import {
   placeWasChosen,
   withOwnPlace,
 } from '@/lib/new-chat-places'
+import {
+  closeNewChatPage,
+  type NewChatQuestion,
+} from '@/lib/palette/new-chat-page'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
 
@@ -104,8 +109,9 @@ const NOTHING_ASKED: Asked = {
 }
 
 /**
- * A new chat asks which project it is for. The chat is there already, so its
- * text, files and model are not touched by the answer.
+ * A new chat asks which project it is for, on a page of the command palette.
+ * The chat is there already, so its text, files and model are not touched by
+ * the answer.
  */
 export function AskProject({
   ref,
@@ -123,7 +129,8 @@ export function AskProject({
   const setting = useNewChatProject()
   const caps = useChatCapabilities()
   const { available, loaded, error, projects } = useChatProjects()
-  const phone = useMediaQuery('(max-width: 767px)')
+  // As wide as the palette when it fills the screen.
+  const phone = useMediaQuery('(max-width: 639px)')
   const saved = useSavedFoldersRead(caps)
   const [open, setOpen] = useState(false)
   const [asked, setAsked] = useState<Asked>(NOTHING_ASKED)
@@ -268,6 +275,47 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
+  /**
+   * The window goes on to something else without an answer. What was pasted
+   * here is kept: in this chat, which stays where it is, or, from the quick
+   * dialog, in a new chat of its own.
+   */
+  const leave = () => {
+    if (!open) return
+    const { chatId } = asked
+    // The caret goes with the window, not to the composer.
+    caretIsFree.current = null
+    closeNewChatPage(question)
+    setOpen(false)
+    if (!hasPasted(pasted)) return
+    if (conversations.some((chat) => chat.id === chatId))
+      void addToDraft(chatId as string, pasted, drafts, false)
+    else onStartAnother({ noProject: false, ...pasted })
+  }
+  const latest = useRef({ show, leave, dismiss: () => {} })
+  const [question] = useState<NewChatQuestion>(() => ({
+    dismiss: () => latest.current.dismiss(),
+    leave: () => latest.current.leave(),
+  }))
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  // The request itself leaves the question, in one step with what it opens:
+  // the window stays, only what is in it changes.
+  const addProject = () => {
+    const { chatId } = asked
+    requestPaletteOpen({
+      page: 'add-project',
+      ...(chatId === null ? {} : { chatId }),
+      // Back leads here again, with the projects as they are then.
+      onBack: () => mounted.current && latest.current.show(chatId, true),
+    })
+  }
+
   // The pane goes away with the list open: what was pasted does not. A moment
   // later, because its composer is still registered while it goes away too.
   const unsaved = useRef<() => void>(() => {})
@@ -287,11 +335,13 @@ export function AskProject({
     setPasted((before) => withPasted(before, more))
   }
 
-  const dismiss = (next: boolean) => {
-    if (!next) answer(marked?.place ?? null)
+  latest.current = {
+    show,
+    leave,
+    dismiss: () => answer(marked?.place ?? null),
   }
-  const afterClose = (next: boolean) => {
-    if (next || asked.chatId === null) return
+  const afterClose = () => {
+    if (asked.chatId === null) return
     const composerId = composerForSession(asked.chatId)
     if (caretIsFree.current?.() && composerId !== null)
       requestComposerFocus(composerId)
@@ -303,13 +353,7 @@ export function AskProject({
 
   return (
     <>
-      <AskProjectSurface
-        phone={phone}
-        open={open}
-        closeLabel={closes}
-        onOpenChange={dismiss}
-        onOpenChangeComplete={afterClose}
-      >
+      <AskProjectSurface question={question} open={open} onClosed={afterClose}>
         <ProjectChoices
           open={open}
           groups={groups}
@@ -317,6 +361,9 @@ export function AskProject({
           query={query}
           onQueryChange={setQuery}
           onChoose={answer}
+          onAddProject={addProject}
+          onBack={() => requestPaletteOpen()}
+          onClose={question.dismiss}
           onPaste={onPaste}
           status={
             hasPasted(pasted) ? 'What you pasted goes into your message.' : null

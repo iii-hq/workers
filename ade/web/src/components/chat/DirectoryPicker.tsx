@@ -86,7 +86,7 @@ export interface WorktreePickerOptions {
   onPick: (worktree: WorktreeInfo) => void
 }
 
-interface DirectoryPickerProps {
+export interface DirectoryPickerProps {
   value: string | null
   /** The project the chat's folder belongs to: the chip's folder wears its colour. */
   color?: ProjectColor
@@ -111,7 +111,7 @@ interface DirectoryPickerProps {
   className?: string
   /**
    * `inline` is the text-only trigger used when the picker is part of a
-   * sentence; `chip` is a small dropdown button (folder, name, caret) for a
+   * sentence, in that sentence's size; `chip` is a small dropdown button (folder, name, caret) for a
    * dialog corner, with a tooltip naming the full path.
    */
   triggerAppearance?: 'default' | 'inline' | 'chip'
@@ -129,7 +129,20 @@ interface DirectoryPickerProps {
    * the trigger then reads the row's label.
    */
   noProject?: { selected: boolean; onSelect: () => void }
+  /** Increment to open the picker from outside (the palette). */
+  openRequest?: number
 }
+
+/** What a chat's folder choice needs, wherever it is offered. */
+export type FolderPickerProps = Pick<
+  DirectoryPickerProps,
+  | 'value'
+  | 'onChange'
+  | 'externalError'
+  | 'defaultDir'
+  | 'worktrees'
+  | 'noProject'
+>
 
 /** The "No project" row: no folder, so no rename or forget. */
 function NoProjectRow({
@@ -343,6 +356,10 @@ export {
   WORKSPACE_VALIDATE_FUNCTION_ID,
 }
 
+/** A new chat shows two pickers, in its headline and at the composer: a folder
+ *  renamed in one has its new name in the other. */
+const renameListeners = new Set<(project: SavedFolder) => void>()
+
 /** Select a validated directory from recent projects, folders, or managed worktrees. */
 export function DirectoryPicker({
   value,
@@ -360,6 +377,7 @@ export function DirectoryPicker({
   onSelect,
   popoverAlign = 'end',
   noProject,
+  openRequest,
 }: DirectoryPickerProps) {
   const embedded = presentation === 'embedded'
   const [open, setOpen] = useState(false)
@@ -403,6 +421,13 @@ export function DirectoryPicker({
     void refreshProjects()
   }, [externalError, refreshProjects])
 
+  const handledOpenRequest = useRef(openRequest)
+  useEffect(() => {
+    if (handledOpenRequest.current === openRequest) return
+    handledOpenRequest.current = openRequest
+    if (openRequest !== undefined && !disabled) openPanel()
+  }, [openRequest, disabled, openPanel])
+
   useEffect(() => {
     void refreshProjects()
   }, [refreshProjects])
@@ -435,6 +460,9 @@ export function DirectoryPicker({
   const select = useCallback(
     (dir: string) => {
       onChange(dir)
+      // The row that was picked lost the focus while it was being checked, so
+      // closing would leave it nowhere.
+      triggerRef.current?.focus()
       setOpen(false)
       setBrowseOpen(false)
       onSelect?.()
@@ -496,6 +524,15 @@ export function DirectoryPicker({
     }
   }, [])
 
+  useEffect(() => {
+    const hear = (project: SavedFolder) =>
+      setProjects((current) => withProject(current, project))
+    renameListeners.add(hear)
+    return () => {
+      renameListeners.delete(hear)
+    }
+  }, [])
+
   const beginRename = useCallback((project: SavedFolder) => {
     setRenamingPath(project.path)
     setProjectName(project.name)
@@ -508,7 +545,7 @@ export function DirectoryPicker({
     setError(null)
     try {
       const project = await upsertSavedFolder(renamingPath, projectName)
-      setProjects((current) => withProject(current, project))
+      for (const hear of renameListeners) hear(project)
       setRenamingPath(null)
     } catch (err) {
       setError(`can't rename this folder — ${errMsg(err)}`)
@@ -628,7 +665,7 @@ export function DirectoryPicker({
       className={cn(
         embedded
           ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
-          : 'relative inline-flex min-w-0',
+          : 'relative inline-flex min-w-0 max-w-full',
         className,
       )}
     >
@@ -642,7 +679,9 @@ export function DirectoryPicker({
                 aria-label={
                   triggerAppearance === 'default'
                     ? 'working directory'
-                    : `select folder, current folder: ${label}`
+                    : triggerAppearance === 'inline'
+                      ? label
+                      : `select folder, current folder: ${label}`
                 }
                 aria-haspopup="dialog"
                 aria-expanded={open}
@@ -654,7 +693,7 @@ export function DirectoryPicker({
                 onClick={() => (open ? setOpen(false) : openPanel())}
                 className={cn(
                   triggerAppearance === 'inline'
-                    ? 'relative inline-flex min-w-0 h-6.5 items-baseline border-dashed border-b border-ink-faint/50 px-0.5 font-inter font-medium text-ink hover:border-input hover:text-ink'
+                    ? 'relative inline-flex min-w-0 max-w-full items-baseline rounded-sm font-inter font-medium text-ink underline-offset-4 hover:underline aria-expanded:underline pointer-coarse:min-h-11 pointer-coarse:items-center'
                     : triggerAppearance === 'chip'
                       ? // A ghost dropdown button: the folder and name read as the
                         // dialog's scope, the caret says it is a choice.
@@ -670,17 +709,19 @@ export function DirectoryPicker({
                 {triggerAppearance !== 'inline' ? (
                   <FolderGlyph color={color} />
                 ) : null}
-                <span className="min-w-0 max-w-[18rem] truncate">{label}</span>
+                <span
+                  dir="auto"
+                  className={cn(
+                    'min-w-0 truncate',
+                    triggerAppearance !== 'inline' && 'max-w-[18rem]',
+                  )}
+                >
+                  {label}
+                </span>
                 {triggerAppearance === 'chip' ? (
                   <ChevronDown
                     aria-hidden
                     className="size-4 shrink-0 text-muted-foreground transition-transform duration-[var(--motion-duration-control)] group-aria-expanded/chip:rotate-180"
-                  />
-                ) : null}
-                {triggerAppearance === 'inline' ? (
-                  <span
-                    className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                    aria-hidden="true"
                   />
                 ) : null}
               </Pressable>

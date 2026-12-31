@@ -68,10 +68,12 @@ export async function addToDraft(
   chatId: string,
   { text, files }: Pasted,
   drafts: DraftStore,
+  /** False while the caret belongs somewhere else. */
+  focus = true,
 ): Promise<void> {
   const composerId = composerForSession(chatId)
   if (composerId !== null) {
-    if (text) insertIntoComposer(text, { composerId })
+    if (text) insertIntoComposer(text, { composerId, focus })
     attachToComposer(files, composerId)
     return
   }
@@ -120,11 +122,6 @@ export function watchCaret(): () => boolean {
   return () => {
     window.removeEventListener('pointerdown', note, { capture: true })
     const at = document.activeElement
-    return (
-      !clicked &&
-      (at === null ||
-        at === document.body ||
-        at.closest('[role="dialog"]') !== null)
-    )
+    return !clicked && (at === null || at === document.body)
   }
 }

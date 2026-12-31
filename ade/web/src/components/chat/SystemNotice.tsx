@@ -552,7 +552,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         verb: 'moved to',
         path: scope.path,
         title: 'Working directory moved',
-        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. Pick another folder from the composer if that is not what you want.`,
+        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. To work in another folder, pick one in the chat before you go on.`,
       }
     case 'unavailable':
       return {
@@ -560,7 +560,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         path: previous,
         pathMuted: true,
         title: 'Working directory unavailable',
-        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder from the composer to scope it again.`,
+        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder in the chat to scope it again.`,
       }
     case 'moved':
       return {

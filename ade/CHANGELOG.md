@@ -13,10 +13,39 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
+- **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
+  logo, the headline and the line under it. The project's name opens the project picker, on a phone
+  too, and "or start without a project" stands under it. The composer starts a little over the
+  middle and keeps its place whatever appears under it.
+- **A new chat has one quiet row under its message box,** on a phone too: the machine when there are
+  several, the branch, and the permissions. The row above the box is gone there, since the headline
+  names the project, or it is in the row while there is no project yet. With the first message the
+  row goes, and the permissions are where they were: in the box, on a phone behind the "+".
+  "Change folder" in the palette opens the headline's picker.
+- **"Current checkout" or "New worktree" for one new chat.** The row under a new chat's box says which
+  of the two it gets, and changes it for this chat alone, whatever the settings say. Shown where the
+  harness has `worktrees` in its chat settings and the IDE worker has `shell::worktree::create`.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -41,6 +70,20 @@
   not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
   the chat says so and waits for another folder. Needs a harness whose chat settings have
   `worktrees` and an IDE worker with `shell::worktree::create`.
+- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
+  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
+  with its files, and is back in the composer after the reload unless the harness has it already.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -69,9 +112,22 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
-  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
-  with its files, and is back in the composer after the reload unless the harness has it already.
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
+  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
+  "or start without a project" in a new chat shows that key.
+  Both are in the command palette too.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
@@ -83,6 +139,9 @@
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
   every browser. New chat in the command palette now opens what the New chat button does. The quick
   dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
+  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
+  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

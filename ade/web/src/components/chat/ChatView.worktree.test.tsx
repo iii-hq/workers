@@ -373,12 +373,12 @@ it('stays where it was when its worktree is gone, and says so at the next messag
   expect(mocks.append).toHaveBeenCalledWith(
     'c-new',
     expect.objectContaining({
-      content: expect.stringContaining('no longer exists (/w/acme)'),
+      content: expect.stringContaining("isn't there any more (/w/acme)"),
     }),
   )
-  // Any other chat goes on in the default folder, as before.
+  // Nor does any other chat go on in the default folder.
   await show(chat)
-  expect(mocks.updateDir).toHaveBeenCalledWith('c-new', '/w/default')
+  expect(mocks.updateDir).not.toHaveBeenCalled()
 })
 
 const rows = () =>

@@ -109,6 +109,7 @@ type NewChat = Pick<
   | 'workingDir'
   | 'keepFolder'
   | 'noProject'
+  | 'pickedWorktree'
 >
 
 /** Worktrees made for a chat whose message then did not go out. */
@@ -146,6 +147,8 @@ interface Wanted {
   dir: string
   projectId?: string
   from: WorktreeStart
+  /** The person asked for it in this very chat. */
+  picked: boolean
 }
 
 /** Read afresh for every start: what was read when the page opened knows
@@ -169,7 +172,7 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   const project = chat.projectId
     ? list.projects.find((p) => p.id === chat.projectId)
     : projectOf(dir, list.projects)
-  const from = worktreeStart(settings, project)
+  const from = worktreeStart(settings, project, chat.pickedWorktree)
   if (!from) return plain
   // Without this it would run wherever the harness was started.
   if (!dir) throw new Error('no folder is known yet. Pick one and send again')
@@ -177,6 +180,7 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   return {
     dir,
     from,
+    picked: chat.pickedWorktree === true,
     ...(projectId ? { projectId } : {}),
   }
 }
@@ -194,7 +198,7 @@ async function functions(prefix: string): Promise<Set<unknown>> {
 /** Make the worktree. Only "none can be made here" is an answer; any other
     failure throws, so that nothing runs in the person's own checkout. */
 async function make(
-  { dir, projectId, from }: Wanted,
+  { dir, projectId, from, picked }: Wanted,
   chatId: string,
 ): Promise<ChatStart> {
   const inFolder = (why?: string): ChatStart => ({
@@ -231,8 +235,9 @@ async function make(
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code !== NO_WORKTREE) throw err
     const why = errText(err).replace(/^S\d+: /, '')
-    // A plain folder never had a worktree to miss.
-    return inFolder(why.includes('not in a git repository') ? undefined : why)
+    // A plain folder never had a worktree to miss, unless somebody picked one.
+    const plainFolder = why.includes('not in a git repository')
+    return inFolder(plainFolder && !picked ? undefined : why)
   } finally {
     making.delete(chatId)
     changed()

@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
  * Callers pass layout only (width, height, the max-width variable, flex).
  *
  * - `FormDialog*`: a form on the dialog surface with its hairline frame,
- *   titled at 15px (New project, Edit project, Conversation details).
+ *   titled at 15px (Edit project, Conversation details).
  * - `PanelDialog*`: a panel that fills the dialog, titled at 16px, with a
  *   ruled header when it has one (Add folder).
  */

@@ -18,8 +18,8 @@ vi.mock('@/lib/iii-client', () => ({
 
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { onChatDialogRequest } from '@/lib/chat-requests'
-import { FirstProjectOffer } from './FirstProjectOffer'
+import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import { OrNoProjects } from './NoProjectsHero'
 
 let root: Root
 const chooseNoProject = vi.fn()
@@ -31,7 +31,9 @@ const mount = async (chat: object = { draft: true }) => {
     chooseNoProject,
   })
   root = createRoot(document.body.appendChild(document.createElement('div')))
-  await act(async () => root.render(<FirstProjectOffer chatId="chat" />))
+  await act(async () =>
+    root.render(<OrNoProjects chatId="chat">The usual page</OrNoProjects>),
+  )
 }
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === name)
@@ -53,11 +55,14 @@ afterEach(async () => {
 
 it('offers to add a project or to start without one', async () => {
   const requested = vi.fn()
-  const off = onChatDialogRequest(requested)
+  const off = onPaletteOpenRequest(requested)
   await mount()
   await act(async () => button('Add project')?.click())
-  expect(requested).toHaveBeenCalledWith('add-project')
-  await act(async () => button('Start without one')?.click())
+  expect(requested).toHaveBeenCalledWith({
+    page: 'add-project',
+    chatId: 'chat',
+  })
+  await act(async () => button('Start without a project')?.click())
   expect(chooseNoProject).toHaveBeenCalledWith('chat')
   off()
 })

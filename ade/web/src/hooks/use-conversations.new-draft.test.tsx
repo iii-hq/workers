@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
 import { onComposerFocusRequest } from '@/lib/composer-insert'
@@ -28,7 +29,11 @@ import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import { listedRows } from '@/lib/starting-rows'
 import type { Conversation } from '@/types/chat'
-import { type ConversationsApi, useConversations } from './use-conversations'
+import {
+  type ConversationsApi,
+  newSessionProjectId,
+  useConversations,
+} from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -247,6 +252,19 @@ describe('the new chat across a browser restart', () => {
       again = api.createNew()
     })
     expect(again).toBe(id)
+  })
+
+  it('takes no worktree picked for one question along to the next', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.pickWorktree(id, true))
+    // Still the same new chat.
+    await act(async () => api.createNew())
+    expect(newChat()).toMatchObject({ id, pickedWorktree: true })
+    await act(async () => api.select('somewhere-else'))
+    await act(async () => api.createNew())
+    expect(newChat().id).toBe(id)
+    expect(newChat().pickedWorktree).toBeUndefined()
   })
 
   it("does not start a plain new chat in another chat's worktree", async () => {
@@ -607,6 +625,25 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
+  // Prevents: "What should we build in shop?" over a chat that is then filed
+  // under "No project" and has none of the shop's settings.
+  it('goes by its folder again when one is picked after "no project"', async () => {
+    await boot()
+    const { id } = newChat()
+    const shop = [{ id: 'shop', folders: ['/w/shop'] }]
+    const goesTo = () => newSessionProjectId(newChat(), shop)
+    await act(async () => api.moveToProject(id, 'web'))
+    expect(goesTo()).toBe('web')
+    await act(async () => {
+      await api.moveToProject(id, NO_PROJECT)
+      api.chooseNoProject(id)
+    })
+    expect(goesTo()).toBe(NO_PROJECT)
+    await act(async () => api.setWorkingDir(id, '/w/shop'))
+    expect(goesTo()).toBe('shop')
+    expect(newChat().sessionMetadata).not.toHaveProperty('project_id')
+  })
+
   it('comes back as an older version left it', async () => {
     localStorage.setItem('iii-chat-new-draft', 'half a thought')
     localStorage.setItem('iii-chat-new-no-project', '1')
@@ -676,14 +713,16 @@ describe('the new chat across a browser restart', () => {
   it('knows a folder that was filled in from one that was picked', async () => {
     await boot()
     const { id } = newChat()
-    await act(async () => api.prefillWorkingDir(id, '/w/api'))
+    await act(async () => api.prefillWorkingDir(id, '/w/api', 'prj_api'))
     expect(newChat()).toMatchObject({
       workingDir: '/w/api',
       workingDirPrefilled: true,
+      workingDirAwaits: 'prj_api',
     })
     await act(async () => api.setWorkingDir(id, '/w/api'))
     expect(newChat().workingDir).toBe('/w/api')
     expect(newChat().workingDirPrefilled).toBeUndefined()
+    expect(newChat().workingDirAwaits).toBeUndefined()
   })
 
   it('keeps text, files and model when its project changes', async () => {

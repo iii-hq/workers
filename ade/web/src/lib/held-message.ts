@@ -26,6 +26,7 @@ const CHOICES = [
   'memoryBank',
   'workingDir',
   'keepFolder',
+  'pickedWorktree',
   'noProject',
   'projectId',
   'sessionMetadata',

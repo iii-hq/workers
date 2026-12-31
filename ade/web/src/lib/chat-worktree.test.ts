@@ -29,6 +29,17 @@ it('lets the project decide, and the global setting where it inherits', () => {
   expect(worktreeStart(null, { worktree: { mode: 'on' } })).toBeNull()
 })
 
+it('lets the pick for one chat win over both settings', () => {
+  const on = { newChats: true, fromRemote: true }
+  const off = { newChats: false, fromRemote: false }
+  expect(worktreeStart(on, { worktree: { mode: 'on' } }, false)).toBeNull()
+  expect(worktreeStart(off, { worktree: { mode: 'off' } }, true)).toEqual({
+    fromRemote: false,
+  })
+  // But not over a harness that can't.
+  expect(worktreeStart(null, null, true)).toBeNull()
+})
+
 it('says where the chat works, and what the worker had to say', () => {
   expect(worktreeNotice(made)).toBe(
     'this chat works in its own worktree /w/acme.chat-1/web, on branch chat-1, from origin/main.',

@@ -318,7 +318,7 @@ it('is a draft again when the folder is gone', async () => {
   mocks.gone = true
   await send({ ...draft, keepFolder: true })
   expect(backend.stream).not.toHaveBeenCalled()
-  expect(notices()).toContain('no longer exists')
+  expect(notices()).toContain("isn't there any more")
   mocks.gone = false
   await expectReturned()
 })

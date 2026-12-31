@@ -140,7 +140,6 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           narrow={narrow}
           chatProjects={[ACME, BILLING, MOBILE]}
           onCreate={fn()}
-          onNewProject={fn()}
           onAddProject={fn()}
           onCreateInProject={fn()}
           onEditProject={fn()}

@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   readFolders: vi.fn<() => Promise<unknown>>(),
   validate: vi.fn(),
 }))
-vi.mock('@/hooks/use-media-query', () => ({
+vi.mock('@/hooks/use-media-query', async (original) => ({
+  ...(await original<typeof import('@/hooks/use-media-query')>()),
   useMediaQuery: () => mocks.phone,
 }))
 vi.mock('@/lib/backend/folders', () => ({
@@ -24,6 +25,10 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => new Promise(() => {}),
 }))
 
+import {
+  onPaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { loadNewChatNoProject } from '@/lib/storage'
 import {
   api,
@@ -37,8 +42,10 @@ import {
   field,
   files,
   heading,
+  later,
   lit,
   mount,
+  pageBack,
   paste,
   press,
   project,
@@ -46,6 +53,7 @@ import {
   removeComposer,
   row,
   rows,
+  search,
   setUpWorld,
   spies,
   tearDownWorld,
@@ -78,7 +86,7 @@ describe('a new chat asks for its project', () => {
     await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
     await ask()
     expect(document.activeElement).toBe(field())
-    expect(rows()).toEqual(['api', 'web', 'notes', 'No project'])
+    expect(rows()).toEqual(['api', 'web', 'notes', 'No project', 'Add project'])
     expect(heading()).toBe('Last used')
     expect(lit()).toBe('api')
     await press('Enter')
@@ -109,7 +117,7 @@ describe('a new chat asks for its project', () => {
     await mount([web, api])
     await ask()
     await type('we')
-    expect(rows()).toEqual(['web', 'No project'])
+    expect(rows()).toEqual(['web', 'No project', 'Add project'])
     await press('Enter')
     expect(chatNow()?.workingDir).toBe('/w/web')
   })
@@ -125,6 +133,23 @@ describe('a new chat asks for its project', () => {
     await press('ArrowDown')
     await press('Enter')
     expect(spies.onNoProject).toHaveBeenCalledWith('chat')
+  })
+
+  it('leads to "Add project" for this chat, which stays as it is', async () => {
+    const opened = vi.fn()
+    const off = onPaletteOpenRequest(opened)
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    await type('zzz')
+    await choose('Add project')
+    expect(opened).toHaveBeenCalledWith({
+      page: 'add-project',
+      chatId: 'chat',
+      onBack: expect.any(Function),
+    })
+    expect(field()).toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+    off()
   })
 
   it('takes the marked one on Escape, whatever was typed', async () => {
@@ -156,7 +181,7 @@ describe('a new chat asks for its project', () => {
     setChatCapabilitiesForTests({ projects: false })
     await mount([])
     await ask()
-    expect(rows()).toEqual(['api', 'notes', 'No project'])
+    expect(rows()).toEqual(['api', 'notes', 'No project', 'Add project'])
   })
 
   it('draws 200 projects and finds one of them', async () => {
@@ -164,9 +189,9 @@ describe('a new chat asks for its project', () => {
       Array.from({ length: 200 }, (_, i) => project(`p${i}`, `/w/p${i}`)),
     )
     await ask()
-    expect(rows()).toHaveLength(203)
+    expect(rows()).toHaveLength(204)
     await type('p199')
-    expect(rows()).toEqual(['p199', 'No project'])
+    expect(rows()).toEqual(['p199', 'No project', 'Add project'])
   })
 })
 
@@ -183,7 +208,7 @@ describe('a chat whose place somebody chose', () => {
     await mount([web, api], { chat })
     await ask()
     expect(heading()).toBe('This chat')
-    expect(rows()).toEqual(['web', 'api', 'notes', 'No project'])
+    expect(rows()).toEqual(['web', 'api', 'notes', 'No project', 'Add project'])
     await close()
     expect(field()).toBeNull()
     expect(chatNow()).toBe(chat)
@@ -322,41 +347,28 @@ describe('what is pasted into the list', () => {
 })
 
 describe('the caret', () => {
-  /** The list is still on its way out, as in a browser. */
-  const slowly = () => {
-    let done = () => {}
-    const finished = new Promise<void>((resolve) => {
-      done = resolve
-    })
-    Object.assign(Element.prototype, {
-      getAnimations: () => [{ finished, pending: false }],
-    })
-    return async () => {
-      Object.assign(Element.prototype, { getAnimations: () => [] })
-      await act(async () => done())
-    }
-  }
-
   it('is in the composer within the tap on a phone, and no keyboard before', async () => {
     mocks.phone = true
     await mount([web, api])
     await ask()
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Which project is this chat for?',
-    )
+    expect(
+      document.querySelector('[role="dialog"]')?.getAttribute('aria-label'),
+    ).toBe('New chat in…')
     expect(document.activeElement).not.toBe(field())
-    const finish = slowly()
+    // But it is in the window, for whoever hears the page.
+    expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull()
+    // Enter there does what it does in the field.
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Take api')
     let duringTheTap = 0
     await act(async () => {
       row('web')?.click()
       duringTheTap = spies.focused.mock.calls.length
     })
     expect(duringTheTap).toBe(1)
-    await finish()
   })
 
   it.each([false, true])(
-    'stays with what the person clicked meanwhile (phone: %s)',
+    'stays with what the person clicked right after (phone: %s)',
     async (phone) => {
       mocks.phone = phone
       const opener = document.body.appendChild(document.createElement('button'))
@@ -364,42 +376,152 @@ describe('the caret', () => {
       opener.focus()
       await mount([web, api])
       await ask()
-      const finish = slowly()
+      vi.useFakeTimers()
       await press('Enter')
       const before = spies.focused.mock.calls.length
       other.dispatchEvent(new Event('pointerdown', { bubbles: true }))
       other.focus()
-      await finish()
+      await act(async () => vi.runAllTimers())
+      vi.useRealTimers()
       expect(spies.focused).toHaveBeenCalledTimes(before)
       expect(document.activeElement).toBe(other)
     },
   )
 
-  it('is not pulled back into the list while that fades out', async () => {
+  it('is kept by the list while it is open', async () => {
     const composer = document.body.appendChild(document.createElement('div'))
     composer.setAttribute('contenteditable', 'true')
-    const leaveFor = (list: HTMLElement) =>
-      act(async () => {
-        list.dispatchEvent(
-          new FocusEvent('focusout', {
-            bubbles: true,
-            relatedTarget: composer,
-          }),
-        )
-      })
     await mount([web, api])
     await ask()
-    const list = field() as HTMLInputElement
-    const back = vi.spyOn(list, 'focus')
-    // While it is open the list keeps the caret.
-    await leaveFor(list)
+    const back = vi.spyOn(field() as HTMLInputElement, 'focus')
+    await act(async () => {
+      field()?.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: composer }),
+      )
+    })
     expect(back).toHaveBeenCalled()
-    const finish = slowly()
+  })
+})
+
+describe('one window with the search', () => {
+  const dialog = () => document.querySelector('[role="dialog"]')
+
+  it('goes back to the whole palette with Backspace, and the chat stays as it is', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    const window = dialog()
+    await type('w')
+    await press('Backspace')
+    expect(field()).not.toBeNull()
+    await type('')
+    await press('Backspace')
+    expect(field()).toBeNull()
+    expect(search()).not.toBeNull()
+    expect(document.activeElement).toBe(search())
+    // It is the same window all along.
+    expect(dialog()).toBe(window)
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+  })
+
+  it('does not run through on a key held down', async () => {
+    await mount([web, api])
+    await ask()
+    await press('Backspace', { repeat: true })
+    expect(field()).not.toBeNull()
+  })
+
+  it('keeps what was pasted on the way back', async () => {
+    await mount([web, api])
+    await ask()
+    await paste('a stack trace')
+    await press('Backspace')
+    expect(spies.inserted).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'a stack trace' }),
+    )
+  })
+
+  it('comes back from "Add project" to the list', async () => {
+    await mount([web, api])
+    await ask()
+    const window = dialog()
+    await choose('Add project')
+    expect(field()).toBeNull()
+    await pageBack()
+    expect(rows()).toContain('web')
+    expect(dialog()).toBe(window)
+    await choose('web')
+    expect(chatNow()?.workingDir).toBe('/w/web')
+    // Answered: neither the page nor the search comes back.
+    expect(dialog()).toBeNull()
+  })
+
+  it('closes for good, whatever was in the window before', async () => {
+    await mount([web, api])
+    await act(async () => requestPaletteOpen({ page: 'add-project' }))
+    await ask()
+    expect(field()).not.toBeNull()
+    await press('Escape')
+    expect(dialog()).toBeNull()
+  })
+
+  it('keeps the caret in the window, also after an earlier answer', async () => {
+    await mount([web, api])
+    await ask()
     await press('Enter')
-    expect(field()).toBe(list)
-    back.mockClear()
-    await leaveFor(list)
-    expect(back).not.toHaveBeenCalled()
-    await finish()
+    await later(() => {})
+    await editChat({ workingDirPrefilled: true })
+    spies.focused.mockClear()
+    await ask()
+    await paste('a stack trace')
+    await press('Backspace')
+    await later(() => {})
+    expect(document.activeElement).toBe(search())
+    expect(spies.focused).not.toHaveBeenCalled()
+    expect(spies.inserted).toHaveBeenCalledWith(
+      expect.objectContaining({ focus: false }),
+    )
+  })
+
+  it('answers nothing when "Add project" is opened over it by its key', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    expect(lit()).toBe('api')
+    await act(async () => requestPaletteOpen({ page: 'add-project' }))
+    expect(field()).toBeNull()
+    expect(dialog()?.getAttribute('aria-label')).toBe('add-project')
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the search when the pane that asked is gone', async () => {
+    const opened = vi.fn()
+    const off = onPaletteOpenRequest(opened)
+    await mount([web, api])
+    await ask()
+    await choose('Add project')
+    const { onBack } = opened.mock.lastCall?.[0] ?? {}
+    await unmount()
+    expect(onBack()).toBe(false)
+    off()
+  })
+
+  it('takes a project by its number, "No project" has none', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    expect(rows()).toEqual(['api', 'web', 'notes', 'No project', 'Add project'])
+    await press('4', { altKey: true, code: 'Digit4' })
+    expect(field()).not.toBeNull()
+    await press('2', { altKey: true, code: 'Digit2' })
+    expect(field()).toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+  })
+
+  it('leaves the chord with Shift alone, which switches chats in the list', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    await press('2', { altKey: true, shiftKey: true, code: 'Digit2' })
+    expect(field()).not.toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
   })
 })

@@ -211,3 +211,24 @@ it('waits for a harness that is coming up, and takes an old one as it is', async
   setChatCapabilitiesForTests(null)
   expect(created()).toHaveLength(0)
 })
+
+it('does what was picked for the chat, whatever the settings say', async () => {
+  project.worktree = { mode: 'on' }
+  expect(await startNewChat(chat({ pickedWorktree: false }))).toEqual(plain)
+  expect(created()).toHaveLength(0)
+  project.worktree = { mode: 'off' }
+  const picked = chat({ pickedWorktree: true })
+  expect(await startNewChat(picked)).toMatchObject({ worktree: made })
+  // Stopped, and picked again the other way.
+  expect(await startNewChat({ ...picked, pickedWorktree: false })).toEqual(
+    plain,
+  )
+})
+
+it('says so when a picked worktree can not be made of a plain folder', async () => {
+  create = () =>
+    Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
+  expect((await startNewChat(chat({ pickedWorktree: true })))?.notice).toMatch(
+    /without a worktree: \/w is not in a git repository\.$/,
+  )
+})
