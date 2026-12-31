@@ -772,6 +772,11 @@ fn first_line(text: &str) -> String {
     }
 }
 
+/// The WebSocket a Monitor opens when it runs no command.
+pub(crate) fn socket(input: &Value) -> Option<String> {
+    text(input.get("ws")?, "url")
+}
+
 /// What a permission request asks, as one imperative line (at most
 /// [`PLAIN_MAX`] characters): "Run npm test in acme-web", "Edit
 /// src/billing.ts", "Create ../acme-api/src/retry.ts", "Fetch
@@ -788,6 +793,20 @@ pub fn plain(tool: &str, input: &Value, ctx: &LabelCtx, project: &str, exists: b
             "Bash" => match text(i, "command") {
                 Some(command) => format!("Run {} in {project}", clip(&first_line(&command), 70)),
                 None => format!("Run a command in {project}"),
+            },
+            "Monitor" => match (text(i, "command"), socket(i)) {
+                (Some(command), _) => {
+                    format!("Watch {} in {project}", clip(&first_line(&command), 70))
+                }
+                (None, Some(url)) => {
+                    let address = match url::host_and_path(&url) {
+                        Some((host, path)) if path == "/" => host,
+                        Some((host, path)) => format!("{host}{path}"),
+                        None => url,
+                    };
+                    format!("Watch the WebSocket {}", clip(&address, 90))
+                }
+                (None, None) => format!("Watch a process in {project}"),
             },
             "Edit" | "MultiEdit" => {
                 format!(

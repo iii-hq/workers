@@ -368,6 +368,10 @@ fn resolve_at(path: &str, cwd: &str) -> Option<PathBuf> {
 /// `updatedPermissions` entry `entry`. Loose on purpose: the gate asking
 /// once too often is safe, letting a removed rule allow is not.
 pub fn covers(entry: &Value, tool: &str, input: &Value, cwd: &str) -> bool {
+    // Claude Code judges a Monitor's command by the rules for Bash too.
+    if tool == "Monitor" && covers(entry, "Bash", input, cwd) {
+        return true;
+    }
     match entry["type"].as_str() {
         Some("addRules") => entry["rules"]
             .as_array()
