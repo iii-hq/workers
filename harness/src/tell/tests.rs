@@ -460,7 +460,7 @@ async fn a_no_is_done_though_the_senders_harness_is_gone() {
     tell(&stack, "shop", "docs", "First").await;
     ends(&stack, "shop").await;
     let card = open_card(&stack).await;
-    let stack = stack.with_registry(&[]).await;
+    let stack = stack.with_registry(&["cron::list"]).await;
     let settled = answer(&stack, &card, "Decline").await;
     assert_eq!(settled.state, AskState::Answered);
 }
