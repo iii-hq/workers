@@ -80,6 +80,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CompactRequest, CompactOutcome>(COMPACT_ID),
         spec::<SpawnRequest, SpawnResponse>(SPAWN_ID),
         spec::<AskRequest, AskResponse>(ASK_ID),
+        spec::<crate::ask_store::parent::ReplyRequest, crate::ask_store::parent::ReplyResponse>(
+            crate::ask_store::parent::REPLY_ID,
+        ),
         spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
             crate::ask_store::ANSWER_ID,
         ),

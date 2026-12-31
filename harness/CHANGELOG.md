@@ -20,6 +20,25 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A sub-agent's question goes to its parent agent first.** The agent that
+  spawned it answers with `harness::ask::reply-to-child` when the answer
+  follows from the task, or passes the question to the person. Its answer is
+  marked as an agent's (`origin.parent_answer`), so a handoff, memory and search
+  don't take it for the person's. Questions about
+  access, publishing, money and data always go to the person, and so does one that
+  doesn't name its class (`about.class`). An entry that
+  waits for the parent carries `waits_on: "agent"`; `harness::on-ask` fires,
+  and `expires_in_min` begins, when the person is asked.
+- **Sub-agents can ask.** `harness::ask` no longer refuses a sub-agent. While
+  its question is open the sub-agent does not count as finished, so its parent
+  gets no empty report; the answer goes on with it, and its real end is
+  reported. Stopping either of them closes the question. The entry names the
+  session it was started from (`parent_session_id`).
+  Before going back to an earlier harness, answer or dismiss every open question
+  of a sub-agent: that harness can't close its card, and deleting the chat there
+  doesn't finish. One its parent agent answered is missing from that harness's
+  lists, and its entry stays when the chat is deleted there. Starting this
+  version again puts both right.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
@@ -832,6 +851,10 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **A question card of a later harness can be closed.** After going back to an earlier
+  harness, a card with a field that one doesn't know stayed open whatever the person
+  chose, and deleting its chat never finished. The harness now compares what it can
+  read of the card. Fields it doesn't know are lost with the next change to the card.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

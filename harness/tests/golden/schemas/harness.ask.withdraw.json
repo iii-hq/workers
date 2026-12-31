@@ -230,7 +230,7 @@
               }
             ],
             "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions. As a sub-agent always name it: a question without one goes to the user, not to the agent that started you."
           },
           "ticket": {
             "description": "The card this question concerns.",
@@ -371,6 +371,7 @@
           "kanban",
           "expiry",
           "notification",
+          "agent",
           "message"
         ],
         "type": "string"
@@ -449,6 +450,13 @@
             "type": "string"
           }
         ]
+      },
+      "WaitsOn": {
+        "description": "Who an open question waits for, when it is not the person.",
+        "enum": [
+          "agent"
+        ],
+        "type": "string"
       },
       "WithdrawReason": {
         "description": "Why a worker withdrew its card (permission-requests §6.2).",
@@ -610,6 +618,13 @@
           }
         ]
       },
+      "parent_session_id": {
+        "description": "The session of the agent that started the asking sub-agent; absent for a conversation of the person's own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "permission": {
         "additionalProperties": true,
         "description": "Permission card v2: `{v: 2, kind, kind_label, tool, plain, details, risk, choices, always, subagent, project, host, request_id, tool_use_id, asked_ms}`. The question's option labels are its choices' labels.",
@@ -673,6 +688,17 @@
       },
       "turn_id": {
         "type": "string"
+      },
+      "waits_on": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/WaitsOn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "While the question is open: `agent` when the agent in `parent_session_id` is asked first; absent when the person is."
       },
       "withdraw": {
         "anyOf": [

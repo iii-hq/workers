@@ -1,0 +1,104 @@
+{
+  "function_id": "harness::ask::reply-to-child",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ReplyAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "description": "One option's label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "choices": {
+            "description": "Several options' labels, for a multi-select question.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "header": {
+            "type": "string"
+          },
+          "other": {
+            "description": "An answer in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "header"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "answers": {
+        "description": "One entry per question, in order: `header` and the answer.",
+        "items": {
+          "$ref": "#/definitions/ReplyAnswer"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "ask_user": {
+        "default": false,
+        "description": "Show the question to the user instead of answering it.",
+        "type": "boolean"
+      },
+      "child_session_id": {
+        "description": "The sub-agent's session, as its question's message names it.",
+        "type": "string"
+      },
+      "question_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "child_session_id",
+      "question_id"
+    ],
+    "title": "ReplyRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ReplyOutcome": {
+        "enum": [
+          "answered",
+          "passed_to_user"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "child_session_id": {
+        "type": "string"
+      },
+      "outcome": {
+        "$ref": "#/definitions/ReplyOutcome"
+      },
+      "question_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "child_session_id",
+      "outcome",
+      "question_id"
+    ],
+    "title": "ReplyResponse",
+    "type": "object"
+  }
+}
