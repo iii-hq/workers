@@ -83,6 +83,7 @@ export function ChatPage({
   const [listing, setListing] = useState(true)
   const [searching, setSearching] = useState(0)
   const find = useFind()
+  const { change: look } = find
   const [dialog, setDialog] = useState<'channel' | 'direct' | null>(null)
   const [question, setQuestion] = useState<ReactNode>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -269,6 +270,7 @@ export function ChatPage({
   }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
   const search = useCallback(() => {
+    look({ open: true })
     setListing(true)
     setSearching((n) => n + 1)
     setSideState((now) => (narrow ? null : now))
@@ -282,7 +284,7 @@ export function ChatPage({
         if (left > 0 && (!field || document.activeElement !== field)) enter(left - 1)
       })
     enter(20)
-  }, [narrow])
+  }, [narrow, look])
   const step = useCallback(
     (by: 1 | -1) => {
       // As the list shows them now, in its order.

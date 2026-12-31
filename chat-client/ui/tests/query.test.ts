@@ -1,6 +1,7 @@
 import { describe, expect, it, test } from 'vitest'
 import type { Conversation, Filter, Person } from '../src/api'
 import {
+  begunNames,
   chipLabel,
   chipsOf,
   goTo,
@@ -147,10 +148,33 @@ describe('a filter that is typed in full leaves the field', () => {
   })
 
   it('with a space when it could go on', () => {
-    for (const text of ['from:@bia', 'from:ana', 'in:#launch', 'on:2026-12']) {
+    for (const text of ['from:@bia', 'in:#launch', 'on:2026-12']) {
       expect(after('', text, of(text))).toBeNull()
       expect(after('', `${text} `, of(text))).toEqual([text, ''])
     }
+  })
+
+  it('a name of two words when what follows can not be the rest of it', () => {
+    const bia = of('from:bia')
+    for (const text of ['from:bia', 'from:bia ', 'from:bia r', 'from:bia ramo']) expect(after('', text, bia)).toBeNull()
+    expect(after('', 'from:bia re', bia)).toEqual(['from:bia', 're'])
+    const whole = 'from:Bia Ramos'
+    expect(after('', whole, of(whole))).toEqual(['from:"Bia Ramos"', ''])
+    expect(after('', `${whole} plan`, of(whole))).toEqual(['from:"Bia Ramos"', 'plan'])
+  })
+
+  it('and is one chip, however it is typed', () => {
+    expect(after('from:@bia', 'from:bia x', of('from:@bia'), of('from:bia'))).toEqual(['from:@bia', 'x'])
+  })
+
+  it('and half of a name says whose it can be', () => {
+    const half = (text: string) =>
+      begunNames(`plan ${text}`, standing(`plan ${text}`, [of(text, 'Nobody.')]), people, talks)
+    expect(half('from:b')).toEqual(['Bia Ramos', 'Bianca Reis'])
+    expect(half('from:@an')).toEqual(['Ana Souza'])
+    expect(half('in:la')).toEqual(['#launch', '#launch-2'])
+    expect(half('in:#h')).toEqual(['#hiring'])
+    expect(half('from:zoe')).toEqual([])
   })
 
   it('not when it means nothing: it can be put right', () => {

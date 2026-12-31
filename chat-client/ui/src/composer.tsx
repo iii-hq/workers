@@ -26,7 +26,7 @@ import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { useEmoji } from './every-emoji'
 import { FileGlyph } from './files'
-import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from './format'
+import { format, type Mark, markOfKey, marksAt, newLine, unmarked, type Written, withoutEmpty } from './format'
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { Paused } from './paused'
@@ -154,7 +154,7 @@ export function Composer({
   const commands = useCommands(model, conversation.id, mayBeCommand)
   // Before the list is here, the worker says what a line is.
   const line = mayBeCommand && commands ? commandLine(text, commands) : null
-  const whole = !line || (line.is === 'known' && line.complete)
+  const whole = !line || line.is === 'known'
   const ready = tooLong
     ? false
     : editing
@@ -474,6 +474,11 @@ export function Composer({
                 if (!next) return
                 e.preventDefault()
                 write(next)
+              } else if (e.key === 'Backspace' && !mod && !e.altKey) {
+                const bare = unmarked({ text, from, to })
+                if (!bare) return
+                e.preventDefault()
+                write(bare)
               } else if (mod && !e.altKey) {
                 const which = markOfKey(e)
                 if (!which) return

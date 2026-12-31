@@ -92,7 +92,35 @@ fn quoted(text: &str) -> Option<(&str, usize)> {
     })
 }
 
+/// How long the longest of these names is that stands here in full: `Bia Ramos` of `from:Bia Ramos plan`.
+fn in_full(text: &str, names: &[Vec<String>]) -> Option<usize> {
+    let ends_at = |name: &Vec<String>| {
+        let mut at = 0;
+        for (i, wanted) in name.iter().enumerate() {
+            let rest = &text[at..];
+            let word = rest.trim_start();
+            let end = word.find(char::is_whitespace).unwrap_or(word.len());
+            let written = if i == 0 {
+                word[..end].trim_start_matches('@')
+            } else {
+                &word[..end]
+            };
+            if bare(written) != *wanted {
+                return None;
+            }
+            at += rest.len() - word.len() + end;
+        }
+        Some(at)
+    };
+    names.iter().filter_map(ends_at).max()
+}
+
 pub fn parse(text: &str) -> Query {
+    parse_among(text, &[])
+}
+
+/// With the people whose names have more than one word: who types one in full after a filter needs no quotes.
+pub fn parse_among(text: &str, names: &[Vec<String>]) -> Query {
     let mut found = Query::default();
     let place = |at: usize| text[..at].encode_utf16().count();
     let mut at = 0;
@@ -110,7 +138,14 @@ pub fn parse(text: &str) -> Query {
                 let end = body.find(char::is_whitespace).unwrap_or(body.len());
                 // `Bia` of `from:"Bia Ramos"` ends at the space, the filter does not.
                 let filter = key(&body[..end]).filter(|_| !not).map(|(is, from)| {
+                    let named = || {
+                        let rest = &body[from..];
+                        let asks = matches!(is, Is::From | Is::In) && !rest.starts_with(' ');
+                        let length = asks.then(|| in_full(rest, names))??;
+                        Some((&rest[..length], length))
+                    };
                     let (value, length) = quoted(&body[from..])
+                        .or_else(named)
                         .unwrap_or((&body[from..end], end.saturating_sub(from)));
                     (is, value.trim(), from + length)
                 });
@@ -215,6 +250,31 @@ mod tests {
     fn matches(text: &str) -> (String, String) {
         let (with, without) = parse(text).matches();
         (with.unwrap_or_default(), without.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_name_in_full_needs_no_quotes() {
+        let names = [
+            vec!["bia".into(), "ramos".into()],
+            vec!["joao".into(), "de".into(), "sa".into()],
+        ];
+        let read = |text: &str| {
+            let found = parse_among(text, &names);
+            let filters: Vec<_> = found.filters.into_iter().map(|f| f.text).collect();
+            let words: Vec<_> = found.terms.into_iter().flat_map(|t| t.words).collect();
+            (filters.join("|"), words.join(" "))
+        };
+        for (text, filters, words) in [
+            ("from:Bia Ramos plan", "from:Bia Ramos", "plan"),
+            ("from:@bia ramos", "from:@bia ramos", ""),
+            ("in:João de Sá has:file x", "in:João de Sá|has:file", "x"),
+            ("from:bia plan", "from:bia", "plan"),
+            ("from:Bia Ramoso", "from:Bia", "ramoso"),
+            ("from: Bia Ramos", "", "bia ramos"),
+            ("has:Bia Ramos", "has:Bia", "ramos"),
+        ] {
+            assert_eq!(read(text), (filters.into(), words.into()), "{text}");
+        }
     }
 
     #[test]

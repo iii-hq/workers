@@ -28,9 +28,15 @@ function named(text: string, people: readonly Named[]): string {
 export const wordsOf = (m: Pick<Message, 'text' | 'files'>, people: readonly Named[] = []) =>
   named(plain(m.text), people) || m.files.map((f) => f.name).join(', ')
 
-/** "#launch", or "direct message" as a place in a row. */
-export const place = (kind: Conversation['kind'] | null, title: string | null) =>
-  kind === 'direct' ? 'direct message' : `#${title ?? ''}`
+/** A place in a row: "#launch", or "direct message with Bia Ramos" where `beside` does not say so already. */
+export function place(kind: Conversation['kind'] | null, title: string | null, beside = ''): string {
+  if (kind !== 'direct') return `#${title ?? ''}`
+  if (title === NOTES) return title
+  return title && title !== beside ? `direct message with ${title}` : 'direct message'
+}
+
+/** As the worker calls the conversation with oneself. */
+const NOTES = 'Notes to yourself'
 
 const TOPIC = 'said what this channel is for: '
 

@@ -173,7 +173,7 @@ export function Composer(props: {
   })
   const isWhole = () => {
     const now = line()
-    return !now || (now.is === 'known' && now.complete)
+    return !now || now.is === 'known'
   }
   const unknown = () => {
     const now = line()

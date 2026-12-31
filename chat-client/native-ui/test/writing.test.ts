@@ -189,8 +189,7 @@ describe('what is offered over the field', () => {
     expect(host.prop('send', 'enabled')).toBe(false)
     await press(host, 'choice-me')
     expect(field(host)).toBe('/me ')
-    expect(host.prop('send', 'enabled')).toBe(false)
-    await type(host, '/me waves')
+    // What a line still needs, the worker says when it is sent.
     expect(host.prop('send', 'enabled')).toBe(true)
     await type(host, '/topic x')
     expect(host.prop('over', 'text')).toBe('/topic does nothing here.')

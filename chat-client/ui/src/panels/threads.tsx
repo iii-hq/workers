@@ -7,7 +7,7 @@ import { Avatar, useWhen } from '../bits'
 import { Hit, Hits } from '../hit'
 import { useChat } from '../model'
 import { useScreen } from '../screen'
-import { wordsOf } from '../telling'
+import { place, wordsOf } from '../telling'
 import { Panel } from './panel'
 
 const words = (m: Message, people: readonly Person[]) => (m.deleted ? 'Deleted message' : wordsOf(m, people))
@@ -33,7 +33,7 @@ function Row({ thread: t }: { thread: ThreadItem }) {
       strong={unread > 0}
       text={`${t.last.mine ? 'You' : t.last.person.display_name}: ${words(t.last, people)}`}
       title={words(t.message, people)}
-      where={t.kind === 'direct' ? 'direct message' : `#${t.title}`}
+      where={place(t.kind, t.title, t.message.person.display_name)}
       who={t.message.mine ? 'You' : t.message.person.display_name}
     />
   )

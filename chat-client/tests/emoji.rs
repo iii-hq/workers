@@ -69,6 +69,9 @@ async fn everyone_has_it_and_who_added_it_or_an_admin_takes_it_away() {
 
     let taken = bia.session.add_emoji("ship_day", &picture(64)).await;
     assert_eq!(taken.unwrap_err().code, "NAME_TAKEN");
+    // Of an emoji that everybody has, the name would mean two things.
+    let usual = bia.session.add_emoji("tada", &picture(64)).await;
+    assert_eq!(usual.unwrap_err().code, "NAME_TAKEN");
     let not_hers = bia.session.remove_emoji("ship_day").await;
     assert_eq!(not_hers.unwrap_err().code, "NOT_ALLOWED");
 

@@ -20,14 +20,14 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { MOST, matches, type Place, places, wentTo } from '../../../ui/src/places'
+import { forwarded, MOST, matches, type Place, places, wentTo } from '../../../ui/src/places'
 import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
 import { openConversation } from '../links'
 import { named } from '../names'
 import { LEAD, Section, Tile } from '../parts'
 import { fromOf } from '../rows'
-import { conversation, conversations, people } from '../state'
+import { conversation, conversations, online, people } from '../state'
 import { newId } from '../uuid'
 
 /** What is passed on. It is not in the page's parameters: the app may keep those, and the words may be private. */
@@ -100,7 +100,7 @@ export function ForwardPage() {
   const told = async () => {
     const went = m && wentTo(all(), sent, m.conversation)
     if (!went) return
-    const words = `Forwarded to ${went.names}`
+    const words = forwarded(went.names, online())
     if (!went.open) iii.ui.toast(words, 'success')
     else if (await iii.ui.toast(words, { action: 'Open', kind: 'success' })) openConversation(went.open)
   }

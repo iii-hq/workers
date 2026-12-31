@@ -12,6 +12,19 @@
   max-height: 232px;
   overflow-y: auto;
 }
+[data-iii-ui="chat-client"] .tc-emoji__groups {
+  display: flex;
+}
+[data-iii-ui="chat-client"] .tc-emoji__groups > button {
+  flex: 1;
+  height: 28px;
+  color: var(--color-ink-faint);
+  font-size: 16px;
+}
+[data-iii-ui="chat-client"] .tc-emoji__groups > [aria-pressed="true"] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
 [data-iii-ui="chat-client"] .tc-emoji__all {
   height: 232px;
   overflow-y: auto;

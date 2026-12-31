@@ -1,13 +1,13 @@
 /** A message that is passed on: how it is shown, and the dialog that does it. */
 
 import { Checkbox, Input, SearchField, StatusPanel } from '@iii-dev/console-ui'
-import { Check, Globe, Hash, Lock, Users } from '@iii-workers/icons'
+import { Check, Clock, Globe, Hash, Lock, Users } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from 'react'
 import type { Forwarded, Message, PersonRef } from './api'
 import { Avatar, useWhen } from './bits'
 import { Files } from './files'
 import { Field, Foot, FormDialog, useSubmit } from './form'
-import { MOST, matches, nameAll, type Place, places, type Went, wentTo } from './places'
+import { forwarded, MOST, matches, nameAll, type Place, places, type Went, wentTo } from './places'
 import { Text } from './rich'
 import { useScreen } from './screen'
 
@@ -100,12 +100,12 @@ const Glyph = ({ place: p }: { place: Place }) =>
 
 /** Stands over the field of the conversation that the message was passed on from. */
 export function WentTo({ went }: { went: Went | null }) {
-  const { openConversation } = useScreen()
+  const { openConversation, status } = useScreen()
   const { open } = went ?? {}
   return went ? (
     <p className="tc-line" role="status">
-      <Check size={16} />
-      <span>Forwarded to {went.names}</span>
+      {status.online ? <Check size={16} /> : <Clock size={16} />}
+      <span>{forwarded(went.names, status.online)}</span>
       {open ? (
         <button className="tc-link" onClick={() => openConversation(open)} type="button">
           Open

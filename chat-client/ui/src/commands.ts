@@ -14,7 +14,8 @@ export const beginsCommand = (text: string) => /^\s*\/[a-z-]*(?:\s|$)/i.test(tex
 export type CommandLine =
   /** The name is not whole yet. */
   | { is: 'begun' }
-  | { is: 'known'; command: Command; complete: boolean }
+  /** It can go: what is missing in it the worker says. */
+  | { is: 'known'; command: Command }
   /** There is none of that name, or it does nothing here. */
   | { is: 'none'; why: string }
 
@@ -24,10 +25,7 @@ export function commandLine(text: string, commands: readonly Command[]): Command
   const line = readCommand(text)
   if (!line) return null
   const command = commands.find((c) => c.name === line.name)
-  if (command?.here) {
-    const words = line.rest ? line.rest.split(/\s+/).length : 0
-    return { is: 'known', command, complete: words >= command.least }
-  }
+  if (command?.here) return { is: 'known', command }
   if (command) return { is: 'none', why: `/${line.name} does nothing here.` }
   const begun = !line.ended && commands.some((c) => c.here && c.name.startsWith(line.name))
   return begun ? { is: 'begun' } : { is: 'none', why: `No command is called /${line.name}.` }

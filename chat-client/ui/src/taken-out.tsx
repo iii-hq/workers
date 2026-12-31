@@ -11,7 +11,11 @@ import { type Screen, useScreen } from './screen'
 const notIn = (c: Conversation) => `You are not in #${c.title} any more.`
 
 /** What was in its fields that second, saved or not. */
-function Words({ conversation: c, model, show }: { conversation: Conversation } & Pick<Screen, 'model' | 'show'>) {
+export function Words({
+  conversation: c,
+  model,
+  show,
+}: { conversation: Conversation } & Pick<Screen, 'model' | 'show'>) {
   const words = useBegunIn(c.id)
   const waits = useChat(model, (s) => s.begun.some((d) => d.conversation === c.id))
   if (words.length === 0) return null

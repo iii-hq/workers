@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from 'vitest'
 import type { ActivityItem, LaterItem, Mark, Message, UnreadItem, Unreads } from '../src/api'
-import { bringBack, changeOf, did, inPlaceOf, laterPlace, laterWords, wordsOf } from '../src/telling'
+import { bringBack, changeOf, did, inPlaceOf, laterPlace, laterWords, place, wordsOf } from '../src/telling'
 import { changed, follow, marked, summary } from '../src/unreads'
 
 const who = (...names: string[]) => names.map((name) => ({ name, display_name: `${name} Lima` }))
@@ -40,6 +40,13 @@ test('people are named as the conversation names them', () => {
     'Hi @Ana Souza, and @Ana Souza; not @Ana Souzada',
   )
   expect(wordsOf({ text: '', files: [{ name: 'a.pdf' }, { name: 'b.csv' }] as Message['files'] })).toBe('a.pdf, b.csv')
+})
+
+test('a direct message says with whom, unless the name stands beside it', () => {
+  expect(place('open', 'launch')).toBe('#launch')
+  expect(place('direct', 'Bia Ramos', 'Ana Souza')).toBe('direct message with Bia Ramos')
+  expect(place('direct', 'Bia Ramos', 'Bia Ramos')).toBe('direct message')
+  expect(place('direct', 'Notes to yourself', 'Ana Souza')).toBe('Notes to yourself')
 })
 
 describe('what somebody changed', () => {

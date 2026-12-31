@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from '../src/format'
+import { format, type Mark, markOfKey, marksAt, newLine, unmarked, type Written, withoutEmpty } from '../src/format'
 import { parse } from '../src/parse'
 
 /** `‹` and `›` stand where the selection begins and ends, `|` for a caret. */
@@ -62,7 +62,9 @@ describe('a mark', () => {
 
   it('makes a block of the lines, and lines of the block', () => {
     expect(press('one\n‹two\nthree›\nfour', 'block')).toBe('one\n```\n‹two\nthree›\n```\nfour')
-    expect(press('```\ntw|o\n```', 'block')).toBe('‹two›')
+    expect(press('```\ntw|o\n```', 'block')).toBe('tw|o')
+    // Nothing was selected: the next letter must not wipe what is written.
+    expect(press('one\ntw|o', 'block')).toBe('one\n```\ntw|o\n```')
     expect(press('|', 'block')).toBe('```\n|\n```')
     expect(press('```\n|', 'block')).toBe('|')
   })
@@ -102,6 +104,16 @@ describe('a mark', () => {
     expect(sent('```\n|\n```')).toBe('```\n\n```')
     expect(sent('```|```')).toBe('``````')
     expect(sent('a ** b|')).toBe('a ** b')
+  })
+
+  it('that nothing was written in goes whole with Backspace', () => {
+    const back = (text: string) => {
+      const less = unmarked(read(text))
+      return less && show(less)
+    }
+    expect(back('at **|** we')).toBe('at | we')
+    expect(back('**_|_**')).toBe('**|**')
+    for (const text of ['**ten|**', '**|', '```\n|\n```', '```|```', '‹**›']) expect(back(text)).toBeNull()
   })
 
   it('is read by the page as what it is', () => {
@@ -154,11 +166,13 @@ describe('a new line', () => {
     const next = newLine(read(text))
     return next && show(next)
   }
-  it('goes on with a list, and ends it when nothing was written', () => {
+  it('goes on with a list or a quote, and ends it when nothing was written', () => {
     expect(enter('- one|')).toBe('- one\n- |')
     expect(enter('9. one| two')).toBe('9. one\n10. | two')
     expect(enter('  - one|')).toBe('  - one\n  - |')
     expect(enter('- one\n- |')).toBe('- one\n|')
+    expect(enter('> one|')).toBe('> one\n> |')
+    expect(enter('> one\n> |')).toBe('> one\n|')
     for (const text of ['one|', '|- one', '```\n- one|', '‹- one›']) expect(enter(text)).toBeNull()
   })
 })

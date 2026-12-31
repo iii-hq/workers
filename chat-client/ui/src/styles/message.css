@@ -343,6 +343,7 @@
 }
 [data-iii-ui="chat-client"] .tc-forward {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   width: fit-content;
   min-width: min(300px, 100%);

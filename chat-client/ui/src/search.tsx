@@ -13,6 +13,7 @@ import { PanelTabs } from './panels/panel'
 import { PersonRow } from './panels/people'
 import {
   bare,
+  begunNames,
   CHIP_NAMES,
   CHIPS,
   type Chip,
@@ -467,6 +468,15 @@ function Results({
 }
 
 function Nothing({ find, filters }: Set) {
+  const { people, conversations } = useScreen()
+  const names = begunNames(find.query, filters, people, conversations)
+  if (names.length > 0) {
+    return (
+      <div className="tc-found-none" role="status">
+        <p>Go on with the name, like {names.join(', ')}.</p>
+      </div>
+    )
+  }
   return (
     <div className="tc-found-none" role="status">
       <strong>Nothing found</strong>
@@ -513,7 +523,7 @@ function Messages({ find, filters, list, waits }: Set & { list: Paged<FoundOne, 
             onOpen={() => open(hit)}
             selected={find.at === m.id}
             text={<Marked text={found(hit, words, people)} words={words} />}
-            where={place(hit.kind, hit.title)}
+            where={place(hit.kind, hit.title, m.person.display_name)}
             who={m.mine ? 'You' : m.person.display_name}
           />
         )

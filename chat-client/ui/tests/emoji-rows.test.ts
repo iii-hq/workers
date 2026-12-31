@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { FEW, type Known } from '../src/emoji'
-import { heightOf, inRows, near, step, TITLE } from '../src/emoji-rows'
+import { groupAt, heightOf, inRows, near, step, TITLE } from '../src/emoji-rows'
 
 const group = (name: string, count: number): Known['groups'][number] => ({
   name,
@@ -18,6 +18,12 @@ it('puts each group under its name', () => {
   ])
   expect(heightOf(rows)).toBe(2 * TITLE + 108)
   expect(heightOf([])).toBe(0)
+})
+
+it('knows which group is seen', () => {
+  const at = (top: number) => groupAt(rows, top)?.title
+  expect([at(0), at(TITLE + 70), at(TITLE + 72), at(900)]).toEqual(['One', 'One', 'Two', 'Two'])
+  expect(groupAt(inRows([group('', 3)], 8, 36), 0)).toBeUndefined()
 })
 
 it('draws only what is near, and the one with the focus', () => {

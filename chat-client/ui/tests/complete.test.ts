@@ -108,19 +108,11 @@ describe('a command', () => {
     expect(commands.map(begin)).toEqual(['/me ', '/msg @', '/topic ', '/remind me ', '/pause ', '/mute'])
   })
 
-  it('goes once it is complete', () => {
-    const complete = (text: string) => {
-      const line = commandLine(text, commands)
-      return line?.is === 'known' ? line.complete : line?.is
-    }
-    expect(complete('/me')).toBe(false)
-    expect(complete('/me waves')).toBe(true)
-    expect(complete('/remind me lunch')).toBe(false)
-    expect(complete('/remind me lunch at 12')).toBe(true)
-    expect(complete('/mute')).toBe(true)
-    expect(complete('/mu')).toBe('begun')
-    expect(complete('/')).toBe('begun')
-    expect(complete('hello')).toBeUndefined()
+  it('goes once its name is whole: the worker says what else it needs', () => {
+    const is = (text: string) => commandLine(text, commands)?.is
+    for (const text of ['/me', '/me waves', '/remind me lunch', '/mute']) expect(is(text)).toBe('known')
+    for (const text of ['/mu', '/']) expect(is(text)).toBe('begun')
+    expect(is('hello')).toBeUndefined()
   })
 
   it('that is none is said', () => {

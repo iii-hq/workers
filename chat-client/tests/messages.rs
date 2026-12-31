@@ -7,7 +7,7 @@ use iii_chat_client::forward::quoted;
 use iii_chat_client::store::Item;
 use iii_chat_client::view::{self, ForwardView, MessageView};
 use iii_chat_client::when::Clock;
-use iii_chat_client::{now_ms, query, search};
+use iii_chat_client::{now_ms, search};
 use iii_chat_protocol::conversation::Op;
 use iii_chat_protocol::entry::{Content, Forward, Preview, Text};
 use serde_json::json;
@@ -582,7 +582,7 @@ async fn deleted_words_go_from_the_copies_too() {
     let found = |device: &Device| {
         let core = device.session.core();
         let clock = Clock::new(now_ms(), "UTC", false).unwrap();
-        let asked = search::understand(&core, query::parse("salary"), &clock).unwrap();
+        let asked = search::understand(&core, "salary", &clock).unwrap();
         let hits = search::messages(&core, asked, None, 10).unwrap();
         hits.hits.len()
     };

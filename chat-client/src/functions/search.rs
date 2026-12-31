@@ -8,7 +8,6 @@ use serde::Deserialize;
 
 use super::{Whereabouts, add, conversation, person};
 use crate::chat::Chat;
-use crate::query;
 use crate::search::{self, FileKind, FilterView, Hits, Place, Sent, Wanted};
 use crate::session::Session;
 
@@ -75,7 +74,7 @@ async fn asked(
         None => None,
     };
     let core = session.core();
-    let (mut wanted, filters) = search::understand(&core, query::parse(query), &here.clock()?)?;
+    let (mut wanted, filters) = search::understand(&core, query, &here.clock()?)?;
     if let (Some(wanted), Some(id)) = (&mut wanted, within) {
         // Two places at once are none, unless they are the same.
         let elsewhere = !wanted.conversations.is_empty() && !wanted.conversations.contains(&id);

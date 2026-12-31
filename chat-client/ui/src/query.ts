@@ -73,11 +73,28 @@ export function chipsOf(set: string, known: readonly Filter[]): Filter[] {
 /** Without the chip that was set last. */
 export const withoutLast = (set: string): string => without(set, chipsOf(set, []).slice(-1))
 
+const writtenIn = (f: Filter) => f.text.slice(f.text.indexOf(':') + 1)
+const isQuoted = (value: string) => /^["“”„].+["“”„]$/.test(value)
+
+/** `from:Bia` and what stands after it may still become "Bia Ramos". One with an @ is chosen, or typed in full. */
+export function mayGoOn(f: Filter, after: string, people: readonly Person[]): boolean {
+  const value = writtenIn(f)
+  if ((f.is !== 'from' && f.is !== 'in') || /^["“”„@#]/.test(value)) return false
+  const written = bare(value + after.replace(/\s+/g, ' '))
+  return people.some((p) => bare(p.display_name) !== written && bare(p.display_name).startsWith(written))
+}
+
+/** As it stands among the chips, where a space ends it. */
+export const asChip = (f: Filter): string => {
+  const value = writtenIn(f)
+  return /\s/.test(value) && !isQuoted(value) ? `${f.is}:"${value}"` : f.text
+}
+
 /** Whether a filter is typed to its end: with more letters it would be another one that there is. */
 function isWhole(f: Filter, people: readonly Person[], conversations: readonly Conversation[]): boolean {
-  const value = bare(f.text.slice(f.text.indexOf(':') + 1))
+  const value = bare(writtenIn(f))
   if (DATES.includes(f.is)) return /^(today|yesterday|\d+d|\d{4}-\d{2}-\d{2})$/.test(value)
-  if (f.is === 'has' || f.is === 'is' || /^["“”„].+["“”„]$/.test(value)) return true
+  if (f.is === 'has' || f.is === 'is' || isQuoted(value)) return true
   const names = people.map((p) => p.name)
   const titles = conversations.filter((c) => c.kind !== 'direct').map((c) => c.title)
   const all = { '@': names, '#': titles }[value.charAt(0)] ?? [
@@ -98,17 +115,21 @@ export function settled(
   conversations: readonly Conversation[],
 ): { set: string; typed: string } | null {
   const before = joined(set, '').length
-  const done = filters.filter(
-    (f) =>
-      // One that means nothing stays where it can be put right.
-      f.start >= before && !f.problem && (/\s/.test(typed.charAt(f.end - before)) || isWhole(f, people, conversations)),
-  )
+  const done = filters.filter((f) => {
+    // One that means nothing stays where it can be put right.
+    if (f.start < before || f.problem) return false
+    const after = typed.slice(f.end - before)
+    return /^\s/.test(after) ? !mayGoOn(f, after, people) : isWhole(f, people, conversations)
+  })
   if (done.length === 0) return null
   let left = typed
   for (const f of [...done].sort((a, b) => b.start - a.start)) {
     left = left.slice(0, f.start - before) + left.slice(f.end - before).replace(/^\s/, '')
   }
-  return { set: [...(set ? [set] : []), ...done.map((f) => f.text)].join(' '), typed: left }
+  // The same person or place twice is one chip.
+  const have = chipsOf(set, filters).map(chipLabel)
+  const more = done.filter((f, i) => ![...have, ...done.slice(0, i).map(chipLabel)].includes(chipLabel(f)))
+  return { set: [...(set ? [set] : []), ...more.map(asChip)].join(' '), typed: left }
 }
 
 /** The usual days. Which they are, the worker says: it is told where the person is. */
@@ -165,6 +186,25 @@ export function goTo(
     .sort((a, b) => near(a.display_name, b.display_name))
     .slice(0, most - talks.length)
   return { conversations: talks, people: others }
+}
+
+/** Whose name the last word begins, while it is typed: `from:b` is nobody yet. */
+export function begunNames(
+  query: string,
+  filters: readonly Filter[],
+  people: readonly Person[],
+  conversations: readonly Conversation[],
+): string[] {
+  const last = filters.find((f) => f.problem && f.end === query.length && (f.is === 'from' || f.is === 'in'))
+  if (!last) return []
+  const value = bare(writtenIn(last)).replace(/^["“”„]/, '')
+  const begins = (name: string) => bare(name).startsWith(value.replace(/^[@#]/, ''))
+  const persons = value.startsWith('#') ? [] : people.filter((p) => begins(p.name) || begins(p.display_name))
+  const channels = last.is === 'from' || value.startsWith('@') ? [] : conversations.filter((c) => c.kind !== 'direct')
+  return [
+    ...channels.filter((c) => begins(c.title)).map((c) => `#${c.title}`),
+    ...persons.map((p) => p.display_name),
+  ].slice(0, 3)
 }
 
 /** Why there is nothing: "Nothing for “refund” from Bia, with a file." */

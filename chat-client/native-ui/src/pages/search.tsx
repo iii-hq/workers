@@ -191,7 +191,7 @@ export function SearchPage() {
         ...NONE,
         key: hit.message.id,
         title: said(hit, marks()),
-        subtitle: `${hit.message.mine ? 'You' : hit.message.person.display_name} · ${placeOf(hit.kind, hit.title)}`,
+        subtitle: `${hit.message.mine ? 'You' : hit.message.person.display_name} · ${placeOf(hit.kind, hit.title, hit.message.person.display_name)}`,
         who: hit.message.person.display_name,
         at: hit.message.at,
       })),

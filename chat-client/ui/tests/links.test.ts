@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Conversation, Person } from '../src/api'
 import { asLink, hostOfLink, linkTo, pageAlone, readLink, storedAt, withBookmark, wordsOf } from '../src/links'
 import { daysAgo } from '../src/order'
-import { matches, nameAll, places, wentTo } from '../src/places'
+import { forwarded, matches, nameAll, places, wentTo } from '../src/places'
 
 const page = 'http://localhost:3113/#/worker/chat-client/chat-client?context='
 const link = (context: unknown) => page + encodeURIComponent(JSON.stringify(context))
@@ -76,6 +76,8 @@ describe('where a message can go', () => {
     // Nothing was written to Caio before: their conversation is there only now.
     expect(wentTo(all, [to('@caio', 'new')], 'hiring')).toEqual({ names: 'caio', open: 'new' })
     expect(wentTo(all, [to('hiring')], 'hiring')).toEqual({ names: '#hiring', open: null })
+    expect(forwarded('#hiring', true)).toBe('Forwarded to #hiring')
+    expect(forwarded('#hiring', false)).toBe('Goes to #hiring once the server can be reached')
     expect(wentTo(all, [to('general'), to('hiring')], 'old')).toEqual({ names: '#hiring and #general', open: null })
     expect(wentTo(all, [], 'hiring')).toBeNull()
   })

@@ -158,18 +158,20 @@ function stepOut(written: Written, mark: Around): Written | null {
   return { text: kept + rest, from: kept.length, to: kept.length }
 }
 
-/** Marks around the caret with nothing in them, as a press leaves them, say nothing: they are not sent. */
+/** Without the marks that stand around the caret with nothing in them. Null: there are none. */
+export function unmarked({ text, from, to }: Written): Written | null {
+  const [before, after] = [text.slice(0, from), text.slice(to)]
+  const put = from === to && ['**', '~~', '`', '_'].find((put) => before.endsWith(put) && after.startsWith(put))
+  // Three of them are the fence of a block.
+  if (!put || (put === '`' && (before.endsWith('``') || after.startsWith('``')))) return null
+  const at = from - put.length
+  return { text: before.slice(0, at) + after.slice(put.length), from: at, to: at }
+}
+
+/** Marks with nothing in them, as a press leaves them, say nothing: they are not sent. */
 export function withoutEmpty(written: Written): string {
-  const { text, from, to } = written
-  let [before, after] = [text.slice(0, from), text.slice(to)]
-  if (from !== to) return text
-  for (;;) {
-    const put = ['**', '~~', '`', '_'].find((put) => before.endsWith(put) && after.startsWith(put))
-    // Three of them are the fence of a block.
-    if (!put || (put === '`' && (before.endsWith('``') || after.startsWith('``')))) return before + after
-    before = before.slice(0, -put.length)
-    after = after.slice(put.length)
-  }
+  const less = unmarked(written)
+  return less ? withoutEmpty(less) : written.text
 }
 
 function around(written: Written, mark: Around): Written {
@@ -235,7 +237,7 @@ function lines(written: Written, mark: Lines): Written {
 }
 
 function block(written: Written): Written {
-  const { text, from } = written
+  const { text, from, to } = written
   const fence = fenceAt(text, from)
   if (fence) {
     const { open, close } = fence
@@ -244,16 +246,17 @@ function block(written: Written): Written {
       close ? Math.max(open.to, close.from - 1) : text.length,
     )
     const end = close?.to ?? text.length
-    return { text: cut(text, open.from, end, inner), from: open.from, to: open.from + inner.length }
+    const next = cut(text, open.from, end, inner)
+    if (from !== to) return { text: next, from: open.from, to: open.from + inner.length }
+    const at = Math.min(Math.max(from - (open.to + 1 - open.from), open.from), open.from + inner.length)
+    return { text: next, from: at, to: at }
   }
   const at = linesOf(written)
   const inner = text.slice(at.from, at.to)
-  const start = at.from + 4
-  return {
-    text: cut(text, at.from, at.to, `\`\`\`\n${inner}\n\`\`\``),
-    from: start,
-    to: start + inner.length,
-  }
+  const fenced = cut(text, at.from, at.to, `\`\`\`\n${inner}\n\`\`\``)
+  // Who has selected nothing goes on writing where they were.
+  if (from === to) return { text: fenced, from: from + 4, to: from + 4 }
+  return { text: fenced, from: at.from + 4, to: at.from + 4 + inner.length }
 }
 
 function link(written: Written): Written {
@@ -281,12 +284,12 @@ export function format(written: Written, mark: Mark): Written {
   return mark === 'block' ? block(written) : link(written)
 }
 
-/** A new line in a list goes on with the list; one in an item without words ends it. Null: it is a line as any. */
+/** A new line goes on with a list or a quote; one without words ends it. Null: it is a line as any. */
 export function newLine({ text, from, to }: Written): Written | null {
   if (from !== to || fenceAt(text, from)) return null
   const start = lineStart(text, from)
   const line = text.slice(start, lineEnd(text, from))
-  const mark = line.match(/^(\s*)(?:([-*•])|(\d{1,9})([.)]))(\s+)/)
+  const mark = line.match(/^(\s*)(?:([-*•>])|(\d{1,9})([.)]))(\s+)/)
   if (!mark || from < start + mark[0].length) return null
   if (line.length === mark[0].length) {
     return { text: cut(text, start, start + line.length), from: start, to: start }

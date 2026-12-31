@@ -61,6 +61,10 @@ export function nameAll(all: readonly Place[], chosen: readonly string[]): strin
   return names.length > 0 ? `${names.join(', ')} and ${last}` : (last ?? '')
 }
 
+/** What is said of it. Without the server it waits on this machine, as every message does. */
+export const forwarded = (names: string, online: boolean): string =>
+  online ? `Forwarded to ${names}` : `Goes to ${names} once the server can be reached`
+
 /** Where a message went, for who passed it on. */
 export interface Went {
   names: string

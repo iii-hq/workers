@@ -42,6 +42,12 @@ export const heightOf = (rows: readonly Row[]) => {
   return last ? last.top + last.height : 0
 }
 
+/** The group that is seen at the top. */
+export function groupAt(rows: readonly Row[], top: number): Row | undefined {
+  const titles = rows.filter((row) => row.title)
+  return titles.filter((row) => row.top <= top + 1).at(-1) ?? titles[0]
+}
+
 export const rowWith = (rows: readonly Row[], at: number) =>
   rows.findIndex((row) => at >= row.first && at < row.first + row.emoji.length)
 

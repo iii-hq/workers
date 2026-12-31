@@ -14,6 +14,10 @@ export interface Stands {
   top: number
 }
 
+/** Whoever unfolds a text goes on reading where it was cut, not at its end. */
+export const unfolds = (target: EventTarget): boolean =>
+  target instanceof Element && !!target.closest('.tc-link[aria-expanded="false"]')
+
 export const leftOf = (list: List) => list.scrollHeight - list.scrollTop - list.clientHeight
 
 /**

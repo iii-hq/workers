@@ -66,8 +66,11 @@ export function knowing(groups: readonly EmojiGroup[]): Known {
   }))
   const all = known.flatMap((group) => group.emoji)
   const often = all.filter((e) => e.order < OFTEN).sort((a, b) => a.order - b.order)
-  return { groups: [{ name: 'Often used', emoji: often }, ...known], all }
+  return { groups: [{ name: OFTEN_USED, emoji: often }, ...known], all }
 }
+
+/** The group on top: what this person reaches for. */
+export const OFTEN_USED = 'Often used'
 
 /** The ones people reach for: first in the picker and in every message's menu. */
 export const QUICK = ['👍', '❤️', '😂', '🎉', '👀', '✅']

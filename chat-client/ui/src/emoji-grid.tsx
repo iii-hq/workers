@@ -1,6 +1,7 @@
+import { Clock } from '@iii-workers/icons'
 import { type KeyboardEvent, type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Known } from './emoji'
-import { heightOf, inRows, near, rowWith, step } from './emoji-rows'
+import { type Known, OFTEN_USED } from './emoji'
+import { groupAt, heightOf, inRows, near, type Row, rowWith, step } from './emoji-rows'
 
 export interface EmojiGridHandle {
   /** From the field over it: to the first one. */
@@ -74,39 +75,81 @@ export function EmojiGrid({
     else go(next)
   }
 
+  const seenGroup = groupAt(rows, seen.top)
+  const jump = (group: Row) => {
+    if (scroller.current) scroller.current.scrollTop = group.top
+    setAt((now) => ({ ...now, at: group.first }))
+  }
+
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the buttons in it
-    <div
-      className="tc-emoji__all"
-      onKeyDown={onKeyDown}
-      onScroll={(e) => {
-        const { scrollTop: top } = e.currentTarget
-        setSeen((now) => ({ ...now, top }))
-      }}
-      ref={scroller}
-    >
-      <div style={{ height: heightOf(rows) }}>
-        {near(rows, seen.top, seen.height, size, at).map((row) => (
-          <div className="tc-emoji__row" key={row.key} style={{ top: row.top, height: row.height }}>
-            {row.title ? <h3>{row.title}</h3> : null}
-            {row.emoji.map((e, i) => (
-              <button
-                aria-label={e.label}
-                className="tc-emoji__one"
-                key={e.emoji}
-                onClick={() => onPick(e.emoji)}
-                onFocus={() => setAt((now) => ({ ...now, at: row.first + i }))}
-                style={{ width: `${100 / seen.columns}%` }}
-                tabIndex={row.first + i === at ? 0 : -1}
-                title={e.label}
-                type="button"
-              >
-                {e.emoji}
-              </button>
-            ))}
-          </div>
-        ))}
+    <>
+      <EmojiGroups at={seenGroup} onGo={jump} rows={rows} />
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the buttons in it */}
+      <div
+        className="tc-emoji__all"
+        onKeyDown={onKeyDown}
+        onScroll={(e) => {
+          const { scrollTop: top } = e.currentTarget
+          setSeen((now) => ({ ...now, top }))
+        }}
+        ref={scroller}
+      >
+        <div style={{ height: heightOf(rows) }}>
+          {near(rows, seen.top, seen.height, size, at).map((row) => (
+            <div className="tc-emoji__row" key={row.key} style={{ top: row.top, height: row.height }}>
+              {row.title ? <h3>{row.title}</h3> : null}
+              {row.emoji.map((e, i) => (
+                <button
+                  aria-label={e.label}
+                  className="tc-emoji__one"
+                  key={e.emoji}
+                  onClick={() => onPick(e.emoji)}
+                  onFocus={() => setAt((now) => ({ ...now, at: row.first + i }))}
+                  style={{ width: `${100 / seen.columns}%` }}
+                  tabIndex={row.first + i === at ? 0 : -1}
+                  title={e.label}
+                  type="button"
+                >
+                  {e.emoji}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
       </div>
+    </>
+  )
+}
+
+/** A button for each group: 1,800 emoji are a long way to scroll. One stop of the Tab key, too. */
+function EmojiGroups({ rows, at, onGo }: { rows: readonly Row[]; at?: Row; onGo: (group: Row) => void }) {
+  const groups = rows.filter((row) => row.title)
+  if (groups.length < 2) return null
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
+    const buttons = [...e.currentTarget.querySelectorAll('button')]
+    const next = by && buttons[buttons.indexOf(e.target as HTMLButtonElement) + by]
+    if (!next) return
+    e.preventDefault()
+    next.focus()
+    next.click()
+  }
+  return (
+    <div aria-label="Groups" className="tc-emoji__groups" onKeyDown={onKeyDown} role="toolbar">
+      {groups.map((group) => (
+        <button
+          aria-label={group.title}
+          aria-pressed={group === at}
+          className="tc-emoji__one"
+          key={group.key}
+          onClick={() => onGo(group)}
+          tabIndex={group === at ? 0 : -1}
+          title={group.title}
+          type="button"
+        >
+          {group.title === OFTEN_USED ? <Clock size={16} /> : rows[rows.indexOf(group) + 1]?.emoji[0]?.emoji}
+        </button>
+      ))}
     </div>
   )
 }

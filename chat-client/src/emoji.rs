@@ -190,6 +190,12 @@ impl Session {
                 "A name has small letters, numbers, _ and -, up to 32 of them.",
             ));
         }
+        if let Some(usual) = named(name) {
+            return Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("Everybody has :{name}: already, it is {usual}. Take another name."),
+            ));
+        }
         if picture.len() as u64 > MAX_EMOJI_IMAGE {
             return Err(ChatError::invalid(format!(
                 "The picture of an emoji has at most {} KB.",

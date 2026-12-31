@@ -12,7 +12,7 @@ use iii_chat_client::personal::{ACTIVITY_SEEN, PREFS, Prefs, REMIND, Reminder};
 use iii_chat_client::search::{self, FileKind, Wanted};
 use iii_chat_client::store::{Message, Store};
 use iii_chat_client::when::Clock;
-use iii_chat_client::{query, saved, unreads, view};
+use iii_chat_client::{saved, unreads, view};
 use iii_chat_protocol::entry::FileRef;
 use support::{Hub, people};
 
@@ -60,7 +60,7 @@ async fn a_hundred_thousand_messages() {
         eprintln!("{what:<46} {found:>5} in {took:>6.1} ms");
     };
     let clock = Clock::new(now, "America/Sao_Paulo", false).unwrap();
-    let ask = |text: &str| search::understand(&core, query::parse(text), &clock).unwrap();
+    let ask = |text: &str| search::understand(&core, text, &clock).unwrap();
     for text in [
         "the",
         "t",

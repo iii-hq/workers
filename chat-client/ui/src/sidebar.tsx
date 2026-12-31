@@ -666,7 +666,8 @@ export function Sidebar({
             aria-label="Search messages, channels and people"
             data-chat-search=""
             onChange={(typed) => change({ typed, open: true })}
-            onFocus={() => change({ open: true })}
+            // The Tab key passes by it on the way to the list.
+            onClick={() => change({ open: true })}
             onKeyDown={(e) => {
               if (e.key === 'Backspace' && !typed && set) {
                 change({ set: withoutLast(set) })

@@ -45,7 +45,7 @@ import { star } from './conversation-actions'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
-import { leftOf, NEAR_END, type Stands, standsAt } from './end'
+import { leftOf, NEAR_END, type Stands, standsAt, unfolds } from './end'
 import { ForwardDialog, WentTo } from './forward'
 import { StarLine } from './icons'
 import { MessageRow } from './message'
@@ -57,6 +57,7 @@ import type { Went } from './places'
 import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
+import { Words } from './taken-out'
 import { Topic } from './topic'
 
 /** What a message's buttons do, the same in a conversation and in a thread. */
@@ -340,6 +341,7 @@ export function Conversation({
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
+      else if (leftOf(outer) >= NEAR_END) setAtEnd(false)
       view.current.height = outer.scrollHeight
       view.current.room = outer.clientHeight
     })
@@ -536,7 +538,16 @@ export function Conversation({
         </DropdownMenu>
       </header>
       <BookmarksBar conversation={c} />
-      <div className="tc-list" onScroll={onScroll} ref={list} role="log" {...rows.handlers}>
+      <div
+        className="tc-list"
+        onClickCapture={(e) => {
+          if (unfolds(e.target)) view.current.stick = false
+        }}
+        onScroll={onScroll}
+        ref={list}
+        role="log"
+        {...rows.handlers}
+      >
         <div className="tc-list__inner" ref={inner}>
           {body}
         </div>
@@ -645,7 +656,7 @@ function CannotWrite({
   online: boolean
   onAct: (what: () => Promise<unknown>) => Promise<boolean>
 }) {
-  const { model, people, openPerson, outside, letIn } = useScreen()
+  const { model, people, openPerson, outside, letIn, show } = useScreen()
   const [busy, setBusy] = useState(false)
   if (outside) {
     return (
@@ -679,7 +690,12 @@ function CannotWrite({
           ) : undefined
         }
         className="tc-closed tc-told"
-        detail="It can be read, not written in."
+        detail={
+          <>
+            It can be read, not written in.
+            <Words conversation={c} model={model} show={show} />
+          </>
+        }
         headline="This channel is archived"
         icon={<Archive size={16} />}
       />
@@ -779,6 +795,7 @@ export function Thread({
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
+      else if (leftOf(outer) >= NEAR_END) setAtEnd(false)
       const { stick } = view.current
       view.current = { stick, room: outer.clientHeight, height: outer.scrollHeight, top: outer.scrollTop }
     })
@@ -824,6 +841,9 @@ export function Thread({
       </header>
       <div
         className="tc-list"
+        onClickCapture={(e) => {
+          if (unfolds(e.target)) view.current.stick = false
+        }}
         onScroll={(e) => {
           const el = e.currentTarget
           const { back, ...now } = standsAt(el, view.current)

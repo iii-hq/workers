@@ -256,18 +256,19 @@ fn who(core: &Core, name: &str) -> Option<String> {
         .or_else(|| one(&|_, shown| first(shown).as_deref() == Some(wanted.as_str())))
 }
 
-/// A conversation this person can read, by its id, `#channel` or `@person`: its id, and how it is called.
+/// A conversation this person can read, by its id, `#channel` or `@person`: its id, and how it is called. A name alone
+/// is a channel's, and a person's when no channel has it.
 fn whereabouts(core: &Core, name: &str) -> Res<Option<(String, String)>> {
-    let id = match name.strip_prefix('@') {
-        Some(_) => who(core, name).map(|person| {
-            let both = [core.me.as_str(), person.as_str()];
-            direct_id(
-                both.into_iter()
-                    .take(if both[0] == both[1] { 1 } else { 2 }),
-            )
-        }),
-        None => None,
+    let with = || {
+        let person = who(core, name)?;
+        let both = [core.me.as_str(), person.as_str()];
+        Some(direct_id(both.into_iter().take(if both[0] == both[1] {
+            1
+        } else {
+            2
+        })))
     };
+    let id = name.starts_with('@').then(with).flatten();
     let wanted = id.unwrap_or_else(|| name.to_owned());
     let named = bare(name.trim_start_matches('#'));
     let mut talks = core.store.talks()?;
@@ -281,6 +282,10 @@ fn whereabouts(core: &Core, name: &str) -> Res<Option<(String, String)>> {
         // One in use before one that was archived under the same name.
         talks.sort_by_key(|c| c.archived);
         talks.iter().position(open)
+    });
+    let found = found.or_else(|| {
+        let direct = with().filter(|_| !name.starts_with('#'))?;
+        talks.iter().position(|c| c.id == direct)
     });
     Ok(found.map(|at| {
         let c = &talks[at];
@@ -303,12 +308,18 @@ fn has(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Gives the filters their meaning. Nothing is found when one of them has none.
+/// Reads what was typed and gives its filters their meaning. Nothing is found when one of them has none.
 pub fn understand(
     core: &Core,
-    query: Query,
+    typed: &str,
     clock: &Clock,
 ) -> Res<(Option<Wanted>, Vec<FilterView>)> {
+    let shown = core.team.iter().map(|m| bare(&core.display_name(&m.name)));
+    let names = shown.map(|name| name.split_whitespace().map(str::to_owned).collect());
+    let names: Vec<Vec<String>> = names
+        .filter(|words: &Vec<String>| words.len() > 1)
+        .collect();
+    let query = query::parse_among(typed, &names);
     let mut wanted = Wanted::default();
     let mut views = Vec::new();
     for filter in &query.filters {

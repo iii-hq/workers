@@ -5,7 +5,6 @@ mod support;
 use chrono::{NaiveDate, NaiveDateTime};
 use iii_chat_client::now_ms;
 use iii_chat_client::personal::{Reminder, SAVED, Saved};
-use iii_chat_client::query;
 use iii_chat_client::search::{self, FileKind, FilterView, Hits, Place, Sent, Wanted};
 use iii_chat_client::session::text;
 use iii_chat_client::store::Message;
@@ -21,7 +20,7 @@ fn clock() -> Clock {
 }
 
 fn understood(device: &Device, query: &str) -> (Option<Wanted>, Vec<FilterView>) {
-    search::understand(&device.session.core(), query::parse(query), &clock()).unwrap()
+    search::understand(&device.session.core(), query, &clock()).unwrap()
 }
 
 fn page(device: &Device, query: &str, before: Option<&str>, limit: u32) -> Hits {
@@ -107,7 +106,12 @@ async fn words_and_filters() {
         found(&ana, "release in:#lancamento"),
         ["Release, on a private channel"]
     );
-    assert_eq!(found(&ana, "in:@bia"), ["a release for you alone"]);
+    assert_eq!(found(&ana, "from:João Ramos").len(), 1);
+    assert_eq!(found(&ana, "from:Bia Ramos in:lancamento release").len(), 1);
+    for name in ["@bia", "bia", "Bia Ramos", "@bia ramos"] {
+        let query = format!("in:{name}");
+        assert_eq!(found(&ana, &query), ["a release for you alone"], "{name}");
+    }
     assert_eq!(found(&ana, &format!("in:{direct}")).len(), 1);
     assert_eq!(
         found(&ana, "has:link"),
@@ -195,7 +199,7 @@ async fn days_are_those_of_the_person() {
     add("after", at("2026-10-26 00:00"));
     let found = |query: &str, clock: &Clock| {
         let core = ana.session.core();
-        let asked = search::understand(&core, query::parse(query), clock).unwrap();
+        let asked = search::understand(&core, query, clock).unwrap();
         let hits = search::messages(&core, asked, None, 50).unwrap().hits;
         hits.into_iter().map(|h| h.message.text).collect::<Vec<_>>()
     };
