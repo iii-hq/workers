@@ -295,6 +295,12 @@ export interface PageRenderProps {
    * consoles and where no panel is around the page: it draws its own tabs.
    */
   lendTabs?: (tabs: LentTabs | null) => void
+  /**
+   * Open this page's own settings (`PageRegistration.configurationId`), as the
+   * gear of `PageHeader` does: for a page that draws no header, because it
+   * lends its tabs. Absent without a `configurationId` and on older consoles.
+   */
+  openConfiguration?: () => void
 }
 
 /** A binding in the console's shortcut syntax: `Mod+S`, `Shift+Enter`, or a

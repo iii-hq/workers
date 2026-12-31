@@ -288,6 +288,12 @@ export interface PageRenderProps {
    */
   lendTabs?: (tabs: LentTabs | null) => void
   /**
+   * Open this page's own settings (`PageRegistration.configurationId`), as the
+   * gear of `PageHeader` does: for a page that draws no header, because it
+   * lends its tabs. Absent without a `configurationId` and on older consoles.
+   */
+  openConfiguration?: () => void
+  /**
    * Contribute commands while mounted: rows in the command palette, and keys
    * that fire only while focus is inside this pane. Register in an effect and
    * return its remover. Absent on older consoles; feature-detect.
