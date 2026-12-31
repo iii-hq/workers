@@ -46,12 +46,21 @@ composer as an actionable ref:
 The worker also publishes a native app, `browser::native-ui`: a bundle
 built from [`native-ui/`](native-ui) by `build.rs` (next to the console UI),
 embedded in the binary and served by its hash. The iii IDE app shows it as
-the Browser app, on a phone, a tablet or the desktop: the tab list
-(incognito tabs under their own header), the live page with touch (a tap
-clicks, a drag scrolls, a long press is the page's menu) and the page's
-keyboard, the address bar with back, forward and find, and console and
-network cards that follow the page live. How a worker ships such an app is
-in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+the Browser app, on a phone, a tablet or the desktop:
+
+- **The tabs** as a grid of small live pictures, with who has each page or its
+  site. Whoever waits for the person comes first, incognito tabs have their own
+  heading, a tab asleep stays asleep, and a closed one can be brought back.
+- **The page**, live, with touch (a tap clicks, a drag scrolls, a long press is
+  the page's menu) and the page's keyboard. The bar with the address lies over
+  its foot on a phone or a tablet, and over the page on a computer. A line with
+  it says who has the page and the newest step, with **Take over** and **Give it
+  back**; a tap on it lists what the agent did.
+- **Console and network** cards that follow the page live.
+
+An iii app that draws no grid (its catalogue is older than 8) has the tabs as a
+list, and one from before 9 has the bar under the page. How a worker ships such
+an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 The app drives the same tabs as the console, through what the worker gives
 a native viewer (details in
