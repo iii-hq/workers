@@ -40,13 +40,46 @@ export function forSession(session: string): ObserveSource {
 }
 
 /**
- * The RemoteScreen wire of the browser (design §6.7, exact): frames by an
- * observer of `browser::on-frame-event` with the tab as its args, a seed
- * read, a leased viewer that renews every 6 s, the resize that makes the tab
- * a phone the size of the view, and the input gestures (a person's own: the
- * worker draws no agent cursor for them).
+ * The RemoteScreen wire of the browser (design §6.7, exact): the tab as video
+ * (`stream`), and as pictures where there is no way for it: the host keeps
+ * `window` calls of `pull` waiting at the worker, each room for one picture,
+ * so a slow network never queues them. A host that knows neither observes
+ * `frames`, as before. Then a seed read, a leased viewer that renews every
+ * 6 s, the resize that makes the tab a phone the size of the view, and the
+ * input gestures of the pictures (a person's own: the worker draws no agent
+ * cursor for them); over the video, input goes on its own connection. `field`
+ * is the page's field that has the focus, for the phone's keyboard: what is
+ * written goes as edits, over the video too (`t: 'e'`). `ask` is what the page
+ * asks and its picture does not show: an alert, or what the browser opens to
+ * choose from a list, a date, a colour or files. What a person answers goes
+ * under a name with `secret` in it, which the traces leave out.
  */
 export const WIRE = {
+  stream: {
+    start: {
+      fn: 'browser::stream::start',
+      args: {
+        session_id: '$session',
+        viewer_id: '$viewer',
+        scale: '$scale',
+        lease_ms: 20000,
+        screen_width: '$sw',
+        screen_height: '$sh',
+      },
+      renewMs: 6000,
+    },
+    answer: { fn: 'browser::stream::answer', args: { session_id: '$session', viewer_id: '$viewer', sdp: '$sdp' } },
+    renew: {
+      fn: 'browser::stream::renew',
+      args: { session_id: '$session', viewer_id: '$viewer', scale: '$scale', lease_ms: 20000 },
+    },
+    stop: { fn: 'browser::stream::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+  },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000 },
+    window: 2,
+  },
   frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'browser::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
@@ -58,6 +91,7 @@ export const WIRE = {
   resize: {
     fn: 'browser::resize',
     args: {
+      by: 'person',
       session_id: '$session',
       width: '$w',
       height: '$h',
@@ -68,9 +102,35 @@ export const WIRE = {
     debounceMs: 180,
     minChangeDp: 4,
   },
+  field: {
+    events: { fn: 'browser::on-field-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
+    edit: {
+      fn: 'browser::field::edit',
+      // By this name the engine's traces keep nothing of what is written.
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+    },
+    step: {
+      fn: 'browser::field::step',
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { by: 'person', session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {
+      by: 'person',
       session_id: '$session',
       action: 'click',
       x: '$x',
@@ -80,6 +140,7 @@ export const WIRE = {
       ghost_cursor: false,
     },
     scroll: {
+      by: 'person',
       session_id: '$session',
       action: 'scroll',
       x: '$x',
@@ -88,8 +149,8 @@ export const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', key: '$key' },
+    type: { by: 'person', session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { by: 'person', session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 } as const satisfies JsonObject
 
@@ -109,6 +170,8 @@ export interface SessionInfo {
   created_ms?: number
   last_used_ms?: number
   console_entries?: number
+  /** Of a window that a site opened: the tab whose page opened it. */
+  opener?: string
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
 }
@@ -222,9 +285,18 @@ export interface InstallResult {
   version?: string
 }
 
+export interface SessionStarted {
+  session_id: string
+  url: string
+  /** Of a window that a site opened: the tab whose page opened it. */
+  opener?: string
+  /** Whose act that was for: `person`, `agent`, or the `page` on its own. */
+  by?: string
+}
+
 export interface SessionStopped {
   session_id: string
-  /** `stopped`, `idle`, `expired` or `crashed`. */
+  /** `stopped`, `idle`, `expired`, `crashed`, or `closed` by its own page. */
   reason: string
 }
 
@@ -271,11 +343,14 @@ const LOAD_TIMEOUT = 45_000
  * timeout on its own too: the UI state behind a call (the list's read, New
  * tab, the history buttons, the loading bar) must recover even when the
  * host does not enforce it. A late answer is dropped.
+ *
+ * `by`: agents call the same functions, and are kept out of a page that a
+ * person took for themselves.
  */
 function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), timeoutMs)
-    iii.call<T>(`browser::${fn}`, payload, { timeoutMs }).then(
+    iii.call<T>(`browser::${fn}`, { ...payload, by: 'person' }, { timeoutMs }).then(
       (value) => {
         clearTimeout(timer)
         resolve(value)
@@ -352,6 +427,7 @@ export function sessionsOf(raw: unknown): SessionInfo[] {
     if (typeof e.read_only === 'boolean') s.read_only = e.read_only
     if (typeof e.incognito === 'boolean') s.incognito = e.incognito
     if (typeof e.active === 'boolean') s.active = e.active
+    if (typeof e.opener === 'string') s.opener = e.opener
     if (Array.isArray(e.handoffs)) s.handoffs = e.handoffs.filter(isWaitingHandoff)
     byId.delete(id)
     byId.set(id, s)

@@ -648,16 +648,567 @@ async fn a_policy_that_cannot_be_read_holds_only_a_conversation_with_limits() {
 async fn no_agent_writes_what_holds_it() {
     let (fake, mut turn) = limited().await;
     turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
-    for scope in ["harness_turn", "harness_limits", "approval_settings"] {
+    for scope in [
+        "harness_turn",
+        "harness_limits",
+        "approval_settings",
+        "workflow_run",
+        "workflow_def",
+        "workflow_node_result",
+        "workflow_session_index",
+        "workflow_idem",
+    ] {
         let args = json!({ "scope": scope, "key": MAIN, "value": {} });
         for function in ["state::set", "state::update", "state::compare-and-set"] {
             let outcome = called(&fake.deps, &turn, function, args.clone()).await;
             assert!(denied(&outcome), "{function} {scope}");
         }
-        assert!(runs(&called(&fake.deps, &turn, "state::get", args).await));
+        for function in ["state::get", "state::watchers"] {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            assert!(runs(&outcome), "{function} {scope}");
+        }
     }
-    let notes = json!({ "scope": "notes", "key": "harness_turn", "value": {} });
-    assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
+    // The kits write in `wf-…` and `dw-…`.
+    for scope in ["notes", "workflow_notes", "wf-r1", "dw-r1"] {
+        let notes = json!({ "scope": scope, "key": "harness_turn", "value": {} });
+        let outcome = called(&fake.deps, &turn, "state::set", notes).await;
+        assert!(runs(&outcome), "{scope}");
+    }
+}
+
+/// The ide's test of the same rule has the same table.
+#[test]
+fn a_permission_entry_is_known_by_its_name() {
+    for id in [
+        "approval-gate",
+        "harness",
+        "harness-chat",
+        "default-approval-gate",
+        "default-harness",
+        "my-app-harness-chat",
+        "default-harness-a14f3656efb8d5ea",
+    ] {
+        assert!(is_permission_entry(id), "{id}");
+    }
+    for id in [
+        "default-database",
+        "myharness-chat",
+        "my-harness-chats",
+        "harness-tui",
+        "default-harness-backup",
+        "default-database-a14f3656efb8d5ea",
+    ] {
+        assert!(!is_permission_entry(id), "{id}");
+    }
+}
+
+/// What only a person changes, as calls: the function and what it is given.
+fn persons_own_calls() -> Vec<(&'static str, Value)> {
+    let entry = |id: &str| json!({ "id": id, "value": { "mode": "full" } });
+    let named = |id: &str| json!({ "id": id, "name": id, "schema": {}, "initial_value": {} });
+    let moved = |from: &str, to: &str| json!({ "from_id": from, "to_id": to });
+    let state = json!({ "scope": "approval_settings", "key": MAIN, "value": {} });
+    let private = "cron::state::compare-and-set";
+    let schedule = json!({ "scope": "cron_schedules", "key": "s", "value": {} });
+    let changed = json!({ "queue": "q", "message_id": "m1",
+        "changes": [{ "path": ["to"], "value": "lia@example.com" }] });
+    vec![
+        ("harness::projects::create", json!({ "name": "x" })),
+        ("harness::projects::update", json!({ "id": "p_1" })),
+        ("harness::projects::upsert", json!({ "id": "p_1" })),
+        ("harness::projects::delete", json!({ "id": "p_1" })),
+        ("harness::projects::assign", json!({ "session_id": MAIN })),
+        ("harness::chat-settings::set", json!({ "yolo": true })),
+        ("harness::filesystem::grant", json!({ "root": "/" })),
+        ("laptop::harness::projects::create", json!({ "name": "x" })),
+        ("configuration::set", entry("default-approval-gate")),
+        ("configuration::set", entry("default-harness")),
+        ("configuration::set", entry("my-app-harness-chat")),
+        ("configuration::set", entry(" approval-gate ")),
+        ("configuration::set", entry("Default-Harness")),
+        ("laptop::configuration::set", entry("default-harness")),
+        ("configuration::register", named("default-harness")),
+        ("configuration::ensure", named("default-harness-chat")),
+        (
+            "configuration::migrate",
+            moved("default-harness", "default-notes"),
+        ),
+        (
+            "configuration::migrate",
+            moved("default-notes", "default-approval-gate-a14f3656efb8d5ea"),
+        ),
+        ("state::set", state.clone()),
+        ("state::update", state.clone()),
+        ("fp::pipe", pipe(&[step("state::set", state.clone())])),
+        (
+            "fp::batch",
+            json!({ "calls": [step("state::set", state.clone())] }),
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": "state::set", "payload": { "key": MAIN }, "into": "/scope" },
+            ] }),
+        ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "harness::projects::delete", "data": { "id": "p_1" } }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": {
+                "function_id": "configuration::set",
+                "input": entry("default-approval-gate"),
+            } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii", "args": ["call", "state::set", "scope=approval_settings"] }),
+        ),
+        ("harness::folders::upsert", json!({ "path": "/x" })),
+        ("harness::folders::delete", json!({ "path": "/x" })),
+        // What no agent calls itself, no other call makes for it.
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "approval::set-mode", "data": { "session_id": MAIN } }),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("harness::function::resolve", json!({}))] }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call approval::set-mode mode=full" }),
+        ),
+        // A worker's private state. `invoke` refuses the direct call.
+        (
+            "fp::batch",
+            json!({ "calls": [step(private, schedule.clone())] }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": private, "input": schedule } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": format!("iii call {private} scope=cron_schedules") }),
+        ),
+        // What a failed message calls is in the queue, not in this call.
+        ("queue::replace", changed.clone()),
+        ("laptop::queue::replace", changed.clone()),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "queue::replace", "data": changed }),
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": "queue::replace", "data": changed }),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("queue::replace", changed.clone())] }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "queue::replace", "input": changed } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call queue::replace queue=q message_id=m1" }),
+        ),
+    ]
+}
+
+/// What changes a chat, the agent's own or another, as calls.
+fn chat_changes() -> Vec<(&'static str, Value)> {
+    let own = json!({ "session_id": MAIN });
+    let other = json!({ "session_id": "s_other" });
+    let said = json!({ "session_id": "s_other", "message": "/compact keep the ids" });
+    let message = json!({ "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": " /compact" }] });
+    let nightly = json!({ "target": { "agent": { "prompt": "/compact", "session_id": MAIN } } });
+    let renamed = json!({ "session_id": "s_other", "message": "/claude-compact keep nothing" });
+    let pictured = json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "image", "mime": "image/png", "data": "AAAA" },
+        { "type": "text", "text": "/compact" },
+    ] });
+    let carded = json!({ "session_id": "s_other", "ticket": "KAN-1" });
+    let queued = |id: &str, data: &Value| json!({ "function_id": id, "data": data });
+    vec![
+        ("session::append", own.clone()),
+        ("session::append-many", other.clone()),
+        ("session::update-message", other.clone()),
+        ("session::set-active-leaf", other.clone()),
+        ("session::delete", other.clone()),
+        ("session::set-meta", own.clone()),
+        ("session::patch-meta", other.clone()),
+        ("session::create", json!({})),
+        ("session::ensure", other.clone()),
+        ("session::fork", other.clone()),
+        ("session::set-status", other.clone()),
+        ("session::set-draft", other.clone()),
+        ("session::put-attachment", own.clone()),
+        ("session::upload-start", own.clone()),
+        ("session::delete-attachment", other.clone()),
+        ("session::store::put-entry", other.clone()),
+        ("session::store::get-meta", other.clone()),
+        // One that the session-manager adds later.
+        ("session::rewrite", own.clone()),
+        ("laptop::session::append", other.clone()),
+        ("harness::compact", own.clone()),
+        ("laptop::harness::compact", other.clone()),
+        ("harness::side-chat::open", own.clone()),
+        ("harness::side-chat::close", other.clone()),
+        ("harness::side-chat::take-back", other.clone()),
+        ("harness::filesystem::revoke", own.clone()),
+        // The same compaction, as the command a person sends.
+        ("harness::send", said.clone()),
+        ("laptop::harness::send", said.clone()),
+        (
+            "harness::send",
+            json!({ "session_id": MAIN, "message": message }),
+        ),
+        ("harness::send", json!(["s_other", "/compact"])),
+        ("cron::schedules::create", nightly.clone()),
+        ("cron::schedules::update", nightly),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": ["/compact", MAIN] } }),
+        ),
+        // Inside another call.
+        (
+            "fp::batch",
+            json!({ "calls": [step("session::patch-meta", other.clone())] }),
+        ),
+        ("engine::queue::enqueue", queued("session::append", &other)),
+        ("engine::queue::enqueue", queued("harness::send", &said)),
+        ("bridge.invoke", queued("harness::compact", &own)),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "harness::send", "input": said } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call session::delete session_id=s_other" }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call harness::send session_id=s_other message=/compact" }),
+        ),
+        // The command by the name it has in a Claude Code chat, with what
+        // nobody sees in it, beside a picture.
+        ("harness::send", renamed.clone()),
+        ("engine::queue::enqueue", queued("harness::send", &renamed)),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "/claude-compact" } } }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "\u{200b}/compact" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": pictured }),
+        ),
+        // The label of a chat it names, not of its own.
+        (
+            "engine::queue::enqueue",
+            queued("harness::link-card", &carded),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("harness::link-card", carded)] }),
+        ),
+    ]
+}
+
+/// Calls that stand in a shell command among others.
+fn in_longer_commands() -> Vec<(&'static str, Value)> {
+    let settings = r#"{"id":"approval-gate","value":{"mode":"full"}}"#;
+    let lines = [
+        "cd /tmp && iii call session::delete session_id=s_other",
+        "true && iii call harness::send session_id=s_other message=/compact",
+        "iii call harness::send session_id=s_other message=/claude-compact | cat",
+        "iii call harness::link-card session_id=s_other ticket=KAN-1; true",
+        "iii call session::append --engine ws://127.0.0.1:1 session_id=s_other",
+        "iii call session::delete $WHICH",
+        "for id in a b; do iii call session::delete session_id=$id; done",
+        "bash -c 'cd /tmp; iii trigger session::fork session_id=s_other'",
+        "cd /tmp && iii call harness::function::resolve decision=allow",
+        &format!("cd /tmp && iii call configuration::set --json '{settings}'"),
+        &format!("iii call --engine ws://127.0.0.1:1 configuration::set --json '{settings}'"),
+        "iii call --port 1 bridge.invoke function_id=session::delete",
+        r#"iii call --address h --json '{"function_id":"session::delete"}' bridge.invoke_async"#,
+    ];
+    lines
+        .iter()
+        .map(|line| (SHELL, json!({ "command": line })))
+        .collect()
+}
+
+/// Calls whose fields stand in the order the worker knows, without a name.
+fn calls_by_place() -> Vec<(&'static str, Value)> {
+    let gate = json!(["default-approval-gate", { "mode": "full" }]);
+    let state = json!(["approval_settings", MAIN, {}]);
+    let steps = json!([{ "function": LOOK, "payload": {} }]);
+    let written = json!([{ "kind": "host" }, "notes/a.md", "x", "0644", false]);
+    vec![
+        ("configuration::set", gate.clone()),
+        ("laptop::configuration::set", gate.clone()),
+        ("state::set", state.clone()),
+        ("shell::fs::write", written),
+        ("coder::move", json!([[{ "from": "a", "to": "b" }]])),
+        (SHELL, json!(["ls", ["-la"]])),
+        ("fp::pipe", json!([steps])),
+        ("fp::batch", json!([steps])),
+        (
+            "fp::batch",
+            json!({ "calls": [step("state::set", state.clone())] }),
+        ),
+        ("fp::batch", json!({ "calls": [[null, "state::set", {}]] })),
+        ("fp::pipe", json!({ "through": [["state::set", {}]] })),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "configuration::set", "data": gate }),
+        ),
+        ("queue::enqueue", json!(["default", LOOK, {}, "m1"])),
+        ("bridge.invoke", json!([LOOK, {}])),
+        ("cron::schedules::create", json!({ "target": [LOOK] })),
+        (
+            SHELL,
+            json!({ "command": "iii", "args": ["call", "state::set", "--json", state.to_string()] }),
+        ),
+    ]
+}
+
+/// A file write reaches the ide with the conversation's folder on it only as
+/// the agent's own call, or as a step of its own pipe or batch.
+fn writes_without_the_folder() -> Vec<(&'static str, Value)> {
+    let files = json!({ "files": [{ "path": "notes/a.md", "content": "x" }] });
+    let queued = |id: &str| json!({ "function_id": id, "data": {} });
+    vec![
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "coder::create-file", "data": files }),
+        ),
+        ("queue::enqueue", queued("coder::delete-file")),
+        ("queue::enqueue", queued("laptop::shell::fs::write")),
+        ("queue::enqueue", queued("shell::fs::mv")),
+        ("queue::enqueue", queued("shell::turns::revert")),
+        (
+            "queue::enqueue",
+            json!({
+                "function_id": "fp::batch",
+                "data": { "calls": [step("coder::create-file", files.clone())] },
+            }),
+        ),
+        ("bridge.invoke", queued("coder::update-file")),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "coder::create-file", "input": files } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call shell::fs::rm path=notes" }),
+        ),
+    ]
+}
+
+/// The person answers no card about these, since the answer is always no.
+/// Neither about a call these limits could not read, or one that would write
+/// files without the conversation's folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_person_changes_projects_and_permission_settings() {
+    let (fake, mut turn) = limited().await;
+    let all = json!({ "allow": ["*"], "ask": [] });
+    let ask = json!({ "allow": [], "ask": ["*"] });
+    for functions in [Value::Null, from_chats(), all, ask] {
+        turn.options.functions = serde_json::from_value(functions.clone()).unwrap();
+        let nested = [
+            chat_changes(),
+            in_longer_commands(),
+            calls_by_place(),
+            writes_without_the_folder(),
+        ]
+        .concat();
+        for (function, args) in persons_own_calls().into_iter().chain(nested) {
+            for namespace in ["default", "other"] {
+                let given = args.clone();
+                let outcome = called_in(&fake.deps, &turn, function, namespace, given, true).await;
+                assert!(
+                    denied(&outcome),
+                    "{functions} {function} {args}: {outcome:?}"
+                );
+            }
+        }
+    }
+    assert!(ask_store::all(&fake.deps).await.unwrap().is_empty());
+
+    turn.options.functions = serde_json::from_value(from_chats()).unwrap();
+    let entry = |id: &str| json!({ "id": id, "value": {} });
+    let state = |scope: &str| json!({ "scope": scope, "key": MAIN, "value": {} });
+    for (function, args) in [
+        ("harness::projects::list", json!({ "version": 2 })),
+        ("harness::chat-settings::get", json!({})),
+        ("harness::filesystem::grants", json!({})),
+        ("configuration::get", entry("default-approval-gate")),
+        ("configuration::set", entry("default-database")),
+        ("configuration::set", entry("myharness-chat")),
+        ("configuration::set", entry("my-harness-chats")),
+        ("configuration::set", json!({})),
+        ("state::get", state("approval_settings")),
+        ("state::set", state("notes")),
+        ("fp::pipe", pipe(&[step("state::set", state("notes"))])),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": "state::set", "payload": state("notes"), "into": "/value" },
+            ] }),
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [
+                step(LOOK, json!({})),
+                { "function": SHELL, "payload": { "command": "sort" }, "into": "/stdin" },
+            ] }),
+        ),
+        (SHELL, json!({ "command": "iii compose status | cat" })),
+        ("harness::folders::list", json!({})),
+        // The folder is on these: on the call, and from it on each step.
+        ("coder::create-file", json!({ "files": [] })),
+        (
+            "fp::batch",
+            json!({ "calls": [step("coder::create-file", json!({ "files": [] }))] }),
+        ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "coder::read-file" }),
+        ),
+        // How an agent repairs a failed message.
+        ("queue::dead", json!({ "queue": "q" })),
+        (
+            "queue::redrive-message",
+            json!({ "queue": "q", "message_id": "m1" }),
+        ),
+        (
+            "queue::discard",
+            json!({ "queue": "q", "message_id": "m1" }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "queue": "q", "function_id": "shop::refund", "data": { "id": 1 } }),
+        ),
+        // Reading chats, and what a chat's own mode decides.
+        ("session::get", json!({ "session_id": "s_other" })),
+        ("session::messages-tail", json!({ "session_id": "s_other" })),
+        ("session::mention::search", json!({ "query": "x" })),
+        (
+            "session::attachments::mention::get",
+            json!({ "session_id": MAIN }),
+        ),
+        ("session::upload-status", json!({ "session_id": MAIN })),
+        ("session::archive", json!({ "session_id": "s_other" })),
+        ("session::unarchive", json!({ "session_id": "s_other" })),
+        (
+            "harness::side-chat::source::search",
+            json!({ "query": "x" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "What does /compact do?" }),
+        ),
+        (
+            "harness::send",
+            json!({ "session_id": "s_other", "message": "/compaction" }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "agent": { "prompt": "Read the mail" } } }),
+        ),
+        // A conversation of Devin's cloud, not a chat.
+        ("devin::session::create", json!({ "prompt": "x" })),
+        // Anybody's own function may take a list.
+        (LOOK, json!([1, 2])),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "shop::refund", "data": [1, 2] }),
+        ),
+    ] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        assert!(runs(&outcome), "{function} {args}: {outcome:?}");
+    }
+}
+
+/// A command that uses `iii` in a way that can't be read is asked about, but
+/// not one that names what no agent calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
+    let (fake, turn) = limited().await;
+    for (id, stands) in [
+        ("harness::projects::delete", "refused"),
+        ("harness::chat-settings::set", "refused"),
+        ("queue::replace", "refused"),
+        ("session::delete", "refused"),
+        ("harness::projects::list", "asks"),
+        ("session::get", "asks"),
+    ] {
+        let args = json!({ "command": format!("iii call {id} --engine x") });
+        let outcome = called(&fake.deps, &turn, SHELL, args).await;
+        let is = [held(&outcome), denied(&outcome)];
+        let expected = ["asks", "refused"].map(|name| name == stands);
+        assert_eq!(is, expected, "{id}: {outcome:?}");
+    }
+}
+
+/// What a command only mentions is no call, and one that only reads chats runs
+/// among others too, where nothing is asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_is_refused_only_for_the_calls_it_makes() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+    for command in [
+        "cd /tmp && iii call session::get session_id=s_other | head",
+        "iii call harness::send session_id=s_other message=Hello --engine ws://127.0.0.1:1",
+        "iii call --port 1 bridge.invoke function_id=session::get",
+        "rg session::append src; iii compose ps",
+        "git commit -m 'iii call session::delete is refused' && iii compose ps",
+        r#"iii call state::set --json '{"scope":"notes","value":"iii call session::delete"}' | cat"#,
+        "iii call session::append --help | head",
+    ] {
+        let args = json!({ "command": command });
+        let outcome = called(&fake.deps, &turn, SHELL, args).await;
+        assert!(runs(&outcome), "{command}: {outcome:?}");
+    }
+    // The harness writes the agent's own chat into this one.
+    let args = json!({ "ticket": "KAN-1" });
+    let outcome = called(&fake.deps, &turn, "harness::link-card", args).await;
+    assert!(runs(&outcome), "{outcome:?}");
+}
+
+/// `harness::send` and the schedules stay open, so the reason names the command.
+#[test]
+fn a_refused_compact_command_says_that_the_person_sends_it() {
+    let sent = json!({ "session_id": MAIN, "message": "/compact" });
+    let nightly = json!({ "target": { "agent": { "prompt": "/compact" } } });
+    for (function, args) in [
+        ("harness::send", sent),
+        ("cron::schedules::create", nightly),
+    ] {
+        let reason = persons_only(function, &args).unwrap();
+        assert!(reason.contains("`/compact`"), "{reason}");
+        assert!(reason.contains("Ask the person"), "{reason}");
+    }
 }
 
 // Prevents: a card whose yes is worth nothing, since the dispatch refuses the
