@@ -18,14 +18,14 @@ describe('folderOpening', () => {
   })
 
   it('opens a file only when the worker says it is one', () => {
-    expect(folderOpening({ problem: 'S212: not a directory' }, '/repo', false)).toEqual({ open: 'file' })
+    expect(folderOpening({ problem: 'not a directory', code: 'S212' }, '/repo', false)).toEqual({ open: 'file' })
     // Moving to the parent of a folder that is gone, or not to be read, is no answer.
-    expect(folderOpening({ problem: 'S211: /repo/a: not found' }, '/repo', false)).toEqual({
+    expect(folderOpening({ problem: '/repo/S212/a: not found', code: 'S211' }, '/repo', false)).toEqual({
       open: 'nothing',
       why: 'It is not there, or the IDE may not read it.',
     })
-    for (const problem of ['S216: Not a directory (os error 20)', 'timed out']) {
-      expect(folderOpening({ problem }, '/repo', false)).toEqual({ open: 'nothing', why: problem })
+    for (const [problem, code] of [['Not a directory (os error 20)', 'S216'], ['timed out']]) {
+      expect(folderOpening({ problem, code }, '/repo', false)).toEqual({ open: 'nothing', why: problem })
     }
   })
 })

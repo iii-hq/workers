@@ -73,21 +73,14 @@ class Trail {
   /** Goes to `path` from `from`; null when that isn't known from here. */
   go(path: string, from: string | null): string | null {
     // A variable, a pattern, or up through what may be a symlink.
-    if (
-      /[$`*?[\]{}\\\n~]|^-|^\/\//.test(path) ||
-      (!path.startsWith('/') && /(?:^|\/)\.\.(?:\/|$)/.test(path))
-    ) {
+    if (/[$`*?[\]{}\\\n~]|^-|^\/\/|(?:^|\/)\.\.(?:\/|$)/.test(path)) {
       this.complete = false
       return null
     }
     // Below an unknown folder: the chat's, or one that counts already.
     if (!path.startsWith('/') && from === null) return null
-    const names: string[] = []
     const whole = path.startsWith('/') ? path : `${from}/${path}`
-    for (const name of whole.split('/')) {
-      if (name === '..') names.pop()
-      else if (name !== '' && name !== '.') names.push(name)
-    }
+    const names = whole.split('/').filter((name) => name !== '' && name !== '.')
     const folder = `/${names.join('/')}`
     this.folders.push(folder)
     return folder
@@ -166,16 +159,38 @@ class Trail {
   script(script: string, from: string | null): void {
     if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
     let at = from
+    // What runs in a pipe or behind a `&` has a shell of its own: after it the
+    // shell is where it was when the pipe, or the whole list, began.
+    let list = from
+    let pipe = from
+    let piped = false
     /** Where the shell is again after a `)`. */
-    const outer: (string | null)[] = []
+    const outer: { at: string | null; list: string | null; piped: boolean }[] =
+      []
     let words: string[] = []
     let redirected = false
-    const end = () => {
-      at = this.command(words, at)
+    let last = ''
+    const end = (by = '') => {
+      // A line may end behind a `|` or `&&`: the next one goes on.
+      if (by === '\n' && words.length === 0 && /[|&]$/.test(last)) return
+      last = by === '&' ? '' : by
+      const alone = by === '|' || by === '&'
+      // `{ cd a; b; } | c`: where the group began isn't kept.
+      if (alone && /^(?:\}|done|fi|esac)$/.test(words[0])) this.complete = false
+      const then = this.command(words, at)
       words = []
       redirected = false
+      if (by === '|') piped = true
+      // Some shells run the last part of a pipe themselves.
+      else if (piped && then !== at) this.complete = false
+      at = by === '&' ? list : piped ? pipe : then
+      if (by !== '|') piped = false
+      if (by !== '|') pipe = at
+      if (!/^(?:\||&&|\|\|)$/.test(by)) list = at
     }
+    let skipped = -1
     for (const { 0: token, index } of script.matchAll(TOKEN)) {
+      if (index === skipped) continue
       if (/^\d*<<$/.test(token.replace('&', ''))) {
         // Text for a program follows, and only the shell sees where it ends.
         if (/\b(?:cd|pushd|git)\b/.test(script.slice(index)))
@@ -184,9 +199,23 @@ class Trail {
       }
       if (/^\d*[<>]/.test(token)) redirected = true
       else if (/^[;&|()\n]$/.test(token)) {
-        end()
-        if (token === '(') outer.push(at)
-        else if (token === ')') at = outer.pop() ?? null
+        const following = script[index + 1]
+        // `&> file`
+        if (token === '&' && following === '>') continue
+        const twice = /[&|]/.test(token) && following === token
+        if (twice || (token === '|' && following === '&')) skipped = index + 1
+        if (token === '(') {
+          const before = { list, piped }
+          end('(')
+          outer.push({ at, ...before })
+        } else if (token === ')') {
+          end(')')
+          const back = outer.pop()
+          at = back?.at ?? null
+          pipe = at
+          list = back?.list ?? null
+          piped = back?.piped ?? false
+        } else end(twice ? token + token : token)
       } else if (redirected) redirected = false
       else if (!token.startsWith('#')) {
         if (!token.startsWith("'") && WITHIN.test(token)) this.complete = false

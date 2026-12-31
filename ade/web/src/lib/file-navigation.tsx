@@ -282,6 +282,8 @@ export function ChatFileNavigation({
   const { confirm, dialog } = useConfirm()
   const requestSeq = useRef(0)
   const mounted = useRef(true)
+  const folderNow = useRef(workingDir)
+  folderNow.current = workingDir
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -365,7 +367,7 @@ export function ChatFileNavigation({
           if (
             error instanceof SeveralFilesError &&
             error.more &&
-            directory.path !== workingDir
+            directory.path !== folderNow.current
           ) {
             const { files, root, path } = error
             throw new SeveralFilesError(files, root, 'elsewhere', path)

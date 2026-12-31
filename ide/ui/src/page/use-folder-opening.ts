@@ -3,7 +3,7 @@
    is then, not as it was when the folder was asked for. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type FlatTree, workspaceValidate } from './coder'
 import { type FolderAnswer, folderOpening } from './folder-opening'
@@ -60,7 +60,7 @@ export function useFolderOpening(page: Page): FolderOpener {
       }
       workspaceValidate(host, path).then(
         (found) => settle({ path: found.path }),
-        (error: unknown) => settle({ problem: errorMessage(error) }),
+        (error: unknown) => settle({ problem: errorMessage(error), code: errorCode(error) }),
       )
     },
     [host, forget],

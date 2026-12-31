@@ -14,12 +14,12 @@ export type FolderOpening =
   | { open: 'nothing'; why: string }
 
 /** What the worker said about a path: the folder it really is, or why not. */
-export type FolderAnswer = { path: string } | { problem: string }
+export type FolderAnswer = { path: string } | { problem: string; code?: string }
 
 /** The path is there and is no folder. The words alone would not do: a path
     below a file is "not a directory" too, and is nothing at all. */
-const NOT_A_FOLDER = /\bS212\b/
-const NOT_THERE = /\bS211\b/
+const NOT_A_FOLDER = 'S212'
+const NOT_THERE = 'S211'
 
 export function folderOpening(
   answer: FolderAnswer,
@@ -27,8 +27,8 @@ export function folderOpening(
   hiddenShown: boolean,
 ): FolderOpening {
   if ('problem' in answer) {
-    if (NOT_A_FOLDER.test(answer.problem)) return { open: 'file' }
-    const why = NOT_THERE.test(answer.problem) ? 'It is not there, or the IDE may not read it.' : answer.problem
+    if (answer.code === NOT_A_FOLDER) return { open: 'file' }
+    const why = answer.code === NOT_THERE ? 'It is not there, or the IDE may not read it.' : answer.problem
     return { open: 'nothing', why }
   }
   const rel = root === null ? null : relativeToRoot(stripDirSlash(answer.path), root)

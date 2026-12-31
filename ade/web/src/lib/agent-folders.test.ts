@@ -27,6 +27,22 @@ describe('foldersOfCall', () => {
       ['/a', '/b', '/a/src'],
     ],
     [{ command: '(cd /b) && cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
+    // A pipe or a `&` has a shell of its own.
+    [{ command: 'cd /b | cat; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
+    [
+      { command: 'cd /b && make & wait; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [{ command: 'cd /b && ls | cat; cd src' }, ['/b', '/b/src']],
+    [
+      { command: 'cd /b &&\ncd src |\ncat\ncd lib' },
+      ['/b', '/b/src', '/b/lib'],
+    ],
+    [{ command: 'cd /b || (cd /c; ls) | cat; cd src' }, ['/b', '/c', '/b/src']],
+    [
+      { command: 'make &> /tmp/log; cd /b |& cat; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -108,6 +124,10 @@ describe('foldersOfCall', () => {
     [{ command: 'D=`cd /b && pwd`; ls' }, []],
     // A symlink on the way leads up to somewhere else.
     [{ command: 'cd ../other', cwd: '/repo/link' }, ['/repo/link']],
+    [{ command: 'ls', cwd: '/repo/link/../other' }, []],
+    // Where a shell is after these, not every shell agrees on.
+    [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
+    [{ command: '{ cd /b; ls; } | cat', cwd: '/a' }, ['/a', '/b']],
     [{ command: 'cat > "$F"<<\'EOF\'\ncd /y\nEOF\ncd /b', cwd: '/a' }, ['/a']],
   ])('says that it cannot read all of %j', (input, folders) => {
     expect(foldersOfCall(input)).toEqual({ folders, complete: false })

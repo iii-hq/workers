@@ -30,6 +30,19 @@ describe('subAgentFolders', () => {
     })
   })
 
+  it('is unsure of one that went on after the reply: its folder is today’s', async () => {
+    const one = (updated_at: number) =>
+      list([{ ...child(1, '/wt/a'), updated_at }])
+    expect(await subAgentFolders('chat', 5, one(5))).toEqual({
+      folders: ['/wt/a'],
+      complete: true,
+    })
+    expect(await subAgentFolders('chat', 5, one(6))).toEqual({
+      folders: ['/wt/a'],
+      complete: false,
+    })
+  })
+
   it('says when there are more', async () => {
     const many = Array.from({ length: 9 }, (_, i) => child(i, `/wt/${i}`))
     const { folders, complete } = await subAgentFolders('chat', 99, list(many))

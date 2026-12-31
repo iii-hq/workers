@@ -447,8 +447,9 @@ function operationProgress(operationId: string): ObservedSource {
  * from another directory (`workers-dev` at the repo root, the harness's
  * file under `harness/`) keeps its project, which fails with "no
  * worker-compose.yaml here". This ADE's own file when its worker reports
- * it; else, with several projects loaded, the one running any of `near` (the workers being removed, or `llm-router` for an add);
- * else the first with a file. `undefined` when the daemon cannot say, in
+ * it; else, of the projects in the namespace this ADE is connected to (of all
+ * when none is), the one running any of `near` (the workers being removed, or
+ * `llm-router` for an add); else the first with a file. `undefined` when the daemon cannot say, in
  * which case compose keeps its default.
  */
 async function composeProjectFile(
@@ -463,22 +464,32 @@ async function composeProjectFile(
       {},
       { timeoutMs: 10_000 },
     )
-    return projectFileFor(list, near)
+    return projectFileFor(list, near, client.connection)
   } catch {
     return undefined
   }
 }
 
 interface ComposeList {
-  projects?: { file?: string; containers?: { container?: string }[] }[]
+  projects?: {
+    file?: string
+    namespace?: string
+    containers?: { container?: string }[]
+  }[]
 }
 
-/** The loaded project running any of `near`, else the first with a file. */
+/** The loaded project running any of `near`, else the first with a file. With
+ * `own`, those of its namespace (unset: `default`) go first. */
 export function projectFileFor(
   list: ComposeList | null | undefined,
   near: readonly string[],
+  own?: { namespace?: string },
 ): string | undefined {
-  const projects = (list?.projects ?? []).filter((project) => project.file)
+  const loaded = (list?.projects ?? []).filter((project) => project.file)
+  const same = own
+    ? loaded.filter((one) => one.namespace === (own.namespace ?? 'default'))
+    : []
+  const projects = same.length > 0 ? same : loaded
   const owner = projects.find((project) =>
     project.containers?.some(
       (entry) =>

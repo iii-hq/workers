@@ -26,7 +26,8 @@ function worker(files: string[], over: { truncated?: boolean } = {}) {
     const end = glob.replace(/^\*\*/, '').replace(/\\/g, '')
     const { root } = payload.fs_scope as { root: string }
     const matches = files.filter(
-      (file) => file.startsWith(`${root}/`) && file.endsWith(end),
+      (file) =>
+        file.startsWith(root === '/' ? root : `${root}/`) && file.endsWith(end),
     )
     return {
       path_matches: matches.map((path) => ({ path, kind: 'file' })),
@@ -53,6 +54,13 @@ describe('findChatFile', () => {
       fs_scope: { root: '/repo' },
       search_content: false,
     })
+  })
+
+  it('searches a chat that works in `/` too', async () => {
+    const call = worker(['/project/gate.ts', '/etc/hosts'])
+    expect(await findChatFile('gate.ts', '/', call)).toBe('/project/gate.ts')
+    expect(await findChatFile('etc/hosts', '/', call)).toBe('/etc/hosts')
+    expect(JSON.stringify(call.mock.calls)).not.toContain('"//')
   })
 
   it('takes a path from the repository’s root in a folder of it', async () => {

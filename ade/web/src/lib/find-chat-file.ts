@@ -59,10 +59,13 @@ function withoutRepeatedFolder(path: string, folder: string): string | null {
   return null
 }
 
+const below = (folder: string, path: string) =>
+  folder === '/' ? `/${path}` : `${folder}/${path}`
+
 /** The places `path` can mean in `folder`. */
 function placesIn(folder: string, path: string): string[] {
   const shorter = withoutRepeatedFolder(path, folder)
-  return [path, shorter].flatMap((p) => (p === null ? [] : `${folder}/${p}`))
+  return [path, shorter].flatMap((p) => (p === null ? [] : below(folder, p)))
 }
 
 /**
@@ -81,14 +84,14 @@ export async function findChatFile(
   worked?: () => Promise<AgentFolders>,
   subAgents?: () => Promise<SubAgentFolders>,
 ): Promise<string> {
-  const root = folder.replace(/\/+$/, '')
-  const written = `${root}/${path}`
+  const root = folder.replace(/\/+$/, '') || '/'
+  const written = below(root, path)
   if (/^(?:\.\/)?\.\.\//.test(path)) return written
   // `./a.ts` says where in a folder, only not in which.
   const exactly = path.startsWith('./')
   const name = exactly ? path.slice(2) : path
   const places = (where: string) =>
-    exactly ? [`${where}/${name}`] : placesIn(where, name)
+    exactly ? [below(where, name)] : placesIn(where, name)
   const call = callOr(invoke)
   const look = async (places: string[]) => {
     const { results = [] } = (await call('coder::read-file', {
@@ -103,7 +106,7 @@ export async function findChatFile(
   }
   const search = async (where: string) => {
     if (exactly) {
-      const [at] = await look([`${where}/${name}`])
+      const [at] = await look([below(where, name)])
       return { files: at.there ? [at.real] : [], cut: false }
     }
     const { path_matches = [], truncated } = (await call(SEARCH_FUNCTION_ID, {
@@ -147,7 +150,7 @@ export async function findChatFile(
     return { where, hit, unclear: gits === null || (first && !hit), top }
   }
   const inside = (folder: string, of: string) =>
-    `${folder}/`.startsWith(`${of}/`)
+    of === '/' || `${folder}/`.startsWith(`${of}/`)
   const searchAll = (folders: string[]) =>
     Promise.all(
       [...new Set(folders)].map((folder) =>

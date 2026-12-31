@@ -1060,6 +1060,27 @@ describe('projectFileFor', () => {
     )
   })
 
+  it('keeps to the projects of its own namespace', () => {
+    const named = (namespace: string, container: string) => ({
+      file: `/${namespace}.yaml`,
+      namespace,
+      containers: [{ container }],
+    })
+    const both = {
+      projects: [named('pantry', 'llm-router'), named('orchard', 'todo')],
+    }
+    const near = ['llm-router']
+    expect(projectFileFor(both, near)).toBe('/pantry.yaml')
+    expect(projectFileFor(both, near, { namespace: 'orchard' })).toBe(
+      '/orchard.yaml',
+    )
+    // None of them says it is this one's: as without a namespace.
+    expect(projectFileFor(both, near, {})).toBe('/pantry.yaml')
+    expect(projectFileFor(list, near, { namespace: 'orchard' })).toBe(
+      '/work/harness/worker-compose.yaml',
+    )
+  })
+
   it('falls back to the first project with a file, then to none', () => {
     expect(projectFileFor(list, ['nowhere'])).toBe(
       '/work/other/worker-compose.yaml',

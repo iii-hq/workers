@@ -1116,6 +1116,27 @@ describe('chat file navigation', () => {
       stop()
     })
 
+    it('leads to no search once the chat works in another folder', async () => {
+      let refuse: (_: Error) => void = () => {}
+      findChatFile.mockImplementation(
+        () => new Promise((_, reject) => (refuse = reject)),
+      )
+      const chat = (workingDir: string) =>
+        render(
+          <ChatFileNavigation workingDir={workingDir} enabled>
+            <Markdown>{'See [the x](x.ts)'}</Markdown>
+          </ChatFileNavigation>,
+        )
+      await chat('/repo')
+      await click()
+      await vi.waitFor(() => expect(findChatFile).toHaveBeenCalled())
+      await chat('/moved')
+      await act(async () =>
+        refuse(new SeveralFilesError(files, '/repo', 'here', 'x.ts')),
+      )
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    })
+
     it('only says so when the search does not find them', async () => {
       await ask('elsewhere')
       const menu = document.querySelector('[role="menu"]')

@@ -1963,6 +1963,9 @@ export function ShellExplorerPage({
     // open pipeline can accept them.
     if (context.type === 'file') {
       if (context.homePath !== undefined && !home?.path && home?.askedFor !== panelContext.id) {
+        // What was asked for earlier would answer into the wait.
+        dropPendingOpen()
+        forgetFolder()
         let current = true
         void workspaceHome(host).then((path) => {
           if (current) setHome({ askedFor: panelContext.id, path })
