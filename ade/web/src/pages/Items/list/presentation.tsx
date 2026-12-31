@@ -242,8 +242,10 @@ export function SizeStat({
         className,
       )}
     >
-      <span className="text-ok">+{COUNT.format(additions)}</span>
-      <span className="text-alert">-{COUNT.format(deletions)}</span>
+      <span className="text-diff-addition">+{COUNT.format(additions)}</span>
+      <span className="text-diff-deletion">
+        -{COUNT.format(deletions)}
+      </span>
     </span>
   )
 }

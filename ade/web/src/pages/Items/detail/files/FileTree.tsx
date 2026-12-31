@@ -12,8 +12,8 @@ const LOOK: Record<
   ChangedFile['status'],
   { letter: string; word: string; tone: string }
 > = {
-  added: { letter: 'A', word: 'added', tone: 'text-ok' },
-  removed: { letter: 'D', word: 'deleted', tone: 'text-alert' },
+  added: { letter: 'A', word: 'added', tone: 'text-diff-addition' },
+  removed: { letter: 'D', word: 'deleted', tone: 'text-diff-deletion' },
   modified: { letter: 'M', word: 'modified', tone: 'text-warn' },
   changed: { letter: 'M', word: 'modified', tone: 'text-warn' },
   renamed: { letter: 'R', word: 'renamed', tone: 'text-glyph-blue' },
