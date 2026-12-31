@@ -207,8 +207,28 @@
   margin-right: auto;
   margin-left: -16px;
 }
+/* Half of a row, and a veil over it: the list goes on. */
 [data-iii-ui="chat-client"] .tc-picker .tc-picker__few {
-  max-height: 172px;
+  max-height: 188px;
+}
+[data-iii-ui="chat-client"] .tc-picker__list {
+  position: relative;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-picker__list[data-more]::after {
+  content: "";
+  position: absolute;
+  inset: auto 1px 1px;
+  height: 32px;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: linear-gradient(transparent, var(--color-panel-raised));
+  pointer-events: none;
+}
+/* Who it goes to is named in one line: the list under it does not move. */
+[data-iii-ui="chat-client"] .tc-field:has(> .tc-picker) > label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-iii-ui="chat-client"] .tc-picker__person {
   vertical-align: middle;

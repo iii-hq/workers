@@ -176,6 +176,19 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
 }
 
 /** "Ana", "Ana and Bia", "Ana, Bia and 3 others". */
+/** As long as a line says that something was done. Later it would look like news. */
+const SAID = 10_000
+
+export function useGoes(said: unknown, away: () => void) {
+  const last = useRef(away)
+  last.current = away
+  useEffect(() => {
+    if (!said) return
+    const timer = setTimeout(() => last.current(), SAID)
+    return () => clearTimeout(timer)
+  }, [said])
+}
+
 /** `Ana`, where there is little room; "you" for the person themselves. The whole name is in the title beside it. */
 export const firstName = (p: PersonRef, me?: string) => (p.name === me ? 'you' : p.display_name.split(/\s+/)[0])
 

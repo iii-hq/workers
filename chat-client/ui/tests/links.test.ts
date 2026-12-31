@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Conversation, Person } from '../src/api'
 import { asLink, hostOfLink, linkTo, readLink, storedAt, withBookmark } from '../src/links'
 import { daysAgo } from '../src/order'
-import { matches, places } from '../src/places'
+import { matches, nameAll, places, wentTo } from '../src/places'
 
 const page = 'http://localhost:3113/#/worker/chat-client/chat-client?context='
 const link = (context: unknown) => page + encodeURIComponent(JSON.stringify(context))
@@ -60,6 +60,16 @@ describe('where a message can go', () => {
     expect(found('#gen')).toEqual(['general'])
     expect(found('Bía R')).toEqual(['bia-and-me'])
     expect(found('zz')).toEqual([])
+  })
+  it('is named afterwards, and one can be opened', () => {
+    expect(nameAll(all, [])).toBe('')
+    expect(nameAll(all, ['general', 'hiring', 'bia-and-me'])).toBe('Bia Ramos, #hiring and #general')
+    const to = (place: string, conversation = place) => ({ to: place, conversation })
+    // Nothing was written to Caio before: their conversation is there only now.
+    expect(wentTo(all, [to('@caio', 'new')], 'hiring')).toEqual({ names: 'caio', open: 'new' })
+    expect(wentTo(all, [to('hiring')], 'hiring')).toEqual({ names: '#hiring', open: null })
+    expect(wentTo(all, [to('general'), to('hiring')], 'old')).toEqual({ names: '#hiring and #general', open: null })
+    expect(wentTo(all, [], 'hiring')).toBeNull()
   })
 })
 

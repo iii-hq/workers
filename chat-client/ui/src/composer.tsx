@@ -4,7 +4,7 @@ import { ArrowUp, CaseSensitive, Check, CircleAlert, LoaderCircle, Lock, Papercl
 import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
-import { Avatar } from './bits'
+import { Avatar, useGoes } from './bits'
 import { commandLine, readCommand } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
 import { leave } from './conversation-actions'
@@ -61,8 +61,9 @@ export function Composer({
   const [selected, setSelected] = useState({ from: text.length, to: text.length })
   const caret = Math.min(selected.from, text.length)
   const setCaret = (from: number, to = from) => setSelected({ from, to })
-  /** What came of a command, or why it was not done: it stands over the field until something is written. */
+  /** What came of a command stands over the field for a while, and why it was not done until something is written. */
   const [answer, setAnswer] = useState<{ words: string; wrong: boolean } | null>(null)
+  useGoes(answer && !answer.wrong ? answer : null, () => setAnswer(null))
   const [formatting, toggleFormatting] = useFormatting()
   const [goTo, setGoTo] = useState<{ at: number; end?: number } | null>(null)
   const [chosen, setChosen] = useState(0)

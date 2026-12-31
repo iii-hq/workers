@@ -1,13 +1,13 @@
 /** A message that is passed on: how it is shown, and the dialog that does it. */
 
 import { Checkbox, Input, SearchField, StatusPanel } from '@iii-dev/console-ui'
-import { Globe, Hash, Lock, Users } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useMemo, useState } from 'react'
+import { Check, Globe, Hash, Lock, Users } from '@iii-workers/icons'
+import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from 'react'
 import type { Forwarded, Message, PersonRef } from './api'
-import { Avatar, namesOf, useWhen } from './bits'
+import { Avatar, useWhen } from './bits'
 import { Files } from './files'
 import { Field, Foot, FormDialog, useSubmit } from './form'
-import { MOST, matches, type Place, places } from './places'
+import { MOST, matches, nameAll, type Place, places, type Went, wentTo } from './places'
 import { Text } from './rich'
 import { useScreen } from './screen'
 
@@ -98,16 +98,38 @@ const Glyph = ({ place: p }: { place: Place }) =>
     </span>
   )
 
-export function ForwardDialog({ message: m, onClose }: { message: Message; onClose: () => void }) {
+/** Stands over the field of the conversation that the message was passed on from. */
+export function WentTo({ went }: { went: Went | null }) {
+  const { openConversation } = useScreen()
+  const { open } = went ?? {}
+  return went ? (
+    <p className="tc-line" role="status">
+      <Check size={16} />
+      <span>Forwarded to {went.names}</span>
+      {open ? (
+        <button className="tc-link" onClick={() => openConversation(open)} type="button">
+          Open
+        </button>
+      ) : null}
+    </p>
+  ) : null
+}
+
+export function ForwardDialog({ message: m, onClose }: { message: Message; onClose: (went: Went | null) => void }) {
   const { model, conversations, people } = useScreen()
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<readonly string[]>([])
-  /** Those chosen before the search changed stand first; the list does not move under who ticks. */
+  /** The chosen ones stand on top, once the person is out of the list: it does not move under who ticks. */
   const [first, setFirst] = useState<readonly string[]>([])
+  const list = useRef<HTMLUListElement>(null)
+  const [goesOn, setGoesOn] = useState(false)
   const [note, setNote] = useState('')
   // The same for every try: what went out does not go again.
   const [id] = useState(() => crypto.randomUUID())
-  const { busy, error, submit } = useSubmit(onClose)
+  /** Where it is already, also when another try is needed for the rest. */
+  const sent = useRef<{ to: string; conversation: string }[]>([])
+  const close = () => onClose(wentTo(all, sent.current, m.conversation))
+  const { busy, error, submit } = useSubmit(close)
   const all = useMemo(() => places(conversations, people), [conversations, people])
   const found = useMemo(
     () => [
@@ -120,6 +142,16 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
   const secret = from !== undefined && from.kind !== 'open'
   const warn = secret && all.some((p) => p.open && chosen.includes(p.to))
   const full = chosen.length >= MOST
+  const names = nameAll(all, chosen)
+
+  const look = (element: HTMLUListElement | null) => {
+    setGoesOn(!!element && element.scrollHeight - element.scrollTop - element.clientHeight > 4)
+  }
+  const settle = () => {
+    if (chosen.length === first.length && chosen.every((to) => first.includes(to))) return
+    setFirst(chosen)
+    if (list.current) list.current.scrollTop = 0
+  }
 
   const search = (next: string) => {
     setQuery(next)
@@ -140,23 +172,28 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
     next.focus()
   }
   const send = async () => {
-    const { failed } = await model.call<Forwarded>('message::forward', {
+    const { sent: now, failed } = await model.call<Forwarded>('message::forward', {
       message: m.id,
       to: chosen,
       note: note.trim(),
       anyway: warn,
       id,
     })
+    const went = chosen.filter((to) => !failed.some((f) => f.to === to))
+    sent.current.push(...went.map((to, i) => ({ to, conversation: now[i]?.conversation ?? to })))
     if (failed.length === 0) return
     // Only those are left to try.
     setChosen(failed.map((f) => f.to))
     setFirst(failed.map((f) => f.to))
-    const missed = failed.map((f) => ({ name: f.to, display_name: all.find((p) => p.to === f.to)?.title ?? f.to }))
-    throw new Error(`Not sent to ${namesOf(missed, MOST)}: ${failed[0].error}`)
+    const missed = nameAll(
+      all,
+      failed.map((f) => f.to),
+    )
+    throw new Error(`Not sent to ${missed}: ${failed[0].error}`)
   }
   return (
-    <FormDialog onClose={onClose} onSubmit={submit(send)} title="Forward message">
-      <Field label="Send to">
+    <FormDialog onClose={close} onSubmit={submit(send)} title="Forward message">
+      <Field label={names ? `Send to ${names}` : 'Send to'}>
         {(id) => (
           // biome-ignore lint/a11y/noStaticElementInteractions: the arrows go through the fields in it
           <div className="tc-picker" onKeyDown={step}>
@@ -178,27 +215,39 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
               value={query}
             />
             {found.length > 0 ? (
-              <ul className="tc-picker__few">
-                {found.map((p) => (
-                  <li key={p.to}>
-                    <Checkbox
-                      checked={chosen.includes(p.to)}
-                      disabled={full && !chosen.includes(p.to)}
-                      label={
-                        <span className="tc-picker__person">
-                          <Glyph place={p} />
-                          <span>
-                            {p.title}
-                            {p.person?.me ? ' (you)' : ''}
+              <div className="tc-picker__list" data-more={goesOn ? '' : undefined}>
+                <ul
+                  className="tc-picker__few"
+                  onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && settle()}
+                  onPointerLeave={settle}
+                  onScroll={(e) => look(e.currentTarget)}
+                  // Each time that the list was drawn: another one may be longer than what is seen.
+                  ref={(element) => {
+                    list.current = element
+                    look(element)
+                  }}
+                >
+                  {found.map((p) => (
+                    <li key={p.to}>
+                      <Checkbox
+                        checked={chosen.includes(p.to)}
+                        disabled={full && !chosen.includes(p.to)}
+                        label={
+                          <span className="tc-picker__person">
+                            <Glyph place={p} />
+                            <span>
+                              {p.title}
+                              {p.person?.me ? ' (you)' : ''}
+                            </span>
+                            {p.note ? <small>{p.note}</small> : null}
                           </span>
-                          {p.note ? <small>{p.note}</small> : null}
-                        </span>
-                      }
-                      onChange={() => toggle(p.to)}
-                    />
-                  </li>
-                ))}
-              </ul>
+                        }
+                        onChange={() => toggle(p.to)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : (
               <p className="tc-picker__none">Nobody and no channel of yours is called that.</p>
             )}
@@ -225,7 +274,7 @@ export function ForwardDialog({ message: m, onClose }: { message: Message; onClo
         disabled={chosen.length === 0}
         error={error}
         label={warn ? 'Forward anyway' : 'Forward'}
-        onCancel={onClose}
+        onCancel={close}
       />
     </FormDialog>
   )

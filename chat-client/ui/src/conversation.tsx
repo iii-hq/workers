@@ -38,7 +38,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo, Message } from './api'
-import { Avatar, namesOf, Tile } from './bits'
+import { Avatar, namesOf, Tile, useGoes } from './bits'
 import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
 import { star } from './conversation-actions'
@@ -46,12 +46,13 @@ import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
 import { leftOf, standsAt } from './end'
-import { ForwardDialog } from './forward'
+import { ForwardDialog, WentTo } from './forward'
 import { StarLine } from './icons'
 import { MessageRow } from './message'
 import type { MessageActions } from './message-actions'
 import { useChat } from './model'
 import { follows, lastSeq, newSince, sameDay } from './order'
+import type { Went } from './places'
 import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
@@ -61,6 +62,8 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
   const { model, act, openThread } = useScreen()
   const { confirm, dialog } = useConfirm()
   const [forwarding, setForwarding] = useState<Message | null>(null)
+  const [went, setWent] = useState<Went | null>(null)
+  useGoes(went, () => setWent(null))
   const actions = useMemo((): MessageActions => {
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
@@ -118,14 +121,16 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
         {forwarding ? (
           <ForwardDialog
             message={forwarding}
-            onClose={() => {
+            onClose={(to) => {
               setForwarding(null)
+              setWent(to)
               focus()
             }}
           />
         ) : null}
       </>
     ),
+    went: <WentTo went={went} />,
   }
 }
 
@@ -264,7 +269,7 @@ export function Conversation({
   const looking = useLooking(visible)
   const canWrite = c.member && !c.archived && !c.blocked
   const drop = useDrop(composer, canWrite && !editing)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     null,
     useCallback(() => composer.current?.focus(), []),
     useCallback(() => {
@@ -552,6 +557,7 @@ export function Conversation({
             {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
           </Button>
         ) : null}
+        {went}
         {canWrite ? (
           <>
             <Composer
@@ -727,7 +733,7 @@ export function Thread({
   const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     id,
     useCallback(() => composer.current?.focus(), []),
   )
@@ -848,6 +854,7 @@ export function Thread({
         </div>
       </div>
       <div className="tc-foot">
+        {went}
         {c && canWrite ? (
           <>
             <Composer
