@@ -20,6 +20,9 @@ use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 use ade::config::redact_url;
 use ade::workspace_store::WorkspaceStore;
@@ -56,14 +59,27 @@ struct Cli {
     manifest: bool,
 }
 
+/// Logs what `filter` asks for, without the SDK's lines that print the whole
+/// engine address on every connect: one has it as a field, the telemetry
+/// connection's debug line has it in the message, and the WebSocket handshake's
+/// trace line has the request with its query.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_sdk_address = filter_fn(|meta| {
+        !(meta.target().starts_with("iii_sdk") && meta.fields().field("address").is_some())
+            && !(meta.target() == "iii_helpers::observability::telemetry::connection"
+                && *meta.level() >= tracing::Level::DEBUG)
+            && !meta.target().starts_with("tungstenite::handshake")
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_sdk_address)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     let cli = Cli::parse();
 
@@ -326,7 +342,26 @@ fn bind_host_for(
 
 #[cfg(test)]
 mod tests {
-    use super::bind_host_for;
+    use super::{EnvFilter, bind_host_for, log_subscriber};
+    use tracing::Level;
+
+    #[test]
+    fn the_sdks_address_lines_stay_off() {
+        for filter in ["info", "trace"] {
+            tracing::subscriber::with_default(log_subscriber(EnvFilter::new(filter)), || {
+                assert!(!tracing::enabled!(target: "iii_sdk::iii", Level::INFO, address));
+                assert!(tracing::enabled!(target: "iii_sdk::iii", Level::WARN));
+                assert!(
+                    !tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::DEBUG)
+                );
+                assert!(
+                    tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::INFO)
+                );
+                assert!(!tracing::enabled!(target: "tungstenite::handshake::client", Level::TRACE));
+                assert!(tracing::enabled!(target: "ade", Level::INFO));
+            });
+        }
+    }
 
     #[test]
     fn ready_message_keeps_the_address_family() {

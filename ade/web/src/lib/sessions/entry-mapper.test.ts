@@ -248,6 +248,84 @@ describe('entrySegments', () => {
       })
     })
 
+    it('reads where each chip sat from its mark in the words', () => {
+      const [msg] = entrySegments({
+        entry_id: 'msg-5b-user-1',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'compare @attachment(id="a_2") with @attachment(id="a_1")',
+            },
+            fileBlock,
+            { ...fileBlock, attachment_id: 'a_2', name: 'other.pdf' },
+          ],
+          timestamp: 1,
+        },
+      })
+      expect(msg).toMatchObject({
+        content: 'compare  with ',
+        attachments: [
+          { id: 'a_2', offset: 8 },
+          { id: 'a_1', offset: 14 },
+        ],
+      })
+    })
+
+    it('tells a place at the end from no place at all', () => {
+      const picture = (id: string) => [
+        {
+          ...fileBlock,
+          attachment_id: id,
+          name: 'image.png',
+          mime: 'image/png',
+        },
+        {
+          type: 'image' as const,
+          mime: 'image/png',
+          data: 'AA',
+          attachment_id: id,
+        },
+      ]
+      const [a, aPicture] = picture('a')
+      const [b, bPicture] = picture('b')
+      const words = { type: 'text' as const, text: 'look' }
+      const trailing = (content: unknown[]) => {
+        const [msg] = entrySegments({
+          entry_id: 'msg-5d-user-0',
+          message: { role: 'user', content, timestamp: 1 },
+        } as Parameters<typeof entrySegments>[0])
+        const { attachments = [] } = msg as { attachments?: Attachment[] }
+        return attachments.map((chip) => chip.trailing ?? false)
+      }
+      expect(trailing([words, a, aPicture, b, bPicture])).toEqual([
+        false,
+        false,
+      ])
+      // As every message was sent before: the pictures after everything.
+      expect(trailing([words, a, b, aPicture, bPicture])).toEqual([true, true])
+    })
+
+    it('keeps the place of a picture that was sent without a reference', () => {
+      const picture = { type: 'image' as const, mime: 'image/png', data: 'AA' }
+      const [msg] = entrySegments({
+        entry_id: 'msg-5c-user-0',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'see ' },
+            picture,
+            { type: 'text', text: ' now' },
+            picture,
+          ],
+          timestamp: 1,
+        },
+      })
+      const { attachments = [] } = msg as { attachments?: Attachment[] }
+      expect(attachments.map(({ offset }) => offset)).toEqual([4, undefined])
+    })
+
     it('folds a file block into its attached-file expansion as one chip', () => {
       const [msg] = entrySegments({
         entry_id: 'msg-6-user-0',
@@ -2104,7 +2182,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
+  it('carries filesystemAccess and pendingAt through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2118,6 +2196,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2140,6 +2219,7 @@ describe('applyEntryUpsert', () => {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+      pendingAt: 7,
     })
   })
 

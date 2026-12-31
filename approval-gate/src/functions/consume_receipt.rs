@@ -108,6 +108,7 @@ mod tests {
             reason: None,
             access_duration: None,
             namespace: None,
+            pending_at: None,
         }
     }
 
