@@ -62,6 +62,10 @@ describe('CarryOnRow', () => {
     expect(isOn()).toBe('true')
 
     call.mockRejectedValueOnce(new Error('No connection'))
+    // Then it is read how it stands.
+    call.mockResolvedValueOnce({
+      settings: settings({ limits: { carry_on: true } }),
+    })
     await act(async () => toggle()?.click())
     expect(isOn()).toBe('true')
     expect(host.textContent).toContain('Not saved: No connection')
