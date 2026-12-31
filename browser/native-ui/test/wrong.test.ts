@@ -107,6 +107,8 @@ describe('in words', () => {
     expect(detailed(gone, { kept: true, url: 'https://api.acme.example/rates' }, ORDERS.url)).toBe(
       'GET https://api.acme.example/rates\n\nERR_TIMED_OUT',
     )
+    // Nor does it go without saying who gave no answer at all.
+    expect(detailed({ ...gone, host: orders.host }, { kept: true, url }, ORDERS.url)).toContain(`GET ${url}\n`)
     const threw = of({ kind: 'threw' })
     expect(detailed(threw, { kept: true, stack: 'TypeError\n  at a.js:1' }, ORDERS.url)).toBe('TypeError\n  at a.js:1')
     expect(detailed(threw, { kept: false }, ORDERS.url)).toBe("The rest isn't kept any more")
