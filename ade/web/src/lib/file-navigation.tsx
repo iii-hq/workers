@@ -11,7 +11,7 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
 import type { FileMentionRef } from './file-mention-token'
 import { requestPanelOpen } from './panel-context'
-import { getExtPage } from './ui-slots'
+import { getExtPage, getWorkerPagesOff, WORKER_PAGES_OFF } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
 let latestFileIntent = 0
@@ -152,7 +152,11 @@ export function ChatFileNavigation({
         throw new Error('File navigation is disabled for this conversation.')
       if (!getExtPage('ide')) {
         throw new Error(
-          'The IDE is not available. Enable or reconnect its worker, then click this reference again.',
+          `The IDE is not available. ${
+            getWorkerPagesOff()
+              ? `${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`
+              : 'Enable or reconnect its worker, then click this reference again.'
+          }`,
         )
       }
       const directory =
