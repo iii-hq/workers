@@ -55,6 +55,13 @@ async function boot() {
   await act(async () => root?.render(<Probe />))
 }
 
+/** From here on the clock moves only when a test says so. */
+const holdTheClock = () =>
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+/** A draft is saved half a second after the last change to it. */
+const draftIsSaved = () => act(async () => vi.advanceTimersByTimeAsync(600))
+
 const newChat = () => {
   const draft = api.conversations.find((c) => c.draft)
   if (!draft) throw new Error('no new chat')
@@ -83,6 +90,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount())
   root = null
+  vi.useRealTimers()
 })
 
 describe('the new chat across a browser restart', () => {
@@ -151,6 +159,7 @@ describe('the new chat across a browser restart', () => {
 
   /** Send the first message, write `meanwhile` before the session is there. */
   async function writeWhileItStarts(meanwhile: (id: string) => void) {
+    holdTheClock()
     await boot()
     const { id } = newChat()
     const meta: SessionMeta = {
@@ -186,7 +195,7 @@ describe('the new chat across a browser restart', () => {
       started({ meta })
       await sending
     })
-    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    await draftIsSaved()
     return id
   }
 
@@ -218,6 +227,7 @@ describe('the new chat across a browser restart', () => {
   })
 
   it('saves the text a new chat came back with when something else starts it', async () => {
+    holdTheClock()
     await boot()
     await act(async () => api.setDraftText(newChat().id, 'half a thought'))
     await boot()
@@ -236,7 +246,7 @@ describe('the new chat across a browser restart', () => {
     vi.mocked(getSession).mockResolvedValue(meta)
     // Nothing went through the composer, so its text is still there.
     await act(async () => api.ensureSession(id, 'from elsewhere'))
-    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    await draftIsSaved()
     expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
       id,
       'half a thought',
