@@ -53,6 +53,10 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
+  applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
+  at the model's limit. A size for all chats, a project or one chat now holds for
+  Claude Code chats too.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
