@@ -62,6 +62,7 @@ import {
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
 import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
 import { BranchNameForm, type MergeDraft, MergeForm, NewWorktreeForm } from './WorktreeForms'
+import { writeBranchForCommit, writeBranchForItsCommits } from './written-texts'
 import { type PushTarget, pushTarget, type Worktree, worktreeAt } from './worktrees'
 
 interface Layout {
@@ -230,7 +231,13 @@ export function GitLogTab({
   const [creating, setCreating] = useState<{ from: string; label: string } | null>(null)
   const [merging, setMerging] = useState<{ branch: string; wt: Worktree | null; draft: MergeDraft } | null>(null)
   // A new branch's name, or a branch's new one.
-  const [naming, setNaming] = useState<{ kind: 'branch' | 'rename'; from: string; label: string } | null>(null)
+  const [naming, setNaming] = useState<{
+    kind: 'branch' | 'rename'
+    from: string
+    label: string
+    /** The subject of the commit a new branch starts at. */
+    subject?: string
+  } | null>(null)
   const [pushing, setPushing] = useState<{ branch: string; target: PushTarget } | null>(null)
   // "Show diff with working tree": the right pane lists what differs.
   const [comparing, setComparing] = useState<{ ref: string; label: string } | null>(null)
@@ -506,10 +513,10 @@ export function GitLogTab({
     setNaming(null)
     setCreating({ from, label })
   }
-  const startNaming = (kind: 'branch' | 'rename', from: string, label: string) => {
+  const startNaming = (kind: 'branch' | 'rename', from: string, label: string, subject?: string) => {
     setMerging(null)
     setCreating(null)
-    setNaming({ kind, from, label })
+    setNaming({ kind, from, label, subject })
   }
   // The latest push asked for: an earlier one's look-up answering late
   // must not name its branch.
@@ -765,7 +772,7 @@ export function GitLogTab({
           short: 'Branch',
           icon: <GitBranchPlus aria-hidden />,
           blocked: busyWhy,
-          run: () => startNaming('branch', commit.sha, commit.sha.slice(0, 7)),
+          run: () => startNaming('branch', commit.sha, commit.sha.slice(0, 7), commit.subject),
         },
         {
           id: 'new-here',
@@ -997,6 +1004,13 @@ export function GitLogTab({
                   : 'New name (Enter to rename)'
               }
               busy={ops.busy}
+              write={
+                naming.kind === 'rename'
+                  ? (revision) => writeBranchForItsCommits(host, root, naming.from, target, revision)
+                  : naming.subject
+                    ? (revision) => writeBranchForCommit(host, root, naming.subject ?? '', revision)
+                    : undefined
+              }
               onSubmit={(value) => {
                 const done = (branch: string) => {
                   setNaming(null)
