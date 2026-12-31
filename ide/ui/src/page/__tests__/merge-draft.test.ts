@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftFor, keptDraft } from '../WorktreeForms'
+import { draftFor, keptDraft } from '../merge-draft'
 
 const written = { path: 'branch:shop', squash: true, message: 'Fix the checkout', typed: true }
 const suggested = { path: 'branch:shop', squash: true, message: 'Merge branch shop' }

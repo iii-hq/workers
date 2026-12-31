@@ -41,6 +41,7 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MergeDraft } from './merge-draft'
 import { ActionRail, type GitAction, menuItems } from './ActionRail'
 import { glyphColor, glyphOf } from './CommitGraph'
 import { type ContextMenuAnchor, useContextMenu } from './ContextMenu'
@@ -61,7 +62,7 @@ import {
 } from './git-log-window'
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
 import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
-import { BranchNameForm, type MergeDraft, MergeForm, NewWorktreeForm } from './WorktreeForms'
+import { BranchNameForm, MergeForm, NewWorktreeForm } from './WorktreeForms'
 import { writeBranchForCommit, writeBranchForItsCommits } from './written-texts'
 import { type PushTarget, pushTarget, type Worktree, worktreeAt } from './worktrees'
 

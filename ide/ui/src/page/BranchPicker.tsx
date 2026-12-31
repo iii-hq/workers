@@ -43,15 +43,13 @@ import {
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { splitBranch } from './BranchName'
 import { workspaceValidate } from './coder'
+import { draftFor, keptDraft, type MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
 import {
   CheckoutQuestionDialog,
   DeleteBranchDialog,
-  draftFor,
-  keptDraft,
-  type MergeDraft,
   MergeForm,
   mergeable,
   RemoveWorktreeDialog,

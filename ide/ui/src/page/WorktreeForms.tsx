@@ -5,8 +5,9 @@
 import { Button, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { GitMerge } from '@iii-workers/icons'
 import { useState } from 'react'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
-import type { BranchDeletion, CheckoutQuestion, ManyRemoval, MergeOptions, Removal } from './use-worktree-ops'
+import type { BranchDeletion, CheckoutQuestion, ManyRemoval, Removal } from './use-worktree-ops'
 import type { Worktree } from './worktrees'
 import { useWrittenText, WrittenTextRow } from './WrittenText'
 import type { Write } from './written-texts'
@@ -142,19 +143,6 @@ export function BranchNameForm({
     </form>
   )
 }
-
-export interface MergeDraft extends MergeOptions {
-  path: string
-  /** Somebody changed the message: it stays when the menu around it closes. */
-  typed?: boolean
-}
-
-/** The draft a menu opens with again: the one somebody wrote in, or none. */
-export const keptDraft = (draft: MergeDraft | null) => (draft?.typed ? draft : null)
-
-/** The draft for a row's merge: the one already written there, or a fresh one. */
-export const draftFor = (path: string) => (draft: MergeDraft | null) =>
-  draft?.typed && draft.path === path ? draft : { path, squash: true, message: '' }
 
 export function MergeForm({
   draft,
