@@ -43,7 +43,8 @@
   conversation's task for its own. A `side-chat` notice tells it to answer what
   is asked in the side chat, again after a compaction, and once when the side
   chat is kept as a conversation of its own. A hint to the model: it changes no
-  permission. The transcript shows it as a note to the model, like the others.
+  permission. The transcript shows it as a note to the model, like the others. A copy in
+  another harness's agent, such as Codex, isn't told yet.
 - **Another harness's conversation can be told what it is for, and held to such a
   policy.** `capabilities.instructions`: the turn carries the send's
   `options.system_prompt` as `instructions`. `capabilities.limits`: the turn

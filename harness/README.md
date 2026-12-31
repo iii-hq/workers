@@ -1946,9 +1946,12 @@ fork, so its agent can take that conversation's task for its own. A `side-chat`
 notice says that it is in a side chat and should answer what is asked there. It
 is told once while it stays in the window, and again after a compaction. When
 the side chat is kept (below), one more notice says so. It is a hint to the
-model and changes no permission. The side chat of a conversation another harness
-runs has it in its system prompt instead, and a decision side chat
-(`side_chat_question`) is told what it is for by its first message.
+model and changes no permission. This holds for a side chat that iii's own agent
+answers in. Where it consults a conversation another harness runs, it has the same in
+its system prompt instead, and a decision side chat (`side_chat_question`) is told
+what it is for by its first message. A side chat that is a copy in the conversation's
+own harness (an ACP agent such as Codex) isn't told: its agent can still take the
+conversation's task up.
 
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
