@@ -24,6 +24,9 @@ describe('withoutSecrets', () => {
     ['SIGNING_KEY=hunter2 make', 'SIGNING_KEY=••• make'],
     ['secrets=hunter2 access_tokens=a1', 'secrets=••• access_tokens=•••'],
     ['DB_PASS=hunter2 MYSQL_PWD=a1 make', 'DB_PASS=••• MYSQL_PWD=••• make'],
+    ['PASSWORD_CONFIRM=hunter2 make', 'PASSWORD_CONFIRM=••• make'],
+    ['TLS_PRIVATE_KEY_PEM=hunter2 make', 'TLS_PRIVATE_KEY_PEM=••• make'],
+    ['x --password-confirmation hunter2', 'x --password-confirmation •••'],
     // The same inside the quotes of another command: they end the value too
     ["bash -lc 'API_KEY=hunter2 make'", "bash -lc 'API_KEY=••• make'"],
     [

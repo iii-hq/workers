@@ -5,7 +5,7 @@ const MAX_CHARS = 4000
 /** What a name that holds a credential ends in: approval-gate's list
  *  (`CREDENTIAL_ENDINGS` in its redact.rs), and `DB_PASS` or `MYSQL_PWD`. */
 const NAME =
-  '(?:pass(?:words?|wd|code|phrase)|(?<=\\w[-_])(?:pass|pwd)|secrets?|(?<!page[-_]?)token|(?:access|api|auth|refresh)[-_]?tokens|jwt|bearer|(?:api|access|secret|private|ssh|signing|client)[-_]?keys?|auth(?:orization|[-_]?headers?)?|credentials?|cookies?)'
+  '(?:pass(?:words?|word[-_]?confirm(?:ation)?|wd|code|phrase)|(?<=\\w[-_])(?:pass|pwd)|secrets?|(?<!page[-_]?)token|(?:access|api|auth|refresh)[-_]?tokens|jwt|bearer|(?:api|access|secret|private|ssh|signing|client)[-_]?keys?|private[-_]?key[-_]?pem|auth(?:orization|[-_]?headers?)?|credentials?|cookies?)'
 /** Blanks inside one command: a line's end counts only after a backslash. */
 const GAP = String.raw`(?:[ \t]|\\\r?\n)`
 /** Any quote of `QUOTES`, also as `$'…'`. */
