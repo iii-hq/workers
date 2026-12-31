@@ -2,12 +2,12 @@
 
 import { Badge, EmptyState, uiClasses } from '@iii-dev/console-ui'
 import { MessageSquareText } from '@iii-workers/icons'
-import type { Message, ThreadItem } from './api'
-import { Avatar, useWhen } from './bits'
-import { useChat } from './model'
-import { Panel } from './panels'
-import { plain } from './plain'
-import { useScreen } from './screen'
+import type { Message, ThreadItem } from '../api'
+import { Avatar, useWhen } from '../bits'
+import { useChat } from '../model'
+import { plain } from '../plain'
+import { useScreen } from '../screen'
+import { Panel } from './panel'
 
 const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || m.files[0]?.name || '')
 

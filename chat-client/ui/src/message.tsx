@@ -11,40 +11,17 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@iii-dev/console-ui'
-import { copyText } from '@iii-dev/console-ui/format'
-import {
-  Bot,
-  Check,
-  CircleAlert,
-  Clock,
-  Copy,
-  Ellipsis,
-  EyeOff,
-  MessageSquareText,
-  PenLine,
-  ShieldAlert,
-  Trash2,
-} from '@iii-workers/icons'
-import { memo, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Bot, Check, CircleAlert, Clock, Ellipsis, ShieldAlert } from '@iii-workers/icons'
+import { Fragment, memo, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Message, Reaction } from './api'
 import { ActButton, Avatar, namesOf, useWhen } from './bits'
 import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
 import { Smile } from './icons'
+import { barOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
 import { Text } from './rich'
 import { useScreen } from './screen'
-
-export interface MessageActions {
-  react(message: Message, emoji: string, on: boolean): void
-  edit(message: Message): void
-  /** What waits to be sent does not go; `again` puts its words back in the field. */
-  takeBack(message: Message, again: boolean): void
-  remove(message: Message): void
-  unread?(message: Message): void
-  /** Absent inside a thread. */
-  reply?(message: Message): void
-}
 
 const DOUBTS = {
   removed_machine: 'Signed by a machine this person had already removed. It may not be from them.',
@@ -65,11 +42,11 @@ export const MessageRow = memo(function MessageRow({
   canWrite: boolean
   actions: MessageActions
 }) {
-  const { model, me, act, openPerson, openThread } = useScreen()
+  const screen = useScreen()
+  const { model, me, act, openPerson, openThread } = screen
   const when = useWhen()
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false)
-  const [copied, setCopied] = useState(false)
   const press = useLongPress(() => setMenu(true))
   const doubt = m.doubt ? (
     <p className="tc-message__doubt">
@@ -91,6 +68,9 @@ export const MessageRow = memo(function MessageRow({
   }
   const sent = m.seq > 0 && !m.deleted
   const waiting = m.sending === 'waiting'
+  // Once the menu is away: it would take the focus back.
+  const pick = () => setTimeout(() => setPicking(true))
+  const on: OnMessage = { message: m, canWrite, actions, pick, screen }
   return (
     <article
       aria-label={`${m.person.display_name}, ${when.time(m.at)}`}
@@ -194,7 +174,9 @@ export const MessageRow = memo(function MessageRow({
               {m.replies.count} {m.replies.count === 1 ? 'reply' : 'replies'}
             </strong>
             {m.replies.unread > 0 ? <Badge variant="accent">{m.replies.unread} new</Badge> : null}
-            <span className="tc-replies__when">Last {when.short(m.replies.last_at).replace('Yesterday', 'yesterday')}</span>
+            <span className="tc-replies__when">
+              Last {when.short(m.replies.last_at).replace('Yesterday', 'yesterday')}
+            </span>
           </button>
         ) : null}
       </div>
@@ -217,11 +199,11 @@ export const MessageRow = memo(function MessageRow({
               }
             />
           ) : null}
-          {canWrite && actions.reply ? (
-            <IconButton label="Reply in a thread" onClick={() => actions.reply?.(m)} size="sm">
-              <MessageSquareText size={16} />
+          {barOf(on).map((a) => (
+            <IconButton key={a.id} label={a.label} onClick={() => a.run(on)} size="sm">
+              <a.icon size={16} />
             </IconButton>
-          ) : null}
+          ))}
           <DropdownMenu onOpenChange={setMenu} open={menu}>
             <DropdownMenuTrigger aria-label="More about this message" className="tc-tool tc-tool--more">
               <Ellipsis size={16} />
@@ -242,47 +224,14 @@ export const MessageRow = memo(function MessageRow({
                   ))}
                 </div>
               ) : null}
-              {canWrite ? (
-                <DropdownMenuItem onSelect={() => setTimeout(() => setPicking(true))}>
-                  <Smile size={16} /> More reactions
-                </DropdownMenuItem>
-              ) : null}
-              {canWrite && actions.reply ? (
-                <DropdownMenuItem onSelect={() => actions.reply?.(m)}>
-                  <MessageSquareText size={16} /> Reply in a thread
-                </DropdownMenuItem>
-              ) : null}
-              {m.text ? (
-                <DropdownMenuItem
-                  closeOnClick={false}
-                  onSelect={async () => {
-                    if (!(await copyText(m.text))) return
-                    setCopied(true)
-                    setTimeout(() => {
-                      setCopied(false)
-                      setMenu(false)
-                    }, 900)
-                  }}
-                >
-                  {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? 'Copied' : 'Copy text'}
-                </DropdownMenuItem>
-              ) : null}
-              {actions.unread && !m.mine ? (
-                <DropdownMenuItem onSelect={() => actions.unread?.(m)}>
-                  <EyeOff size={16} /> Mark unread from here
-                </DropdownMenuItem>
-              ) : null}
-              {m.mine && canWrite ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => actions.edit(m)}>
-                    <PenLine size={16} /> Edit
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => actions.remove(m)}>
-                    <Trash2 size={16} /> Delete
-                  </DropdownMenuItem>
-                </>
-              ) : null}
+              {menuOf(on).map((group, i) => (
+                <Fragment key={group[0].group}>
+                  {i > 0 ? <DropdownMenuSeparator /> : null}
+                  {group.map((a) => (
+                    <Entry action={a} key={a.id} on={on} onDone={() => setMenu(false)} />
+                  ))}
+                </Fragment>
+              ))}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -290,6 +239,33 @@ export const MessageRow = memo(function MessageRow({
     </article>
   )
 })
+
+function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage; onDone: () => void }) {
+  const [done, setDone] = useState(false)
+  const { done: said } = a
+  if (!said) {
+    return (
+      <DropdownMenuItem onSelect={() => a.run(on)}>
+        <a.icon size={16} /> {a.label}
+      </DropdownMenuItem>
+    )
+  }
+  return (
+    <DropdownMenuItem
+      closeOnClick={false}
+      onSelect={async () => {
+        if (!(await a.run(on))) return
+        setDone(true)
+        setTimeout(() => {
+          setDone(false)
+          onDone()
+        }, 900)
+      }}
+    >
+      {done ? <Check size={16} /> : <a.icon size={16} />} {done ? said : a.label}
+    </DropdownMenuItem>
+  )
+}
 
 /** A finger held on a message opens its menu, as the "…" beside it does. */
 function useLongPress(open: () => void) {

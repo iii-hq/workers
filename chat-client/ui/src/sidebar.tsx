@@ -18,7 +18,6 @@ import {
   KeyRound,
   Laptop,
   Lock,
-  MessageSquareText,
   PenLine,
   Plus,
   Search,
@@ -32,12 +31,13 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from
 import { type Conversation, type Hit, lockedWords, type Person } from './api'
 import { Avatar, useWhen } from './bits'
 import { hasDraft, useDrafts } from './drafts'
-import { unreadThreads, useChat } from './model'
+import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { listed } from './order'
 import { plain } from './plain'
 import { say } from './say'
 import { useScreen } from './screen'
+import { VIEWS, type View } from './views'
 
 /** With more teammates than this, only the people already talked to are listed. */
 const SHOW_EVERYBODY = 12
@@ -112,6 +112,39 @@ function Section({
   )
 }
 
+/** What there is across the conversations, above them. */
+function Views() {
+  const { model, narrow } = useScreen()
+  const shown = useChat(model, (s) =>
+    VIEWS.filter((view) => view.when(s))
+      .map((view) => view.id)
+      .join(' '),
+  ).split(' ')
+  const views = VIEWS.filter((view) => shown.includes(view.id))
+  return views.length > 0 ? (
+    <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
+      {views.map((view) => (
+        <ViewRow key={view.id} view={view} />
+      ))}
+    </div>
+  ) : null
+}
+
+function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
+  const { model, show } = useScreen()
+  const news = useChat(model, count)
+  return (
+    <Row
+      badge={news || undefined}
+      glyph={<Icon size={16} />}
+      label={label}
+      onOpen={() => show(side)}
+      selected={false}
+      strong={news > 0}
+    />
+  )
+}
+
 /** A question the list asks before its own rows: the whole of it opens where the answer is given. */
 function Ask({ icon, children, onOpen }: { icon: ReactNode; children: ReactNode; onOpen: () => void }) {
   return (
@@ -146,7 +179,6 @@ export function Sidebar({
   const loading = useChat(model, (s) => s.conversations === null)
   const waiting = useChat(model, (s) => s.waiting)
   const machines = useChat(model, (s) => s.machines)
-  const mine = useChat(model, (s) => s.mine)
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
@@ -211,9 +243,11 @@ export function Sidebar({
           <IconButton label="Search" onClick={onSearch} size="sm">
             <Search size={16} />
           </IconButton>
-          <IconButton label="Threads" onClick={() => show({ is: 'threads' })} size="sm">
-            <MessageSquareText size={16} />
-          </IconButton>
+          {VIEWS.map(({ id, label, icon: Icon, side }) => (
+            <IconButton key={id} label={label} onClick={() => show(side)} size="sm">
+              <Icon size={16} />
+            </IconButton>
+          ))}
         </>
       }
       collapsible
@@ -273,18 +307,7 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            {mine.length > 0 ? (
-              <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
-                <Row
-                  badge={unreadThreads(mine) || undefined}
-                  glyph={<MessageSquareText size={16} />}
-                  label="Threads"
-                  onOpen={() => show({ is: 'threads' })}
-                  selected={false}
-                  strong={unreadThreads(mine) > 0}
-                />
-              </div>
-            ) : null}
+            <Views />
             <Section action={outside ? undefined : { label: 'New channel', onClick: onNewChannel }} title="Channels">
               {channels.map(row)}
               {others.length + archived.length > 0 ? (

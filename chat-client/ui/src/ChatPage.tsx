@@ -14,18 +14,18 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleAlert, Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
-import { Conversation, Thread } from './conversation'
+import { Conversation } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
 import { type ChatModel, useChat } from './model'
 import { listed } from './order'
-import { Details, Machines, PersonPanel, Team } from './panels'
+import { beside } from './panels'
 import { say } from './say'
 import { type Screen, ScreenContext, type Side } from './screen'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
 import { askedToJoin, hostOf } from './team'
-import { Threads } from './threads'
+import { VIEWS } from './views'
 
 /** Under this the page shows one thing at a time; under the next, a side takes the conversation's place. */
 const ONE_COLUMN = 640
@@ -231,7 +231,12 @@ export function ChatPage({
           run: search,
           enabled: () => ready,
         },
-        { id: 'threads', title: 'Your threads', run: () => setSide({ is: 'threads' }), enabled: () => ready },
+        ...VIEWS.map(({ id, command, side }) => ({
+          id,
+          title: command,
+          run: () => setSide(side),
+          enabled: () => ready,
+        })),
         { id: 'new-message', title: 'New message', run: () => openDialog('direct'), enabled: () => ready && !outside },
         { id: 'new-channel', title: 'New channel', run: () => openDialog('channel'), enabled: () => ready && !outside },
       ]),
@@ -295,21 +300,7 @@ export function ChatPage({
     setDialog(null)
     openConversation(c.id)
   }
-  const sidePanel = !side ? null : side.is === 'thread' ? (
-    <Thread id={side.id} key={side.id} onClose={closeSide} visible={visible} />
-  ) : side.is === 'threads' ? (
-    <Threads onClose={closeSide} />
-  ) : side.is === 'details' ? (
-    current ? (
-      <Details conversation={current} onClose={closeSide} />
-    ) : null
-  ) : side.is === 'team' ? (
-    <Team onClose={closeSide} />
-  ) : side.is === 'machines' ? (
-    <Machines onClose={closeSide} />
-  ) : (
-    <PersonPanel key={side.name} name={side.name} onClose={closeSide} />
-  )
+  const sidePanel = side ? beside(side, { conversation: current, visible, onClose: closeSide }) : null
 
   const showSide = sidePanel !== null
   const showList = !narrow || (listing && !showSide)
