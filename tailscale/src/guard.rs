@@ -177,14 +177,26 @@ pub fn on_reload(
     Ok(hold(started, running, kept, required()))
 }
 
+/// `next` as a worker that is `running` takes its routes on once it is stored ([`on_reload`]).
+///
+/// # Errors
+/// Settings it would not take on before it restarts.
+pub(crate) fn taken_on(running: &WorkerConfig, next: WorkerConfig) -> Result<WorkerConfig, String> {
+    let next = keep_locked(running, confine_routes(next))?;
+    if required() && !keeps_confined(&running.egress, &next.egress) {
+        return Err(
+            "the settings would open, move or remove a confined route or change how it is checked, which a worker with a required node_guard takes on only when it restarts"
+                .to_string(),
+        );
+    }
+    Ok(next)
+}
+
 /// `next` as a worker that is `running` with locked routes takes it on.
 ///
 /// # Errors
 /// Settings that do not fit beside a locked route.
-pub(crate) fn keep_locked(
-    running: &WorkerConfig,
-    mut next: WorkerConfig,
-) -> Result<WorkerConfig, String> {
+fn keep_locked(running: &WorkerConfig, mut next: WorkerConfig) -> Result<WorkerConfig, String> {
     let mut locked = running.egress.routes.clone();
     locked.retain(|_, route| route.locked);
     if locked.is_empty() {

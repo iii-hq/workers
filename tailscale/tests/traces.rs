@@ -53,6 +53,15 @@ fn calls() -> Vec<(&'static str, Value)> {
             json!({ "route": "a", "exit_nodes": ["x"], PASTED: true }),
         ),
         (route, json!({ "route": "a", "exit_nodes": PASTED })),
+        (route, json!({ "route": "a", "exit_nodes": [PASTED] })),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "hostname": PASTED }),
+        ),
+        (
+            route,
+            json!({ "route": "a", "exit_nodes": ["x"], "tag": format!("tag:{PASTED}") }),
+        ),
         (route, json!({ "route": PASTED, "exit_nodes": ["x"] })),
         (route, json!(PASTED)),
     ]

@@ -240,6 +240,18 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
                 .to_string(),
         );
     }
+    // These are stored, listed and sent to observers, so a key pasted here must go no further.
+    if [&input.route]
+        .into_iter()
+        .chain(&input.exit_nodes)
+        .chain(&input.hostname)
+        .chain(&input.tag)
+        .any(|text| text.contains("tskey-"))
+    {
+        return Err(
+            "invalid_request: no field takes a key's value; nothing was changed".to_string(),
+        );
+    }
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
         return Err(
@@ -315,9 +327,9 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     }
     settings.egress.routes.insert(name.clone(), route.clone());
     // As stored, which counts from the next start, and as this worker takes it on.
-    settings
+    let taken = settings
         .validate()
-        .and_then(|()| guard::keep_locked(&running, settings).map(drop))
+        .and_then(|()| guard::taken_on(&running, settings))
         .map_err(|error| format!("invalid_request: {error}; nothing was changed"))?;
     let stored = serde_json::to_value(&route).expect("a route serializes");
     store(egress, |routes| match routes.get_mut(&name) {
@@ -331,18 +343,20 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         }
     })
     .await?;
-    Ok(summary(egress, &name, &route))
+    Ok(summary(egress, &name, &taken.egress.routes[&name]))
 }
 
 pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput, String> {
     let name = input.route.trim().to_string();
     let _saving = egress.saving.lock().await;
-    let settings = current(egress).await?;
-    let stored = settings.egress.routes.get(&name);
-    unlocked(egress, &name, stored)?;
+    let mut settings = current(egress).await?;
+    let stored = settings.egress.routes.remove(&name);
+    unlocked(egress, &name, stored.as_ref())?;
     if stored.is_none() {
         return Err(format!("unknown_route: no egress route `{name}`"));
     }
+    guard::taken_on(&egress.settings(), settings)
+        .map_err(|error| format!("invalid_request: {error}; nothing was changed"))?;
     store(egress, |routes| {
         routes.remove(&name);
     })

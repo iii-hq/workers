@@ -1,9 +1,48 @@
 //! `III_TAILSCALE_NODE_GUARD` as the worker reads it. One test, in a process of its own, since the
 //! environment is the whole process's.
 
+mod stand_in;
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
 use tailscale::config::WorkerConfig;
+use tailscale::egress::Egress;
 use tailscale::egress::config::RouteConfig;
+use tailscale::egress::routes::{self, RemoveInput};
 use tailscale::guard::{self, NodeAction, NodeGuard};
+
+/// What `routes::set` and `routes::remove` answer in a worker that runs with `running` while
+/// `stored` is in its settings: `office` set, `home` removed. What is refused changes nothing.
+fn set_and_remove(
+    running: &WorkerConfig,
+    stored: &WorkerConfig,
+) -> (Result<routes::RouteSummary, String>, Result<(), String>) {
+    let shared: stand_in::Shared = Arc::new(Mutex::new(stand_in::Engine::default()));
+    let before = stored.to_json();
+    let egress = Egress::new(
+        running.clone().into_shared(),
+        stand_in::engine(shared.clone()),
+        Arc::new(|_| {}),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let put_back = || shared.lock().unwrap().config = Some(before.clone());
+    let unchanged = || shared.lock().unwrap().config.as_ref() == Some(&before);
+    put_back();
+    let office = json!({"route": "office", "exit_nodes": ["hub"]});
+    let set = runtime.block_on(routes::set(
+        &egress,
+        serde_json::from_value(office).unwrap(),
+    ));
+    assert_eq!(set.is_err(), unchanged());
+    put_back();
+    let route = "home".to_string();
+    let removed = runtime.block_on(routes::remove(&egress, RemoveInput { route }));
+    assert_eq!(removed.is_err(), unchanged());
+    (set, removed.map(drop))
+}
 
 #[test]
 fn the_environment_requires_a_guard_and_holds_it() {
@@ -92,6 +131,17 @@ fn the_environment_requires_a_guard_and_holds_it() {
         let held = guard::on_reload(&confined, &confined, next).unwrap();
         assert_eq!(held.egress, confined.egress);
     }
+    // The functions refuse what the worker would not take on, whoever stored it.
+    let waits = |error: String| assert!(error.contains("only when it restarts"), "{error}");
+    let (set, removed) = set_and_remove(&confined, &confined);
+    assert!(set.is_ok(), "{set:?}");
+    waits(removed.unwrap_err());
+    let opened = with(&[("home", route(false, 1055, "home"))]);
+    let (set, removed) = set_and_remove(&confined, &opened);
+    waits(set.unwrap_err());
+    waits(removed.unwrap_err());
+    let (set, removed) = set_and_remove(&opened, &opened);
+    assert!(set.is_ok() && removed.is_ok(), "{set:?} {removed:?}");
     // Ports where there were none only narrow a confined route, as when `port` is put right. They
     // cannot be taken off again.
     let any_port = with(&[(
@@ -141,6 +191,17 @@ fn the_environment_requires_a_guard_and_holds_it() {
     let held = guard::on_reload(&started, &started, with(&more)).unwrap();
     assert_eq!(held.egress.routes["office"].ports, all.ports);
     assert!(held.egress.routes["office"].confined);
+    // `set` answers with the route as it runs: confined, so without an HTTP proxy.
+    let mut stored = started.clone();
+    let office = RouteConfig {
+        http_port: 1058,
+        ports: vec![],
+        ..route(false, 1057, "far")
+    };
+    stored.egress.routes.insert("office".into(), office);
+    let (set, removed) = set_and_remove(&started, &stored);
+    assert_eq!(set.unwrap().http_proxy, None);
+    waits(removed.unwrap_err());
     for wrong in ["", "0", "443,", "https"] {
         // SAFETY: as above.
         unsafe { std::env::set_var("III_TAILSCALE_CONFINE_ROUTES", wrong) };

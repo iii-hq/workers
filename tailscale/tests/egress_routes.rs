@@ -240,12 +240,14 @@ async fn a_change_that_does_not_fit_saves_nothing() {
         ),
         (
             json!({"route": "a", "exit_nodes": ["x"], "loked": true}),
-            "`loked`",
+            "not one of this function's",
         ),
     ] {
         let error = refused(input).await;
         assert!(
-            error.starts_with("invalid_request:") && error.contains(why),
+            error.starts_with("invalid_request:")
+                && error.contains(why)
+                && !error.contains("loked"),
             "{error}"
         );
     }
