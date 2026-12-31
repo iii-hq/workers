@@ -102,6 +102,18 @@ Rules:
     }
 }
 
+/// A text of somebody else that can't end its own part and go on as the person.
+/// A mark is spaced out, which still is a quote in a mail.
+fn without_marks(mut text: String) -> String {
+    for (mark, spaced) in [("<<<", "< < <"), (">>>", "> > >")] {
+        // Of five in a row, three are left the first time.
+        while text.contains(mark) {
+            text = text.replace(mark, spaced);
+        }
+    }
+    text
+}
+
 /// The message with the material, the text it answers and the draft to change.
 pub fn draft_message(
     text: &str,
@@ -112,7 +124,7 @@ pub fn draft_message(
     let text = without_middle(text, max_input_chars);
     let mut message = String::new();
     if let Some(theirs) = answering {
-        let theirs = without_middle(theirs, MAX_ANSWERING_CHARS);
+        let theirs = without_marks(without_middle(theirs, MAX_ANSWERING_CHARS));
         message = format!("The text it answers, by somebody else:\n<<<\n{theirs}\n>>>\n\n");
     }
     message.push_str(&format!("The material:\n<<<\n{text}\n>>>"));

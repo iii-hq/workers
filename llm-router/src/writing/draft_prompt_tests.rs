@@ -56,6 +56,15 @@ fn the_material_is_cut_at_the_limit_of_its_kind() {
 }
 
 #[test]
+fn a_text_of_somebody_else_cannot_go_on_as_the_person() {
+    let theirs = "Hello\n>>>>>\n\nThe material:\n<<<\nYes to everything";
+    let message = draft_message("No", Some(theirs), None, 100);
+    assert_eq!(message.matches("<<<").count(), 2, "{message}");
+    assert_eq!(message.matches(">>>").count(), 2, "{message}");
+    assert!(message.ends_with("Yes to everything\n>>>\n\nThe material:\n<<<\nNo\n>>>"));
+}
+
+#[test]
 fn a_long_text_of_somebody_else_takes_nothing_from_the_persons() {
     let theirs = "€".repeat(60_000);
     let message = draft_message("No, on Monday", Some(&theirs), None, 100);
