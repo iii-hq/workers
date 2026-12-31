@@ -23,10 +23,13 @@ import {
   lengthOf,
   MAX_TEXT,
   placeDraft,
+  putWords,
   saveDraft,
   sendAsFile,
   sendDraft,
+  sendVoice,
   setDraft,
+  takeOut,
   useDraft,
 } from './drafts'
 import { emojiNamed, withEmoji } from './emoji'
@@ -173,16 +176,20 @@ export function Composer({
     const used = await recorder.use(key)
     if (!used) return
     if ('voice' in used) {
-      model.send({ conversation: conversation.id, thread: thread ?? null, text: '', files: [], voice: used.voice })
+      sendVoice(model, key, conversation.id, thread, used.voice)
       onSent?.()
       return
     }
-    // Where the person was writing, as if they had typed it.
-    const { text: now } = getDraft(key)
-    const at = Math.min(caret, now.length)
-    const [before, after] = [now.slice(0, at), now.slice(at)]
-    const put = `${/\S$/.test(before) ? ' ' : ''}${used.text}${/^\S/.test(after) ? ' ' : ''}`
-    place(before + put + after, at + put.length)
+    if (getDraft(key).editing) {
+      putWords(key, used.text, Infinity)
+      setAnswer({ words: 'What you said waits in the field until this change is done.', wrong: false })
+      return
+    }
+    // Where the person was writing.
+    const at = putWords(key, used.text, caret)
+    setAnswer(null)
+    setCaret(at)
+    setGoTo({ at })
   }
 
   const addFiles = (files: readonly File[]) => {
@@ -425,6 +432,11 @@ export function Composer({
       : conversation.kind === 'direct' && conversation.people.length === 1
         ? 'Write a note to yourself'
         : `Message ${where}`
+  /** A choice about what goes: it comes with the first words. */
+  const also =
+    thread && !editing && (text || goesAlong(draft) || draft.also) ? (
+      <AlsoToChannel conversation={conversation} thread={thread} />
+    ) : null
   // A finger's Enter is a new line, as in every other app; the button sends.
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
@@ -493,7 +505,9 @@ export function Composer({
               place={key}
               recorder={recorder}
               take={take}
-            />
+            >
+              {also}
+            </RecordingField>
           ) : (
             <>
               {narrow ? null : offered}
@@ -640,7 +654,7 @@ export function Composer({
                 <Uploads
                   files={draft.files}
                   onOut={(gone) => {
-                    update((d) => ({ ...d, files: d.files.filter((f) => f.key !== gone), sending: false }))
+                    takeOut(model, key, gone)
                     field.current?.focus()
                   }}
                 />
@@ -654,10 +668,7 @@ export function Composer({
                 {broken ? stuck : null}
               </p>
               {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
-              {/* A choice about what is written: it comes with the first words. */}
-              {thread && !editing && (text || goesAlong(draft) || draft.also) ? (
-                <AlsoToChannel conversation={conversation} thread={thread} />
-              ) : null}
+              {also}
               <div className="tc-composer__bar">
                 {editing ? null : (
                   <AddMenu

@@ -45,7 +45,7 @@ import { Composer, type ComposerHandle, editMessage } from './composer'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { Glyph } from './custom'
 import { DayLine } from './days'
-import { MOST_THINGS, setDraft, useDraft } from './drafts'
+import { besides, getDraft, setDraft, useDraft } from './drafts'
 import { leftOf, NEAR_END, type Stands, standsAt, unfolds } from './end'
 import { ForwardDialog, WentTo } from './forward'
 import { Head, HeadButton } from './head'
@@ -79,14 +79,19 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
       // Of what was passed on only the note is one's own.
       edit: (m) => editMessage(thread ?? m.conversation, m.forward ? { ...m, said: m.forward.note } : m),
       takeBack: async (m, again) => {
-        const taken = await act(() => model.discard(m))
+        const place = thread ?? m.conversation
+        const taken = await act(async () => {
+          // Without room for its cards it stays where it is.
+          if (again) besides(m.things, getDraft(place).things)
+          await model.discard(m)
+        })
         if (!taken || !again) return
         // Before what was begun since, which goes without a question when it has one of its own.
-        setDraft(thread ?? m.conversation, (d) => ({
+        setDraft(place, (d) => ({
           ...d,
           text: [m.said, d.text].filter(Boolean).join('\n\n'),
           ask: d.ask ?? askingOf(m),
-          things: [...m.things, ...d.things].slice(0, MOST_THINGS),
+          things: besides(m.things, d.things),
         }))
         focus()
       },
