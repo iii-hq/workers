@@ -28,7 +28,7 @@ kill -0 "$model"
 XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
   XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
   HOME="$home" TMPDIR="$home/tmp" PATH="$home/npm/node_modules/.bin:$PATH" \
-  ACP_TEST_PATIENCE_S=90 cargo test --locked --all-features --test real_opencode_server -- --ignored --nocapture
+  ACP_TEST_PATIENCE_S=90 cargo test --locked --all-features --test real_opencode_server -- --ignored --nocapture --test-threads=1
 
 # Check binary stores too. Keep the temporary home and all matches private.
 status=0

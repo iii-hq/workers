@@ -26,8 +26,7 @@ const LOST: &str = "The connection to OpenCode was lost. Send another message to
 #[cfg(unix)]
 const WATCH: &str = r#"exec 3<&0
 (read -r line <&3; kill -KILL -$$) >/dev/null 2>&1 &
-exec 3<&-
-exec "$@" </dev/null"#;
+exec "$@" 3<&-"#;
 
 pub(crate) fn spawn(
     spec: &SpawnSpec<'_>,
@@ -56,6 +55,10 @@ pub(crate) fn spawn(
     let (command, mut args) = (spec.command, Vec::new());
     args.extend([
         "serve".into(),
+        // As OpenCode's own app starts it: it takes the password out of its
+        // environment before anything can run there, and ends with its input.
+        // One that doesn't know this doesn't start, and the chat goes over ACP.
+        "--stdio".into(),
         "--hostname=127.0.0.1".into(),
         format!("--port={port}"),
     ]);
@@ -103,7 +106,8 @@ async fn drain(reader: impl AsyncRead + Unpin, port: u16, ready: mpsc::Sender<St
         }
         if line.ends_with(b"\n")
             && let Ok(text) = std::str::from_utf8(&line)
-            && let Some((_, address)) = text.trim().split_once("server listening on ")
+            && let Ok(ready_line) = serde_json::from_str::<Value>(text.trim())
+            && let Some(address) = ready_line["url"].as_str()
             && address.trim_end_matches('/') == expected
         {
             let _ = ready.try_send(expected);

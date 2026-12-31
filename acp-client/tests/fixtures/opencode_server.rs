@@ -61,16 +61,16 @@ fn send(stream: &mut TcpStream, name: &str, mut data: Value) {
 
 pub(super) fn serve() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(args.len() == 3 && args[1] == "--hostname=127.0.0.1");
-    let port: u16 = args[2].strip_prefix("--port=").unwrap().parse().unwrap();
+    assert!(args.len() == 4 && args[1] == "--stdio" && args[2] == "--hostname=127.0.0.1");
+    let port: u16 = args[3].strip_prefix("--port=").unwrap().parse().unwrap();
     assert_ne!(port, 0);
     let password = std::env::var("OPENCODE_PASSWORD").unwrap();
     assert!(URL_SAFE_NO_PAD.decode(&password).unwrap().len() == 32);
     let auth = format!("Basic {}", STANDARD.encode(format!("opencode:{password}")));
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    print!("opencode server listening on http://127.0.0.1:");
+    print!("{{\"url\":\"http://127.0.0.1:");
     std::io::stdout().flush().unwrap();
-    println!("{port}");
+    println!("{port}\"}}");
     let mut events = None;
     let mut prompts = 0;
     let model = json!({"providerID":"told","id":"m","name":"M","enabled":true,
@@ -126,7 +126,13 @@ pub(super) fn serve() {
             "/api/session" | "/api/session/ses_chat" => {
                 json!({"data":{"id":"ses_chat","model":model,"agent":"build"}})
             }
-            "/api/session/ses_chat/model" | "/api/session/ses_chat/environment" => json!({}),
+            "/api/session/ses_child/environment" if exists("no-environment") => {
+                answer(stream, "500 Error", json!({}));
+                continue;
+            }
+            "/api/session/ses_chat/model"
+            | "/api/session/ses_chat/environment"
+            | "/api/session/ses_child/environment" => json!({}),
             "/api/session/ses_chat/prompt" => {
                 prompts += 1;
                 let key = format!("msg_{prompts}");

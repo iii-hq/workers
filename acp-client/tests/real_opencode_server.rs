@@ -154,11 +154,10 @@ exec opencode "$@"
     dir
 }
 
-async fn command_environment(s: &Started, cli: &tempfile::TempDir, session: &str) {
-    send(s, "env", "run: env > seen").await;
-    permission(s, "env", "env > seen", "Allow once").await;
-    assert_eq!(completed(s, "env").await, session);
-    let path = s.folder.path().join("seen");
+/// What a command wrote down of its environment: the entry's own value is in
+/// it, the server's password under no name.
+fn has_no_password(s: &Started, cli: &tempfile::TempDir, file: &str) {
+    let path = s.folder.path().join(file);
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     let stamp = std::fs::read_to_string(cli.path().join("opencode.check")).unwrap();
@@ -172,6 +171,13 @@ async fn command_environment(s: &Started, cli: &tempfile::TempDir, session: &str
             .windows(43)
             .any(|part| format!("{:x}", Sha256::digest(part)) == digest)
     );
+}
+
+async fn command_environment(s: &Started, cli: &tempfile::TempDir, session: &str) {
+    send(s, "env", "run: env > seen").await;
+    permission(s, "env", "env > seen", "Allow once").await;
+    assert_eq!(completed(s, "env").await, session);
+    has_no_password(s, cli, "seen");
     println!("command environment checked");
 }
 
@@ -278,5 +284,57 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
 
     s.host.answer("approval::get-settings", mode("manual"));
     between_turns(&s, &session).await;
+    s.manager.shutdown().await;
+}
+
+/// Prevents a sub-agent's command from getting the password of the server,
+/// with which it could answer the questions of this chat itself. In a chat on
+/// Full it runs at once, as the first thing its session does.
+#[tokio::test]
+#[ignore = "runner only: tests/real-opencode-server.sh"]
+async fn a_real_sub_agents_commands_never_have_the_servers_password() {
+    let port = std::env::var("TOLD_MODEL_PORT").unwrap();
+    let cli = launcher();
+    let entry = json!({"command":cli.path().join("opencode"),"args":["acp"],
+        "env":{"OPENCODE_DISABLE_AUTOUPDATE":"1","TEST_COMMAND_VALUE":"made-up-open-code-sample-32918"}});
+    let config =
+        json!({"opencode_server":true,"auto_allow":null,"auto_detect":false,"iii_cli":false});
+    let mut options = acp_client::manager::ManagerOptions::default();
+    options.run.idle = Some(Duration::from_secs(2));
+    let s = boot_with_options(json!({}), entry, config, options).await;
+    let provider = json!({"npm":"@ai-sdk/openai-compatible","name":"Told",
+        "options":{"baseURL":format!("http://127.0.0.1:{port}/v1"),"apiKey":"x"},
+        "models":{"m":{"name":"m","limit":{"context":100_000,"output":4_000}}}});
+    let settings = json!({"model":"told/m","small_model":"told/m","enabled_providers":["told"],
+        "provider":{"told":provider},"experimental":{"subagent_depth":2}});
+    std::fs::write(s.folder.path().join("opencode.json"), settings.to_string()).unwrap();
+    support::sessions_echo(&s.host);
+    support::messages_echo(&s.host);
+    let full = json!({"settings":{"mode":"full"},"source":"stored"});
+    s.host.answer("approval::get-settings", full);
+    // The second round resumes the session on a new server.
+    for round in ["first", "resumed"] {
+        for how in ["sub-agent", "nested sub-agent"] {
+            let turn = format!("{round}-{how}").replace(' ', "-");
+            let words = format!("as a {how}, run: env > {turn}.part && mv {turn}.part {turn}");
+            send(&s, &turn, &words).await;
+            completed(&s, &turn).await;
+            // It works in the background: its command can come after the turn.
+            eventually("the sub-agent's command", || async {
+                s.folder.path().join(&turn).exists()
+            })
+            .await;
+            assert!(
+                s.manager.cache("fake").await.unwrap().direct,
+                "not over ACP"
+            );
+            has_no_password(&s, &cli, &turn);
+            println!("{turn}: environment checked");
+        }
+        eventually("idle stop", || async {
+            s.manager.list().await.agents[0].live_sessions == 0
+        })
+        .await;
+    }
     s.manager.shutdown().await;
 }

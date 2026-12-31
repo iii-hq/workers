@@ -114,6 +114,59 @@ async fn the_childs_task_and_reply_stay_with_its_card() {
     s.manager.shutdown().await;
 }
 
+/// Prevents a sub-agent's commands from getting the environment of the server.
+#[tokio::test]
+async fn a_sub_agents_commands_get_the_environment_of_the_chats() {
+    let (_dir, s) = start(true, "2.6.7").await;
+    support::sessions_echo(&s.host);
+    support::messages_echo(&s.host);
+    let given = |session: &str| -> Vec<Value> {
+        let path = format!("/api/session/{session}/environment");
+        let calls = calls(&s, &path).into_iter();
+        calls.map(|call| call["variables"].clone()).collect()
+    };
+    for (turn, times) in [("t1", 1), ("t2", 3)] {
+        s.turn("s", turn, json!({"message":message("child")}))
+            .await
+            .unwrap();
+        assert_eq!(s.completed("s", turn).await["status"], "completed");
+        // Once it is created, and for a new server once more as it is found.
+        let child = given("ses_child");
+        assert_eq!(child.len(), times);
+        for variables in &child {
+            assert_eq!(variables, given("ses_chat").last().unwrap());
+            assert!(variables["PATH"].is_string());
+            assert!(!variables.to_string().contains("OPENCODE_PASSWORD"));
+        }
+        eventually("the server's idle stop", || async {
+            s.manager.list().await.agents[0].live_sessions == 0
+        })
+        .await;
+    }
+    s.manager.shutdown().await;
+}
+
+/// Prevents a sub-agent from going on with the environment of the server.
+#[tokio::test]
+async fn a_sub_agent_without_its_environment_ends_the_turn() {
+    let (_dir, s) = start(true, "2.6.7").await;
+    std::fs::write(s.folder.path().join("no-environment"), "").unwrap();
+    support::sessions_echo(&s.host);
+    support::messages_echo(&s.host);
+    s.turn("s", "t", json!({"message":message("child")}))
+        .await
+        .unwrap();
+    let report = s.completed("s", "t").await;
+    assert_eq!(report["status"], "failed");
+    assert!(
+        report["reason"]
+            .to_string()
+            .contains("did not take the environment"),
+        "{report}"
+    );
+    s.manager.shutdown().await;
+}
+
 /// Activity after the first end still belongs in the chat. A second end
 /// from the background execution must not consume the next message.
 #[tokio::test]

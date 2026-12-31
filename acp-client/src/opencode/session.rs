@@ -1,10 +1,13 @@
 //! Requests sent by this worker for a chat.
-use super::acp::{INVALID, NO_METHOD, Refusal, refusal};
+use super::acp::{INTERNAL, INVALID, NO_METHOD, Refusal, refusal};
 use super::cards;
 use super::models::Picks;
 use super::server::{Server, id, lost};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
+
+const NO_ENVIRONMENT: &str =
+    "OpenCode did not take the environment for the commands of this chat, so it was stopped.";
 
 #[derive(Default)]
 pub(super) struct Session {
@@ -24,6 +27,24 @@ impl Session {
             ..Self::default()
         }
     }
+    /// Gives the commands of a session the ordinary agent environment. One
+    /// without it, such as a sub-agent's, would get that of the server. It has
+    /// no password any more, but what else we start it with: on any doubt the
+    /// turn ends here.
+    pub(super) async fn give_environment(
+        &self,
+        server: &Server,
+        session: &str,
+    ) -> Result<(), Refusal> {
+        let path = format!("session/{session}/environment");
+        let variables = json!({"variables": self.variables});
+        server
+            .call(reqwest::Method::PUT, &path, Some(variables))
+            .await
+            .map_err(|_| refusal(INTERNAL, NO_ENVIRONMENT))?;
+        Ok(())
+    }
+
     pub(super) async fn request(
         &mut self,
         server: &Server,
@@ -57,14 +78,7 @@ impl Session {
                     super::followups::clear_stranded(server, key).await?;
                     cards::clear_leftovers(server, key).await?;
                 }
-                // Give local tools the ordinary agent environment.
-                server
-                    .call(
-                        reqwest::Method::PUT,
-                        &format!("session/{key}/environment"),
-                        Some(json!({"variables":self.variables})),
-                    )
-                    .await?;
+                self.give_environment(server, key).await?;
                 self.picks = Picks::load(server, session).await?;
                 self.key = key.into();
                 let list = server.get("command").await?;

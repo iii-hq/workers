@@ -124,6 +124,16 @@ impl Chat {
         }
     }
 
+    /// The sub-agents of a resumed session. The server is a new one, which
+    /// has the environment of none.
+    async fn restore(&self, server: &Server) -> Result<Children, Refusal> {
+        let children = Children::restore(server, &self.session.key).await?;
+        for key in children.keys() {
+            self.session.give_environment(server, key).await?;
+        }
+        Ok(children)
+    }
+
     async fn heard(&mut self, server: &Server, line: &str) -> Result<(), Refusal> {
         let frame: Value = serde_json::from_str(line).map_err(|_| lost())?;
         match (frame["method"].as_str(), frame.get("id")) {
@@ -133,7 +143,7 @@ impl Chat {
                     .request(server, method, &frame["params"], self.active)
                     .await;
                 if method == "session/resume" && result.is_ok() {
-                    match Children::restore(server, &self.session.key).await {
+                    match self.restore(server).await {
                         Ok(children) => self.children = children,
                         Err(error) => result = Err(error),
                     }
@@ -239,6 +249,10 @@ impl Chat {
                 .await;
             }
             return Ok(());
+        }
+        // Before its model has answered, so before its first command.
+        if !own && name == "session.created" {
+            self.session.give_environment(server, session).await?;
         }
         self.progress();
         if own && matches!(name, "session.inbox.delivered" | "session.inbox.cancelled") {

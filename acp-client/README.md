@@ -507,7 +507,8 @@ Set `"opencode_server": true` in the acp-client configuration to send another me
 
 The switch applies at the next turn to the built-in OpenCode and entries that run `opencode acp` with no other arguments. OpenCode 1 and installations the worker cannot identify as OpenCode 2 still use ACP. The probe, sign-in, session list and history still use ACP in both versions. Turn the switch off to go back.
 
-- The worker starts one `opencode serve` for the chat, on a free port on `127.0.0.1`, with a fresh password. It never attaches to an existing server. The process ends with the chat process. After an idle stop or worker restart, the next message reopens the OpenCode session by id.
+- **A command you allow runs as you and could answer this server's questions itself. Where that matters, leave `opencode_server` off.** The commands of the chat and of its sub-agents don't get the server's password in their environment, but a program that runs as you can still look up what the server was started with.
+- The worker starts one `opencode serve --stdio` for the chat, on a free port on `127.0.0.1`, with a fresh password. An OpenCode that doesn't know `--stdio` runs over ACP. It never attaches to an existing server. The process ends with the chat process. After an idle stop or worker restart, the next message reopens the OpenCode session by id.
 - Pick a model and one of its variants, or Default for the model's own choice. Send text and pictures as usual. The chat shows thinking, tool output, changes and the work of sub-agents OpenCode reports.
 - The same rules apply as for [other OpenCode chats](#conversations). Permission cards offer Allow once and Reject. Questions use the chat's form cards.
 - If the event stream breaks or goes silent for 45 seconds, the turn fails. The worker never resends a prompt on its own. Check what finished before asking it to continue.

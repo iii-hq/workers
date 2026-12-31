@@ -83,6 +83,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `true` to run the chat through OpenCode's own server. The chat can also
   show a sub-agent's work as it happens. The setting starts off, and
   OpenCode 1 keeps using ACP.
+  No command of the chat or of a sub-agent gets the password of that server.
 - **The chat's permission mode sets Kiro's Autopilot and fx's mode too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, where Kiro should
   ask more often; on Full it is as it started. Not checked with the real Kiro:

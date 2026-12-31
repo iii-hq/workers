@@ -58,6 +58,10 @@ impl Children {
         Ok(())
     }
 
+    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     pub(super) fn parent(&self, session: &str) -> Option<&str> {
         self.0.get(session).map(|child| child.parent.as_str())
     }

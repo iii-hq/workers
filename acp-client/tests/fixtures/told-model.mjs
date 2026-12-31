@@ -43,9 +43,11 @@ function reply({ messages, tools = [] }) {
   const takes = tools.find((tool) => tool.function?.name === shell)?.function?.parameters?.properties ?? {}
   const act = { action: 'run', command }
   const input = takes.request ? { request: act } : takes.action ? act : { command, description: 'As told' }
+  // A nested one has its sub-agent start another.
+  const task = said.includes('nested sub-agent') ? `as a sub-agent, run: ${command}` : `run: ${command}`
   // Without such a tool it does nothing, so that the test sees it.
   const call = said.includes('sub-agent')
-    ? [helper, { description: 'As told', prompt: `run: ${command}`, subagent_type: 'general', agent: 'general' }]
+    ? [helper, { description: 'As told', prompt: task, subagent_type: 'general', agent: 'general' }]
     : [shell, { ...input, ...(command === 'sleep 4 && touch background-done' ? { background: true } : {}) }]
   if (!call[0]) return { role: 'assistant', content: 'Done.' }
   const run = { name: call[0], arguments: JSON.stringify(call[1]) }
