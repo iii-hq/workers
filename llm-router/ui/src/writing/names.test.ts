@@ -6,6 +6,7 @@ const models = [{ id: 'openai::gpt-6-luna', label: 'GPT-6 Luna' }]
 const live = (change: Partial<Live>): Live => ({
   kinds: { list: [], error: null },
   automaticModel: null,
+  chosenModel: null,
   models: { list: models, error: null },
   projects: null,
   loading: false,

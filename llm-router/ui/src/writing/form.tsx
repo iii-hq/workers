@@ -88,6 +88,7 @@ export function WritingSections({
             {...draft}
             base={[]}
             description="A small, quick model is enough."
+            asked={live.chosenModel}
             empty={{
               model: automaticLabel(live),
               thinking: { level: String(defaultOf(schemaOf(schema, WRITING), 'thinking') ?? 'low') },

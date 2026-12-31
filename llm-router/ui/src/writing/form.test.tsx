@@ -103,6 +103,7 @@ const ANSWERS: Record<string, unknown> = {
   'harness::projects::list': { version: 2, projects: [{ id: 'p1', name: 'Atlas' }] },
   'router::kinds': {
     automatic_model: 'openai::gpt-6-luna',
+    chosen_model: 'openai::gpt-6-luna',
     complete: true,
     refused: [],
     kinds: [
@@ -184,6 +185,20 @@ it('names the automatic model, and leaves nothing behind but the rest of the ent
   expect(saved()).toEqual(PROVIDER)
 })
 
+// Prevents: a warning that the model is unavailable, though texts are written with it.
+it('shows the model that a short name stands for, and leaves the name saved', async () => {
+  const value = { writing: { model: 'gpt-6-luna' } }
+  const { page, saved } = await show(value)
+  expect(page.querySelector('[data-picker]')?.getAttribute('data-picker')).toBe('openai::gpt-6-luna')
+  expect(saved()).toEqual(value)
+})
+
+it('shows a name that nobody has as it is saved', async () => {
+  const kinds = { ...(ANSWERS['router::kinds'] as object), chosen_model: null }
+  const { page } = await show({ writing: { model: 'none' } }, { ...ANSWERS, 'router::kinds': kinds })
+  expect(page.querySelector('[data-picker]')?.getAttribute('data-picker')).toBe('none')
+})
+
 it('opens a kind with what its worker brings, and clears both title instructions at once', async () => {
   const { page, click, type, saved } = await show({ writing: { title_instructions: 'In English' } })
   expect(page.textContent).not.toContain('Your instructions')
@@ -192,7 +207,7 @@ it('opens a kind with what its worker brings, and clears both title instructions
   expect(page.querySelector<HTMLTextAreaElement>(`[id="${field}"]`)?.value).toBe('In English')
   await type(field, '')
   expect(saved()).toEqual({})
-  expect(page.textContent).toContain('Name the subject')
+  expect(page.textContent).toContain('Built in, always used:Name the subject')
   await type('kinds.title.max_chars', '40')
   expect(saved()).toEqual({ writing: { kinds: { title: { max_chars: 40 } } } })
 })
