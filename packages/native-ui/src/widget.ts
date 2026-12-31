@@ -181,8 +181,8 @@ export interface WidgetOptions<
   context?: ContextOptions
   /** With the place `context`: the widget in words, for a screen reader and where the view can't be drawn. */
   text?: (known: K) => string
-  /** The sizes the widget draws, any of S, M, L, XL. The Dashboard needs one; without that place there is none. */
-  sizes?: readonly WidgetSize[]
+  /** The sizes the widget draws, any of S, M, L, XL. */
+  sizes: readonly WidgetSize[]
   /** The size it is added at (default M when offered, else the first). */
   size?: WidgetSize
   /** At most `LIMITS.maxWidgetParams`, in the order the form shows them. */
@@ -191,19 +191,34 @@ export interface WidgetOptions<
   view: Component
 }
 
+/** A widget that stands only in the Context: the pane gives it its width, so it has no sizes, and no form. */
+export interface ContextWidgetOptions<K extends object = JsonObject>
+  extends Omit<WidgetOptions<Record<string, never>, K>, 'sizes' | 'size' | 'params'> {
+  places: readonly ['context']
+  context: ContextOptions
+  text: (known: K) => string
+}
+
 /** What `defineWidget` returns, for `defineApp({ widgets })`. */
 export interface WidgetDefinition<
   P extends Record<string, ParamSpec> = Record<string, ParamSpec>,
   K extends object = JsonObject,
-> extends WidgetOptions<P, K> {
+> extends Omit<WidgetOptions<P, K>, 'sizes'> {
   readonly __widget: true
+  /** None of one that stands only in the Context. */
+  sizes?: readonly WidgetSize[]
 }
 
 /** Declares a widget; give it to `defineApp({ widgets: { <id>: … } })`. */
 export function defineWidget<
   P extends Record<string, ParamSpec> = Record<string, never>,
   K extends object = JsonObject,
->(widget: WidgetOptions<P, K>): WidgetDefinition<P, K> {
+>(widget: ContextWidgetOptions<K>): WidgetDefinition<P, K>
+export function defineWidget<
+  P extends Record<string, ParamSpec> = Record<string, never>,
+  K extends object = JsonObject,
+>(widget: WidgetOptions<P, K>): WidgetDefinition<P, K>
+export function defineWidget(widget: WidgetOptions | ContextWidgetOptions): WidgetDefinition {
   // The first widget brings in the code defineApp and the mount need for it
   // (runtime/widget-support), so a bundle without widgets carries none of it.
   widgetSupport.current ??= {

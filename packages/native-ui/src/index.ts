@@ -232,6 +232,7 @@ export { valueAt, withValueAt } from './value'
 export { SDK_VERSION } from './version'
 export {
   type ContextOptions,
+  type ContextWidgetOptions,
   defineWidget,
   type FromParam,
   type ManyParam,
