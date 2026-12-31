@@ -7,15 +7,18 @@ import {
   useRef,
   useState,
 } from 'react'
+import { engineUi } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
 } from '@/components/shadcn/input-group'
+import { EmptyState } from '@/components/ui/EmptyState'
 import { Kbd } from '@/components/ui/Kbd'
 import { Pressable } from '@/components/ui/Pressable'
 import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useWorkerPagesOff, WORKER_PAGES_OFF } from '@/lib/ui-slots'
 import { EXT_SCREEN_PREFIX, type TabScreen } from '@/lib/workspace-tabs'
 import { filterScreenOptions } from './empty-pane-search'
 import type { ScreenOption } from './use-screen-options'
@@ -136,6 +139,7 @@ export function EmptyPane({
   const searchRef = useRef<HTMLInputElement>(null)
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
   const desktopPaneSearch = useMediaQuery(DESKTOP_PANE_SEARCH_QUERY)
+  const pagesOff = useWorkerPagesOff()
   const filteredOptions = useMemo(
     () => filterScreenOptions(screenOptions, query),
     [screenOptions, query],
@@ -396,6 +400,14 @@ export function EmptyPane({
               </div>
             ) : null}
           </div>
+
+          {pagesOff ? (
+            <EmptyState
+              compact
+              {...WORKER_PAGES_OFF}
+              action={{ label: 'Open Engines', onClick: engineUi.openList }}
+            />
+          ) : null}
 
           <p aria-live="polite" className="sr-only">
             {query

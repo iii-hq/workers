@@ -4,7 +4,8 @@ import { readGitSummary } from './chat-aside'
 /** What `readGitSummary` makes of one answer to its `rev-parse` call. */
 async function read(revParse: string) {
   const calls: string[][] = []
-  const call = (async (_fn: string, payload?: Record<string, unknown>) => {
+  const call = (async (fn: string, payload?: Record<string, unknown>) => {
+    if (fn !== 'shell::exec') return { repository: null, host: null }
     const args = payload?.args as string[]
     calls.push(args)
     if (args.includes('status')) return { exit_code: 0, stdout: '## main\n' }
