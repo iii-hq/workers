@@ -26,8 +26,7 @@ const LABELS: Record<ReachedAs, string> = {
 const REASONS: Record<string, string> = {
   no_voice: 'The Voice worker is missing or too old.',
   no_model: 'Voice has no model on this machine to write it down.',
-  service:
-    'Voice is set to a service, and a recording stays on this machine.',
+  service: 'Voice is set to a service, and a recording stays on this machine.',
   refused:
     'Voice did not take it: the format or the length, or listening is off.',
   no_words: 'No words were heard in it.',
@@ -53,7 +52,9 @@ export function reachedLabel(attachment: Attachment): string | undefined {
 /** Why it was not transcribed, for the chip's tooltip. */
 export function reachedReason(attachment: Attachment): string | undefined {
   const { reachedAs, reachedWhy } = attachment
-  return reachedAs === 'none' && reachedWhy && Object.hasOwn(REASONS, reachedWhy)
+  return reachedAs === 'none' &&
+    reachedWhy &&
+    Object.hasOwn(REASONS, reachedWhy)
     ? REASONS[reachedWhy]
     : undefined
 }

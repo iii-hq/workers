@@ -93,7 +93,9 @@ describe('a recording', () => {
 
   it('says why there is no transcript, and only for a reason it knows', () => {
     const reasons = (messages: Message[]) =>
-      messages.map((m) => m.role === 'user' && m.attachments?.map(reachedReason))
+      messages.map(
+        (m) => m.role === 'user' && m.attachments?.map(reachedReason),
+      )
     const read = transcriptToMessages([
       message,
       entry('e_2', 'a_1', 'none', 'no_words'),
