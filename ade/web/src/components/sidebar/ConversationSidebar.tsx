@@ -2,6 +2,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ChevronRight,
   Download,
+  Loader2,
   MessageSquareText,
   Plus,
   Search,
@@ -31,7 +32,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import type { OlderConversations } from '@/hooks/use-older-conversations'
+import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
@@ -43,7 +44,6 @@ import {
   ARCHIVED_GROUP_KEY,
   type ConversationGrouping,
   capProjectRoots,
-  countConversations,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
@@ -95,10 +95,10 @@ import {
   ListedConversationRow,
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
-import { OlderChats, UnreadPinned } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
+import { UnreadPinned } from './UnreadPinned'
 import { useHeldOrder, useIsPicking } from './use-steady-order'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
@@ -109,8 +109,6 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
-  /** The chats past the end of `conversations`, read as the list is scrolled. */
-  older?: OlderConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -135,6 +133,10 @@ interface ConversationSidebarProps {
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
+  /** Add the next page of older chats; absent once every chat is listed. */
+  onLoadMore?: () => Promise<void>
+  /** Reads the pinned chats that older pages would bring. */
+  single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
   /** Discard what a chat holds unsent; one that was never sent goes with it. */
@@ -297,7 +299,6 @@ function loadListView(): ConversationListView {
 
 export function ConversationSidebar({
   conversations,
-  older,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -307,6 +308,8 @@ export function ConversationSidebar({
   onImport,
   onCreateInProject,
   onSelect,
+  onLoadMore,
+  single,
   onRename,
   onRemove,
   onDiscardDraft,
@@ -643,11 +646,12 @@ export function ConversationSidebar({
   )
   /* Pinned chats show however old they are, so the ones past the end of the
      list are read by themselves. */
+  const hasOlder = onLoadMore !== undefined
   useEffect(() => {
-    if (older?.hasMore)
-      older.read([...savedPinned].filter((id) => !byId.has(id)))
-  }, [older, savedPinned, byId])
-  const unreadPinned = (older?.unread ?? []).filter(
+    if (hasOlder)
+      single?.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [hasOlder, single, savedPinned, byId])
+  const unreadPinned = (single?.unread ?? []).filter(
     (id) => savedPinned.has(id) && !byId.has(id),
   ).length
   /* A row wears its kind only when the list mixes kinds; with one kind on
@@ -742,9 +746,7 @@ export function ConversationSidebar({
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.chatProject
-                  ? group.roots.length
-                  : countConversations(group.roots),
+                : group.roots.length,
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? []
@@ -1303,11 +1305,7 @@ export function ConversationSidebar({
         </div>
       ) : item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
-          <span className={uiClasses.treeItemLabel}>
-            {older?.hasMore
-              ? 'No recent conversations'
-              : 'No conversations yet'}
-          </span>
+          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
         </div>
       ) : item.kind === 'more' ? (
         <Pressable
@@ -1439,11 +1437,11 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
-      {older ? (
+      {single ? (
         <UnreadPinned
           count={unreadPinned}
-          reading={older.readingUnread}
-          onRetry={older.readUnread}
+          reading={single.readingUnread}
+          onRetry={single.readUnread}
         />
       ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
@@ -1482,14 +1480,10 @@ export function ConversationSidebar({
           </div>
         ) : null}
         {sections.length === 0 &&
-        (started.length > 0 || unsent.length === 0 || older?.hasMore) ? (
+        (started.length > 0 || unsent.length === 0) ? (
           <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
-              older?.hasMore ? (
-                'No recent chats.'
-              ) : (
-                'No chats yet. Start one with New chat.'
-              )
+              'No chats yet. Start one with New chat.'
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
@@ -1507,21 +1501,55 @@ export function ConversationSidebar({
             )}
           </div>
         ) : null}
-        {older ? (
-          <OlderChats
-            older={older}
-            // Less the pinned ones: they come by themselves, to the top.
-            shown={
-              roots.filter((n) => !savedPinned.has(n.conversation.id)).length
-            }
-            scrollRef={listRef}
-          />
-        ) : null}
+        {/* Below the empty state too: the chats a filter keeps may all be
+            older than the listed ones. */}
+        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
       <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
+    </div>
+  )
+}
+
+/** The end of the list while older chats are left: adds the next page. */
+function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const load = async () => {
+    setState('loading')
+    try {
+      await onLoadMore()
+      setState('idle')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <div className="pt-1 pb-2">
+      {state === 'failed' ? (
+        <p
+          role="alert"
+          className="px-2.5 py-1 text-center font-inter text-sm text-ink-faint"
+        >
+          Unable to load more chats. Try again.
+        </p>
+      ) : null}
+      <Button
+        variant="quiet"
+        className="w-full"
+        disabled={state === 'loading'}
+        focusableWhenDisabled
+        onClick={() => void load()}
+      >
+        {state === 'loading' ? (
+          <Loader2
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden
+          />
+        ) : null}
+        Load more
+      </Button>
     </div>
   )
 }

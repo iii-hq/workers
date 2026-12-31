@@ -327,6 +327,11 @@ export interface FunctionCallMessage extends BaseMessage {
     onceOnly?: boolean
   }
   /**
+   * When the approval gate held this call. The gate can hold one call again,
+   * so an answer names the hold the person was shown with it.
+   */
+  pendingAt?: number
+  /**
    * A placeholder from a paged transcript read: the call's arguments and
    * result were left out of the page (`TranscriptItem.elided`) because it
    * sits inside a collapsed activity run. The card draws a skeleton in
@@ -629,6 +634,7 @@ export interface MessagePatch {
     errorCode?: string
     onceOnly?: boolean
   }
+  pendingAt?: number
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
   kind?: 'notice' | 'compaction' | 'turn-failure' | 'working-dir' | 'skills'

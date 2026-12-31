@@ -47,6 +47,8 @@ export interface NativeUiPreviewProps {
   calls?: Record<string, CallHandler>
   /** Fake observed functions by id: what `iii.on` reaches. */
   observers?: Record<string, ObserverHandler>
+  /** The moment the app lives in as it starts, epoch ms (WebHostOptions.now); by default the real one. */
+  now?: number
   /** The storage's initial content (in memory). */
   storage?: Record<string, Json>
   /** The VM's console and the host's notes. */
@@ -135,7 +137,7 @@ function boxOf(el: HTMLElement | null): Pick<Env, 'width' | 'height'> {
 
 /** Runs a native-ui bundle and draws it, filling its box (give the box a height). */
 export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
-  const { bundle, src, ns, page, params, widget, env, theme, windowClass, storage, className, style } = props
+  const { bundle, src, ns, page, params, widget, env, theme, windowClass, now, storage, className, style } = props
   const { text, error } = useBundle(bundle, src)
   const box = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<WebHost | null>(null)
@@ -155,19 +157,21 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
   envRef.current = { env, shownTheme, windowClass }
   const widgetRef = useRef(widget)
   widgetRef.current = widget
-  // What restarts the app: another bundle, namespace, page or params (or initial storage), or another widget.
+  // What restarts the app: another bundle, namespace, page, params, moment or initial storage, or another widget.
   const identity = useMemo(
-    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null, widget?.id ?? null]),
-    [ns, page, params, storage, widget?.id],
+    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null, widget?.id ?? null, now ?? null]),
+    [ns, page, params, storage, widget?.id, now],
   )
 
   useLayoutEffect(() => {
     if (text === null) return
-    const [ns0, page0, params0, storage0] = JSON.parse(identity) as [
+    const [ns0, page0, params0, storage0, , now0] = JSON.parse(identity) as [
       string,
       string | null,
       JsonObject | null,
       JsonObject | null,
+      string | null,
+      number | null,
     ]
     const size = boxOf(box.current)
     const width = size.width ?? 0
@@ -179,6 +183,7 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
       page: page0 ?? undefined,
       params: params0 ?? undefined,
       storage: storage0 ?? undefined,
+      now: now0 ?? undefined,
       widget: widgetRef.current,
       env: {
         ...size,

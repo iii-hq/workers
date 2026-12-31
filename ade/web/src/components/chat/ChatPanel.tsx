@@ -164,7 +164,9 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
-    olderConversations,
+    conversationsHasMore,
+    loadMoreConversations,
+    singleConversations,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -799,7 +801,6 @@ export function ChatPanel({
             <ConversationSidebar
               conversations={listedConversations}
               modelOptions={modelOptions}
-              older={olderConversations}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}
@@ -821,6 +822,10 @@ export function ChatPanel({
                 // here would not.
                 if (!attachToChat(id, files)) handleSelect(id)
               }}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
+              single={singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}
