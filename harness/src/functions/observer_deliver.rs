@@ -1373,32 +1373,43 @@ mod tests {
     // What an observer calls through another worker is held to the policy the
     // conversation has, and to the one it was set up with.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_observers_pipe_makes_only_what_its_conversation_may_call() {
+    async fn an_observers_target_makes_only_what_its_conversation_may_call() {
         use crate::side_chat::tests::{Fake, MAIN, main_record};
         const PIPE: &str = "fp::pipe";
+        const SHELL: &str = "shell::exec";
         let fake = Fake::with_conversation().await;
-        fake.data.lock().unwrap().open = [PIPE.to_string()].into();
+        fake.data.lock().unwrap().open = [PIPE.to_string(), SHELL.to_string()].into();
         let all = json!({ "allow": ["*"] });
         let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
-        for (step, set_up_with, now, runs) in [
-            ("shop::refund", &all, &all, true),
-            ("shop::refund", &refunds_not, &all, false),
-            ("shop::refund", &all, &refunds_not, false),
-            ("harness::spawn", &all, &all, false),
+        let refund = "shop::refund";
+        for (target, step, set_up_with, now, runs) in [
+            (PIPE, refund, &all, &all, true),
+            (PIPE, refund, &refunds_not, &all, false),
+            (PIPE, refund, &all, &refunds_not, false),
+            (PIPE, "harness::spawn", &all, &all, false),
+            (SHELL, refund, &all, &all, true),
+            (SHELL, refund, &refunds_not, &all, false),
+            (SHELL, refund, &all, &refunds_not, false),
         ] {
             let mut record = main_record();
             record.options.functions = serde_json::from_value(now.clone()).unwrap();
             fake.put_turn(&record).await;
             let binding = serde_json::from_value(json!({
                 "id": "b_1", "created_at": 0, "capability": set_up_with,
-                "owner": { "session_id": MAIN }, "target": { "function_id": PIPE },
+                "owner": { "session_id": MAIN }, "target": { "function_id": target },
             }))
             .unwrap();
-            let steps = json!({ "through": [{ "function": step, "payload": {} }] });
-            let before = fake.calls_to(PIPE).len();
-            let (_, outcome) = call_target(&fake.deps, &binding, PIPE, steps).await;
-            let ran = fake.calls_to(PIPE).len() > before;
-            assert_eq!(ran, runs, "{step} {set_up_with} {now}: {outcome:?}");
+            let given = match target {
+                PIPE => json!({ "through": [{ "function": step, "payload": {} }] }),
+                _ => json!({ "command": format!("iii call {step}") }),
+            };
+            let before = fake.calls_to(target).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, target, given).await;
+            let ran = fake.calls_to(target).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{target} {step} {set_up_with} {now}: {outcome:?}"
+            );
             let told = outcome.err().unwrap_or_default();
             assert_eq!(told.contains(step), !runs, "{told}");
         }

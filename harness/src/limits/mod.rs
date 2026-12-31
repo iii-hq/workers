@@ -33,7 +33,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, Made, judged};
+use judged::{Asks, By, Called, Judged, Made, judged};
 
 pub mod check;
 mod judged;
@@ -339,6 +339,11 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
 /// conversation could not make itself, with limits or without: what its policy
 /// refuses, and what only its own turn calls ([`own_turn_only`]). A queue calls
 /// it later, where approval-gate isn't asked: what that denies isn't queued.
+///
+/// A shell command that is plainly one `iii call` is refused for what the policy
+/// denies, and not for what an allow list only doesn't name. One that can't be
+/// read in full is not refused for that.
+///
 /// `policy` is `None` where the conversation's is not known. What the gate
 /// would only ask about is left to what it says of the outer call.
 pub(crate) async fn inner_calls(
@@ -350,10 +355,11 @@ pub(crate) async fn inner_calls(
     payload: &Value,
 ) -> Result<(), String> {
     let made = made(function_id, namespace, payload);
-    for Made { inner, queued } in &made {
-        let how = match queued {
-            true => "not from a queue",
-            false => "by itself, not as a step",
+    for Made { inner, by } in &made {
+        let how = match by {
+            By::Queue => "not from a queue",
+            By::Step => "by itself, not as a step",
+            By::Command => continue,
         };
         if let Some(reason) = own_turn_only(&inner.function_id) {
             return Err(format!("{function_id} was not called: {reason}, {how}."));
@@ -363,7 +369,7 @@ pub(crate) async fn inner_calls(
         return Err(reason);
     }
     let limited = policy.is_some_and(CompiledPolicy::asks);
-    for Made { inner, .. } in made.iter().filter(|made| made.queued) {
+    for Made { inner, .. } in made.iter().filter(|made| made.by == By::Queue) {
         let denied = crate::functions::observe::approval_denies(
             deps,
             &inner.function_id,
@@ -392,9 +398,17 @@ pub(crate) fn inner_calls_refused(
 }
 
 fn refused_inside(policy: &CompiledPolicy, made: &[Made]) -> Option<String> {
-    let mut inner = made.iter().map(|made| &made.inner);
-    let refused = inner.find(|inner| !policy.offers_in(&inner.namespace, &inner.function_id))?;
-    Some(judged::not_allowed(&refused.function_id))
+    made.iter().find_map(|Made { inner, by }| {
+        let (namespace, id) = (&inner.namespace, &inner.function_id);
+        match by {
+            By::Command => policy
+                .denies_in(namespace, id)
+                .then(|| judged::denied_in_a_command(id)),
+            By::Step | By::Queue => {
+                (!policy.offers_in(namespace, id)).then(|| judged::not_allowed(id))
+            }
+        }
+    })
 }
 
 fn made(function_id: &str, namespace: Option<&str>, payload: &Value) -> Vec<Made> {

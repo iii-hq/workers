@@ -1340,10 +1340,6 @@ fn queued_ways(function: &str, data: Value) -> Vec<(&'static str, Value)> {
             "cron::schedules::create",
             json!({ "target": { "function_id": "queue::enqueue", "input": message } }),
         ),
-        (
-            SHELL,
-            json!({ "command": format!("cd /tmp && iii call queue::enqueue --json '{message}'") }),
-        ),
     ]
 }
 
@@ -1395,6 +1391,23 @@ async fn no_queue_calls_what_the_policy_refuses() {
     for (args, allowed) in [(there, true), (default, false), (in_laptops, false)] {
         let outcome = called(&fake.deps, &turn, "queue::enqueue", args.clone()).await;
         assert_eq!(runs(&outcome), allowed, "{args}: {outcome:?}");
+    }
+}
+
+// Prevents: the same, by one of several commands of a shell command. With `ask`
+// lists such a command is refused for not being plain, whatever it queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_command_among_others_queues_what_the_policy_refuses() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for (function, allowed) in [(REFUND, false), ("harness::spawn", false), (SHIP, true)] {
+        let (_, message) = queued_ways(function, json!({ "id": 1 })).swap_remove(0);
+        let line = format!("cd /tmp && iii call queue::enqueue --json '{message}'");
+        let outcome = called(&fake.deps, &turn, SHELL, json!({ "command": line })).await;
+        let told = matches!(&outcome, PreCallOutcome::Deny(reason) if reason.contains(function));
+        assert_eq!(told, !allowed, "{line}: {outcome:?}");
+        assert_eq!(runs(&outcome), allowed, "{line}: {outcome:?}");
     }
 }
 
@@ -1550,9 +1563,73 @@ async fn without_ask_lists_steps_are_judged_and_a_command_is_the_shells() {
     turn.options.functions = Some(serde_json::from_value(functions).unwrap());
     let direct = json!({ "command": format!("iii call {REFUND} --json '{{}}'") });
     let steps = pipe(&[step(REFUND, json!({}))]);
-    for (function, args, allowed) in [("fp::pipe", steps, false), (SHELL, direct, true)] {
-        let outcome = called(&fake.deps, &turn, function, args).await;
+    for (function, args, allowed) in [("fp::pipe", &steps, false), (SHELL, &direct, true)] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
         assert_eq!(runs(&outcome), allowed, "{function}: {outcome:?}");
+    }
+    // What is denied by name is refused to both.
+    let functions = json!({ "allow": ["fp::pipe", SHELL], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    for (function, args) in [("fp::pipe", &steps), (SHELL, &direct)] {
+        let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+        assert!(denied(&outcome), "{function}: {outcome:?}");
+    }
+}
+
+// A command that is plainly one `iii call` is no way to what the policy denies.
+// One that can't be read in full is not refused for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_that_calls_what_the_policy_denies_is_refused() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": ["shop::ref*", "laptop/shop::ship"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    assert!(!turn.options.functions.as_ref().unwrap().asks());
+    let line = |line: &str| json!({ "command": line });
+    let words = json!({ "command": "iii", "args": ["call", REFUND, "id=1"] });
+    let piped = pipe(&[step(REFUND, json!({}))]);
+    for (args, denies) in [
+        (line("iii call shop::refund id=1"), Some(REFUND)),
+        (line("iii trigger shop::refund --json '{}'"), Some(REFUND)),
+        (words, Some(REFUND)),
+        (
+            line(&format!("iii call fp::pipe --json '{piped}'")),
+            Some(REFUND),
+        ),
+        (line("iii call shop::ship -n laptop"), Some(SHIP)),
+        (line("iii call shop::ship"), None),
+        (line("iii compose ps | cat"), None),
+        (line("$TOOL --version"), None),
+        (line("ls -la"), None),
+    ] {
+        let released = release(
+            &fake.deps,
+            &turn,
+            "test::hook",
+            "fc_1",
+            SHELL,
+            "default",
+            args.clone(),
+            None,
+        );
+        let released = released.await;
+        let mut outcomes = vec![released];
+        for function in [SHELL, "shell::exec_bg"] {
+            outcomes.push(called(&fake.deps, &turn, function, args.clone()).await);
+        }
+        let step = pipe(&[step(SHELL, args.clone())]);
+        outcomes.push(called(&fake.deps, &turn, "fp::pipe", step).await);
+        for outcome in outcomes {
+            match (&outcome, denies) {
+                (PreCallOutcome::Deny(reason), Some(id)) => {
+                    assert!(reason.contains(id), "{args}: {reason}");
+                    assert!(
+                        reason.contains("is denied in this conversation"),
+                        "{reason}"
+                    );
+                }
+                _ => assert_eq!(runs(&outcome), denies.is_none(), "{args}: {outcome:?}"),
+            }
+        }
     }
 }
 

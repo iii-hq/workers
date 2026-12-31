@@ -98,6 +98,14 @@ pub(super) fn itself(
     }
 }
 
+/// Why a shell command is refused that calls `id`, which the policy denies.
+pub(super) fn denied_in_a_command(id: &str) -> String {
+    format!(
+        "The command was not run: {id} is denied in this conversation, also when the iii command \
+         line calls it. Tell the person if you need it; do not look for another way."
+    )
+}
+
 pub(super) fn not_allowed(id: &str) -> String {
     format!(
         "{id} is not allowed in this conversation. Tell the person if you need it; do not look \
@@ -215,38 +223,60 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
-/// A call that a queue, a pipe or a batch makes on this engine.
+/// A call that another one makes on this engine.
 pub(super) struct Made {
     pub inner: Inner,
-    /// A queue makes it later, where nobody judges it.
-    pub queued: bool,
+    pub by: By,
 }
 
-/// The steps of `call`, a pipe or a batch, and at every depth what it, or a
-/// call its payload names, puts in a queue, with those that they make there.
+/// What makes it, and so how it is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// A pipe or a batch, as a step: by the whole policy.
+    Step,
+    /// A command that is plainly one `iii call`: by what the policy denies.
+    Command,
+    /// A queue, later, where nobody judges it: by the whole policy, and by
+    /// approval-gate.
+    Queue,
+}
+
+/// The calls that `call` makes as a pipe, a batch or a shell command, and at
+/// every depth what it, or a call its payload names, puts in a queue, with those
+/// that they make there.
 pub(super) fn made(call: Called) -> Vec<Made> {
-    fn gather(call: Called, steps: bool, queued: bool, depth: usize, found: &mut Vec<Made>) {
+    // `by`: what makes `call`; the agent's own is judged as a step is.
+    fn gather(call: Called, by: Option<By>, depth: usize, found: &mut Vec<Made>) {
         if depth == DEEPEST {
             return;
         }
-        let id = bare(call.function_id);
-        let steps = steps && matches!(id, "fp::pipe" | "fp::batch");
-        let queued = queued || id == QUEUE;
+        let by = match (bare(call.function_id), by) {
+            (QUEUE, _) | (_, Some(By::Queue)) => Some(By::Queue),
+            ("fp::pipe" | "fp::batch", by) => by,
+            ("shell::exec" | "shell::exec_bg", Some(_)) if is_plain(call) => Some(By::Command),
+            _ => None,
+        };
         for inner in makes(call) {
             let call = Called {
                 function_id: &inner.function_id,
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, steps, queued, depth + 1, found);
-            if (steps || queued) && !inner.elsewhere {
-                found.push(Made { inner, queued });
+            gather(call, by, depth + 1, found);
+            if let Some(by) = by.filter(|_| !inner.elsewhere) {
+                found.push(Made { inner, by });
             }
         }
     }
     let mut found = Vec::new();
-    gather(call, true, false, 0, &mut found);
+    gather(call, Some(By::Step), 0, &mut found);
     found
+}
+
+/// Whether all that `call` makes is read from its payload.
+fn is_plain(call: Called) -> bool {
+    let inside = inside(call);
+    inside.iter().all(|inner| matches!(inner, Inside::Call(_)))
 }
 
 /// The calls that `call` makes, as far as they can be read.

@@ -1750,6 +1750,12 @@ in it the steps too, `fp::get` and the other transforms included, not only `fp::
 `harness::*`, `workflow::start` and `workflow-result::submit` are never steps: the agent calls
 them itself.
 
+**A shell command that is plainly one `iii call`** is refused when `deny` names the function
+that it calls, with `ask` lists or without. Without them, what an allow list only doesn't name
+is not refused there, and no command is refused for not being read in full. The rule reads a
+direct `iii call` and nothing that a script does: a conversation that must not reach a function
+should not have a shell.
+
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
 **Deny**. Only that answer settles it: `harness::function::resolve` leaves it waiting.

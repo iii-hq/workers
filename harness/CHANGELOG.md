@@ -127,6 +127,11 @@
   validator calls, one that was made before the update included. **An allow list that names
   only `fp::pipe` is not enough any more: name its steps too**, `fp::get` and the other
   transforms included. A policy that allows `*` and denies some functions needs no change.
+- **What a policy denies by name is denied to a plain `iii call` too.** A command of
+  `shell::exec` or `shell::exec_bg` that is one `iii call` of a function that `deny` names is
+  refused, and the refusal says which. An allow list alone changes nothing there. The rule reads
+  a direct `iii call` and nothing that a script does, so a conversation that must not reach a
+  function should not have a shell.
 - **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
   refuses it as a step too.
 - **An agent's validator and the conditions of its observers say whose conversation they

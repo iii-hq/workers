@@ -187,7 +187,7 @@ is the person's as well, your own chat's included: `session::*` but its reads,
 Tell the person what to add, rename, delete or compact. Denied as well:
 `engine::queue::enqueue`, `fp::pipe` or `fp::batch` of a function you may not call
 yourself, or of `harness::*`, `workflow::start` or `workflow-result::submit` (call them
-directly),
+directly), an `iii call` in a shell command of a function your policy denies,
 `queue::replace` (queue a corrected message with `engine::queue::enqueue` and
 discard the old one with `queue::discard`, or ask the person), a worker's
 private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
