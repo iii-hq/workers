@@ -32,6 +32,23 @@ struct Cli {
     manifest: bool,
 }
 
+/// What is typed in a page, what a page shows, its pictures and a crawl's
+/// pages: neither the inputs, the answers nor the errors of these are kept in
+/// the traces.
+const UNTRACED: [&str; 11] = [
+    functions::ACT_ID,
+    functions::RUN_ID,
+    functions::FIND_IN_PAGE_ID,
+    functions::SNAPSHOT_ID,
+    functions::ELEMENTS_ID,
+    functions::DOM_READ_ID,
+    functions::FRAME_ID,
+    events::ON_FRAME_EVENT_FN,
+    events::ON_PICKED_FN,
+    scrapling::crawl_feed::ON_CRAWL_ITEM_FN,
+    scrapling::crawl_feed::ITEMS_FUNCTION,
+];
+
 /// SIGINT and SIGTERM both shut down cleanly: sessions own Chromium
 /// processes and temp profiles, and `kill`/`docker stop`/the worker manager
 /// all deliver SIGTERM, so ctrl_c alone would orphan them.
@@ -121,6 +138,9 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading browser configuration")?;
+    // The engine answered, so the SDK's tracer provider is in place.
+    iii_quiet_traces::install(&UNTRACED);
+    iii_quiet_traces::install(&scrapling::UNOBSERVED);
     let scrapling_startup = cfg.scrapling.startup_snapshot();
     scrapling::adaptive::configure(&scrapling_startup.adaptive_storage_path)
         .map_err(anyhow::Error::msg)
