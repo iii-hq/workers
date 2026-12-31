@@ -45,6 +45,9 @@ jobs:
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark
         run: python3 .github/scripts/iii_mark.py check
+      # The eval itself costs model calls and is run by hand.
+      - name: The Traces filter eval grades and builds its chat as it should
+        run: python3 ade/evals/traces-filter/run.py --self-test
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail

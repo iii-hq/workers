@@ -29,7 +29,8 @@ python3 ade/evals/traces-filter/run.py --self-test         # the grader and the 
 | `--contract FILE` | the engine's; else another one, to compare two wordings |
 | `--out` | `traces-filter-eval.json`: every try with its calls and words. Don't commit it |
 
-It prints a line for each case and each miss, and exits 1 when a case fails. It costs model calls, so it isn't part of CI.
+It prints a line for each case and each miss, and exits 1 when a case fails. It costs model calls, so CI
+runs only the self-test.
 
 ## What passes
 
