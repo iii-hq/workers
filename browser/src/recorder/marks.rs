@@ -15,6 +15,7 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use tokio::time::Instant;
 
 use super::clock::Film;
+use super::moments::Moments;
 use crate::field::By;
 use crate::session::{Session, Tab};
 
@@ -115,14 +116,16 @@ pub type Hides = Box<dyn Fn() -> bool + Send + Sync>;
 /// What a film is told of while it is made.
 pub struct Marks {
     hides: Option<Hides>,
+    pub moments: Arc<Moments>,
     state: Mutex<State>,
 }
 
 impl Marks {
     /// `hides`: None when all that is pressed shows.
-    pub fn new(hides: Option<Hides>) -> Arc<Self> {
+    pub fn new(hides: Option<Hides>, moments: Arc<Moments>) -> Arc<Self> {
         Arc::new(Self {
             hides,
+            moments,
             state: Mutex::new(State {
                 taps: Vec::new(),
                 fails: false,
@@ -136,8 +139,11 @@ impl Marks {
 
     /// The page is pressed there now.
     pub fn press(&self, by: By, spot: Spot) {
-        if by == By::Person && self.hides.as_ref().is_some_and(|hides| hides()) {
-            return;
+        if by == By::Person {
+            if self.hides.as_ref().is_some_and(|hides| hides()) {
+                return;
+            }
+            self.moments.tap(Instant::now());
         }
         let mut state = self.state();
         // The second of a double click takes the place of the first.
@@ -208,7 +214,9 @@ impl<F: Film> Marked<F> {
 
 impl<F: Film> Film for Marked<F> {
     async fn put(&mut self, slot: u64, picture: &[u8]) -> std::io::Result<()> {
-        let spots = self.marks.showing(Instant::now());
+        let now = Instant::now();
+        self.marks.moments.begins(now);
+        let spots = self.marks.showing(now);
         if spots.is_empty() {
             self.last = None;
             return self.film.put(slot, picture).await;
@@ -255,7 +263,7 @@ impl Tab {
         *self.film.lock().unwrap_or_else(|p| p.into_inner()) = marks;
     }
 
-    fn film(&self) -> Option<Arc<Marks>> {
+    pub(crate) fn film(&self) -> Option<Arc<Marks>> {
         let film = self.film.lock().unwrap_or_else(|p| p.into_inner());
         film.upgrade()
     }
@@ -325,7 +333,7 @@ mod tests {
 
     impl Filmed {
         fn with(hides: Option<Hides>) -> Self {
-            let marks = Marks::new(hides);
+            let marks = Marks::new(hides, moments());
             let failed = Arc::new(AtomicUsize::new(0));
             let count = failed.clone();
             let fails = move || {
@@ -347,6 +355,10 @@ mod tests {
             self.film.put(0, picture).await.unwrap();
             self.film.film.0.clone()
         }
+    }
+
+    fn moments() -> Arc<Moments> {
+        Arc::new(Moments::new(false))
     }
 
     fn spot(x: f64, y: f64) -> Spot {
@@ -420,20 +432,24 @@ mod tests {
     #[test]
     fn what_a_person_presses_can_be_kept_out_of_a_film() {
         let shown = |marks: &Marks| marks.showing(Instant::now()).len();
-        let hides = Marks::new(Some(Box::new(|| true)));
+        let hides = Marks::new(Some(Box::new(|| true)), moments());
         hides.press(By::Person, spot(0.5, 0.5));
         assert_eq!(shown(&hides), 0);
         hides.press(By::Agent, spot(0.5, 0.5));
         assert_eq!(shown(&hides), 1);
-        for marks in [Marks::new(None), Marks::new(Some(Box::new(|| false)))] {
+        // And an agent's press is told by its step.
+        assert_eq!(hides.moments.all(), []);
+        for hides in [None, Some(Box::new(|| false) as Hides)] {
+            let marks = Marks::new(hides, moments());
             marks.press(By::Person, spot(0.5, 0.5));
             assert_eq!(shown(&marks), 1);
+            assert_eq!(marks.moments.all().len(), 1);
         }
     }
 
     #[test]
     fn a_double_click_is_one_mark_and_many_fingers_are_not_endless() {
-        let marks = Marks::new(None);
+        let marks = Marks::new(None, moments());
         let shown = || marks.showing(Instant::now()).len();
         marks.press(By::Agent, spot(0.5, 0.5));
         marks.press(By::Agent, spot(0.51, 0.505));

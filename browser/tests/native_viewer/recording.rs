@@ -120,16 +120,17 @@ async fn a_tap_is_in_the_film_and_nowhere_else() {
         };
         let (x, y) = (140.0 * zoom, 250.0 * zoom);
         let on_frame = format!("send('s', [[1, {x}, {y}]], 0); await wait(60); send('e', [], 60)");
-        let gestures = [
+        let mut gestures = vec![(on_frame, Some((x, y)))];
+        // What the page is as wide as has nothing to do with these.
+        gestures.extend((zoom == 1.0).then_some([
             ("send('s', [[1, 100, 400]], 0); await wait(60); send('e', [], 60)".to_string(), Some((100.0, 400.0))),
-            (on_frame, Some((x, y))),
             (mouse("[['d', 300, 500], ['m', 303, 500], ['u', 303, 500]]"), Some((300.0, 500.0))),
             (mouse("[['d', 60, 420], ['m', 160, 480], ['u', 60, 420]]"), None),
             ("send('s', [[1, 90, 500], [2, 200, 500]], 0); await wait(60); send('e', [[2, 200, 500]], 60);\
               send('e', [], 70)".to_string(), None),
             ("send('s', [[1, 60, 600]], 0); for (let i = 1; i <= 10; i++) { await wait(16);\
               send('m', [[1, 60, 600 - i * 12]], i * 16) } await wait(150); send('e', [], 330)".to_string(), None),
-        ];
+        ]).into_iter().flatten());
         let mut done = Vec::new();
         for (gesture, place) in gestures {
             let at = began.elapsed().as_secs_f64();
@@ -239,6 +240,23 @@ async fn an_agents_film_is_its_own_and_keeps_what_a_person_presses_to_themselves
     let first = shop.person("browser::recording::stop", json!({})).await;
     assert_eq!(first["ok"], true, "{first}");
     assert_eq!(first["recording"]["started_by"], by_agent, "{first}");
+    let get = json!({ "recording_id": first["recording"]["recording_id"] });
+    let got = call(&shop.client, "browser::recording::get", get).await;
+    let moments = got["moments"].as_array().expect("moments");
+    let words: Vec<_> = moments
+        .iter()
+        .map(|one| one["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        words,
+        ["Pressed", "Pressed", "Pressed on the page"],
+        "{got}"
+    );
+    let shown = done.iter().filter(|(_, _, shows)| *shows);
+    for (moment, (at, _, _)) in moments.iter().zip(shown) {
+        let late = moment["at_ms"].as_f64().unwrap() / 1_000.0 - at;
+        assert!((-0.1..0.6).contains(&late), "{moment} at {at}");
+    }
     let film = Film::of(&first["recording"]);
     for (at, place, shows) in done {
         match shows {

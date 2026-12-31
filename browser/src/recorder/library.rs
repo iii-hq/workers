@@ -11,6 +11,7 @@
 //! to it as to any video in the folder.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::convert::Infallible;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +24,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
+use super::moments::{Moment, Moments};
 use super::starter::{StartedBy, Starter};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
@@ -44,6 +46,8 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// An event that takes longer than this to call is given up, so that the
 /// next one goes.
 const EVENT_LIMIT: Duration = Duration::from_secs(10);
+/// How much of the moments of a film a crash may cost.
+const MOMENTS_EVERY: Duration = Duration::from_secs(5);
 /// How many recordings a stop can still ask about.
 const OUTCOMES: usize = 64;
 
@@ -158,6 +162,7 @@ pub struct Running {
     pub began: Instant,
     /// Pictures encoded so far.
     pub encoded: Arc<AtomicU64>,
+    pub moments: Arc<Moments>,
     /// The caller's path, with nothing in it that has two names: no other
     /// recording can go there meanwhile.
     pub place: Option<PathBuf>,
@@ -172,6 +177,8 @@ struct Entry {
     /// Why the film ended before its time. Why the last try to make a video
     /// of it failed is only in the note, and passes.
     cut: Option<String>,
+    /// While it is recorded, as they were when this was last saved.
+    moments: Vec<Moment>,
     /// The record on disk says the same.
     saved: bool,
     running: Option<Running>,
@@ -188,6 +195,8 @@ struct Record<Info> {
     asked_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cut: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moments: Vec<Moment>,
 }
 
 /// The limits of the settings; None is no limit.
@@ -339,6 +348,7 @@ impl Library {
             video_modified_ms: entry.modified_ms,
             asked_path: entry.asked_path.clone(),
             cut: entry.cut.clone(),
+            moments: entry.moments.clone(),
         };
         let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(&partial, json)
@@ -365,6 +375,7 @@ impl Library {
                 modified_ms: None,
                 asked_path: (!info.in_worker).then(|| info.path.clone()),
                 cut: None,
+                moments: Vec::new(),
                 saved: true,
                 running: Some(running),
                 info,
@@ -465,6 +476,7 @@ impl Library {
     ) -> Result<(RecordingInfo, bool), String> {
         let mut entries = self.entries();
         let entry = entries.get_mut(id).ok_or_else(|| not_found(id))?;
+        entry.moments = entry.moments();
         change(entry);
         if entry.info.state != RecordingState::Recording {
             entry.running = None;
@@ -595,6 +607,9 @@ impl Library {
         info.duration_ms = filmed.duration_ms as i64;
         info.frames = filmed.frames;
         info.size_bytes = filmed.size_bytes;
+        // ffmpeg may have ended before the page did.
+        let is_filmed = |moment: &Moment| moment.at_ms <= filmed.duration_ms;
+        entry.moments.retain(is_filmed);
     }
 
     /// A record as it is, shown or not, and the path it was asked for.
@@ -607,8 +622,10 @@ impl Library {
     /// Its recorder broke down: what it filmed is finished as after a crash.
     pub fn abandon(&self, id: &str) {
         if let Some(entry) = self.entries().get_mut(id)
-            && entry.running.take().is_some()
+            && entry.running.is_some()
         {
+            entry.moments = entry.moments();
+            entry.running = None;
             entry.cut = Some("the recorder broke down".to_string());
         }
         self.changed.notify_one();
@@ -698,6 +715,24 @@ impl Library {
             .filter(|entry| entry.presentable())
             .map(|entry| self.shown(entry))
             .ok_or_else(|| not_found(id))
+    }
+
+    /// What was done on the page while it was filmed, in the order of the film.
+    pub fn moments(&self, id: &str) -> Vec<Moment> {
+        let entries = self.entries();
+        entries.get(id).map(Entry::moments).unwrap_or_default()
+    }
+
+    /// Have the moments of a film on disk while it is made.
+    pub async fn saves(self: &Arc<Self>, id: &str, moments: &Moments) -> Infallible {
+        loop {
+            tokio::time::sleep(MOMENTS_EVERY).await;
+            if moments.is_news() {
+                let (library, id) = (self.clone(), id.to_string());
+                // The disk may be slow, and the film is not to wait for it.
+                let _ = tokio::task::spawn_blocking(move || library.update(&id, |_| ())).await;
+            }
+        }
     }
 
     /// A recording that is over.
@@ -941,6 +976,11 @@ impl Entry {
         self.running.is_some() || self.info.state != RecordingState::Recording
     }
 
+    fn moments(&self) -> Vec<Moment> {
+        let made = self.running.as_ref().map(|running| running.moments.all());
+        made.unwrap_or_else(|| self.moments.clone())
+    }
+
     /// Whether `file` is the video the worker wrote. In its own folder the
     /// name and the length say so; at a path of the caller's another one can
     /// be as long, and was written at another time.
@@ -1035,6 +1075,7 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                 video_modified_ms,
                 asked_path,
                 cut,
+                moments,
             }) if path.file_stem().is_some_and(|s| *s == *info.recording_id) => {
                 if info.in_worker {
                     // Beside its record, also when the whole folder moved.
@@ -1052,6 +1093,7 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                         modified_ms: video_modified_ms,
                         asked_path,
                         cut,
+                        moments,
                         saved: true,
                         running: None,
                     },

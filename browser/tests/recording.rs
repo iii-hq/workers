@@ -19,9 +19,11 @@ use browser::recorder::encoder::{Ffmpeg, Format, Size};
 use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
 use browser::recorder::marks::Spot;
+use browser::recorder::moments::MomentKind;
 use browser::recorder::starter::{StartedBy, Starter, StarterKind};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
+use browser::steps::{Doing, Element, Steps};
 use chromiumoxide::cdp::browser_protocol::page::{EventScreencastFrame, ScreencastFrameMetadata};
 use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
@@ -493,6 +495,59 @@ async fn a_press_is_in_the_film_where_and_when_it_was() {
         let shown = library.get(&info.recording_id).unwrap();
         assert!(shown.taps_drawn);
     }
+}
+
+/// An agent does this on the page now.
+fn tell(recording: &Recording, doing: Doing) {
+    let film = recording.marks.upgrade().expect("it is filmed");
+    let mut steps = Steps::default();
+    let (act, step) = steps.begins(doing, &None, 0);
+    film.moments.step(&step, Instant::now());
+    for step in steps.ends(act, true, 0) {
+        film.moments.step(&step, Instant::now());
+    }
+}
+
+/// They are on disk while it is filmed, for a worker that ends then, and in the
+/// record of the video, which another worker reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_done_on_the_page_is_kept_with_its_film() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let first = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&first, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    let on_disk = || std::fs::read_to_string(first.dir().join(format!("{id}.json"))).unwrap();
+    sleep(Duration::from_secs(1)).await;
+    tell(
+        &recording,
+        Doing::Click(Element::of("button", "Place order")),
+    );
+    sleep(Duration::from_secs(1)).await;
+    let film = recording.marks.upgrade().unwrap();
+    film.press(By::Person, Spot::new(0.5, 0.5, (640.0, 480.0)).unwrap());
+    drop(film);
+    assert_eq!(first.moments(&id).len(), 2, "at once");
+    wait_until(|| on_disk().contains("Pressed “Place order”")).await;
+    let info = recording.stop(true).await.expect("a whole video");
+
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    let moments = next.moments(&id);
+    assert_eq!(moments, first.moments(&id));
+    let told: Vec<_> = moments
+        .iter()
+        .map(|one| (one.kind, one.text.as_str()))
+        .collect();
+    let expected = [
+        (MomentKind::Click, "Pressed “Place order”"),
+        (MomentKind::Tap, "Pressed"),
+    ];
+    assert_eq!(told, expected);
+    for (moment, at) in moments.iter().zip([1_000, 2_000]) {
+        assert!((at - 100..at + 400).contains(&moment.at_ms), "{moment:?}");
+    }
+    assert!(info.duration_ms > 5_000);
 }
 
 /// The film goes on without marks, and says so.
@@ -1454,6 +1509,7 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
         ..plan(Format::Mp4, None)
     };
     let recording = start(&library, &ffmpeg, asked, &page).await;
+    tell(&recording, Doing::Click(Element::of("button", "Orders")));
     sleep(Duration::from_millis(700)).await;
     let info = recording.stop(true).await.unwrap();
     assert!(info.incognito && info.title.is_none() && info.url.is_none());
@@ -1467,6 +1523,7 @@ async fn an_incognito_tab_leaves_the_video_and_nothing_about_the_page() {
     assert_eq!(names, [format!("{id}.json"), format!("{id}.mp4")]);
     let record = std::fs::read_to_string(library.dir().join(&names[0])).unwrap();
     assert!(!record.contains("Orders") && !record.contains("localhost"));
+    assert_eq!(library.moments(id)[0].text, "Pressed on the page");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -17,6 +17,7 @@ use super::{get_session, handler_err};
 use crate::recorder::encoder::Format;
 use crate::recorder::keep;
 use crate::recorder::library::{MAX_READ_BYTES, RecordingInfo};
+use crate::recorder::moments::Moment;
 use crate::recorder::starter::StartedBy;
 use crate::session::Sessions;
 
@@ -38,8 +39,8 @@ pub const RECORDING_LIST_ID: &str = "browser::recording::list";
 pub const RECORDING_LIST_DESC: &str = "The recordings the worker knows, newest first, the one being recorded included with its \
      length so far. `session_id` keeps one tab's.";
 pub const RECORDING_GET_ID: &str = "browser::recording::get";
-pub const RECORDING_GET_DESC: &str =
-    "One recording by its id, with its still as a data URI when it has one.";
+pub const RECORDING_GET_DESC: &str = "One recording by its id, with its still as a data URI when it has one, and `moments`: what \
+     was done on the page and when in the video, an agent's steps and a person's presses.";
 pub const RECORDING_READ_ID: &str = "browser::recording::read";
 pub const RECORDING_READ_DESC: &str = "Bytes of a recording's video by range, base64, at most 768 KiB a call; `size` is the whole \
      file's. The shape the iii app's Video and Image take as a file ({ fn, payload, key }). \
@@ -133,6 +134,9 @@ pub struct RecordingGetOutput {
     /// Its first picture, small: a `data:image/jpeg` URI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
+    /// What was done on the page while it was filmed, in the order of the film: the
+    /// steps of agents, and where a person pressed. At most 200.
+    pub moments: Vec<Moment>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -302,7 +306,11 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .poster(&req.recording_id)
                         .ok()
                         .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)));
-                    Ok(RecordingGetOutput { recording, poster })
+                    Ok(RecordingGetOutput {
+                        moments: library.moments(&req.recording_id),
+                        recording,
+                        poster,
+                    })
                 })
                 .await?;
                 sx.name_starters(std::slice::from_mut(&mut found.recording))

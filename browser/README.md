@@ -611,8 +611,17 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   click in a browser window of the person's own, which the worker does not see.
   `taps_drawn: true` says so from the start; it turns false when a picture could
   not be drawn on, and the film goes on without marks.
-- **What a person presses for themselves is not.** A recording that an agent began
-  has no mark of a person's taps while they [have the page](#who-has-a-page) or
+- **`moments`** in `browser::recording::get` are what was done on the page and
+  when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order of
+  the film. An agent's steps are there by the words of `browser::steps`, but for
+  looks and waits, each where it began. A person's presses are `kind: "tap"`,
+  "Pressed", and those within a second of each other are one. There are 200 at the
+  most; past that, of the two that are the closest one goes. They are kept with
+  the recording, as its title and its address are, so they outlive the tab. Of an
+  incognito tab, whose recording has neither, they name nothing of the page:
+  "Wrote in a field", "Opened a page".
+- **What a person presses for themselves is not told.** A recording that an agent
+  began has no mark and no moment of a person's taps while they [have the page](#who-has-a-page) or
   were asked for something there, nor for two seconds after: on a keypad that a
   page draws, the marks would tell a PIN. A person's own recording has them all.
 - **Format.** `mp4` (H.264, the default, its index at the front so a player
@@ -2044,7 +2053,8 @@ in a tab. Nobody passes them: they are made from the act itself.
   name for it. An `id` that isn't there yet is a step of its own, and it goes
   where its `id` puts it: they rise from step to step.
 - A person's own acts are no steps, nor is an act that was not done because a
-  person has the page. A worker that starts again begins with none.
+  person has the page. A worker that starts again begins with none: only a
+  recording keeps its own ([Recording a tab](#recording-a-tab), `moments`).
 
 ## What went wrong on a page
 

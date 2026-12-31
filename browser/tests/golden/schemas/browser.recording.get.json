@@ -1,6 +1,6 @@
 {
   "function_id": "browser::recording::get",
-  "description": "One recording by its id, with its still as a data URI when it has one.",
+  "description": "One recording by its id, with its still as a data URI when it has one, and `moments`: what was done on the page and when in the video, an agent's steps and a person's presses.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingGetInput",
@@ -19,9 +19,17 @@
     "title": "RecordingGetOutput",
     "type": "object",
     "required": [
+      "moments",
       "recording"
     ],
     "properties": {
+      "moments": {
+        "description": "What was done on the page while it was filmed, in the order of the film: the steps of agents, and where a person pressed. At most 200.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Moment"
+        }
+      },
       "poster": {
         "description": "Its first picture, small: a `data:image/jpeg` URI.",
         "type": [
@@ -100,6 +108,64 @@
             ]
           }
         }
+      },
+      "Moment": {
+        "description": "Something that was done on the page while it was filmed.",
+        "type": "object",
+        "required": [
+          "at_ms",
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "at_ms": {
+            "description": "Milliseconds of the film.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "kind": {
+            "$ref": "#/definitions/MomentKind"
+          },
+          "text": {
+            "description": "In English, for the person who watches: the words of an agent's step, or `Pressed`. Never what was typed or chosen.",
+            "type": "string"
+          }
+        }
+      },
+      "MomentKind": {
+        "description": "What a moment is, for a screen that draws it.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "hover",
+              "drag",
+              "write",
+              "choose",
+              "upload",
+              "navigate",
+              "history",
+              "scroll",
+              "key",
+              "script"
+            ]
+          },
+          {
+            "description": "A person pressed the page.",
+            "type": "string",
+            "enum": [
+              "tap"
+            ]
+          },
+          {
+            "description": "The rest are an agent's, by the names of `browser::steps`.",
+            "type": "string",
+            "enum": [
+              "click"
+            ]
+          }
+        ]
       },
       "RecordingInfo": {
         "description": "One recording, as the worker keeps it and as every function returns it.",

@@ -651,7 +651,8 @@ pub struct Tab {
     /// What the film that is made of it is told of.
     pub(crate) film: Mutex<Weak<Marks>>,
     /// What agents did here lately. A worker that starts again begins anew: they
-    /// have words of the page, which are kept nowhere.
+    /// have words of the page, which are kept with a film of it alone
+    /// (`recorder::moments`).
     steps: Mutex<Steps>,
     address: Mutex<Address>,
     title: Mutex<String>,

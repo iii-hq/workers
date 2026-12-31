@@ -5,6 +5,7 @@
 //! - [`encoder`] is ffmpeg: the film while it is made, the video at the end;
 //! - [`library`] keeps the videos until somebody decides about them;
 //! - [`marks`] draws where somebody pressed into the film;
+//! - [`moments`] says what was done on the page, and when in the film;
 //! - [`keep`] puts one in Storage;
 //! - [`starter`] says who began one.
 //!
@@ -18,6 +19,7 @@ pub mod encoder;
 pub mod keep;
 pub mod library;
 pub mod marks;
+pub mod moments;
 pub mod starter;
 
 use std::panic::AssertUnwindSafe;
@@ -37,6 +39,7 @@ use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
 use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
 use marks::{Hides, Marked, Marks};
+use moments::Moments;
 use starter::{StartedBy, Starter};
 
 /// The longest `requested_by` and title a record keeps.
@@ -158,9 +161,11 @@ impl Recording {
             missing: false,
         };
         let encoded = Arc::new(AtomicU64::new(0));
+        let moments = Arc::new(Moments::new(plan.incognito));
         let running = Running {
             began: Instant::now(),
             encoded: encoded.clone(),
+            moments: moments.clone(),
             place,
         };
         library.begin(info.clone(), running)?;
@@ -177,7 +182,7 @@ impl Recording {
             });
         }
 
-        let marks = Marks::new(plan.hides);
+        let marks = Marks::new(plan.hides, moments.clone());
         let is_told = Arc::downgrade(&marks);
         let mut feed = Marked::new(feed, marks, {
             let (library, id) = (library.clone(), id.clone());
@@ -205,6 +210,7 @@ impl Recording {
                     // Asked to stop, and ffmpeg does not even take the picture
                     // it is being given.
                     _ = overdue(stopped.clone(), &left) => false,
+                    never = library.saves(&id, &moments) => match never {},
                 };
                 // The end of its input is what tells ffmpeg to finish.
                 drop(feed);
