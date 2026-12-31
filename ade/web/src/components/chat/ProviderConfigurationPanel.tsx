@@ -22,12 +22,13 @@ import {
   type SetResponse,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
-import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
+import { isDirty } from '@/pages/Configuration/tabs/WorkersTab/dirty'
 import { parseSetError } from '@/pages/Configuration/tabs/WorkersTab/errors'
 import {
   useConfigurationSchema,
   useConfigurationsList,
   useConfigurationValue,
+  useReadForSave,
   useSetConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/hooks'
 import {
@@ -312,6 +313,7 @@ export function ProviderConfigurationPanel({
   const schemaQuery = useConfigurationSchema(effectiveConfigurationId)
   const valueQuery = useConfigurationValue(effectiveConfigurationId)
   const setMutation = useSetConfiguration(effectiveConfigurationId)
+  const readForSave = useReadForSave()
   // Its own: a key can be stored while the form saves.
   const keyMutation = useSetConfiguration(effectiveConfigurationId)
 
@@ -323,12 +325,16 @@ export function ProviderConfigurationPanel({
   const seededIdentityRef = useRef<string | null>(null)
   const hydratedDataUpdatedAtRef = useRef<number | null>(null)
   const draftsByIdentityRef = useRef(
-    new Map<string, { draft: JsonValue; baseline: JsonValue | undefined }>(),
+    new Map<
+      string,
+      { draft: JsonValue; baseline: JsonValue; conflicts: Path[] }
+    >(),
   )
   const pendingRestoreRef = useRef<{
     identity: string
     draft: JsonValue
-    baseline: JsonValue | undefined
+    baseline: JsonValue
+    conflicts: Path[]
   } | null>(null)
   const activeEditorIdentityRef = useRef<string | null>(editorIdentity)
   const dataUpdatedAtRef = useRef(valueQuery.dataUpdatedAt)
@@ -345,6 +351,8 @@ export function ProviderConfigurationPanel({
   draftRef.current = draft
   const baselineRef = useRef<JsonValue | undefined>(baseline)
   baselineRef.current = baseline
+  const conflictsRef = useRef(conflicts)
+  conflictsRef.current = conflicts
 
   const providerValue = useMemo(
     () => providerSliceFromValue(valueQuery.data, providerId),
@@ -358,6 +366,9 @@ export function ProviderConfigurationPanel({
   useEffect(() => {
     generationRef.current += 1
     const previousIdentity = activeEditorIdentityRef.current
+    // Gone again before the entry was read: the draft stays parked.
+    const waiting = pendingRestoreRef.current
+    if (waiting) draftsByIdentityRef.current.set(waiting.identity, waiting)
     if (
       previousIdentity !== null &&
       previousIdentity !== editorIdentity &&
@@ -368,6 +379,7 @@ export function ProviderConfigurationPanel({
       draftsByIdentityRef.current.set(previousIdentity, {
         draft: draftRef.current,
         baseline: baselineRef.current,
+        conflicts: conflictsRef.current,
       })
     }
 
@@ -380,9 +392,9 @@ export function ProviderConfigurationPanel({
       : undefined
     if (preserved && editorIdentity) {
       // Consume the parked entry immediately. It is restored only after the
-      // current server value has been read and its baseline is revalidated.
+      // current server value has been read, and on top of that one.
       draftsByIdentityRef.current.delete(editorIdentity)
-      pendingRestoreRef.current = { identity: editorIdentity, ...preserved }
+      pendingRestoreRef.current = { ...preserved, identity: editorIdentity }
     } else {
       pendingRestoreRef.current = null
     }
@@ -402,8 +414,8 @@ export function ProviderConfigurationPanel({
     isDirty(baseline, draft)
 
   // Hydrate once per identity. A background refetch updates a clean editor,
-  // but never overwrites a dirty draft. A parked draft is restored only when
-  // its baseline still matches the current server value.
+  // but never overwrites a dirty draft. A parked draft goes on top of what is
+  // stored now, as in a save.
   useEffect(() => {
     if (
       editorIdentity === null ||
@@ -419,22 +431,24 @@ export function ProviderConfigurationPanel({
       hydratedDataUpdatedAtRef.current = dataUpdatedAtRef.current
       const pendingRestore = pendingRestoreRef.current
       pendingRestoreRef.current = null
-      if (
-        pendingRestore?.identity === editorIdentity &&
-        jsonEqual(pendingRestore.baseline, providerValue.value)
-      ) {
-        setBaseline(providerValue.value)
-        setDraft(pendingRestore.draft)
+      setBaseline(providerValue.value)
+      if (pendingRestore?.identity === editorIdentity) {
+        const merged = mergeDraft(
+          pendingRestore.baseline,
+          pendingRestore.draft,
+          providerValue.value,
+        )
+        setDraft(merged.value)
+        setConflicts(
+          openConflicts(
+            pendingRestore.conflicts,
+            merged.conflicts,
+            merged.value,
+            providerValue.value,
+          ),
+        )
       } else {
-        setBaseline(providerValue.value)
         setDraft(providerValue.value)
-        if (pendingRestore?.identity === editorIdentity) {
-          setStatus({
-            kind: 'error',
-            message:
-              'Unsaved changes were discarded because the server value changed.',
-          })
-        }
       }
       setServerErrors(new Map())
       return
@@ -519,6 +533,15 @@ export function ProviderConfigurationPanel({
         : openConflicts(conflicts, [], draft, baseline),
     [baseline, conflicts, draft],
   )
+  // For good only once the field is left: `95` passes `9` on the way.
+  const settleTyped = useCallback(() => {
+    const mine = draftRef.current
+    const stored = baselineRef.current
+    if (mine === undefined || stored === undefined) return
+    setConflicts((open) =>
+      open.length === 0 ? open : openConflicts(open, [], mine, stored),
+    )
+  }, [])
   const settle = useCallback((path: Path) => {
     const pointer = pathToPointer(path)
     setConflicts((open) =>
@@ -573,7 +596,7 @@ export function ProviderConfigurationPanel({
       for (let attempt = 1; ; attempt++) {
         // The router's entry holds every provider, and a write replaces all
         // of it: read it again, so that only what was edited here changes.
-        const current = await getConfiguration(saveId, { raw: true })
+        const current = await readForSave(saveId)
         if (
           left() ||
           baselineRef.current === undefined ||
@@ -703,6 +726,19 @@ export function ProviderConfigurationPanel({
       setDraft((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
+      // Both sides hold the same key now.
+      const mine = draftRef.current
+      const stored = baselineRef.current
+      if (mine !== undefined && stored !== undefined) {
+        setConflicts((open) =>
+          openConflicts(
+            open,
+            [],
+            withApiKey(mine, next),
+            withApiKey(stored, next),
+          ),
+        )
+      }
       // Then, in the background, what the wizard does after a key: wait for
       // the router to resolve it and ask the provider for its models — a key
       // the upstream refuses lists none.
@@ -754,6 +790,7 @@ export function ProviderConfigurationPanel({
         'configuration-surface flex min-h-0 flex-1 flex-col',
         className,
       )}
+      onBlur={settleTyped}
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 font-inter">
         {providerId === CLAUDE_CODE_PROVIDER ? (

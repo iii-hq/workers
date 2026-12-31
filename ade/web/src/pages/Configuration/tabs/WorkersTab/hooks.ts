@@ -5,7 +5,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { getDefaultBackend } from '@/lib/backend'
 import { configurationFormFamily } from '@/lib/configuration-family'
@@ -132,6 +132,37 @@ export function useConfigurationValue(id: string | null | undefined) {
   })
 }
 
+/**
+ * The entry as it is right now, for a save. The answer goes into the cache
+ * `useConfigurationValue` shows, and a read of the page still under way is
+ * dropped: it is older, and landing late it would pass for a change.
+ */
+export function useReadForSave(): (id: string) => Promise<JsonValue> {
+  const qc = useQueryClient()
+  return useCallback(
+    async (id) => {
+      const queryKey = configurationKeys.rawValue(id)
+      const reads = () => qc.getQueryState(queryKey)?.dataUpdateCount
+      const dropped = qc.isFetching({ queryKey, exact: true }) > 0
+      await qc.cancelQueries({ queryKey, exact: true })
+      const before = reads()
+      try {
+        const value = await getConfiguration(id, { raw: true })
+        const overtaken = reads() !== before
+        qc.setQueryData(queryKey, value)
+        // A read that began later answered first: which is newer, a new one
+        // has to say.
+        if (overtaken) void qc.invalidateQueries({ queryKey, exact: true })
+        return value
+      } catch (error) {
+        if (dropped) void qc.invalidateQueries({ queryKey, exact: true })
+        throw error
+      }
+    },
+    [qc],
+  )
+}
+
 /* ------------------------------------------------------------------ */
 /*  Mutations                                                          */
 /* ------------------------------------------------------------------ */
@@ -140,7 +171,7 @@ export function useSetConfiguration(id: string | null | undefined) {
   const qc = useQueryClient()
   return useMutation<SetResponse, Error, SetConfigurationPayload>({
     mutationFn: (payload) => setConfiguration(payload),
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
       const targetId = variables.id ?? id ?? ''
       if (targetId) {
         const entry =
@@ -153,6 +184,8 @@ export function useSetConfiguration(id: string | null | undefined) {
         notifyHarnessConfigSaved(
           entry ? configurationFormFamily(entry) : targetId,
         )
+        // Until the read below answers, the cache would show the old value.
+        qc.setQueryData(configurationKeys.rawValue(targetId), data.new_value)
         qc.invalidateQueries({
           queryKey: configurationKeys.rawValue(targetId),
         })

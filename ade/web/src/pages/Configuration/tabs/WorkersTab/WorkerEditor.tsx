@@ -16,7 +16,6 @@ import { type Path, pathToDomId, pathToPointer } from '../../lib/schema/path'
 import { validateConfig } from '../../lib/schema/validate'
 import {
   type ConfigurationSchemaView,
-  getConfiguration,
   isValueChanged,
   type JsonValue,
   MAX_SAVE_ATTEMPTS,
@@ -26,7 +25,11 @@ import { ConflictNotice } from './ConflictNotice'
 import { isDirty, jsonEqual } from './dirty'
 import { EditorEmptyState } from './EmptyState'
 import { parseSetError } from './errors'
-import { useConfigurationValue, useSetConfiguration } from './hooks'
+import {
+  useConfigurationValue,
+  useReadForSave,
+  useSetConfiguration,
+} from './hooks'
 import { mergeDraft, openConflicts, takeStored } from './merge'
 import { SaveBar, type SaveStatus } from './SaveBar'
 import { wt } from './typography'
@@ -82,6 +85,7 @@ export function WorkerEditor({
 }: WorkerEditorProps) {
   const valueQuery = useConfigurationValue(entry.id)
   const setMutation = useSetConfiguration(entry.id)
+  const readForSave = useReadForSave()
   // Injectable-UI configForms slot: a worker-registered form replaces the
   // FORM REGION only — the save lifecycle below stays host-owned either way.
   const formFamily = configurationFormFamily(entry)
@@ -147,10 +151,12 @@ export function WorkerEditor({
   // A read that crosses a write may show the entry from before it, which
   // would pass for a change from elsewhere: it waits for the write to end.
   const writing = useRef(false)
+  const [failedWrites, setFailedWrites] = useState(0)
   // `dataUpdatedAt`: a read counts also when the cache held that value
-  // already, because Save reads past the cache.
+  // already. `failedWrites`: what landed during the write is due then.
   useEffect(() => {
     void valueQuery.dataUpdatedAt
+    void failedWrites
     if (valueQuery.data === undefined || writing.current) return
     const changed = !jsonEqual(latestStored.current, valueQuery.data)
     rebase(valueQuery.data)
@@ -158,7 +164,7 @@ export function WorkerEditor({
       // A failed save keeps its message: this read says nothing about it.
       setStatus((cur) => (cur.kind === 'saved' ? { kind: 'idle' } : cur))
     }
-  }, [rebase, valueQuery.data, valueQuery.dataUpdatedAt])
+  }, [rebase, valueQuery.data, valueQuery.dataUpdatedAt, failedWrites])
 
   const dirty = useMemo(
     () => isDirty(stored ?? null, draft ?? null),
@@ -272,6 +278,18 @@ export function WorkerEditor({
     [updateConflicts],
   )
 
+  // Typing the saved value settles a conflict for good, but only once the
+  // field is left: `95` passes `9` on the way.
+  const settleTyped = useCallback(() => {
+    const current = latestDraft.current
+    const saved = latestStored.current
+    if (!latestConflicts.current.length || !current || saved === undefined)
+      return
+    updateConflicts(
+      openConflicts(latestConflicts.current, [], current.value, saved),
+    )
+  }, [updateConflicts])
+
   const handleTakeStored = useCallback(
     (path: Path) => {
       const current = latestDraft.current
@@ -300,7 +318,7 @@ export function WorkerEditor({
       let merged: ReturnType<typeof rebase>
       let response: SetResponse
       for (let attempt = 1; ; attempt++) {
-        const read = await getConfiguration(entry.id, { raw: true })
+        const read = await readForSave(entry.id)
         merged = rebase(read)
         if (merged.conflicts.length > 0) {
           setStatus({ kind: 'idle' })
@@ -341,6 +359,7 @@ export function WorkerEditor({
       setStatus({ kind: 'saved', savedAtMs: Date.now() })
       onSaved?.(response.new_value)
     } catch (err) {
+      setFailedWrites((count) => count + 1)
       const parsed = parseSetError(err)
       setStatus({ kind: 'error', message: parsed.message })
       if (parsed.pointer) {
@@ -354,6 +373,7 @@ export function WorkerEditor({
     entry.id,
     entry.schema,
     rebase,
+    readForSave,
     setMutation,
     onSaved,
   ])
@@ -362,6 +382,7 @@ export function WorkerEditor({
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={`configuration ${entry.id}`}
+      onBlur={settleTyped}
     >
       <div
         className={cn(

@@ -16,7 +16,9 @@ const engine = vi.hoisted(() => ({
   /** One that hands the entry to an older engine. */
   unsupported: false,
   beforeRead: undefined as undefined | (() => Promise<void>),
-  beforeWrite: undefined as undefined | (() => void),
+  beforeWrite: undefined as undefined | (() => void | Promise<void>),
+  /** The next read answers with the value of now, but only then. */
+  lateAnswer: undefined as undefined | Promise<void>,
 }))
 
 vi.mock('@/lib/iii-client', () => ({
@@ -27,10 +29,14 @@ vi.mock('@/lib/iii-client', () => ({
         const hold = engine.beforeRead
         engine.beforeRead = undefined
         await hold?.()
-        return { id: 'demo', value: structuredClone(engine.value) }
+        const value = structuredClone(engine.value)
+        const late = engine.lateAnswer
+        engine.lateAnswer = undefined
+        await late
+        return { id: 'demo', value }
       }
       if (id === 'configuration::set') {
-        engine.beforeWrite?.()
+        await engine.beforeWrite?.()
         if (engine.failWrite) throw new Error('the disk is full')
         if (engine.unsupported && 'expected' in payload) {
           throw Object.assign(new Error('no'), { code: 'EXPECTED_UNSUPPORTED' })
@@ -109,6 +115,13 @@ const readAgain = async () => {
 const editNow = (patch: Record<string, unknown>) =>
   form.onChange({ ...(form.value as object), ...patch } as never)
 const edit = (patch: Record<string, unknown>) => act(() => editNow(patch))
+const leaveField = () =>
+  act(
+    () =>
+      void container
+        .querySelector('output')
+        ?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })),
+  )
 const notice = () =>
   container.querySelector('[aria-label="Settings changed elsewhere"]')
 
@@ -122,6 +135,7 @@ beforeEach(async () => {
   engine.unsupported = false
   engine.beforeRead = undefined
   engine.beforeWrite = undefined
+  engine.lateAnswer = undefined
   queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   container = document.createElement('div')
   document.body.append(container)
@@ -230,6 +244,94 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     engine.beforeWrite = undefined
     await press('Save changes')
     expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('takes a change it was told of during a write that failed', async () => {
+    edit({ limit: 5 })
+    engine.failWrite = true
+    engine.beforeWrite = async () => {
+      engine.value = { ...engine.value, mode: 'slow' }
+      queries.setQueryData(configurationKeys.rawValue('demo'), engine.value)
+      // Long enough for the page to have looked at it.
+      await new Promise((done) => setTimeout(done, 10))
+      expect(form.value).toMatchObject({ mode: 'fast' })
+    }
+    await press('Save changes')
+    await settle()
+    expect(container.textContent).toContain('the disk is full')
+    expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+    await press('Reset')
+    expect(form.value).toMatchObject({ limit: 3, mode: 'slow' })
+  })
+
+  it('does not go back to an older read that answers after the one of Save', async () => {
+    edit({ limit: 5 })
+    let answer = () => {}
+    engine.lateAnswer = new Promise((done) => {
+      answer = done
+    })
+    await act(async () => void readAgainNow())
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    expect(notice()?.textContent).toContain('9')
+    answer()
+    await settle()
+    expect(notice()?.textContent).toContain('9')
+    await press('Use the saved value for limit')
+    expect(form.value).toMatchObject({ limit: 9 })
+  })
+
+  it('reads again what Save dropped when its own read fails', async () => {
+    edit({ limit: 5 })
+    engine.lateAnswer = new Promise(() => {})
+    engine.value = { ...engine.value, mode: 'slow' }
+    await act(async () => void readAgainNow())
+    engine.beforeRead = async () => {
+      throw new Error('the engine did not answer')
+    }
+    await press('Save changes')
+    expect(container.textContent).toContain('the engine did not answer')
+    expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('does not ask again about a conflict that typing has settled', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    edit({ limit: 9 })
+    leaveField()
+    edit({ limit: 7 })
+    expect(button('Save changes')?.disabled).toBe(false)
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 7 })
+  })
+
+  it('still asks when typing only passes the saved value', async () => {
+    edit({ limit: 5 })
+    engine.value = { ...engine.value, limit: 9 }
+    await press('Save changes')
+    edit({ limit: 9 })
+    edit({ limit: 95 })
+    expect(notice()?.textContent).toContain('95')
+    expect(button('Save changes')?.disabled).toBe(true)
+  })
+
+  it('reads once more when a later read answered before the one of Save', async () => {
+    edit({ limit: 5 })
+    let answer = () => {}
+    engine.lateAnswer = new Promise((done) => {
+      answer = done
+    })
+    engine.value = { ...engine.value, limit: 7 }
+    await press('Save changes')
+    engine.value = { ...engine.value, limit: 9 }
+    await readAgain()
+    answer()
+    await settle()
+    await settle()
+    expect(engine.writes).toEqual([])
+    expect(notice()?.textContent).toContain('9')
+    expect(notice()?.textContent).not.toContain('7')
   })
 
   it('keeps the form when reading the entry again fails', async () => {

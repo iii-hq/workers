@@ -14,6 +14,15 @@ const schema = {
       type: 'object',
       additionalProperties: { $ref: '#/definitions/Account' },
     },
+    regions: {
+      type: 'object',
+      properties: { eu_name: { type: 'string' } },
+      patternProperties: {
+        '^eu_': login,
+        '^us_': { $ref: '#/definitions/Account' },
+      },
+      additionalProperties: { type: 'string' },
+    },
     source: {
       anyOf: [{ type: 'null' }, { $ref: '#/definitions/Source' }],
     },
@@ -52,6 +61,9 @@ describe('describeSetting', () => {
     ['pin', ['pin'], 'x1'],
     ['a field behind a reference', ['account', 'login'], 'x1'],
     ['a field of any key', ['providers', 'one', 'login'], 'x1'],
+    ['a field whose name fits a pattern', ['regions', 'eu_1'], 'x1'],
+    ['a named field that also fits one', ['regions', 'eu_name'], 'x1'],
+    ['a field inside such a one', ['regions', 'us_1', 'login'], 'x1'],
     ['a field behind a union in a union', ['source', 'login'], 'x1'],
   ])('hides %s by its schema', (_, path, value) => {
     expect(describeSetting(value, path, schema)).toBe('Hidden')
@@ -64,12 +76,31 @@ describe('describeSetting', () => {
     expect(describeSetting({ one: person }, ['providers'], schema)).toBe(
       `{"one":${shown}}`,
     )
+    const regions = { eu_1: 'x1', us_1: person, asia: 'x2' }
+    expect(describeSetting(regions, ['regions'], schema)).toBe(
+      `{"eu_1":"Hidden","us_1":${shown},"asia":"x2"}`,
+    )
     expect(describeSetting({ login: 'x1' }, ['source'], schema)).toBe(
       '{"login":"Hidden"}',
     )
     expect(describeSetting({ old: { api_key: 'x1' } }, [], null)).toBe(
       '{"old":{"api_key":"Hidden"}}',
     )
+  })
+
+  it('hides what a pattern it cannot read may be about', () => {
+    const plain = { type: 'string' }
+    const unreadable = '(?i)^eu'
+    for (const odd of [
+      { patternProperties: { [unreadable]: login } },
+      {
+        patternProperties: { [unreadable]: plain },
+        additionalProperties: login,
+      },
+      { patternProperties: { '^eu\\-': login } },
+    ]) {
+      expect(describeSetting('x1', ['eu-1'], odd)).toBe('Hidden')
+    }
   })
 
   it('goes by the name where the schema says nothing', () => {
@@ -98,14 +129,29 @@ describe('describeSetting', () => {
       'postgres://ada:x1@db/shop',
       'host=db password=x1',
       'https://example.com/?token=x1',
+      'https://example.com/?page=2&access_token=x1',
+      'https://example.com/?refresh_token=x1',
+      'https://example.com/#id_token=x1',
+      'https://example.com/?client_secret=x1',
+      'https://example.com/?apiKey=x1',
+      'https://example.com/?accesskey=x1',
+      'https://example.com/?accesstoken=x1',
+      'https://example.com/?auth[token]=x1',
+      'https://example.com/?api%5Fkey=x1',
+      'https://example.com/?next=https%3A%2F%2Fa.example%2F%3Ftoken%3Dx1',
+      'https://example.com/?X-Amz-Signature=x1',
+      'Server=db; Password = x1',
     ]) {
       expect(describeSetting(value, ['url'], null)).toBe('Hidden')
       expect(describeSetting({ main: { url: value } }, ['db'], null)).toBe(
         '{"main":{"url":"Hidden"}}',
       )
     }
-    expect(describeSetting('postgres://db/shop', ['url'], null)).toBe(
+    for (const value of [
       'postgres://db/shop',
-    )
+      'https://example.com/?page=2&max_tokens=5',
+    ]) {
+      expect(describeSetting(value, ['url'], null)).toBe(value)
+    }
   })
 })

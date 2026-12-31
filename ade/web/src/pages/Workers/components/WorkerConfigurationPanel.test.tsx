@@ -23,12 +23,9 @@ vi.mock('@/pages/Configuration/tabs/WorkersTab/hooks', () => ({
     isLoading: false,
     isError: false,
   }),
+  // What the engine holds when Save reads the entry again.
+  useReadForSave: () => async () => harness.stored,
   useSetConfiguration: () => ({ mutateAsync: harness.save }),
-}))
-// What the engine holds when Save reads the entry again.
-vi.mock('@/pages/Configuration/tabs/WorkersTab/api', async (original) => ({
-  ...(await original<object>()),
-  getConfiguration: async () => harness.stored,
 }))
 
 /** The worker's own form, as its UI script registers it. */

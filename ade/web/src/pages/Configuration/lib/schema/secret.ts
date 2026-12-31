@@ -12,12 +12,13 @@ export const HIDDEN = 'Hidden'
 
 /** Words that name a secret, as a whole word of the setting's name. */
 const SECRET_WORD =
-  /(^|_)(api_?keys?|keys?|token|secrets?|pass|passwd|pwd|passwords?|passphrase|credentials?|auth|authorization|bearer|cookies?|pem|dsn|connection_string)(_|$)/i
+  /(^|_)((api|access)_?keys?|keys?|(access|refresh|id|auth)?_?token|secrets?|pass|passwd|pwd|passwords?|passphrase|credentials?|auth|authorization|bearer|cookies?|pem|dsn|connection_string)(_|$)/i
 /** `max_tokens` is a number; a list of tokens is not. */
 const TOKENS = /(^|_)(access|refresh|api|auth|bearer)_tokens$|^tokens$/i
-/** `scheme://user:password@host`, `password=…`, a PEM block. */
-const SECRET_TEXT =
-  /:\/\/[^/\s]*@|\b(password|passwd|pwd|secret|token|(api|access)?_?key|sig|signature)=|-----BEGIN/i
+/** `scheme://user:password@host`, a signed address, a PEM block. */
+const SECRET_TEXT = /:\/\/[^/\s]*@|(\b|_)(sig|signature)=|-----BEGIN/i
+/** The names in `?access_token=…&page=2` or `host=db password=…`. */
+const ASSIGNED_NAME = /([\w.[\]-]{1,64})\s*=/g
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -30,6 +31,21 @@ function isSecretName(name: string): boolean {
     .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
     .replace(/[^A-Za-z0-9]+/g, '_')
   return SECRET_WORD.test(words) || TOKENS.test(words)
+}
+
+/** An address inside an address has its `=` and `_` written as `%3D`, `%5F`. */
+function decoded(text: string): string {
+  return text.replace(/%[0-7][0-9a-f]/gi, (code) =>
+    String.fromCharCode(Number.parseInt(code.slice(1), 16)),
+  )
+}
+
+function isSecretText(value: string): boolean {
+  return [value, decoded(value)].some(
+    (text) =>
+      SECRET_TEXT.test(text) ||
+      [...text.matchAll(ASSIGNED_NAME)].some(([, name]) => isSecretName(name)),
+  )
 }
 
 /** The schema and every branch it may take, however deep, refs resolved. */
@@ -55,17 +71,47 @@ function isSecretSchema(nodes: readonly JsonSchema[]): boolean {
   )
 }
 
+/** Undefined for a pattern this browser cannot read. */
+function matches(pattern: string, name: string): boolean | undefined {
+  for (const flags of ['u', '']) {
+    try {
+      return new RegExp(pattern, flags).test(name)
+    } catch {
+      // `u` refuses escapes like `\-` that others write.
+    }
+  }
+}
+
+/** By name and by pattern; `additionalProperties` is for what neither has. */
+function namedSchemas(node: JsonSchema, name: string): unknown[] {
+  const { properties, patternProperties } = node
+  const found: unknown[] = []
+  let unsure = false
+  if (isObject(properties) && Object.hasOwn(properties, name)) {
+    found.push(properties[name])
+  }
+  if (isObject(patternProperties)) {
+    for (const [pattern, schema] of Object.entries(patternProperties)) {
+      const match = matches(pattern, name)
+      unsure ||= match === undefined
+      if (match !== false) found.push(schema)
+    }
+  }
+  // Either may be the one that says secret.
+  if (unsure || found.length === 0) found.push(node.additionalProperties)
+  return found
+}
+
 function childSchemas(
   nodes: readonly JsonSchema[],
   token: string | number,
   root: JsonSchema,
 ): JsonSchema[] {
   return nodes.flatMap((node) => {
-    const named = isObject(node.properties) ? node.properties[token] : undefined
     const children =
       typeof token === 'number'
         ? [node.items].flat()
-        : [named ?? node.additionalProperties]
+        : namedSchemas(node, token)
     return children.filter(isObject).flatMap((child) => branches(child, root))
   })
 }
@@ -78,7 +124,7 @@ function withoutSecrets(
 ): JsonValue {
   if (value === null || value === '') return value
   if (isSecretSchema(nodes)) return HIDDEN
-  if (typeof value === 'string') return SECRET_TEXT.test(value) ? HIDDEN : value
+  if (typeof value === 'string') return isSecretText(value) ? HIDDEN : value
   if (Array.isArray(value)) {
     return value.map((item, index) =>
       withoutSecrets(item, childSchemas(nodes, index, root), root),
