@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BadgeCheck,
   Hash,
+  Laptop,
   Lock,
   MessageCircle,
   ShieldAlert,
@@ -547,8 +548,22 @@ function CannotWrite({
   online: boolean
   onAct: (what: () => Promise<unknown>) => Promise<boolean>
 }) {
-  const { model, people, openPerson } = useScreen()
+  const { model, people, openPerson, outside, letIn } = useScreen()
   const [busy, setBusy] = useState(false)
+  if (outside) {
+    return (
+      <StatusPanel
+        action={
+          <Button onClick={letIn} size="sm" variant="secondary">
+            Let it in
+          </Button>
+        }
+        className="tc-closed tc-told"
+        headline={c.blocked}
+        icon={<Laptop size={16} />}
+      />
+    )
+  }
   if (c.archived) {
     return (
       <StatusPanel
