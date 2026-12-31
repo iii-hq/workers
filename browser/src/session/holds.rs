@@ -276,24 +276,36 @@ impl Sessions {
     }
 
     pub fn holder(&self, tab: &str) -> Option<Holder> {
-        let mut holder = self.shown(tab).holder?;
+        let holder = self.holds().holder(tab)?;
+        // A step is of whoever acts: a sub-agent, and not the conversation it is
+        // part of, which is the one that is shown.
+        let who = holder.conversation.as_ref().map(|agent| agent.id.clone());
+        let mut holder = self.named(holder);
         if holder.kind == HolderKind::Agent {
-            let who = holder.conversation.as_ref().map(|agent| agent.id.clone());
             holder.step = self.tab(tab).and_then(|tab| tab.newest_step_of(&who));
         }
         Some(holder)
     }
 
-    pub(super) fn shown(&self, tab: &str) -> Shown {
-        let mut holder = self.holds().holder(tab);
-        let conversation = holder
-            .as_mut()
-            .and_then(|holder| holder.conversation.as_mut());
-        if let Some(conversation) = conversation {
+    /// With the conversation that a person sees for it. Whatever goes by the id of
+    /// who acts reads it before this.
+    fn named(&self, mut holder: Holder) -> Holder {
+        if let Some(conversation) = &mut holder.conversation {
             *conversation = self.holding.names.of(&conversation.id);
         }
+        holder
+    }
+
+    /// Who has the page, by the id of who acts.
+    fn agent_in(&self, tab: &str) -> Option<String> {
+        let holder = self.holds().holder(tab)?;
+        Some(holder.conversation?.id)
+    }
+
+    pub(super) fn shown(&self, tab: &str) -> Shown {
+        let holder = self.holds().holder(tab);
         Shown {
-            holder,
+            holder: holder.map(|holder| self.named(holder)),
             asks: self.asks(tab),
         }
     }
@@ -312,9 +324,7 @@ impl Sessions {
     pub async fn name_conversations(&self, tabs: &[Arc<Tab>]) {
         let mut ids: HashSet<String> = HashSet::new();
         for tab in tabs {
-            let holder = self.holds().holder(&tab.id);
-            let of_holder = holder.and_then(|holder| holder.conversation);
-            ids.extend(of_holder.map(|conversation| conversation.id));
+            ids.extend(self.agent_in(&tab.id));
             ids.extend(tab.conversation_id.clone());
         }
         let ids = ids.into_iter().collect();
@@ -510,10 +520,8 @@ impl Sessions {
         let tabs = self.list_tabs();
         let mut ids = Vec::new();
         for tab in &tabs {
+            ids.extend(self.agent_in(&tab.id));
             let shown = self.shown(&tab.id);
-            let holder = shown.holder.as_ref();
-            let of_holder = holder.and_then(|holder| holder.conversation.as_ref());
-            ids.extend(of_holder.map(|conversation| conversation.id.clone()));
             let is_told = {
                 let told = self.holding.telling.lock().await;
                 let told = told.get(&tab.id);
@@ -592,6 +600,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caller::Conversation;
     use crate::config::WorkerConfig;
 
     struct Dir(PathBuf);
@@ -697,6 +706,43 @@ mod tests {
         let holder = &told.last().unwrap()["holder"];
         assert_eq!(holder["conversation"]["id"], "s_1", "{holder}");
         assert!(holder.get("step").is_none(), "{holder}");
+    }
+
+    // Prevents: a tab that a sub-agent has shows what the agent that began it did
+    // there last, or nothing, as the steps are looked for by the conversation that
+    // is shown.
+    #[tokio::test]
+    async fn the_step_of_a_page_is_of_the_sub_agent_that_has_it() {
+        let dir = Dir::new();
+        let (sessions, heard) = heard_registry(&dir);
+        let tab = open(&sessions, OpenRequest::default());
+        let (parent, sub) = (Some("s_1".to_string()), Some("s_1_a".to_string()));
+        let checkout = Conversation {
+            id: "s_1".to_string(),
+            name: Some("Checkout redesign".to_string()),
+        };
+        sessions.names().is_seen_as("s_1_a", checkout.clone());
+        let does = |who: &Who, key| {
+            let acts = sessions.agent_acts(&tab.id, who).unwrap();
+            let step = sessions.agent_does(&tab, Doing::Key(key), who);
+            step.is_over(true);
+            acts
+        };
+        let _acts = [does(&parent, "Enter"), does(&sub, "Tab")];
+        // It did something there again, and the page is still the sub-agent's.
+        sessions.agent_does(&tab, Doing::Key("End"), &parent);
+        let holder = sessions.holder(&tab.id).unwrap();
+        assert_eq!(holder.conversation, Some(checkout.clone()));
+        assert_eq!(holder.step.unwrap().text, "Pressed Tab");
+
+        // Its name is kept fresh for as long as it has the page.
+        sessions.keep_holds(&mut Told::default()).await;
+        let told = heard.0.lock().unwrap().last().unwrap()["holder"].clone();
+        assert_eq!(told["conversation"], serde_json::json!(checkout));
+        while !sessions.names().is_asked_for("s_1_a") {
+            assert!(!sessions.names().is_asked_for("s_1"));
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
