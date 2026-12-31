@@ -47,6 +47,19 @@ describe('the menu of a message', () => {
     expect(ids(menuOf(onMessage({ mine: true, deleted: true })))).toEqual(['link'])
     expect(barOf(onMessage({ deleted: true }))).toEqual([])
   })
+  it('goes to an agent or on the board where there is one, and is deleted last', () => {
+    const hands = { ...actions, give: () => {}, ticket: () => {} } as MessageActions
+    expect(ids(menuOf(onMessage({ mine: true }, { actions: hands })))).toEqual([
+      'reply quote forward link copy react',
+      'save remind pin',
+      'agent ticket',
+      'edit delete',
+    ])
+    expect(barOf(onMessage({}, { actions: hands })).map((a) => a.id)).toEqual(['reply', 'agent'])
+    // An agent answers there; a ticket is made elsewhere.
+    expect(ids(menuOf(onMessage({}, { actions: hands, canWrite: false })))).toContain('ticket')
+    expect(ids(menuOf(onMessage({ deleted: true }, { actions: hands })))).toEqual(['link'])
+  })
   it('copies what was passed on without the marks of a quote', () => {
     const forward = { note: 'Look', text: 'We start on Monday.' }
     expect(wordsOf({ text: 'Look\n\n> We start on Monday.', forward } as Message)).toBe('Look\n\nWe start on Monday.')

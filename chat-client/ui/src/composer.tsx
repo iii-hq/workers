@@ -2,6 +2,7 @@ import { Button, useConfirm } from '@iii-dev/console-ui'
 import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert } from '@iii-workers/icons'
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AddMenu } from './add'
+import { FromAgents, intoField } from './agents'
 import { AlsoToChannel } from './also'
 import type { Conversation, FileInfo, Message, Ran, Thing, ThingItem, ThingKind } from './api'
 import { type Asking, ready as askable, asked, choicesIn, leftOver } from './ask'
@@ -223,8 +224,8 @@ export function Composer({
         (!ask || (askable(ask) && !making))
 
   /** Whoever tells many people at once is asked before. */
-  const mayTell = async () => {
-    const asks = asksBefore(text, conversation, people, status.can.people)
+  const mayTell = async (words = text) => {
+    const asks = asksBefore(words, conversation, people, status.can.people)
     return !asks || confirm({ title: asks.title, description: asks.words, confirmLabel: 'Send' })
   }
 
@@ -432,6 +433,20 @@ export function Composer({
       <Away conversation={conversation} thread={thread} />
       <Paused conversation={conversation} />
       {editing ? null : <GoesOut conversation={conversation.id} thread={thread} />}
+      {editing ? null : (
+        <FromAgents
+          conversation={conversation}
+          mayTell={mayTell}
+          onChange={(words) => {
+            intoField(key, words)
+            const { length } = getDraft(key).text
+            setCaret(length)
+            setGoTo({ at: length })
+          }}
+          onSent={() => onSent?.()}
+          thread={thread}
+        />
+      )}
       {tooLong ? (
         <p className="tc-line" data-warn role="status">
           <CircleAlert size={16} />

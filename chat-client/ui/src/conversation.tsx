@@ -35,6 +35,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { GiveDialog, TicketDialog } from './agents'
 import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
 import { askingOf } from './ask'
 import { canWriteIn } from './away'
@@ -64,8 +65,11 @@ import { Topic } from './topic'
 
 /** What a message's buttons do, the same in a conversation and in a thread. */
 export function useActions(thread: string | null, focus: () => void, onUnread?: () => void) {
-  const { model, act, openThread } = useScreen()
+  const { model, act, openThread, status } = useScreen()
   const { confirm, dialog } = useConfirm()
+  const [handing, setHanding] = useState<{ to: 'agent' | 'ticket'; message: Message } | null>(null)
+  const agents = status.can.agents
+  const tickets = useChat(model, (s) => s.kinds.some((k) => k.kind === 'ticket' && k.ready))
   const [forwarding, setForwarding] = useState<Message | null>(null)
   const [went, setWent] = useState<Went | null>(null)
   useGoes(went, () => setWent(null))
@@ -111,6 +115,8 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
       },
       // Once the menu is away: it would take the focus back.
       forward: (m) => void setTimeout(() => setForwarding(m)),
+      ...(agents ? { give: (m) => void setTimeout(() => setHanding({ to: 'agent', message: m })) } : {}),
+      ...(tickets ? { ticket: (m) => void setTimeout(() => setHanding({ to: 'ticket', message: m })) } : {}),
     }
     if (thread) return both
     return {
@@ -122,12 +128,20 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
         void act(() => model.unreadFrom(m))
       },
     }
-  }, [model, act, openThread, confirm, focus, thread, onUnread])
+  }, [model, act, openThread, confirm, focus, thread, onUnread, agents, tickets])
+  const handed = () => {
+    setHanding(null)
+    focus()
+  }
   return {
     actions,
     dialog: (
       <>
         {dialog}
+        {handing?.to === 'agent' ? <GiveDialog message={handing.message} onClose={handed} /> : null}
+        {handing?.to === 'ticket' ? (
+          <TicketDialog message={handing.message} onClose={handed} place={thread ?? handing.message.conversation} />
+        ) : null}
         {forwarding ? (
           <ForwardDialog
             message={forwarding}

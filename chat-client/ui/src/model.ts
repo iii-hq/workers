@@ -32,6 +32,7 @@ import type {
 import { inside, inTheList, onlyLooks, touches } from './api'
 import type { Asking } from './ask'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
+import { Errands } from './errands'
 import { paint } from './hue'
 import { lastSeq, merge, withEvent, withNewer } from './order'
 import { Leaving, takenOut } from './out'
@@ -200,6 +201,8 @@ export class ChatModel {
 
   /** What is said into this device for a message. */
   readonly recorder = new Recorder(this)
+  /** What the person's agents were given. */
+  readonly errands = new Errands(this)
 
   constructor(readonly iii: ExtensionIii) {
     savesDrafts((draft) => this.call<{ text: string }>('draft::set', { ...draft }))
@@ -416,6 +419,9 @@ export class ChatModel {
         break
       case 'voice':
         this.recorder.hear(event)
+        break
+      case 'held':
+        this.errands.hear(event)
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)

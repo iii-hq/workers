@@ -2,6 +2,7 @@
 
 import { copyText } from '@iii-dev/console-ui/format'
 import {
+  Bot,
   Clock,
   Copy,
   Flag,
@@ -14,6 +15,7 @@ import {
   PinOff,
   Reply,
   Send,
+  SquareKanban,
   Trash2,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
@@ -32,6 +34,10 @@ export interface MessageActions {
   quote(message: Message): void
   forward(message: Message): void
   unread?(message: Message): void
+  /** To one of the person's agents. Absent where none can run. */
+  give?(message: Message): void
+  /** Absent without a board to put it on. */
+  ticket?(message: Message): void
   /** Absent inside a thread. */
   reply?(message: Message): void
 }
@@ -47,7 +53,7 @@ export interface OnMessage {
 }
 
 /** In the order they are listed, with a line between them. */
-const GROUPS = ['answer', 'keep', 'change'] as const
+const GROUPS = ['answer', 'keep', 'hand', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -160,6 +166,24 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     group: 'keep',
     when: (on) => !!on.actions.unread && !on.message.mine,
     run: (on) => on.actions.unread?.(on.message),
+  },
+  {
+    id: 'agent',
+    label: 'Give it to an agent',
+    icon: () => Bot,
+    group: 'hand',
+    bar: Bot,
+    // It answers there.
+    when: (on) => on.canWrite && !!on.actions.give,
+    run: (on) => on.actions.give?.(on.message),
+  },
+  {
+    id: 'ticket',
+    label: 'Make a ticket of it',
+    icon: () => SquareKanban,
+    group: 'hand',
+    when: (on) => writes(on) && !!on.actions.ticket,
+    run: (on) => on.actions.ticket?.(on.message),
   },
   {
     id: 'edit',
