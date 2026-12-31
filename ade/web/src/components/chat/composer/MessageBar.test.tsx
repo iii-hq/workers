@@ -203,6 +203,12 @@ describe.each([
     )
     expect(rememberedMessageBar()).toEqual({ agent: false })
     expect(parts()).toEqual({ ...ALL, agent: false })
+    // Taken out, Full still shows it: the list says so, or it looks broken.
+    const permissions = popup()?.querySelector(
+      '[role="switch"][aria-label="Permissions"]',
+    )
+    const note = permissions?.getAttribute('aria-describedby') ?? ''
+    expect(document.getElementById(note)?.textContent).toMatch(/isn’t Manual/)
     // The model is no choice.
     expect(popup()?.textContent).not.toMatch(/^Model$/m)
   })

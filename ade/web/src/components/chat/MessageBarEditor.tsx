@@ -13,6 +13,10 @@ const OWN_BUTTONS = [
   { id: 'permissions', label: 'Permissions' },
 ] as const
 
+/** Said in the list, or switching it off looks broken: anything but iii asking
+ *  first stays in sight (`permissionsStandOut` in both boxes). */
+const PERMISSIONS_NOTE = 'Always shown while it isn’t Manual'
+
 /** The buttons a person can take out of the box: ours, then workers' own. */
 function useBarButtons() {
   const controls = useExtComposerControls()
@@ -38,21 +42,37 @@ export function MessageBarEditor() {
   return (
     <>
       <ul aria-label="Buttons in the message box">
-        {buttons.map(({ id, label }) => (
-          <li key={id}>
-            <label
-              htmlFor={`${prefix}-${id}`}
-              className="flex min-h-9 cursor-pointer items-center justify-between gap-4 rounded-md px-2 text-sm text-ink hover:bg-surface-hover pointer-coarse:min-h-11 pointer-coarse:text-base"
-            >
-              {label}
-              <Switch
-                id={`${prefix}-${id}`}
-                checked={isInBar(bar, id)}
-                onCheckedChange={(inBar) => set(id, inBar)}
-              />
-            </label>
-          </li>
-        ))}
+        {buttons.map(({ id, label }) => {
+          const note = id === 'permissions' ? PERMISSIONS_NOTE : null
+          const switchId = `${prefix}-${id}`
+          return (
+            <li key={id}>
+              <label
+                htmlFor={switchId}
+                className="flex min-h-9 cursor-pointer items-center justify-between gap-4 rounded-md px-2 py-1 text-sm text-ink hover:bg-surface-hover pointer-coarse:min-h-11 pointer-coarse:text-base"
+              >
+                <span className="min-w-0">
+                  {label}
+                  {note ? (
+                    <span
+                      id={`${switchId}-note`}
+                      className="block text-xs text-ink-faint pointer-coarse:text-sm"
+                    >
+                      {note}
+                    </span>
+                  ) : null}
+                </span>
+                <Switch
+                  id={switchId}
+                  aria-label={label}
+                  aria-describedby={note ? `${switchId}-note` : undefined}
+                  checked={isInBar(bar, id)}
+                  onCheckedChange={(inBar) => set(id, inBar)}
+                />
+              </label>
+            </li>
+          )
+        })}
       </ul>
       {failed ? (
         <p role="alert" className="px-2 pt-1 text-xs text-warn">
