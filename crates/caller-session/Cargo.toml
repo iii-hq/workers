@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "iii-caller-session"
+version = "0.1.0"
+edition = "2024"
+description = "For the workers that run agents: which functions take the caller's own conversation, and the defaults that give it to them from the agent's shell"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Used by the providers, by path; never published.
+publish = false
+
+[dependencies]
+serde_json = "1"
+tracing = "0.1"

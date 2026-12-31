@@ -340,6 +340,12 @@ jobs:
             echo "ORT_PREFER_DYNAMIC_LINK=0"
           } >> "$GITHUB_ENV"
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: inputs.worker == 'image-resize'
+        timeout-minutes: 10
+        run: sh image-resize/scripts/provision-build-tools.sh
+
       # judge-semif, judge-decider, judge-laya and judge-clef compile llama.cpp
       # through crates/llama-native (curl, tar, patch, cmake; no libclang).
       # Linux x86_64 also builds the runtime-loaded Vulkan backend module

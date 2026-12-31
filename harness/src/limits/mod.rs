@@ -28,7 +28,7 @@ use crate::call_card::{self, Always, CallCard, function_name};
 use crate::configuration::{chat_config_id, config_id};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::observe::agents_never_call;
+use crate::functions::observe::{agents_never_call, own_turn_only};
 use crate::functions::send::is_compact_command;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
@@ -336,6 +336,76 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
     judged::persons_only(call, in_folder, 0)
 }
 
+/// Refuse a call that puts in a queue what the conversation could not call
+/// itself, with limits or without: what its policy refuses, and what
+/// approval-gate denies. The queue calls it later, where neither is asked.
+/// What only its own turn calls ([`own_turn_only`]) is refused to a queue too,
+/// and so is a call of a function that can't be read: an agent of a schedule, or
+/// what another step's result names.
+/// `policy` is `None` where the conversation's is not known. What the gate
+/// would only ask about is left to what it says of the call to the queue.
+pub(crate) async fn queues(
+    deps: &Deps,
+    session_id: &str,
+    policy: Option<&CompiledPolicy>,
+    function_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let queued = queued(function_id, payload)?;
+    let mut called = queued.iter();
+    if let Some(reason) = called.find_map(|inner| own_turn_only(&inner.function_id)) {
+        return Err(format!(
+            "{function_id} was not called: {reason}, not from a queue."
+        ));
+    }
+    if let Some(reason) = policy.and_then(|policy| queues_refused(policy, function_id, payload)) {
+        return Err(reason);
+    }
+    let limited = policy.is_some_and(CompiledPolicy::asks);
+    for inner in queued {
+        let denied = crate::functions::observe::approval_denies(
+            deps,
+            &inner.function_id,
+            &inner.namespace,
+            session_id,
+            &inner.payload,
+            limited,
+        );
+        if let Some(reason) = denied.await {
+            return Err(format!(
+                "{function_id} was not called: a queue doesn't call {} for you either. {reason}",
+                inner.function_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The half of [`queues`] that `policy` says.
+pub(crate) fn queues_refused(
+    policy: &CompiledPolicy,
+    function_id: &str,
+    payload: &Value,
+) -> Option<String> {
+    let refused = |inner: &judged::Inner| !policy.offers_in(&inner.namespace, &inner.function_id);
+    match queued(function_id, payload) {
+        Err(reason) => Some(reason),
+        Ok(queued) => queued
+            .into_iter()
+            .find(refused)
+            .map(|inner| judged::not_allowed(&inner.function_id)),
+    }
+}
+
+fn queued(function_id: &str, payload: &Value) -> Result<Vec<judged::Inner>, String> {
+    let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
+    judged::queued(Called {
+        function_id,
+        namespace,
+        payload,
+    })
+}
+
 /// What no agent calls, whatever it would give it.
 fn never_called(function_id: &str) -> bool {
     agents_never_call(function_id) || persons_own(function_id, &Value::Null).is_some()
@@ -431,6 +501,12 @@ pub async fn pre_call(
     may_hold: bool,
 ) -> PreCallOutcome {
     if let Some(reason) = persons_only(function_id, arguments) {
+        return PreCallOutcome::Deny(reason);
+    }
+    // Before the hooks, so that nobody is asked about what is then refused.
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let session_id = &record.session_id;
+    if let Err(reason) = queues(deps, session_id, Some(&policy), function_id, arguments).await {
         return PreCallOutcome::Deny(reason);
     }
     let hooked = consulted::pre_call(
@@ -563,6 +639,12 @@ async fn judge(
     let PreCallOutcome::Continue { arguments, .. } = &hooked else {
         return hooked;
     };
+    // As the hooks left it, and by what the conversation allows by now.
+    let session_id = &record.session_id;
+    let allowed = CompiledPolicy::from(record.options.functions.as_ref());
+    if let Err(reason) = queues(deps, session_id, Some(&allowed), function_id, arguments).await {
+        return PreCallOutcome::Deny(reason);
+    }
     let Some(policy) = in_force(record, function_id, namespace) else {
         return hooked;
     };
