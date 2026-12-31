@@ -443,6 +443,7 @@ it.each([
 it.each([
   ['a letter', { key: 'p' }],
   ["a phone's keyboard", { key: 'Unidentified', keyCode: 229 }],
+  ['a sign with AltGr', { key: '@', ctrlKey: true, altKey: true }],
 ])('writes behind a chip that was pressed, with %s', async (_, init) => {
   await open('check  now', [{ ...file('a'), offset: 6 }])
   const { view } = ref.current?.editor() ?? {}
