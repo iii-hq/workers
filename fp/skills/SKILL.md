@@ -49,11 +49,12 @@ for small values).
   `chat-server::status`), model spend via
   `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
   and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
-  internals (with `queue::publish` and what changes a queue), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::talk::*`, `voice::models::download`/`remove`, terminals and console UI, and every
+  internals (with `queue::publish`, what changes a queue and `bridge.invoke`/`bridge.invoke_async`), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::talk::*`, `voice::models::download`/`remove`, terminals and console UI, and every
   other call the agent policy denies) — call those directly. So is `workflow::start`, which needs the
   caller stamp a direct call gets; `workflow::status`/`stop` are allowed. Session reads (`session::get-attachment`,
   `session::read-attachment`, `session::messages-tail`, …), `state::*` and the kanban planning writes
-  (not deletes) stay allowed on purpose. In a `fp::batch` give each `session::read-attachment` `max_chars: 4000`
+  (not deletes) stay allowed on purpose, but no step writes state in the scopes `harness_*`, `approval_*` and
+  workflow's own (`workflow_run` and the like); write the scope in the step's own payload. In a `fp::batch` give each `session::read-attachment` `max_chars: 4000`
   (its default window is larger than the 16 KB an entry keeps) and read the rest of a long file with direct
   calls from its `next_offset`.
 - While the approval gate runs, a step naming another namespace is refused;
