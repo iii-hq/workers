@@ -44,6 +44,7 @@ pub mod sess;
 pub mod settings;
 pub mod shell;
 pub mod skip;
+pub mod spent;
 pub mod steer;
 pub mod stream;
 pub mod subagents;

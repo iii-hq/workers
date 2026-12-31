@@ -262,6 +262,7 @@ impl Worker {
     }
 
     pub async fn on_assistant(self: &Arc<Self>, id: &str, entry: &Value) {
+        self.count_spent(id, entry);
         let m = &entry["message"];
         // An API error ("API Error: …", a usage limit): the turn fails with it.
         if entry["isApiErrorMessage"] == true {

@@ -2324,7 +2324,9 @@ impl Worker {
                 tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
             }
         }
-        self.send_end(end_report(id, &turn, status, extra)).await;
+        let mut report = end_report(id, &turn, status, extra);
+        self.report_spent(id, &mut report).await;
+        self.send_end(report).await;
         self.pass_summary_later(id);
     }
 

@@ -18,6 +18,11 @@
 - **`claude-code::harness::describe` says that a file's name in the sentence is
   read** (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **A turn's end says what it used** (`usage` of `harness::turn::report`): the
+  tokens of each answer in Claude Code's transcripts, its sub-agents' included, and
+  the model when it was only one. No cost, since Claude Code writes none there. The
+  compaction of a conversation isn't in it, an answer that a Stop cut off may be
+  missing, and so may be some of it when the worker restarts at that moment.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
