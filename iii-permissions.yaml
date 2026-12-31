@@ -130,6 +130,9 @@ rules:
   - mcp::linear::whoami
   - mcp::linear::extract_images
   - mcp::linear::instructions
+  # mcp-server: where MCP clients from outside call in. The harness, fp and
+  # code-runner refuse it to agents whatever a policy says.
+  - '!mcp-server::handler'
   # acp-client. Its probe starts agent processes, and an agent must not drive
   # another agent's turns: that agent runs with its own permissions. The
   # harness, fp and code-runner refuse these whatever a policy says.
