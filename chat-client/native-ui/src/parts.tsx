@@ -182,14 +182,14 @@ export const hasRoom = () => hasHeads() && iii.env.width - list() - THREAD - 1 >
 export function sides(beside: boolean, thread = false): number {
   return Math.max(isWide() ? 30 : 14, Math.floor((columnWidth(beside, thread) - COLUMN) / 2))
 }
-/** A window made narrower is so for a moment before the app folds the list away: nothing can be drawn less wide. */
-const LEAST_COLUMN = 280
+/** From here on a page is wide. The app may tell that before the new width, or not tell that one. */
+const WIDE = 720
 /** How wide the column of a conversation is, with its sides. An older app does not say it: there it is a small one. */
-export const columnWidth = (beside: boolean, thread = false) =>
-  Math.max(
-    LEAST_COLUMN,
-    (iii.env.width || (isWide() ? 900 : 360)) - (beside && isWide() ? list() : 0) - (thread ? THREAD + 1 : 0),
-  )
+export const columnWidth = (beside: boolean, thread = false) => {
+  const { width } = iii.env
+  if (!isWide()) return width || 360
+  return Math.max(width || 900, WIDE) - (beside ? list() : 0) - (thread ? THREAD + 1 : 0)
+}
 /** The field goes nearer to the edge than the words where there is little room. */
 export const fieldSide = (side: number) => (side < 30 ? 10 : side)
 

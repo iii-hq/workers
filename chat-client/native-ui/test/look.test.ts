@@ -246,7 +246,7 @@ describe('a thread beside its conversation', () => {
   })
 })
 
-test('a window is narrow for a moment before its list is folded away, and the messages stay', async () => {
+test('a window that is made wide is told so before its new width, and the messages stay', async () => {
   const w = world()
   const options = ['Thu 15:00', 'Fri 10:00', 'Monday'].map((text) => ({
     ...{ text, mine: false, my_number: null, people: [], total: 0 },
@@ -256,10 +256,11 @@ test('a window is narrow for a moment before its list is folded away, and the me
   const { host } = await open(w)
   await into(host)
   await wide(host, 1440)
-  for (const width of [700, 462, 330, 1440]) {
+  for (const width of [720, 378, 330, 1440]) {
     await host.env({ width })
     await host.tick(20)
     expect([width, host.keys('messages')]).toEqual([width, ['a', 'new', 'b']])
+    expect(host.findAll({ type: 'IconButton' }).every((b) => Number(b.props?.size ?? 24) > 20)).toBe(true)
   }
   expect(host.logs.filter((l) => l.level === 'error')).toEqual([])
 })
