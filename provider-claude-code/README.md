@@ -474,6 +474,23 @@ say whether the session runs in the background, the import fails and asks to try
 again. Deleting a conversation that sent nothing yet leaves the session as it
 is.
 
+The ADE also asks about a session without the import being opened: "Claude Code
+is open in a terminal", with **Continue here** and **Not now**. The worker finds
+them in Claude Code's own records (`~/.claude/sessions`), every two seconds
+while an ADE is open, through three internal functions:
+
+| function | |
+| --- | --- |
+| `claude-code::terminals::list` | the sessions to ask about, newest first: `{"ask": true, "sessions": [{"agent_session_id": "…", "title": "Fix the login", "cwd": "/home/me/projects/app", "started_at_ms": 1798740000000}]}` |
+| `claude-code::terminals::set` | keeps what the person answered: `dismiss` (sessions not to ask about again) and `ask` (whether to ask at all); answers the list |
+| `claude-code::terminals::on-changed` | the event: the list changed, read it again |
+
+A session is on the list while its terminal is open, once something was said in
+it, and when no conversation continues it. `claude -p`, the SDK and background
+sessions never are. Each is asked about once: an answer is kept in
+`sessions.json`, for every browser and across restarts, and so is a session that
+a conversation took over, which its terminal may still have open.
+
 ### iii functions in a session
 
 A session can call iii functions from its shell with the `iii` command line

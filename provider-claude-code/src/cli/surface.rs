@@ -41,6 +41,21 @@ pub const ADOPT_DESC: &str = "Internal: binds a new Chat conversation to a sessi
      shows what happens in it. With `history`, its earlier messages are written into the \
      conversation first.";
 
+pub const TERMINALS_LIST_ID: &str = "claude-code::terminals::list";
+pub const TERMINALS_LIST_DESC: &str = "Internal: the Claude Code sessions open in a terminal of \
+     this computer that no conversation continues and the person was not asked about, newest \
+     first. claude-code::harness::adopt, through the ADE's import, continues one.";
+
+pub const TERMINALS_SET_ID: &str = "claude-code::terminals::set";
+pub const TERMINALS_SET_DESC: &str = "Internal: keeps what the person answered: `dismiss`, the \
+     sessions not to ask about again, and `ask`, whether to ask about new ones at all. Answers \
+     what claude-code::terminals::list does.";
+
+pub const TERMINALS_ON_CHANGED_ID: &str = "claude-code::terminals::on-changed";
+pub const TERMINALS_ON_CHANGED_DESC: &str = "Internal: what claude-code::terminals::list answers \
+     changed: read it again. Looked for every two seconds while someone observes this. Only this \
+     worker calls it.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -710,6 +725,40 @@ pub struct SessionDeleted {
     pub output: Option<Value>,
 }
 
+/// The sessions in terminals to ask the person about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSessions {
+    /// Whether the person is asked about new sessions; off, none is listed.
+    pub ask: bool,
+    pub sessions: Vec<TerminalSession>,
+}
+
+/// A Claude Code session open in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSession {
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// Claude Code's name for it, else the start of the person's first prompt.
+    pub title: String,
+    pub cwd: String,
+    pub started_at_ms: u64,
+}
+
+/// What the person answered about the sessions in their terminals.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TerminalsSetRequest {
+    /// Claude Code's own ids of the sessions not to ask about again.
+    #[serde(default)]
+    pub dismiss: Vec<String>,
+    /// Whether to ask about new sessions; as it is when absent.
+    #[serde(default)]
+    pub ask: Option<bool>,
+}
+
+/// The event of a change: it says only that the list changed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsChanged {}
+
 /// The conversations this worker runs.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionList {
@@ -1044,6 +1093,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
         spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
         spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
+        spec::<NoInput, TerminalSessions>(TERMINALS_LIST_ID, TERMINALS_LIST_DESC),
+        spec::<TerminalsSetRequest, TerminalSessions>(TERMINALS_SET_ID, TERMINALS_SET_DESC),
+        spec::<TerminalsChanged, TerminalsChanged>(
+            TERMINALS_ON_CHANGED_ID,
+            TERMINALS_ON_CHANGED_DESC,
+        ),
     ]
 }
 

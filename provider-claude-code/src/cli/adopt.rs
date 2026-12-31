@@ -86,7 +86,7 @@ fn refused(reason: AdoptRefusal, message: impl Into<String>) -> AdoptResponse {
     }
 }
 
-fn is_uuid(id: &str) -> bool {
+pub(crate) fn is_uuid(id: &str) -> bool {
     // Only as Claude Code writes one: the id becomes a file's name.
     uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
 }
@@ -193,7 +193,7 @@ fn writes(id: &str, rows: Vec<Row>) -> Vec<(&'static str, Value)> {
 
 impl Sess {
     /// Whether another conversation may not follow the session `claude`.
-    fn holds(&self, claude: &str) -> bool {
+    pub(crate) fn holds(&self, claude: &str) -> bool {
         self.parent.is_none()
             && (self.claude_session_id.as_deref() == Some(claude)
                 || self.moved_to.as_deref() == Some(claude))
@@ -291,6 +291,11 @@ impl Worker {
             s.started = true;
         });
         anyhow::ensure!(followed.is_some(), "the conversation was deleted meanwhile");
+        // Its terminal may keep it once the Chat goes on in a copy: the person
+        // answered already (`terminals.rs`).
+        for claude in &found.ids {
+            self.terminals().answer(claude);
+        }
         if let Err(error) = self.save_now().await {
             tracing::warn!(session = %id, %error, "the session taken over is not on disk yet");
         }
@@ -683,7 +688,8 @@ esac
         /// says it is `status`: this one, which runs.
         fn open(&self, claude: &str, status: &str) {
             let said = json!({
-                "pid": std::process::id(), "sessionId": claude, "kind": "interactive", "status": status,
+                "pid": std::process::id(), "sessionId": claude, "cwd": self.root(),
+                "kind": "interactive", "entrypoint": "cli", "status": status,
             });
             std::fs::write(self.session_file(), said.to_string()).unwrap();
             std::fs::write(self.root().join("out/open"), "").unwrap();
@@ -859,6 +865,26 @@ esac
         // The copy starts with what the Chat has.
         assert!(f.w.poll_session("c1").await);
         assert_eq!(f.mirrored(), Vec::<String>::new());
+        // The terminal still has the original, and the person is not asked
+        // about it as if it were new (`terminals.rs`).
+        assert!(!f.w.world().sessions["c1"].holds(FIRST));
+        assert_eq!(f.w.terminals_list().sessions, []);
+        f.w.stop();
+    }
+
+    // Prevents: the ADE offering the session of a chat it began itself as a
+    // new one, once that chat goes on in a copy and the terminal keeps it.
+    #[tokio::test]
+    async fn the_session_a_chat_leaves_for_a_copy_is_not_a_new_one() {
+        let f = Fixture::new();
+        f.open(FIRST, "idle");
+        let mut s = Sess::new("c1", &f.cwd());
+        s.claude_session_id = Some(FIRST.into());
+        s.started = true;
+        f.w.world().sessions.insert("c1".into(), s);
+        f.start().await;
+        assert!(!f.w.world().sessions["c1"].holds(FIRST));
+        assert_eq!(f.w.terminals_list().sessions, []);
         f.w.stop();
     }
 

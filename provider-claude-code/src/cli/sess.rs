@@ -798,6 +798,12 @@ pub struct SavedState {
     pub sessions: Vec<SavedSession>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted: Vec<Deleted>,
+    /// What the person answered about the sessions in their terminals.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cli::terminals::Terminals::is_default"
+    )]
+    pub terminals: crate::cli::terminals::Terminals,
 }
 
 /// A background session a daemon may still list, and start again on its

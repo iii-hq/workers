@@ -1239,6 +1239,9 @@ impl Worker {
             }
             alone
         });
+        if copy {
+            self.left_for_a_copy(claude.clone());
+        }
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.

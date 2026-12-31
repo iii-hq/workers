@@ -11,6 +11,11 @@
   still open in a terminal is followed as it goes: `/bg` there hands the same
   session over, and a message from the Chat before that goes on in a copy. One
   session continues in one conversation. Needs the ADE that offers it.
+- **The ADE can ask about a Claude Code session as it starts in a terminal.**
+  `claude-code::terminals::list` (internal, with `::set` and `::on-changed`)
+  finds the sessions open in a terminal that no conversation continues, and keeps
+  what the person answered about each. Claude Code's records are looked at only
+  while an ADE is open.
 - **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
   the caller's own conversation and say so in their metadata (`caller_session_field`), such
   as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
