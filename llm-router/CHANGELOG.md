@@ -9,7 +9,8 @@
   in the person's style, without a conversation. A worker adds a kind of text
   with `writing_kind` in the metadata of a function it registers anyway, and
   `router::kinds` lists them. The new block `writing` of the router's entry has
-  the model, the style and the rules, per kind and per scope. When a model
+  the model, the style and the rules, per kind and per scope. A repository's
+  scope (`repo:owner/name`) counts in any case. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
 - **Titles and short texts have fields in the settings.** Settings › LLM Router

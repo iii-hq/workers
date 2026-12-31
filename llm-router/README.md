@@ -321,7 +321,9 @@ iii call router::draft kind=greeting instructions="Two warm sentences to a new c
 ```
 
 `scope` says where a text belongs, as a list from general to specific, such as
-`["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See
+`["project:prj_1", "repo:owner/name"]`. The names are up to the callers, and
+settings are found by the exact name. Only a `repo:` name counts in any case,
+since hosts don't tell `Ada/App` from `ada/app`. See
 [Settings for texts](#settings-for-texts) for what it changes.
 
 `usage` is what was reported for the call: `input`, `output`, `cache_read`,
