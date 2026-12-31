@@ -161,7 +161,7 @@ export function ConversationFilterMenu({
   /* Tighter than the stock 28px item: these are short single-line choices,
  and the whole menu should read at a glance. Narrow rows stay 40px, tall
  enough for a thumb without stretching twelve rows past the viewport. */
-  const rowClass = cn(narrow && 'min-h-10')
+  const rowClass = cn('py-1', narrow && 'min-h-10')
   const choices = { view, onViewChange, className: rowClass, harnesses }
 
   return (
