@@ -50,30 +50,22 @@ export interface SavedCopy {
   readList<T extends SavedRow>(): Promise<Saved<T[]> | null>
   /** `value` as of `savedAt`; an older one never replaces a newer one. `false`
    *  when the browser could not store it. */
-  writeList(
-    rows: readonly SavedRow[],
-    savedAt: number,
-    excluded?: ReadonlySet<string>,
-  ): Promise<boolean>
+  writeList(rows: readonly SavedRow[], savedAt: number): Promise<boolean>
   /** Current chats and their revisions, without reading their text. */
   chatRevisions(): Promise<ReadonlyMap<string, number | undefined>>
   readChat<T>(sessionId: string): Promise<Saved<T[]> | null>
   /** The end of a chat, oldest message first; the oldest go when it is long.
-   * An open chat can be confirmed outside the saved list's first 200 rows. */
+   * `false` when the chat isn't in the saved list, so it may be gone. */
   writeChat(
     sessionId: string,
     messages: readonly unknown[],
     savedAt: number,
-    options?: { revision: number; refresh?: boolean; confirmed?: boolean },
+    options?: { revision: number; refresh?: boolean },
   ): Promise<boolean>
   /** Chats the engine no longer has: gone now, and not to be written again.
    *  Another engine's copy is left alone, unless this one's id is not known
    *  yet (`''`). */
-  deleteChats(
-    sessionIds: readonly string[],
-    at: number,
-    reason?: 'deleted' | 'archived',
-  ): Promise<void>
+  deleteChats(sessionIds: readonly string[], at: number): Promise<void>
 }
 
 export interface SavedRow {
@@ -191,7 +183,7 @@ export function openSavedCopy(
         if (!record || !value || !current(record)) return null
         return { value, savedAt: record.savedAt }
       }),
-    writeList: (rows, savedAt, excluded) =>
+    writeList: (rows, savedAt) =>
       run('readwrite', false, async (stores) => {
         await claim(stores)
         const records: IndexRecord[] = await answer(stores.index.getAll())
@@ -203,10 +195,15 @@ export function openSavedCopy(
             stores.index.delete(key)
         }
         const kept = rows.filter((row) => !gone.has(deletedKey(row.session_id)))
-        // The saved rows may cover only the first page of the directory.
-        await keepChats(stores, records, excluded)
-        // Too long to keep: better none than one that is out of date.
-        if (jsonBytes(kept) > SAVED_COPY_LIMITS.length) {
+        // Only the newest 200 rows can keep text. An older chat, an omitted
+        // side chat or a restored pin may have to load from the engine again.
+        const fits = jsonBytes(kept) <= SAVED_COPY_LIMITS.length
+        await keepChats(
+          stores,
+          records,
+          new Set(fits ? kept.map((row) => chatKey(row.session_id)) : []),
+        )
+        if (!fits) {
           stores.values.delete(LIST_KEY)
           stores.index.delete(LIST_KEY)
           return true
@@ -240,19 +237,11 @@ export function openSavedCopy(
     writeChat: (sessionId, messages, savedAt, options) =>
       run('readwrite', false, async (stores) => {
         if (!(await own(stores))) return false
-        if (!options?.confirmed) {
-          const rows = await answer<SavedRow[] | undefined>(
-            stores.values.get(LIST_KEY),
-          )
-          if (!rows?.some((row) => row.session_id === sessionId)) return false
-        }
-        const records: IndexRecord[] = await answer(stores.index.getAll())
-        if (
-          records.some(
-            (record) => record.key === deletedKey(sessionId) && current(record),
-          )
+        const rows = await answer<SavedRow[] | undefined>(
+          stores.values.get(LIST_KEY),
         )
-          return false
+        if (!rows?.some((row) => row.session_id === sessionId)) return false
+        const records: IndexRecord[] = await answer(stores.index.getAll())
         const key = chatKey(sessionId)
         const before = records.find(
           (record) => record.key === key && current(record),
@@ -283,7 +272,7 @@ export function openSavedCopy(
         await keepChats(stores, others)
         return true
       }),
-    deleteChats: (sessionIds, at, reason) =>
+    deleteChats: (sessionIds, at) =>
       run('readwrite', undefined, async (stores) => {
         const owner = await answer(stores.values.get(ENGINE_KEY))
         if (owner && engine && owner !== engine) return
@@ -305,8 +294,6 @@ export function openSavedCopy(
         for (const sessionId of gone) {
           stores.values.delete(chatKey(sessionId))
           stores.index.delete(chatKey(sessionId))
-          // An unarchive can bring this chat back with the same id.
-          if (reason === 'archived') continue
           stores.index.put({
             key: deletedKey(sessionId),
             savedAt: at,
@@ -352,20 +339,18 @@ function lastThatFit(messages: readonly unknown[]): unknown[] {
 }
 
 /**
- * Keep the most recently saved chats except those known to be gone.
+ * Keep the chats of `records` that were saved last, of those `listed` when it
+ * is given. The text of any other chat goes, also one whose record is gone.
  */
 async function keepChats(
   stores: Stores,
   records: readonly IndexRecord[],
-  excluded?: ReadonlySet<string>,
+  listed?: ReadonlySet<string>,
 ): Promise<void> {
   const chats = records.filter((record) => record.key.startsWith(CHAT))
   const kept = new Set(
     chats
-      .filter(
-        (record) =>
-          current(record) && !excluded?.has(record.key.slice(CHAT.length)),
-      )
+      .filter((record) => current(record) && (listed?.has(record.key) ?? true))
       .sort((a, b) => b.savedAt - a.savedAt)
       .slice(0, SAVED_COPY_LIMITS.chats)
       .map((record) => record.key),

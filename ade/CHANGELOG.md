@@ -90,8 +90,9 @@
   "Last chats while connecting" turns it off and deletes it. If the browser cannot save
   the change, the switch stays on and says so.
 - **The chat you were in is there to read at once after a reload**, marked "saved 5m", until it has
-  loaded. The browser keeps the last 30 messages of the last ten chats for up to 7 days: what was
-  typed and what was answered, as text, never calls, their results, files or pictures. Keys and
+  loaded. The browser keeps up to 30 messages from each of the last ten chats for up to 7 days.
+  Only chats in the saved list of the 200 newest can keep their text. The copy includes what was
+  typed and answered, never calls, their results, files or pictures. Keys and
   passwords with a known shape are masked. A chat that is deleted or archived leaves it. The same
   switch turns it off and deletes it.
 - **Saved chats keep up when another chat is open.** When a reply finishes, the console

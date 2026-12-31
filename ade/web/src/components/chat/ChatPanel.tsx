@@ -164,6 +164,7 @@ export function ChatPanel({
     conversationsError,
     savedChatList: savedList,
     savedChats,
+    directory,
     conversationLoadErrors,
     retryConversations,
     conversationsHasMore,
@@ -230,16 +231,13 @@ export function ChatPanel({
 
   // The chat this pane waits for, from the last visit, unless somebody has
   // begun to write in the one that stands in for it.
-  // A held record missing from the sidebar is archived. A pinned panel can
-  // still show its live record, but neither pane should show the saved text.
   const savedId = waiting ? ownId : displayedId
-  const archived =
-    (waiting || pinned) &&
-    savedId &&
-    conversationRecords !== conversations &&
-    conversationRecords?.some((chat) => chat.id === savedId) &&
-    !conversations.some((chat) => chat.id === savedId)
-  const savedEnd = useSavedEnd(savedChats, archived ? null : savedId)
+  const savedEnd = useSavedEnd(
+    savedId
+      ? savedChats?.(savedId, waiting ? ownConversation : displayedConversation)
+      : null,
+    savedId,
+  )
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
@@ -273,7 +271,8 @@ export function ChatPanel({
     ownKey !== undefined &&
     ownId !== null &&
     !ownConversation &&
-    (missingConversationIds.has(ownId) || (waiting && archived))
+    (missingConversationIds.has(ownId) ||
+      (waiting && directory(ownId) === 'archived'))
   useEffect(() => {
     if (ownGone) setOwnId(null)
   }, [ownGone])

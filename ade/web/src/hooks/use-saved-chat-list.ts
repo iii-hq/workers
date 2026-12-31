@@ -16,9 +16,11 @@ import {
 } from '@/lib/saved-copy/list'
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
 import type { SavedCopy } from '@/lib/saved-copy/store'
-import { getSession } from '@/lib/sessions/api'
 import type { Conversation } from '@/types/chat'
-import { conversationFromMeta, isArchivedMetadata } from './use-conversations'
+import {
+  type ConversationsApi,
+  conversationFromMeta,
+} from './use-conversations'
 
 /** At most this often: a reply that streams changes its chat all the time. */
 const SAVE_EVERY_MS = 2_000
@@ -46,7 +48,6 @@ export function useSavedChatList({
   failed,
   conversations,
   directory,
-  excludedFromCopy,
 }: {
   /** On an engine with a session-manager. */
   enabled: boolean
@@ -55,11 +56,9 @@ export function useSavedChatList({
   /** The list could not be read: what is on screen is not the engine's list. */
   failed: boolean
   conversations: readonly Conversation[]
-  directory: ReadonlySet<string>
-  excludedFromCopy?: () => ReadonlySet<string>
+  directory: ConversationsApi['directory']
 }) {
   const on = useSavedCopyOn()
-  const [evicted, setEvicted] = useState<ReadonlySet<string>>()
   const [saved, setSaved] = useState<SavedChatList | null>(null)
   const [address, setAddress] = useState<{
     copy: SavedCopy
@@ -135,7 +134,7 @@ export function useSavedChatList({
     }
   }, [enabled, on, connectionState])
 
-  const latest = useRef({ conversations, directory, excludedFromCopy })
+  const latest = useRef({ conversations, directory })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSave = useRef({
     at: Number.NEGATIVE_INFINITY,
@@ -143,39 +142,17 @@ export function useSavedChatList({
     failures: 0,
   })
   const live = on && answered && connectionState === 'connected'
-  // A page of roots says nothing about older chats or side chats. Ask once
-  // per list about only the saved ends it missed (at most ten).
   useEffect(() => {
     if (!live) return
     lastSave.current.rows = ''
     lastSave.current.failures = 0
-    let active = true
-    void writeSavedCopy(async (copy, current) => {
-      const saved = await copy.chatRevisions()
-      if (!active || !current()) return false
-      await Promise.all(
-        [...saved.keys()].map(async (id) => {
-          if (latest.current.directory.has(id)) return
-          const meta = await getSession(id).catch(() => undefined)
-          if (!active || !current() || latest.current.directory.has(id)) return
-          if (meta === null || isArchivedMetadata(meta?.metadata))
-            await copy.deleteChats(
-              [id],
-              Date.now(),
-              meta ? 'archived' : 'deleted',
-            )
-        }),
-      )
-      return true
-    })
     return () => {
-      active = false
       if (timer.current) clearTimeout(timer.current)
       timer.current = null
     }
   }, [live])
   useEffect(() => {
-    latest.current = { conversations, directory, excludedFromCopy }
+    latest.current = { conversations, directory }
     if (!live || timer.current) return
     const since = Date.now() - lastSave.current.at
     const every =
@@ -183,37 +160,36 @@ export function useSavedChatList({
     const wait = since >= 0 ? Math.max(0, every - since) : 0
     timer.current = setTimeout(() => {
       timer.current = null
-      const { directory, conversations, excludedFromCopy } = latest.current
+      const { conversations, directory } = latest.current
       const rows = savedListRows(
-        conversations.filter(({ id }) => directory.has(id)),
+        conversations.filter((chat) => directory(chat.id, chat) === 'listed'),
       )
-      const excluded = excludedFromCopy?.() ?? new Set<string>()
-      const text = JSON.stringify([rows, [...excluded]])
+      const text = JSON.stringify(rows)
       const now = Date.now()
       lastSave.current.at = now
       if (text === lastSave.current.rows) return
       // Said before it is stored: rows that change back meanwhile are news.
       lastSave.current.rows = text
-      void writeSavedCopy((copy) => copy.writeList(rows, now, excluded)).then(
-        (done) => {
-          if (done && excluded.size) setEvicted(excluded)
-          lastSave.current.failures = done ? 0 : lastSave.current.failures + 1
-          if (!done && lastSave.current.rows === text)
-            lastSave.current.rows = ''
-        },
-      )
+      void writeSavedCopy((copy) => copy.writeList(rows, now)).then((done) => {
+        lastSave.current.failures = done ? 0 : lastSave.current.failures + 1
+        if (!done && lastSave.current.rows === text) lastSave.current.rows = ''
+      })
     }, wait)
-  }, [live, conversations, directory, excludedFromCopy])
+  }, [live, conversations, directory])
 
   return {
-    evicted,
     copy:
-      on &&
-      enabled &&
-      address?.connectionState === connectionState &&
-      (waiting || address.confirmed)
+      on && enabled && address?.connectionState === connectionState
         ? address.copy
         : null,
+    canShow(id: string, record?: Conversation | null) {
+      const status = directory(id, record)
+      if (status === 'missing' || status === 'archived') return false
+      return (
+        (waiting && !record) ||
+        (address?.confirmed === true && status === 'listed')
+      )
+    },
     saved: on && waiting && (loading || failed) ? saved : null,
     answered,
   }

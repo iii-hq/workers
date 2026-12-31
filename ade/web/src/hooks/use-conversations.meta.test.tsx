@@ -128,7 +128,7 @@ it('confirms a remote creation and a metadata event without waiting for a watche
     release = api.watchConversation('remote')
   })
   await act(async () => release())
-  expect(api.directory.has('remote')).toBe(true)
+  expect(api.directory('remote')).toBe('listed')
   await act(async () =>
     handlers.onMetaUpdated?.({
       session_id: 'renamed',
@@ -138,7 +138,23 @@ it('confirms a remote creation and a metadata event without waiting for a watche
       timestamp: 4,
     }),
   )
-  expect(api.directory.has('renamed')).toBe(true)
+  expect(api.directory('renamed')).toBe('listed')
+})
+
+it('only a later event can name a retained row omitted by the new list', async () => {
+  vi.mocked(listSessions).mockResolvedValue([])
+  await act(async () => api.retryConversations())
+  expect(api.conversations.some((chat) => chat.id === id)).toBe(true)
+  expect(api.directory(id)).toBeUndefined()
+  await act(async () =>
+    handlers.onStatusChanged?.({
+      session_id: id,
+      status: 'working',
+      previous_status: 'done',
+      timestamp: 5,
+    }),
+  )
+  expect(api.directory(id)).toBe('listed')
 })
 
 describe('session metadata writes', () => {
@@ -448,9 +464,8 @@ describe('archived conversations leave the sidebar (chat-archive §7)', () => {
     expect(listed(id)).toBe(false)
     expect(listed(sub.session_id)).toBe(false)
     expect(listed(side.session_id)).toBe(false)
-    expect(api.excludedFromCopy()).toEqual(
-      new Set([id, sub.session_id, side.session_id]),
-    )
+    for (const chat of [meta, sub, side])
+      expect(api.directory(chat.session_id)).toBe('archived')
     // PR review (CodeRabbit 4924155936): the records stay for a panel.
     expect(held(id)).toBe(true)
     expect(held(sub.session_id)).toBe(true)

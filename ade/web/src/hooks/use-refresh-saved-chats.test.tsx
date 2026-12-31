@@ -131,6 +131,7 @@ it.each([
   ['address', 'kitchen'],
   ['list', 'kitchen'],
   ['list', 'garden'],
+  ['address', 'garden'],
 ])(
   'checks the copy when the %s arrives first and the engine says %s',
   async (first, project) => {
@@ -156,21 +157,30 @@ it.each([
     )
     const handed: SavedCopy[] = []
     const live = chat('shared', 2, { title: project })
-    function List({ loading }: { loading: boolean }) {
+    let preview: SavedCopy | null = null
+    function List({ stage }: { stage: 'saved' | 'event' | 'list' }) {
+      const record = stage === 'saved' ? null : live
       const state = useSavedChatList({
         enabled: true,
         connectionState: 'connected',
-        loading,
+        loading: stage !== 'list',
         failed: false,
-        conversations: loading ? [] : [live],
-        directory: new Set(loading ? [] : [live.id]),
+        conversations: record ? [record] : [],
+        directory: () => (record ? 'listed' : undefined),
       })
-      if (state.answered && state.copy) handed.push(state.copy)
+      preview = state.canShow(live.id, record) ? state.copy : null
+      if (record && preview) handed.push(preview)
       return null
     }
-    await act(async () => root.render(<List loading />))
-    if (first === 'address') await act(async () => address())
-    await act(async () => root.render(<List loading={false} />))
+    await act(async () => root.render(<List stage="saved" />))
+    if (first === 'address') {
+      await act(async () => address())
+      expect(preview).not.toBeNull()
+    }
+    // A creation event brings the live title before the list.
+    await act(async () => root.render(<List stage="event" />))
+    expect(preview).toBeNull()
+    await act(async () => root.render(<List stage="list" />))
     if (first === 'list') await act(async () => address())
     await later(200)
     expect(handed).toEqual([])
@@ -309,8 +319,7 @@ it.each(['deleted', 'archived', 'working', 'disabled'] as const)(
     await show([chat('a')])
     await later()
     if (change === 'deleted') await copy.deleteChats(['a'], Date.now())
-    if (change === 'archived')
-      await copy.writeList([], Date.now(), new Set(['a']))
+    if (change === 'archived') await copy.writeList([], Date.now())
     if (change === 'working') await show([chat('a', 3, { status: 'working' })])
     if (change === 'disabled') await act(async () => setSavedCopyOn(false))
     finish()

@@ -99,6 +99,7 @@ let globalActive: string | null = null
 /** What of the store does not matter here. */
 const store = {
   watchConversation: vi.fn((_id: string) => vi.fn()),
+  directory: () => undefined,
   createNew: vi.fn(),
   rename: vi.fn(),
   remove: vi.fn(),
@@ -269,7 +270,9 @@ function Booting({ children }: { children: () => React.ReactNode }) {
     },
     select,
     missingConversationIds: missing,
-    savedChats,
+    directory: (id: string) =>
+      archived.some((chat) => chat.id === id) ? 'archived' : undefined,
+    savedChats: () => savedChats,
   }))
   return <TooltipProvider>{children()}</TooltipProvider>
 }

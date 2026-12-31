@@ -114,7 +114,9 @@ describe('the saved copy', () => {
       }))
     await copy.writeList(rows('a'), NOW - 1)
     expect((await copy.readList())?.value).toHaveLength(200)
+    await copy.writeChat('0', ['old'], NOW - 1)
     await copy.writeList(rows('水'), NOW)
+    expect(await copy.readChat('0')).toBeNull()
     expect(await copy.readList()).toBeNull()
   })
 
@@ -286,17 +288,21 @@ describe('the last chats', () => {
     expect(JSON.stringify(memory.dump())).not.toContain('secret')
   })
 
-  it('loses a confirmed archive and keeps the other chats', async () => {
+  it('rejects a late transcript write in another tab after an archive', async () => {
     const memory = memoryIndexedDb()
     const copy = await listing(memory.factory, 'a', 'b')
     await copy.writeChat('a', [said('stays')], NOW - 9)
     await copy.writeChat('b', [said('archived elsewhere')], NOW - 8)
-    await copy.writeList([row('a'), row('c')], NOW, new Set(['b']))
+    const otherTab = openSavedCopy('garden', memory.factory)
+    expect(ids(await otherTab.readList())).toEqual(['a', 'b'])
+    await copy.writeList([row('a'), row('c')], NOW)
     expect(texts(await copy.readChat('a'))).toEqual(['stays'])
     // A tab that hasn't heard of it yet.
-    expect(await copy.writeChat('b', [said('archived elsewhere')], NOW)).toBe(
-      false,
-    )
+    expect(
+      await otherTab.writeChat('b', [said('archived elsewhere')], NOW, {
+        revision: 2,
+      }),
+    ).toBe(false)
     expect(JSON.stringify(memory.dump())).not.toContain('archived elsewhere')
   })
 
