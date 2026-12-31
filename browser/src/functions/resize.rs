@@ -41,7 +41,7 @@ pub struct ResizeInput {
     pub fit: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ResizeOutput {
     pub ok: bool,
     /// The clamped size actually applied.

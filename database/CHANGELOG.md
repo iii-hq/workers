@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Update if you use PostgreSQL.
+
+### Changed
+
+- **A Postgres read costs less.** Seven commands clean a connection's session
+  before the next call uses it. After a read they had nothing to clean: it is
+  rolled back, and it releases its locks. So they no longer run then. After a
+  write or a transaction they run as before.
+- A connection to Postgres that finished a read less than 500 ms ago is not
+  asked whether it still answers. The README says what that means when the
+  network drops it without a word.
+
+### Added
+
+- `pool.statement_cache` (Postgres, off by default): how many statements each
+  connection keeps prepared, so that the server does not parse and plan them for
+  every call. Not for a pooler in transaction mode. The README says what to look
+  at before you turn it on.
+- `pool.reset_on_return` (Postgres, off by default): clean the session right
+  after a write or a transaction, so that the next call does not wait for it.
+
+### Fixed
+
+- A `database::transaction` on Postgres that was cancelled in the middle left
+  its connection in the pool with the transaction open. The next
+  `database::execute` on it reported a write that was never committed.
+
 ## 0.6.13
 
 Update if you run the SQL that `database::formatSql` returns.
