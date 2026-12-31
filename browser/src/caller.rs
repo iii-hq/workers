@@ -197,6 +197,24 @@ impl Names {
     }
 }
 
+#[cfg(test)]
+impl Names {
+    /// As if `session::get` had told.
+    pub fn is_seen_as(&self, id: &str, seen: Conversation) {
+        let known = Known {
+            seen: Some(seen),
+            said: None,
+            asked: None,
+        };
+        self.lock().insert(id.to_string(), known);
+    }
+
+    pub fn is_asked_for(&self, id: &str) -> bool {
+        let known = self.lock();
+        known.get(id).is_some_and(|known| known.asked.is_some())
+    }
+}
+
 /// The conversation a person sees for `id`: the one that a sub-agent or a side
 /// chat is part of, or itself. None when that is not known.
 async fn on_screen<F: Future<Output = Option<Value>>>(

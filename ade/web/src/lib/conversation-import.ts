@@ -304,6 +304,15 @@ export async function previewConversation(
 // shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
 const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
   codex: 'acp-codex',
+  'claude-code': 'claude-code',
+}
+
+/** What the person does about a session that is still open elsewhere, before it continues in a harness. */
+export function openElsewhereNote(harness: string): string {
+  // Its worker follows the terminal, and Claude Code itself hands the session over.
+  return harness === 'claude-code'
+    ? 'A session that is open in a terminal shows here as it goes; type /bg there first to go on with that same session, or messages from here go on in a copy.'
+    : 'Close the session where it is open first.'
 }
 
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */

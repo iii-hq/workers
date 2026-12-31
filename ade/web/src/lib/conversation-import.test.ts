@@ -112,6 +112,22 @@ it("offers to continue only in the source's own ready harness that has adopt", (
       'acp-codex',
     ]),
   ).toBeNull()
+  const withClaudeCode = catalog('ready')
+  withClaudeCode.harnesses.push({
+    id: 'claude-code',
+    name: 'Claude Code',
+    description: '',
+    worker: 'provider-claude-code',
+    state: 'ready',
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  })
+  expect(
+    continueHarness('claude-code', withClaudeCode, ['claude-code'])?.id,
+  ).toBe('claude-code')
+  // An older provider-claude-code without adopt.
+  expect(
+    continueHarness('claude-code', withClaudeCode, ['acp-codex']),
+  ).toBeNull()
 })
 
 it('keeps separate server IDs when importing the same source twice', async () => {

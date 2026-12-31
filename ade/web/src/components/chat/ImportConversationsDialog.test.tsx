@@ -820,7 +820,12 @@ describe('footer', () => {
         canImport
         progress={{ done: 0, total: 0, title: '' }}
         summary={null}
-        continueIn={{ name: 'Claude Code', checked, onChange: noop }}
+        continueIn={{
+          name: 'Claude Code',
+          openElsewhere: 'Type /bg there first.',
+          checked,
+          onChange: noop,
+        }}
         {...handlers}
       />,
     )

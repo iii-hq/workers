@@ -1,0 +1,97 @@
+/* what somebody wrote */
+
+[data-iii-ui="chat-client"] .tc-text > :not(.tc-code-block) {
+  max-width: 76ch;
+}
+[data-iii-ui="chat-client"] .tc-text {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-text[data-emoji] {
+  font-size: 28px;
+  line-height: 1.3;
+}
+[data-iii-ui="chat-client"] .tc-text p,
+[data-iii-ui="chat-client"] .tc-text ul,
+[data-iii-ui="chat-client"] .tc-text ol,
+[data-iii-ui="chat-client"] .tc-text pre,
+[data-iii-ui="chat-client"] .tc-text blockquote {
+  margin: 0;
+}
+[data-iii-ui="chat-client"] .tc-text > * + * {
+  margin-top: 6px;
+}
+[data-iii-ui="chat-client"] .tc-text__heading {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-text strong {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-text ul,
+[data-iii-ui="chat-client"] .tc-text ol {
+  padding-left: 22px;
+}
+[data-iii-ui="chat-client"] .tc-text ul {
+  list-style: disc;
+}
+[data-iii-ui="chat-client"] .tc-text ol {
+  list-style: decimal;
+}
+[data-iii-ui="chat-client"] .tc-text li[data-depth="1"] {
+  margin-left: 18px;
+}
+[data-iii-ui="chat-client"] .tc-text li[data-depth="2"] {
+  margin-left: 36px;
+}
+[data-iii-ui="chat-client"] .tc-text li[data-depth="3"],
+[data-iii-ui="chat-client"] .tc-text li[data-depth="4"] {
+  margin-left: 54px;
+}
+[data-iii-ui="chat-client"] .tc-text blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--color-surface-selected);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-text code {
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-family: var(--font-code);
+  font-size: 0.9em;
+}
+[data-iii-ui="chat-client"] .tc-text pre {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow-x: auto;
+}
+[data-iii-ui="chat-client"] .tc-text pre code {
+  padding: 0;
+  font-size: inherit;
+  background: transparent;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+[data-iii-ui="chat-client"] .tc-text a {
+  color: var(--color-accent-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-accent-border);
+  text-underline-offset: 2px;
+}
+[data-iii-ui="chat-client"] .tc-mention {
+  padding: 0 3px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font-size: inherit;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] button.tc-mention {
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-mention[data-me] {
+  background: var(--color-accent-muted);
+  color: var(--color-accent-ink);
+}

@@ -12,6 +12,13 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Claude Code installs from the ADE.** Ticking Claude Code in setup on a computer where it is
+  neither installed nor signed in installs its CLI, with no terminal and no Node.js, and signing in
+  to a Claude account installs it first when it is missing. The Claude Code provider's own screen
+  (the model picker's Claude Code page) has an "Install Claude Code" button in its Sign-in card, and
+  once the CLI is there it shows the command that signs in, by the CLI's path. All three need a
+  `provider-claude-code` that can install it; with an older one, or when the install fails, the ADE
+  shows the command, now Anthropic's own installer instead of npm.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
@@ -22,6 +29,9 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
+  on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
+  itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
@@ -75,6 +85,18 @@
 
 ### Added
 
+- **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
+  end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
+  about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
+  hidden, a marked button under New chat has the same question. The notice's menu stops the
+  question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
+  `provider-claude-code` with `claude-code::terminals::list`.
+- **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
+  Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
+  with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
+  back), and works as one that began in the console. A session still open in a terminal shows in the
+  chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
+  to import a copy, as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
@@ -147,6 +169,12 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **What a page of the console observes goes to that page alone.** The functions a page registers
+  for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
+  observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one. A saved
+  engine needs iii 0.26 or later: an older one does not register these functions, so the page's
+  updates do not arrive there.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.
