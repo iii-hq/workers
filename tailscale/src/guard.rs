@@ -151,7 +151,9 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
 /// start:
 /// - An egress route that is `locked` in the settings the worker is `running` with stays as it is
 ///   there, and so does everything else under `egress` but the other routes, and
-///   `tailscale_binary`: the page its probes fetch decides which exit node counts as down.
+///   `tailscale_binary`: the page its probes fetch decides which exit node counts as down. If it
+///   makes its node's keys (`tag`), so does `api`: another credential would sign the node in to
+///   another tailnet, where the exit node's name can belong to another machine.
 /// - A required guard stays as the worker `started` with it, and so do the settings that could
 ///   undo it: the programs the worker runs (`tailscale_binary`, `egress.tailscaled_binary`), the
 ///   folder its routes write in (`egress.state_dir`), `allow_funnel` and `default_https_port`. What
@@ -169,7 +171,7 @@ pub fn on_reload(
     let kept = keep_locked(running, next.clone())?;
     if kept != next {
         tracing::warn!(
-            "an egress route is locked: it, tailscale_binary and everything under egress but the other routes stay as they were until the worker restarts"
+            "an egress route is locked: it, tailscale_binary, everything under egress but the other routes and, if it has a tag, api stay as they were until the worker restarts"
         );
     }
     Ok(hold(started, running, kept, required()))
@@ -187,6 +189,9 @@ pub(crate) fn keep_locked(
     locked.retain(|_, route| route.locked);
     if locked.is_empty() {
         return Ok(next);
+    }
+    if locked.values().any(|route| !route.tag.is_empty()) {
+        next.api = running.api.clone();
     }
     let mut routes = std::mem::take(&mut next.egress.routes);
     routes.extend(locked);
@@ -552,6 +557,16 @@ mod tests {
         next.egress.routes.get_mut("office").unwrap().hostname = "home-router".into();
         let error = reload(next).unwrap_err();
         assert!(error.contains("an exit node of route `home`"), "{error}");
+
+        // Another credential would sign its node in to another tailnet, if it makes its own keys.
+        let mut next = running.clone();
+        next.api.tailnet = "other.example".into();
+        next.api.api_key = "secret://OTHER_KEY".into();
+        assert_eq!(reload(next.clone()).unwrap(), next, "its key is stored");
+        let mut tagged = running.clone();
+        let home = tagged.egress.routes.get_mut("home").unwrap();
+        home.tag = "tag:egress".into();
+        assert_eq!(on_reload(&started, &tagged, next).unwrap(), tagged);
 
         // A route that is not locked reloads, and takes a lock.
         let next = with("home", "server", 1055, true);

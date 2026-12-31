@@ -94,8 +94,9 @@ pub struct RouteConfig {
     pub expect_addresses: Vec<String>,
     /// Keep the route as it is until the worker restarts, whoever changes the settings meanwhile:
     /// for a site that must never see another address. `tailscale_binary` and everything else
-    /// under `egress` but the other routes stay too. Taking the lock off counts from the next
-    /// start. It does not keep the node behind its exit node: `confined` does.
+    /// under `egress` but the other routes stay too, and `api` if the route has a `tag`. Taking the
+    /// lock off counts from the next start. It does not keep the node behind its exit node:
+    /// `confined` does.
     pub locked: bool,
     /// Whatever else the settings name here. It keeps the route down ([`Self::unknown`]): a
     /// misspelled `confined`, `ports` or `locked` would leave it open without a word.
