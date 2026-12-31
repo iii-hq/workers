@@ -678,9 +678,10 @@ export function ChatSettingsSheet({
           description="What you take out is behind the “+”, and comes back while it isn’t at its default. The model always stays."
           onBack={navigation.back}
           backLabel={backLabel}
-          contentClassName={menu ? 'px-1 pb-2' : 'px-2 pb-4'}
         >
-          <MessageBarEditor />
+          <div className={menu ? 'px-1 pb-2' : 'px-2 pb-4'}>
+            <MessageBarEditor />
+          </div>
         </SheetPage>
       ) : null}
 

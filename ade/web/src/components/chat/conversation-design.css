@@ -989,6 +989,8 @@
 }
 
 @container (max-width: 30rem) {
+  /* Auto's settings are in Settings too; the model's name needs the room. */
+  .composer-fold[data-fold="permissions"] .composer-fold-extra,
   .composer-desktop-toolbar
     .composer-fold[data-fold="permissions"]
     [data-slot="select-chevron"] {

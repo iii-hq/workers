@@ -90,3 +90,15 @@ for (const [width, full] of [
     }
   })
 }
+
+test("Auto's settings give way to the model's name in a narrow composer", async ({
+  page,
+}) => {
+  const gear = page.locator(
+    '.composer-desktop-toolbar [data-auto-allowlist]:visible',
+  )
+  await show(page, 760, true)
+  await expect(gear).toHaveCount(1)
+  await show(page, 430, true)
+  await expect(gear).toHaveCount(0)
+})
