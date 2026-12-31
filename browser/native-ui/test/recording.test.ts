@@ -198,6 +198,36 @@ describe('while a page is recorded', () => {
     expect(calls(host, 'stop')).toEqual([])
   })
 
+  it.each([
+    ['a conversation of that name', { started_by: { kind: 'agent', conversation: { id: 'c9', name: 'you' } } }],
+    ['the words of whoever called an older worker', { requested_by: 'you' }],
+  ])('one isn’t yours for being called “you”: %s', async (_, by) => {
+    const { host, fake } = await opened({ recordings: [running(by)], ui: { confirm: () => false } })
+    await host.press('recorder-stop')
+    expect(host.dialogs).toMatchObject([{ title: 'Stop this recording?' }])
+    expect(calls(host, 'stop')).toEqual([])
+    // Nor is its end news for the person, and deleting it says that it is somebody's.
+    Object.assign(fake.recordings[0], { state: 'ready' })
+    await fake.tell('r1', 'finished')
+    expect(host.toasts).toEqual([])
+    const page = await seen({ of: by, ui: { confirm: () => false } })
+    await page.host.press('recording-delete')
+    expect(page.host.dialogs).toMatchObject([{ message: expect.stringContaining('It was recorded by') }])
+  })
+
+  it('nor for what this device remembers, where the worker says that it is an agent’s', async () => {
+    const { host } = await opened()
+    await record(host)
+    const again = await opened({
+      recordings: [running({ recording_id: 'rec-1', started_by: { kind: 'agent', conversation: TALK } })],
+      storage: Object.fromEntries(host.storage),
+      ui: { confirm: () => false },
+    })
+    await again.host.press('recorder-stop')
+    expect(again.host.dialogs).toMatchObject([{ title: 'Stop this recording?' }])
+    expect(calls(again.host, 'stop')).toEqual([])
+  })
+
   it('an agent’s is stopped with a yes, but not another that began meanwhile', async () => {
     let meanwhile = () => {}
     const confirm = () => {

@@ -63,13 +63,17 @@ function remember(id: string): void {
   iii.storage.set(MINE, [...mine()]).catch(() => {})
 }
 
+/**
+ * Whether a person began it, as the worker says, or this device, where the
+ * worker can't. Never by a name or by the caller's words: either may be `you`.
+ */
+export const isYours = (rec: Recording): boolean => (rec.by ? rec.by.kind === 'person' : mine().includes(rec.id))
+
 /** `you`, a conversation's name, what the caller called itself; null: nobody said. */
 export function whoOf(rec: Recording): string | null {
-  if (rec.by) return rec.by.kind === 'person' ? 'you' : (rec.by.conversation?.name ?? 'an agent')
-  return mine().includes(rec.id) ? 'you' : (rec.words ?? null)
+  if (isYours(rec)) return 'you'
+  return rec.by ? (rec.by.conversation?.name ?? 'an agent') : (rec.words ?? null)
 }
-
-export const isYours = (rec: Recording): boolean => whoOf(rec) === 'you'
 
 /** `Recorded by Checkout redesign`. */
 export const byWhom = (rec: Recording): string => {
