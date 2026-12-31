@@ -18,6 +18,7 @@ import {
   $getSelection,
   $isParagraphNode,
   $isRangeSelection,
+  BEFORE_INPUT_COMMAND,
   CLEAR_EDITOR_COMMAND,
   COMMAND_PRIORITY_BEFORE_LOW,
   COMMAND_PRIORITY_HIGH,
@@ -391,6 +392,33 @@ function ComposerTabPlugin() {
 }
 
 /**
+ * A dictation tool can insert several lines as if they were typed. Left to the
+ * browser, Lexical takes in the first one and drops the rest.
+ */
+function ComposerLinesPlugin() {
+  const [editor] = useLexicalComposerContext()
+  useEffect(() => {
+    return editor.registerCommand(
+      BEFORE_INPUT_COMMAND,
+      (event) => {
+        const { inputType, data } = event
+        if (inputType !== 'insertText' || editor.isComposing()) return false
+        if (!data || !/[\r\n]/.test(data)) return false
+        // Lexical knows these two.
+        if (data === '\n' || data === '\n\n') return false
+        const selection = $getSelection()
+        if (!$isRangeSelection(selection)) return false
+        event.preventDefault()
+        selection.insertRawText(data)
+        return true
+      },
+      COMMAND_PRIORITY_HIGH,
+    )
+  }, [editor])
+  return null
+}
+
+/**
  * Paste is text, never rich HTML: bold or a heading copied from a web page
  * would show in the editor and vanish from the message. Text dropped on an
  * empty line is read as composer markdown, so a prompt pasted whole shows
@@ -431,11 +459,11 @@ function ComposerPastePlugin() {
           }
           block.remove()
           last.selectEnd()
-          $opensNoMenu()
+          $opensNoMenu(text)
           return true
         }
         selection.insertRawText(text)
-        $opensNoMenu()
+        $opensNoMenu(text)
         return true
       },
       COMMAND_PRIORITY_HIGH,
@@ -449,7 +477,7 @@ export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()
-    $opensNoMenu()
+    $opensNoMenu(text)
   })
 }
 
@@ -595,7 +623,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
         root.append(paragraph)
         if (focus === false) return
         paragraph.selectEnd()
-        $opensNoMenu()
+        $opensNoMenu(text)
       })
       if (focus !== false) editor.focus()
     }, composerId)
@@ -889,6 +917,7 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
+        <ComposerLinesPlugin />
         <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />

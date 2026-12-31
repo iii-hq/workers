@@ -83,7 +83,7 @@ export function $insertPromptWithChips(
         swapMarks(mark as TextNode, () => chip(chips[next++].index))
       }
       last.selectEnd()
-      $opensNoMenu()
+      $opensNoMenu(text)
       return true
     }
   }
@@ -93,7 +93,7 @@ export function $insertPromptWithChips(
     if (piece.kind === 'text') current.insertRawText(piece.text)
     else current.insertNodes([chip(piece.index)])
   }
-  $opensNoMenu()
+  $opensNoMenu(text)
   return true
 }
 

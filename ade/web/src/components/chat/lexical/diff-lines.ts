@@ -24,13 +24,25 @@ export function diffLines(lines: readonly string[]): ReadonlySet<number> {
     let isDiff = false
     for (; i < lines.length; i++) {
       const line = lines[i]
-      if (HUNK_HEADER.test(line)) inHunk = isDiff = true
-      else if (!DIFF_OR_LIST.test(line)) break
-      // Below a header, or behind the one space of a context line, a fence is
-      // a line of the file.
-      else if (FENCE_OPEN.test(line) && !inHunk && !(isDiff && line[1] === '`'))
-        break
-      else isDiff ||= DIFF_SIGN.test(line)
+      if (HUNK_HEADER.test(line)) {
+        inHunk = isDiff = true
+        continue
+      }
+      if (!DIFF_OR_LIST.test(line)) break
+      const run = inHunk ? undefined : FENCE_OPEN.exec(line)?.[1]
+      if (run === undefined) {
+        isDiff ||= DIFF_SIGN.test(line)
+        continue
+      }
+      // Below a header a fence is a line of the file. So is one behind the one
+      // space of a context line, but for a whole block that no diff can hold.
+      if (!isDiff || line[1] !== '`') break
+      const close = fenceClose(lines, i, run)
+      if (!lines[close]?.startsWith(' `')) continue
+      const inDiff = (each: string) =>
+        DIFF_OR_LIST.test(each) || HUNK_HEADER.test(each)
+      if (!lines.slice(i, close).every(inDiff)) break
+      i = close
     }
     if (isDiff) for (let at = start; at < i; at++) found.add(at)
     if (i === lines.length) break

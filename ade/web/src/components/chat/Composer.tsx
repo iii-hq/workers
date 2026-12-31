@@ -1143,7 +1143,12 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          // Leaving the draft releases its stored copy. A queued message's
+          // files are not released: they keep theirs.
+          graveyardRef.current.set(
+            id,
+            browseIdRef.current === null ? restoredDraftAttachment(chip) : chip,
+          )
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
@@ -1160,7 +1165,7 @@ export function Composer({
           const chip = graveyardRef.current.get(id)
           if (chip) {
             graveyardRef.current.delete(id)
-            // A queued message's files are not released: they keep theirs.
+            // One of a queued message that comes back to the draft is new there.
             restored.push(
               browseIdRef.current === null
                 ? restoredDraftAttachment(chip)

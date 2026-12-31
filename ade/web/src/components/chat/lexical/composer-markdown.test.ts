@@ -111,6 +111,14 @@ describe('composer markdown round trip', () => {
       'a piece with a header and a fence in it',
       '+- run it\n ```\n- a\n   b\n@@ -9,2 +8,2 @@\n-  c\n   d',
     ],
+    [
+      'a piece with one fence of a block, and a block below it',
+      '+ a\n ```\n b\nWhy?\n```\ncode\n```',
+    ],
+    [
+      'a piece with a header in its block',
+      '+ a\n ```\n b\n@@ -5,3 +5,4 @@\n+ c\n ```\nWhy?',
+    ],
     ['a piece that only removes', ' if (a) {\n-  gone()\n-}\n     deep'],
     ['a list with a `+` in it', '1. a\n   + b\n2. c\n* d'],
     ['a sum', '5\n+ 3\n= 8'],
@@ -145,6 +153,9 @@ describe('composer markdown round trip', () => {
     )
     expect(indented).toContainEqual(fenced)
     expect(indented.at(-1)?.[0]).toBe('list')
+    const below = read('+ a\n\n ```js\nconst x = 1\n ```\nAfter')
+    expect(below).toContainEqual(['code', 'const x = 1'])
+    expect(below.at(-1)).toEqual(['paragraph', 'After'])
   })
 
   it('leaves an unbalanced backtick alone', () => {

@@ -15,11 +15,15 @@ import {
   $getSelection,
   $isParagraphNode,
   $isRangeSelection,
+  BEFORE_INPUT_COMMAND,
+  CLEAR_EDITOR_COMMAND,
   COMMAND_PRIORITY_NORMAL,
   type ElementNode,
   KEY_ENTER_COMMAND,
   type LexicalEditor,
   PASTE_COMMAND,
+  REDO_COMMAND,
+  UNDO_COMMAND,
 } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -632,14 +636,77 @@ describe('composer keyboard submission with a typeahead', () => {
         await settle()
       }
       await paste(editor, 'now /co')
-      await change(caretAt(2))
-      await change(caretAt(7))
-      expect(listed()).toBe(false)
+      for (const at of [2, 6, 5, 7]) {
+        await change(caretAt(at))
+        expect(listed()).toBe(false)
+      }
       await change(() => $getSelection()?.insertText('m'))
       expect(listed()).toBe(true)
       const node = () => $getRoot().getAllTextNodes()[0]
       await change(() => void node().spliceText(7, 1, '', true))
       expect(listed()).toBe(true)
+    })
+
+    it('stays shut in any of several pasted lines', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, 'run /co\nthen send\n')
+      await act(async () =>
+        editor.update(() => void $getRoot().getAllTextNodes()[0].select(7, 7)),
+      )
+      await settle()
+      expect(listed()).toBe(false)
+    })
+
+    it('stays shut when a redo brings the paste back', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, '/co')
+      for (const command of [UNDO_COMMAND, REDO_COMMAND]) {
+        await act(async () => {
+          editor.dispatchCommand(command, undefined)
+        })
+        await settle()
+      }
+      expect(markdown(editor)).toBe('/co')
+      expect(listed()).toBe(false)
+    })
+
+    // Prevents: a pasted "/" is sent, and a typed one opens no menu then.
+    it('opens for the same letter once the box was emptied', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, '/')
+      expect(listed()).toBe(false)
+      await act(async () => {
+        editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
+      })
+      await settle()
+      await act(async () =>
+        editor.update(() => $getRoot().selectEnd().insertText('/')),
+      )
+      await settle()
+      expect(listed()).toBe(true)
+    })
+
+    // Prevents: only the first line of what a dictation tool wrote stays.
+    it.each([
+      ['behind a sentence', 'One.', undefined, 'One.First.\n\nSecond.X'],
+      ['over words', 'a old b', caretAt(2, 5), 'a First.\n\nSecond.X b'],
+    ])('takes several lines in one go %s', async (_, draft, place, all) => {
+      const { editor } = await renderComposer({
+        content: () => $paragraph(draft),
+        place,
+      })
+      const preventDefault = vi.fn()
+      const event = { inputType: 'insertText', data: 'First.\n\nSecond.' }
+      await act(async () => {
+        editor.dispatchCommand(BEFORE_INPUT_COMMAND, {
+          ...event,
+          preventDefault,
+        } as unknown as InputEvent)
+        editor.update(() => $getSelection()?.insertText('X'))
+      })
+      await settle()
+      expect(preventDefault).toHaveBeenCalledOnce()
+      expect(markdown(editor)).toBe(all)
     })
 
     it.each([

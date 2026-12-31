@@ -1,30 +1,31 @@
-import {
-  $getEditor,
-  $getRoot,
-  $getSelection,
-  $isRangeSelection,
-  $isTextNode,
-  type LexicalEditor,
-} from 'lexical'
+import { $getEditor, $getRoot, HISTORIC_TAG, type LexicalEditor } from 'lexical'
+
+/** What was put into the draft at once, and the whole draft with it. */
+interface PutThere {
+  text: string
+  draft?: string
+}
+const putThere = new WeakMap<LexicalEditor, PutThere>()
 
 /**
- * What was put into the draft at once: its text up to the caret, and the whole
- * draft with it, once Lexical has joined it to the words around it and made
- * its pills.
+ * Call where `text` was put into the draft, a paste or a message loaded back:
+ * a `/word` in it is no search, so Enter sends, until the person writes on. An
+ * undo that takes it out and a redo that brings it back write nothing.
  */
-const putThere = new WeakMap<LexicalEditor, { text: string; draft?: string }>()
-
-/**
- * Call where text was put into the draft, a paste or a message loaded back,
- * with the caret behind it: a `/word` at its end is no search, so Enter sends.
- */
-export function $opensNoMenu(): void {
-  const selection = $getSelection()
-  if (!$isRangeSelection(selection)) return
-  const { offset } = selection.anchor
-  const node = selection.anchor.getNode()
-  if ($isTextNode(node))
-    putThere.set($getEditor(), { text: node.getTextContent().slice(0, offset) })
+export function $opensNoMenu(text: string): void {
+  const editor = $getEditor()
+  const put: PutThere = { text }
+  putThere.set(editor, put)
+  let last: string | undefined
+  const stop = editor.registerUpdateListener(({ editorState, tags }) => {
+    const draft = editorState.read(() => $getRoot().getTextContent())
+    put.draft ??= draft
+    const isWritten =
+      last !== undefined && draft !== last && !tags.has(HISTORIC_TAG)
+    last = draft
+    if (isWritten && putThere.get(editor) === put) putThere.delete(editor)
+    if (putThere.get(editor) !== put) stop()
+  })
 }
 
 /**
@@ -37,13 +38,9 @@ export function afterTyping<Match extends { replaceableString: string }>(
   return (text, editor) => {
     const match = trigger(text, editor)
     const put = putThere.get(editor)
-    if (!put) return match
+    if (!match || !put) return match
     const draft = $getRoot().getTextContent()
-    put.draft ??= draft
-    if (put.draft !== draft) {
-      putThere.delete(editor)
-      return match
-    }
-    return match && put.text.endsWith(match.replaceableString) ? null : match
+    if (draft !== (put.draft ?? draft)) return match
+    return put.text.includes(match.replaceableString) ? null : match
   }
 }
