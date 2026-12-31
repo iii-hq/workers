@@ -43,7 +43,7 @@ iii call acp-client::agents::probe --json '{"agent":"opencode"}'
 {"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
 ```
 
-`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2).
+`acp-client::agents::list` shows every agent the same way, the entries that were skipped and why, and under `off` the known agents it found that stay off until you turn them on. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), `command`: the command the agent starts with, for a built-in with its arguments, `can_sign_in`: the agent is signed out and its last `initialize` listed a sign-in method (a terminal command only when the sign-in can run it, so never on Windows), and `can_sign_out`: the agent is ready and can sign out over ACP (`agentCapabilities.auth.logout` on version 1, any sign-in method on version 2).
 
 ## Signing in and out from the app
 
@@ -91,19 +91,19 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `env` | Extra environment variables for the CLI, stored in plain text in the configuration. See below for what the CLI gets from the worker's own environment. |
 | `mode` | One of the agent's own modes, such as Antigravity's `default`, `accept-edits`, `auto` or `plan`: the mode of a chat where nobody picked one (see [Options in a chat](#options-in-a-chat)). Unset means the agent's default. A mode the agent does not offer fails the turn with the modes it does offer. |
 | `cwd` | The working folder of a conversation that has none. The harness gives such a conversation its `default_filesystem_root`, so this applies only when that is `off`. |
-| `disabled` | `true` keeps the entry but registers nothing. |
+| `disabled` | `true` keeps the entry but registers nothing. `false` alone, under the key of a known agent that is off by itself, turns it on; see [Built-in agents](#built-in-agents). |
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. At the effort `persistent` 12 hours are added: Codex can sleep that long in a turn there, and its adapter does not say so. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
 | `auto_allow` | What the permission requests agents make get with no card. `"chat"`, the default: what the chat's permission mode says, every approval on Full and none on Manual or Auto. `true`: every approval, in every chat where nobody picked a mode. `"edits"`: only reads and file changes inside the chat's folder. `false`: none. The rest shows on a card. See [Permission requests](#permission-requests), [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only). Any other value reads as `false`. |
-| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
+| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent, but for those that stay off until you turn them on; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` offers version 1 to external adapters. The internal bridges for `pi_rpc` and `opencode_server` always use version 2, so you can still steer pi and OpenCode. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
 | `opencode_server` | `true` runs OpenCode 2 through [its own server](#opencode-2-through-its-server). Default `false`. OpenCode 1 always runs over ACP. |
 | `codex_app_server` | `true` runs the built-in `codex` through Codex's own app server in place of its adapter: turns, probe, sign-in and old sessions; see [Codex without the adapter](#codex-without-the-adapter). Default `false`. A value that is not `true` or `false` reads as `false`. |
 | `pi_rpc` | `true` runs the built-in [pi without the adapter](#pi-without-the-adapter), including its probe. Default `false`. Only `true` turns it on. |
 
-Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on (and, for the built-in `codex`, `CODEX_CONFIG`: see [Codex](#codex)), `KILO_CLIENT` for Kilo, and, in a conversation's process, `III_SESSION_ID` and `III_HARNESS_ID` (see [iii functions for the agent](#iii-functions-for-the-agent)). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
+Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on (and, for the built-in `codex`, `CODEX_CONFIG`: see [Codex](#codex)), `KILO_CLIENT` for Kilo, and, in a conversation's process, `III_SESSION_ID`, `III_HARNESS_ID` and `III_CALL_DEFAULTS` (see [iii functions for the agent](#iii-functions-for-the-agent)). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
 An agent's command is looked up on the agent PATH, and the agent gets it as its `PATH` unless its entry's `env` sets one. The agent PATH is the worker's own `PATH`, its entries first, unchanged and in order; then the folders your login shell adds; then the usual install folders that exist, belong to you or to root, and that no group or other account can write to (`/home/linuxbrew/.linuxbrew/bin` on Linux or `/opt/homebrew/bin` on macOS, `/usr/local/bin`, `~/.local/bin`, `~/.opencode/bin`; a group-writable `~/.local/bin`, as umask 002 makes it, is skipped). Where this README says "the worker's PATH", it means the agent PATH. To learn the login shell's folders, the worker runs your login shell (`$SHELL -ilc`, with its startup files; when `SHELL` is unset or not an absolute path to a program, `/bin/bash`, or `/bin/zsh` on macOS) once, in the background, when it starts: at most 5 s, and once more with 20 s if that timed out. It runs it again only when `login_shell_path` is turned off and on. Only `PATH` is read from it, and only its absolute entries are used. Lines in your startup files that start programs (such as `eval $(ssh-agent)`) run then too. When a read fails, the last PATH read is kept; when no read has succeeded yet, the agent PATH is the worker's `PATH` and the usual folders. A folder added to your startup files later is used after the worker restarts.
 
@@ -113,7 +113,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ## Built-in agents
 
-**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (pi and Codex without an adapter or `npx` need `pi_rpc` or `codex_app_server` respectively), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.18.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp` when `pi_rpc` is off or pi cannot start directly. The worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not those marked **off** below; pi and Codex without an adapter or `npx` need `pi_rpc` or `codex_app_server` respectively), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.18.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp` when `pi_rpc` is off or pi cannot start directly. The worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
 
 Nothing is downloaded, with two exceptions: [Codex](#codex) and [pi](#pi) through `npx` (below). pi-acp asks npm for pi's latest version at each new session, the probe's included (see [pi](#pi) › Tips). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
 
@@ -130,55 +130,62 @@ To avoid the download, install the adapter, turn the `codex` built-in off with `
 - **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
 - **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the Codex adapter another way hides the `codex` built-in in the same way: its `args` name the adapter's package, `@agentclientprotocol/codex-acp` or the earlier `@zed-industries/codex-acp` (with or without a version, after an `=` such as `--package=`, as an `npm:` alias, or as a folder in a path), whatever its command (`npx`, `bunx`, `node`, …); its file lies in the adapter's package folder; or its `env` sets `CODEX_PATH`. For Codex through `npx`, the command that counts is `codex-acp`, not `npx`: another `npx` entry does not hide it. Any other wrapper script that runs the adapter is not recognized: give it the key `codex`, or Codex gets a second harness, which downloads the adapter at its first start when only `codex` and `npx` are installed.
 - **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
-- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `bob`, `cortex`, `duo`, `fx`, `muse`, `poolside` and `sigit`, whose command's name other programs have as well (`fx` is also a JSON viewer), nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with the key says why one doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. For `bob`, `cortex`, `duo`, `fx`, `muse`, `poolside` and `sigit` (all but `fx` only once you turned them on), whose command's name other programs have as well (`fx` is also a JSON viewer), nothing shows until the program has answered as an ACP agent once; `acp-client::agents::probe` with the key says why one doesn't. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Codex through `npx`, the file of `codex`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
 
 The agent CLIs the worker knows:
 
-| Key | Name | Command | Source |
-|---|---|---|---|
-| `antigravity` | Antigravity | `agy acp` | Verified live |
-| `omp` | omp | `omp acp` | Verified live |
-| `opencode` | OpenCode | `opencode acp` | Verified live |
-| `amp` | Amp | `amp-acp` | ACP registry |
-| `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
-| `autohand` | Autohand Code | `autohand --acp` | ACP registry |
-| `bob` | Bob | `bob acp` | ACP registry |
-| `cline` | Cline | `cline --acp` | ACP registry |
-| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry |
-| `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.18.0` when `codex` and `npx` are found | ACP registry |
-| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry |
-| `cortex` | Cortex Code | `cortex acp serve` | ACP registry |
-| `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
-| `crow` | crow-cli | `crow-cli acp` | ACP registry |
-| `cursor` | Cursor | `cursor-agent acp` | ACP registry |
-| `devin` | Devin | `devin acp` | ACP registry |
-| `dimcode` | DimCode | `dimcode acp` | ACP registry |
-| `dirac` | Dirac | `dirac --acp` | ACP registry |
-| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry |
-| `duo` | GitLab Duo | `duo acp` | ACP registry |
-| `fast-agent` | fast-agent | `fast-agent-acp -x` | ACP registry |
-| `fx` | fx | `fx acp` | [fx.sh](https://fx.sh) |
-| `gemini` | Gemini CLI | `gemini --acp` | ACP registry |
-| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry |
-| `goose` | goose | `goose acp` | ACP registry |
-| `grok` | Grok Build | `grok agent stdio` | ACP registry |
-| `harn` | Harn | `harn serve acp` | ACP registry |
-| `junie` | Junie | `junie --acp=true` | ACP registry |
-| `kilo` | Kilo | `kilo acp` | ACP registry |
-| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry |
-| `kimi` | Kimi Code | `kimi acp` | ACP registry |
-| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
-| `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
-| `minion-code` | Minion Code | `minion-code acp` | ACP registry |
-| `muse` | Muse Code | `MUSE_EXPERIMENTAL_ACP=on muse acp` | ACP registry |
-| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry |
-| `poolside` | Poolside | `pool acp` | ACP registry |
-| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
-| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
-| `sigit` | siGit Code | `sigit --acp` | ACP registry |
-| `stakpak` | Stakpak | `stakpak acp` | ACP registry |
-| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
-| `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry |
+**Asks first** says whether we have seen the real program ask before it acts, in a chat on Manual or Auto:
+
+- **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model. Codex was run with adapter 2.13.0, not yet with the 2.18.0 the worker brings.
+- **Partly:** it acts on some things without asking; see [omp](#omp).
+- **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
+- **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`. If it can't be, because its command isn't found, another agent of yours runs it or `auto_detect` is off, `issues` in the same list says so.
+
+| Key | Name | Command | Source | Asks first |
+|---|---|---|---|---|
+| `antigravity` | Antigravity | `agy acp` | Verified live | Not checked |
+| `omp` | omp | `omp acp` | Verified live | Partly |
+| `opencode` | OpenCode | `opencode acp` | Verified live | Yes |
+| `amp` | Amp | `amp-acp` | ACP registry | Not checked, off |
+| `auggie` | Auggie CLI | `auggie --acp` | ACP registry | Not checked |
+| `autohand` | Autohand Code | `autohand --acp` | ACP registry | Not checked |
+| `bob` | Bob | `bob acp` | ACP registry | Not checked, off |
+| `cline` | Cline | `cline --acp` | ACP registry | Not checked |
+| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry | Not checked |
+| `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.18.0` when `codex` and `npx` are found | ACP registry | Yes |
+| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry | Not checked |
+| `cortex` | Cortex Code | `cortex acp serve` | ACP registry | Not checked, off |
+| `corust` | Corust Agent | `corust-agent-acp` | ACP registry | Not checked |
+| `crow` | crow-cli | `crow-cli acp` | ACP registry | Not checked |
+| `cursor` | Cursor | `cursor-agent acp` | ACP registry | Not checked |
+| `devin` | Devin | `devin acp` | ACP registry | Not checked |
+| `dimcode` | DimCode | `dimcode acp` | ACP registry | Not checked |
+| `dirac` | Dirac | `dirac --acp` | ACP registry | Not checked |
+| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry | Not checked |
+| `duo` | GitLab Duo | `duo acp` | ACP registry | Not checked, off |
+| `fast-agent` | fast-agent | `fast-agent-acp -x` | ACP registry | Not checked, off |
+| `fx` | fx | `fx acp` | [fx.sh](https://fx.sh) | Yes |
+| `gemini` | Gemini CLI | `gemini --acp` | ACP registry | Not checked |
+| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry | Not checked |
+| `goose` | goose | `goose acp` | ACP registry | Not checked |
+| `grok` | Grok Build | `grok agent stdio` | ACP registry | Not checked |
+| `harn` | Harn | `harn serve acp` | ACP registry | Not checked |
+| `junie` | Junie | `junie --acp=true` | ACP registry | Not checked |
+| `kilo` | Kilo | `kilo acp` | ACP registry | Not checked |
+| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry | Not checked |
+| `kimi` | Kimi Code | `kimi acp` | ACP registry | Not checked |
+| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry | Not checked |
+| `minimax` | MiniMax Code | `code-acp acp` | ACP registry | Not checked |
+| `minion-code` | Minion Code | `minion-code acp` | ACP registry | Not checked, off |
+| `muse` | Muse Code | `MUSE_EXPERIMENTAL_ACP=on muse acp` | ACP registry | Not checked, off |
+| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry | Yes |
+| `poolside` | Poolside | `pool acp` | ACP registry | Not checked, off |
+| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry | Not checked |
+| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry | Not checked |
+| `sigit` | siGit Code | `sigit --acp` | ACP registry | Not checked, off |
+| `stakpak` | Stakpak | `stakpak acp` | ACP registry | Not checked |
+| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry | Not checked |
+| `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry | Not checked, off |
 
 The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi by itself runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on starts in the mode the chat needs (see [Permission requests](#permission-requests)). DeepAgents is not in the list: it sends no permission requests and changes files without asking, whatever the chat's mode. An entry of your own can run it (`deepagents-acp`). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 
@@ -395,6 +402,7 @@ An agent can call iii functions from its shell with the `iii` command line tool.
 - **What the client says of the conversation.** A system prompt a client sends with the conversation (`options.system_prompt` of the `harness::send`, which arrives as the turn's `instructions`) ends the note, wherever the note goes. The harness's description declares `capabilities.instructions: true` where the agent gets the note: `iii_cli` on, an engine address to give, and `iii` on the agent's PATH. Without the note the agent gets no instructions either. An agent that gets the note in its first message is told once per agent session, so other instructions reach it in the next one.
 - **The engine address.** The agent's environment has `III_URL`, the address of the engine this worker is connected to, so `iii call` reaches this engine and not another stack by default. An entry's own `env.III_URL` wins: set it to point the agent somewhere else. When the worker's own engine URL has a part that may hold a credential (a user name or password before `@`, a path, a query string such as `?token=`, or a fragment), the feature stays off for every agent: the worker sets no `III_URL` and sends no note (an entry's own `env.III_URL` still reaches its agent), and logs one warning at startup that does not show the URL. The agent's `iii` tool then uses the project's compose file, or the local default engine.
 - **The session.** The agent process of a conversation has `III_SESSION_ID`, the iii session id of that conversation, and `III_HARNESS_ID`, its harness (`acp-<agent>`, such as `acp-codex`). A process serves one conversation for its whole life, so both stay right while it runs. The agent passes `$III_SESSION_ID` as `session_id` where a function asks for its conversation: `iii call harness::observe` with it creates an observer that notifies this conversation. A probe's process has neither. An entry's own `env` wins over both. They are set whether `iii_cli` is on or off.
+- **The functions that take the caller's conversation.** A function may say in its metadata that a field of its payload is the caller's own conversation (`"caller_session_field": "session_id"`, as `kanban`'s do, so that a ticket knows who wrote it). When a conversation's agent starts, the worker reads those from the engine and puts them in `III_CALL_DEFAULTS`, with this conversation's id: `iii call` (0.27 or later) then sends it by itself, unless the call says another. Defaults in the entry's own `env.III_CALL_DEFAULTS` stay, but for that field, since an entry serves every conversation; set to `""`, the agent gets none. The variable names a namespace and a function, not an engine, so the id goes to another engine too: with `--engine`, `--address` or `--port`, and always for an entry with an `env.III_URL` of its own. What the agent leaves running in its shell keeps the id for as long as it runs. An engine that does not list its functions within a second starts the agent without them, and a worker added later is covered from the agent's next start on. The agent could write the field itself, so it proves nothing. Never for `harness::`, `session::` and `engine::` functions, whose `session_id` is whichever conversation the call is about.
 - **`iii` must be on the agent's PATH.** That is the entry's `env.PATH`, else the agent PATH (see [Configuration](#configuration)); relative entries are read from the conversation's folder, where the agent runs. When `iii` is not found there, the agent gets no note, and the worker logs a warning that names the agent; the PATH it searched is in the debug log. `III_URL` is still set.
 - **Turning it off.** `"iii_cli": false` sends no note and sets no `III_URL` (nor the built-in `codex`'s `CODEX_CONFIG`). A change reaches agent processes started after it: a process that is already running keeps its `III_URL` until it stops, and a session that was opened with the note keeps it. Off is not a policy: it only decides what the agent is told and which engine its shell addresses by default.
 

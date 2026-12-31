@@ -580,6 +580,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         env: &[],
         shared_name: false,
         asks_in: &[],
+        asks: acp_client::builtin::Asks::Seen,
     }];
     let found = Scripted::new(json!({}));
     let (shell_path, worker, shell_dir) = (

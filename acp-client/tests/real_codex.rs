@@ -41,6 +41,7 @@ const TABLE: &[Builtin] = &[Builtin {
     env: &[],
     shared_name: false,
     asks_in: &["workspace-write", "read-only"],
+    asks: acp_client::builtin::Asks::Seen,
     app_server: Some(acp_client::route::Direct::Codex("real-codex")),
 }];
 
