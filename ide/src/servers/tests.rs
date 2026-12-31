@@ -438,10 +438,10 @@ async fn each_chat_has_its_own_server_and_no_argument_is_shown() {
         bench.folder.path().canonicalize().unwrap()
     );
     // The harness finds a job's server by the group both name.
-    let jobs_of_a = jobs::running_owned_by(&["a".to_string()]).await;
-    let of_job = jobs_of_a.iter().find(|job| job.job_id == job_a).unwrap();
-    assert!(of_job.group.is_some());
-    assert_eq!(of_job.group, server_a.group);
+    let of_job = jobs::get(&job_a).await.expect("the job is there");
+    let of_job = of_job.lock().await.group_key();
+    assert!(of_job.is_some());
+    assert_eq!(of_job, server_a.group);
     let answer = serde_json::to_string(&bench.listed(true).await).unwrap();
     assert!(!answer.contains(PASSWORD), "an argument is shown");
 

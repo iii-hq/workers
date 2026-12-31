@@ -28,8 +28,6 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
             reason: Some("not running".into()),
         });
     }
-    // Every way below ends it.
-    h.record.stopped_by = by;
 
     // Branch 1: the in-handle Child is still present (job spawned but its drain
     // task has not yet taken the Child). We still own the un-reaped Child, so
