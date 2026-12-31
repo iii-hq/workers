@@ -91,6 +91,7 @@ async fn stand_ins(engine: &Engine, functions: &Arc<Mutex<Value>>, seen: &Seen) 
                 let mut sh = std::process::Command::new("sh");
                 sh.arg("-c")
                     .arg(data["command"].as_str().unwrap_or_default())
+                    .current_dir(bin.path())
                     .env("PATH", path)
                     .env("HOME", bin.path())
                     .env("III_URL", url)
@@ -140,6 +141,20 @@ async fn a_command_that_calls_what_the_policy_denies_never_reaches_it() {
     let all_but_refunds = json!({ "allow": ["*"], "deny": [REFUND] });
     let only_the_shell = json!({ "allow": ["shell::exec"] });
     let everything = json!({ "allow": ["*"] });
+    let port = engine.url.rsplit_once(':').unwrap().1;
+    // This engine by its own address, in each way that the command line reads.
+    // None leaves the port out where nothing says it: that is 49134, where a
+    // person's own engine may be (`limits::shell`'s tests read those).
+    let here = [
+        format!("--engine {}", engine.url),
+        format!("--engine ws://localhost:{port}"),
+        format!("--engine ws://localhost --port {port}"),
+        format!("--engine ws://127.0.0.1:1 --port {port}"),
+        format!("--engine ws://acme.invalid:1 --address localhost --port {port}"),
+        format!("--port {port}"),
+        // The port of the `III_URL` that the shell has.
+        "--address localhost".to_string(),
+    ];
     for (policy, called, reaches) in [
         (&all_but_refunds, REFUND, false),
         (&all_but_refunds, SHIP, true),
@@ -149,17 +164,15 @@ async fn a_command_that_calls_what_the_policy_denies_never_reaches_it() {
         (&everything, REFUND, true),
     ] {
         *functions.lock().unwrap() = policy.clone();
-        for command in [
+        let here = here
+            .iter()
+            .map(|to| format!("iii call {called} order=7 {to}"));
+        for command in here.chain([
             format!("iii call {called} order=7"),
             format!(r#"iii trigger {called} --json '{{"order": 7}}'"#),
-            // This engine by its own address.
-            format!("iii call {called} order=7 --engine {}", engine.url),
             format!("III_URL={} iii call {called} order=7", engine.url),
-            format!(
-                "iii call {called} order=7 --engine {}",
-                engine.url.replace("127.0.0.1", "localhost")
-            ),
-        ] {
+            format!("III_URL= iii call {called} order=7 --port {port}"),
+        ]) {
             seen.lock().unwrap().clear();
             let answer = stand_ins
                 .call(CallRequest {

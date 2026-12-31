@@ -61,32 +61,73 @@ pub fn speaks_to(address: &str) {
     let _ = HERE.set(address.to_string());
 }
 
-fn is_this_engine(address: &str) -> bool {
-    let here = HERE
-        .get()
-        .map_or(iii_sdk::DEFAULT_ENGINE_URL, String::as_str);
-    same_engine(address, here)
+/// The port that the command line takes where an address says none.
+const ENGINE_PORT: u16 = 49134;
+
+/// What a call says of the engine that it goes to.
+#[derive(Default)]
+struct To<'a> {
+    /// `--engine`, else what `III_URL` in front of the command says.
+    engine: Option<&'a str>,
+    /// `--address` and `--port`, its older spelling.
+    address: Option<&'a str>,
+    port: Option<&'a str>,
 }
 
-/// Whether two addresses are the same port of the same host. Every way to write
-/// this computer's own is one host.
-fn same_engine(one: &str, other: &str) -> bool {
-    let place = |address: &str| {
-        let url = Url::parse(address).ok()?;
-        let v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
-        let v6 = |ip: Ipv6Addr| ip.is_loopback() || ip.is_unspecified();
-        let own = match url.host()? {
-            Host::Domain(name) => {
-                let name = name.trim_end_matches('.');
-                name == "localhost" || name.ends_with(".localhost")
-            }
-            Host::Ipv4(ip) => v4(ip),
-            Host::Ipv6(ip) => v6(ip) || ip.to_ipv4_mapped().is_some_and(v4),
+impl To<'_> {
+    /// Whether that is the engine at `here`, as the command line reads it
+    /// (`resolve_endpoint` of `engine/src/cli_call/mod.rs`, iii 0.28.2):
+    /// `--address` and `--port` win, each over its own half of the engine's
+    /// address. What nothing says is `here`'s, as in a call that says nothing.
+    fn is(&self, here: &str) -> bool {
+        if self.engine.or(self.address).or(self.port).is_none() {
+            return true;
+        }
+        let here = place(here, None);
+        let said = match self.engine {
+            Some(engine) => place(engine, Some(ENGINE_PORT)),
+            None => here.clone(),
         };
-        let host = (!own).then(|| url.host_str().map(str::to_string));
-        Some((host, url.port_or_known_default()?))
+        let Some((host, port)) = said else {
+            return false;
+        };
+        let port = match self.port.map(str::parse) {
+            Some(Ok(port)) => port,
+            Some(Err(_)) => return false,
+            None => port,
+        };
+        let to = match self.address {
+            Some(address) => place(&format!("ws://{address}:{port}"), None),
+            None => Some((host, port)),
+        };
+        to == here
+    }
+}
+
+/// The host and the port that an address names. Every way to write this
+/// computer's own is one host, `None`. `unsaid`: its port, when it says none;
+/// else its scheme's.
+fn place(address: &str, unsaid: Option<u16>) -> Option<(Option<String>, u16)> {
+    let url = Url::parse(address).ok()?;
+    let v4 = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
+    let v6 = |ip: Ipv6Addr| ip.is_loopback() || ip.is_unspecified();
+    let own = match url.host()? {
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Host::Ipv4(ip) => v4(ip),
+        Host::Ipv6(ip) => v6(ip) || ip.to_ipv4_mapped().is_some_and(v4),
     };
-    place(one).is_some_and(|one| place(other) == Some(one))
+    let host = (!own).then(|| url.host_str().unwrap_or_default().to_string());
+    // `Url` leaves out a port that is the scheme's, also one that is written.
+    let written = || {
+        let (_, rest) = address.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        authority.rsplit_once(':')?.1.trim_end().parse().ok()
+    };
+    let port = url.port().or_else(written).or(unsaid);
+    Some((host, port.or(url.port_or_known_default())?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,8 +205,10 @@ pub fn read(command: &str) -> Reading {
         )
     };
     let engines: Vec<String> = words.iter().map_while(said).collect();
+    // One that is there and says nothing is as one that isn't there.
+    let engine = engines.last().filter(|engine| !engine.trim().is_empty());
     match &words[engines.len()..] {
-        [iii, args @ ..] if iii == "iii" => alone_with_iii(args, engines.last()),
+        [iii, args @ ..] if iii == "iii" => alone_with_iii(args, engine),
         _ => within(command),
     }
 }
@@ -232,11 +275,12 @@ fn alone_with_iii(args: &[String], engine: Option<&String>) -> Reading {
 }
 
 fn call(args: &[&str], engine: Option<&str>) -> Reading {
-    let mut engine = engine.map(str::to_string);
+    let mut to = To {
+        engine,
+        ..To::default()
+    };
     let (mut function_id, mut namespace) = (None, None);
     let (mut json, mut pairs) = (None, Vec::new());
-    // The older spelling of `--engine`.
-    let (mut address, mut port) = (None, None);
     let mut said = Vec::new();
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
@@ -272,9 +316,9 @@ fn call(args: &[&str], engine: Option<&str>) -> Reading {
                 match option {
                     "--json" => json = Some(value.to_string()),
                     "--timeout-ms" => {}
-                    "--engine" => engine = Some(value.to_string()),
-                    "--address" => address = Some(value),
-                    "--port" => port = Some(value),
+                    "--engine" => to.engine = Some(value),
+                    "--address" => to.address = Some(value),
+                    "--port" => to.port = Some(value),
                     _ if !plain(value) => return Reading::Other,
                     _ => namespace = Some(value.to_string()),
                 }
@@ -285,17 +329,12 @@ fn call(args: &[&str], engine: Option<&str>) -> Reading {
             _ => return Reading::Other,
         }
     }
-    match (&engine, address, port) {
-        (None, address, Some(port)) => {
-            engine = Some(format!("ws://{}:{port}", address.unwrap_or("127.0.0.1")));
-        }
-        (_, None, None) => {}
-        // Which one of them says is not read.
-        _ => return Reading::Other,
-    }
+    let here = HERE
+        .get()
+        .map_or(iii_sdk::DEFAULT_ENGINE_URL, String::as_str);
     match function_id {
         // Another engine's functions are not this conversation's.
-        _ if engine.is_some_and(|engine| !is_this_engine(&engine)) => Reading::Other,
+        _ if !to.is(here) => Reading::Other,
         Some(function_id) => Reading::Call(Call {
             function_id,
             namespace,
