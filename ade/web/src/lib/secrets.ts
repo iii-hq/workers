@@ -85,8 +85,6 @@ export interface SecretMeta {
   store?: KeyStore
   /** Masked value; empty for an environment variable that is not set. */
   hint: string
-  /** Vault only. */
-  fingerprint?: string
   /** Env store: the env file's path (or the worker's environment) it is read from. */
   location?: string | null
   consumers: string[]
