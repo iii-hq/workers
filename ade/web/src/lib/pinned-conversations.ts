@@ -81,11 +81,17 @@ export function usePinnedConversations(): {
       latest.current = ids
       setPinnedIds(ids)
     }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PINNED_CONVERSATIONS_KEY)
+        read(loadPinnedConversationIds())
+    }
     readers.add(read)
     if (shown) read(shown)
     else shown = latest.current
+    window.addEventListener('storage', onStorage)
     return () => {
       readers.delete(read)
+      window.removeEventListener('storage', onStorage)
       if (readers.size === 0) shown = null
     }
   }, [])

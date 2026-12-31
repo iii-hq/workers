@@ -177,8 +177,14 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
       createdAt: 1,
       sender: { kind: 'session', sessionId: 's_1' },
       attachments: [
-        { id: 'a', name: 'shot.png', kind: 'image', attachmentId: 'img-1' },
-      ] as never,
+        {
+          id: 'a',
+          name: 'shot.png',
+          size: 1,
+          type: 'image/png',
+          attachmentId: 'img-1',
+        },
+      ],
     }
     const view = await render(chat({ messages: [sent] }), { items })
     const directions = [

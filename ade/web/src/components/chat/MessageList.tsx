@@ -553,6 +553,9 @@ export function resolveRegistrations(
   return out
 }
 
+const paddingBelow = (element: HTMLElement): number =>
+  Number.parseFloat(getComputedStyle(element).paddingBottom) || 0
+
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
@@ -962,8 +965,13 @@ export function MessageList({
     return rect.bottom > box.top && rect.top < box.bottom
   }, [])
 
+  /** The room under the last row while the list is not paused; more is
+   *  added while it is. Null until it was paused once. */
+  const roomBelowRef = useRef<number | null>(null)
   const transitionTailState = useCallback((next: TailScrollState) => {
     if (tailStateRef.current === next) return
+    if (next === 'paused' && containerRef.current)
+      roomBelowRef.current = paddingBelow(containerRef.current)
     tailStateRef.current = next
     setTailState(next)
   }, [])
@@ -1402,26 +1410,16 @@ export function MessageList({
  would push it up, out from under the pointer. With nothing left below, the
  list follows again. */
   const holdPlace = useCallback(() => {
-    const paddingBelow = () =>
-      containerRef.current
-        ? Number.parseFloat(
-            getComputedStyle(containerRef.current).paddingBottom,
-          ) || 0
-        : 0
-    const before = paddingBelow()
     cancelTailAnimation()
     transitionTailState('paused')
     requestAnimationFrame(() => {
       const container = containerRef.current
-      if (
-        container &&
-        // While paused the list has more room under its last row, which is
-        // nothing left to read.
-        tailDistanceFromBottom(container) - (paddingBelow() - before) <=
-          TAIL_REARM_DISTANCE_PX
-      ) {
+      if (!container) return
+      // The room a paused list adds under its last row is nothing left to read.
+      const room = paddingBelow(container)
+      const added = room - (roomBelowRef.current ?? room)
+      if (tailDistanceFromBottom(container) - added <= TAIL_REARM_DISTANCE_PX)
         transitionTailState('following')
-      }
     })
   }, [cancelTailAnimation, transitionTailState])
 

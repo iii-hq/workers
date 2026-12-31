@@ -3,7 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useChatListArrangement } from './chat-list-arrangement'
-import { usePinnedConversations } from './pinned-conversations'
+import {
+  PINNED_CONVERSATIONS_KEY,
+  savePinnedConversationIds,
+  usePinnedConversations,
+} from './pinned-conversations'
 
 type Reader = { pins: readonly string[]; archived: string[] } & Pick<
   ReturnType<typeof usePinnedConversations>,
@@ -70,4 +74,19 @@ it('reads the store again once nobody shows it any more', async () => {
   window.localStorage.clear()
   await show('list')
   expect(readers.list).toMatchObject({ pins: [], archived: [] })
+})
+
+// Prevents: a pin that overwrites the ones another tab set meanwhile.
+it('takes in what another tab pinned', async () => {
+  await show('list')
+  await both('list', 'a')
+  savePinnedConversationIds(['b', 'a'])
+  await act(async () => {
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: PINNED_CONVERSATIONS_KEY }),
+    )
+  })
+  await show('list', 'header')
+  await both('header', 'c')
+  expect(readers.list.pins).toEqual(['c', 'b', 'a'])
 })
