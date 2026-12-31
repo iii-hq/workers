@@ -19,6 +19,7 @@ import {
 } from '@iii-dev/native-ui'
 import { type Around, fileMenu, folderMenu, openFile } from '../actions'
 import type { Stored } from '../api'
+import { filesTo } from '../bring'
 import { type Row as Entry, type Folder, type Order, useFolder } from '../folder'
 import { nameOf, wayTo } from '../kinds'
 import { problemOf, type Remedy } from '../problem'
@@ -48,7 +49,7 @@ function Level(props: {
   }
   return (
     <Row height={-1}>
-      <Column width={280} height={-1}>
+      <Column width={280} height={-1} filesTo={filesTo(props.bucket, props.prefix)}>
         <Show
           when={!folder.failure()}
           fallback={<Trouble of={problemOf(folder.failure() ?? { code: '', message: '' }, props.bucket)} onDo={act} />}
@@ -67,6 +68,7 @@ function Level(props: {
                     icon={row.icon}
                     selected={row.selected}
                     chevron={row.folder}
+                    filesTo={row.to}
                     onPress={(it: Entry) => props.onPick(it, folder)}
                     onLongPress={(it: Entry) => props.onMenu(it, folder)}
                   />

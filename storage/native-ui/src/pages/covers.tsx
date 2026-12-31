@@ -19,6 +19,7 @@ import {
 } from '@iii-dev/native-ui'
 import { bucketMenu } from '../actions'
 import type { Bucket, Latest, LatestBucket } from '../api'
+import { filesTo } from '../bring'
 import { buckets, readBuckets, serviceOf } from '../latest'
 import { covers, inside, type Piece } from '../layout'
 import { type Nest, nest } from '../nest'
@@ -119,7 +120,7 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
     return `${countOf(files(), all())}${props.piece[2] * unit() > 260 ? ', the last one' : ','}`
   }
   return (
-    <Box height={height()} width={-1}>
+    <Box height={height()} width={-1} filesTo={failed() ? undefined : filesTo(c().name)}>
       <Show
         when={!failed() && c().files.length > 0}
         fallback={

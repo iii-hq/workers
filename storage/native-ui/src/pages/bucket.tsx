@@ -11,11 +11,13 @@ import {
   type NodeRef,
   Page,
   type PageRef,
+  Row,
   Scroll,
   Show,
   Spinner,
 } from '@iii-dev/native-ui'
-import { bucketMenu, openFolder } from '../actions'
+import { bucketMenu, findFile, openFolder } from '../actions'
+import { FIND_KEY, filesTo, Header } from '../bring'
 import { nameOf } from '../kinds'
 import { bucketOf, buckets, readBuckets, serviceOf, useWall } from '../latest'
 import { problemOf, type Remedy } from '../problem'
@@ -54,14 +56,20 @@ export function BucketPage(props: { page: PageRef }) {
       title={name}
       subtitle={about()}
       testTag="bucket"
+      shortcuts={[FIND_KEY]}
+      onShortcut={() => findFile(name)}
+      filesTo={problem() ? undefined : filesTo(name)}
       actions={
-        <IconButton
-          ref={more}
-          testTag="bucket-more"
-          icon="ellipsis"
-          label="More"
-          onPress={() => void bucketMenu(more ?? null, name, () => void wall.again())}
-        />
+        <Row gap={4} align="center">
+          <Header bucket={name} to={problem() ? undefined : filesTo(name)} />
+          <IconButton
+            ref={more}
+            testTag="bucket-more"
+            icon="ellipsis"
+            label="More"
+            onPress={() => void bucketMenu(more ?? null, name, () => void wall.again())}
+          />
+        </Row>
       }
       top={
         <Show when={!problem()}>
@@ -71,6 +79,7 @@ export function BucketPage(props: { page: PageRef }) {
                 <Chip
                   icon="folder"
                   text={`${nameOf(f.prefix)} ${grouped(f.files)}`}
+                  filesTo={filesTo(name, f.prefix)}
                   onPress={() => openFolder(name, f.prefix)}
                 />
               )}

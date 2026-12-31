@@ -37,6 +37,10 @@ export interface Shop {
   asked: { fn: string; ask: Record<string, unknown> }[]
   /** A function that fails: its worker's words, as it says them. */
   fails: Record<string, { code: string; message?: string; stage?: string }>
+  /** Buckets whose service refuses to list them. */
+  lost: string[]
+  /** Until then no answer of a search comes from that bucket. */
+  slow?: Record<string, Promise<void>>
   /** Until then no answer comes. */
   after?: Promise<void>
   /** For a page of a folder after its first: what it waits for. */
@@ -58,6 +62,7 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
     known: [],
     asked: [],
     fails: {},
+    lost: [],
     ...given,
   }
   const answers: Record<string, (ask: any) => unknown> = {
@@ -111,6 +116,27 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
               ),
             ],
         next_cursor: at + limit < objects.length ? String(at + limit) : null,
+      }
+    },
+    // As the worker: a thousand files a call, the words anywhere in the path and one in the name.
+    findObjects: async ({ bucket, text, cursor }: any) => {
+      await s.slow?.[bucket]
+      if (s.lost.includes(bucket)) {
+        throw new HostError('invocation_failed', 'handler error: {"code":"PROVIDER_AUTH_FAILED","message":"no"}')
+      }
+      const all = s.files.filter((f) => f.bucket === bucket)
+      const at = Number(cursor ?? 0)
+      const words = text.toLowerCase().split(' ')
+      const has = (key: string) =>
+        words.every((w: string) => key.toLowerCase().includes(w)) &&
+        words.some((w: string) => key.toLowerCase().split('/').pop()?.includes(w))
+      const part = all.slice(at, at + 1000)
+      const folders = [...new Set(part.map((f) => f.key.split('/').slice(0, -1).join('/')).filter((p) => p && has(p)))]
+      return {
+        objects: part.filter((f) => has(f.key)).map(({ bucket: _, ...o }) => o),
+        folders: folders.map((p) => `${p}/`),
+        looked: part.length,
+        next_cursor: at + 1000 < all.length ? String(at + 1000) : null,
       }
     },
     headObject: ({ bucket, key }: any) => s.files.find((f) => f.bucket === bucket && f.key === key),

@@ -63,6 +63,9 @@ export const openFile = (f: Stored) =>
     at: f.last_modified,
     type: f.content_type ?? null,
   })
+/** "Find a file", in `bucket` at first when the person is in one. */
+export const findFile = (bucket?: string) => void iii.nav.push('find', bucket === undefined ? {} : { bucket })
+
 export const openFolder = (bucket: string, prefix: string) => void iii.nav.push('folder', { bucket, prefix })
 
 async function rename(f: Stored, taken: (name: string) => boolean): Promise<boolean> {

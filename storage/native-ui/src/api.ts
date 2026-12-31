@@ -57,6 +57,14 @@ export interface Listed {
   next_cursor: string | null
 }
 
+/** What one call of a search found, and where the next one goes on; null at the end of the bucket. */
+export interface Found {
+  objects: Omit<Stored, 'bucket'>[]
+  folders: string[]
+  looked: number
+  next_cursor: string | null
+}
+
 const call = <T>(fn: string, payload: object = {}, timeoutMs?: number) =>
   iii.call<T>(`storage::${fn}`, payload as JsonObject, timeoutMs ? { timeoutMs } : undefined)
 
@@ -66,6 +74,8 @@ export const storage = {
   buckets: () => call<{ buckets: Bucket[] }>('listBuckets'),
   list: (bucket: string, prefix: string, cursor: string | null) =>
     call<Listed>('listObjects', { bucket, prefix, delimiter: '/', limit: 1000, ...(cursor ? { cursor } : {}) }),
+  find: (bucket: string, text: string, cursor: string | null) =>
+    call<Found>('findObjects', { bucket, text, ...(cursor ? { cursor } : {}) }),
   head: (bucket: string, key: string) =>
     call<{ size: number; etag: string; last_modified: string; content_type: string; uri?: string }>('headObject', {
       bucket,

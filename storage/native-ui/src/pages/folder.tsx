@@ -19,10 +19,11 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { type Around, choose, fileMenu, folderMenu, newFolder, openFile, openFolder } from '../actions'
+import { type Around, choose, fileMenu, findFile, folderMenu, newFolder, openFile, openFolder } from '../actions'
+import { FIND_KEY, filesTo, Header } from '../bring'
 import { type Row as Entry, type Folder, type Order, useFolder } from '../folder'
 import { nameOf } from '../kinds'
-import { bucketOf } from '../latest'
+import { bucketOf, buckets, readBuckets } from '../latest'
 import { problemOf, type Remedy } from '../problem'
 import { isWide, Trouble } from '../ui'
 import { ColumnsView } from './columns'
@@ -126,6 +127,7 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
                       title={row.name}
                       icon={row.icon}
                       selected={row.selected}
+                      filesTo={row.to}
                       onPress={press}
                       onLongPress={menu}
                       trailing={end(row)}
@@ -147,6 +149,8 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
 
 export function FolderPage(props: { page: PageRef }) {
   remember()
+  // A link opens a folder before any page asked for the buckets: whether this one is written to is in there.
+  if (!buckets()) void readBuckets()
   const bucket = String(props.page.params.bucket)
   /** The folder that the page is about: in columns, the deepest one open. */
   const [prefix, setPrefix] = createSignal(String(props.page.params.prefix ?? ''))
@@ -169,8 +173,12 @@ export function FolderPage(props: { page: PageRef }) {
       title={prefix() ? nameOf(prefix()) : bucket}
       subtitle={prefix() ? `${bucket}/${prefix()}` : undefined}
       subtitleMono
+      shortcuts={[FIND_KEY]}
+      onShortcut={() => findFile(bucket)}
+      filesTo={filesTo(bucket, prefix())}
       actions={
         <Row gap={4} align="center">
+          <Header bucket={bucket} to={filesTo(bucket, prefix())} />
           <Segmented
             testTag="as"
             compact

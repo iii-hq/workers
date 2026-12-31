@@ -1,6 +1,16 @@
 /** What is in a folder: read to its end a thousand at a time, sorted, as the rows of a List. */
-import { batch, createList, createSignal, type IconName, onCleanup } from '@iii-dev/native-ui'
-import { type Failure, failureOf, type Stored, storage } from './api'
+import {
+  batch,
+  createEffect,
+  createList,
+  createSignal,
+  type IconName,
+  iii,
+  onCleanup,
+  untrack,
+} from '@iii-dev/native-ui'
+import { CHANGED, type Failure, failureOf, type Stored, storage } from './api'
+import { filesTo } from './bring'
 import { sizeOf } from './files'
 import { kindOf, look, nameOf } from './kinds'
 
@@ -15,6 +25,8 @@ export interface Row {
   size: string
   at: number | null
   selected: boolean
+  /** A folder's: where files dropped on its row go. */
+  to: string | null
 }
 
 interface Entry {
@@ -25,6 +37,9 @@ interface Entry {
 }
 
 export const sortable = (name: string) => name.toLowerCase().replace(/\d+/g, (d) => d.padStart(12, '0'))
+
+/** Many files come one after another: the folder is read once they stop for this long. */
+const SETTLE = 700
 
 /** The most entries of a folder that the page reads. */
 const MOST = 20_000
@@ -63,6 +78,7 @@ export function useFolder(bucket: string, prefix: string) {
         size: '',
         at: null,
         selected: p === now,
+        to: filesTo(bucket, p) ?? null,
       })),
       ...entries.map(({ file, at }) => ({
         key: file.key,
@@ -72,6 +88,7 @@ export function useFolder(bucket: string, prefix: string) {
         size: sizeOf(file.size),
         at,
         selected: file.key === now,
+        to: null,
       })),
     ])
   }
@@ -122,7 +139,20 @@ export function useFolder(bucket: string, prefix: string) {
         })
     }
   }
-  void read()
+  // Read when it shows, and again when something of the bucket changed: an agent's file, one the person dropped here.
+  createEffect(() => {
+    if (!iii.env.visible || !iii.env.online) return
+    let settle: number | undefined
+    const leave = iii.on(CHANGED, { filters: { 'input.bucket': { $eq: bucket } } }, () => {
+      clearTimeout(settle)
+      settle = setTimeout(() => void read(), SETTLE)
+    })
+    onCleanup(() => {
+      clearTimeout(settle)
+      leave()
+    })
+    untrack(() => void read())
+  })
 
   return {
     rows,

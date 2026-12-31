@@ -9,6 +9,7 @@ import { file } from './message'
 import { BucketPage } from './pages/bucket'
 import { EditorPage } from './pages/editor'
 import { FilePage } from './pages/file'
+import { FindPage } from './pages/find'
 import { FolderPage } from './pages/folder'
 import { RootPage } from './pages/root'
 
@@ -19,6 +20,7 @@ defineApp({
     bucket: BucketPage,
     folder: FolderPage,
     file: FilePage,
+    find: FindPage,
     editor: { component: EditorPage, modal: true },
   },
   messages: [file],

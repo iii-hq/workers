@@ -7,6 +7,6 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf
 it('asks only for what this worker registers', () => {
   const main = read('../../src/main.rs')
   const asked = [...read('../src/api.ts').matchAll(/\bcall(?:<[\s\S]*?>)?\(\s*'(\w+)'/g)].map((m) => m[1])
-  expect(asked.length).toBe(14)
+  expect(asked.length).toBe(15)
   for (const fn of asked) expect(main, fn).toContain(`"storage::${fn}"`)
 })

@@ -16,7 +16,9 @@ import {
   Spinner,
 } from '@iii-dev/native-ui'
 import { Switch as Either } from 'solid-js'
+import { findFile } from '../actions'
 import { missing } from '../api'
+import { FIND_KEY, filesTo, Header } from '../bring'
 import { buckets, bucketsFailed, readBuckets, rememberBuckets, useWall } from '../latest'
 import { problemOf } from '../problem'
 import { Notice, Trouble } from '../ui'
@@ -57,11 +59,20 @@ export function RootPage() {
     <Page
       title="Storage"
       testTag="storage"
+      filesTo={filesTo()}
+      actions={
+        <Show when={(buckets()?.length ?? 0) > 0}>
+          <Row gap={4} align="center">
+            <Header to={filesTo()} />
+          </Row>
+        </Show>
+      }
       shortcuts={[
         { id: 'latest', keys: 'l', label: 'Latest' },
         { id: 'buckets', keys: 'b', label: 'Buckets' },
+        FIND_KEY,
       ]}
-      onShortcut={(id: string) => setReading(id === 'buckets' ? 'buckets' : 'latest')}
+      onShortcut={(id: string) => (id === 'find' ? findFile() : setReading(id === 'buckets' ? 'buckets' : 'latest'))}
       titleEnd={
         <Show when={!wall.off() && (buckets()?.length ?? 0) > 0}>
           <Segmented

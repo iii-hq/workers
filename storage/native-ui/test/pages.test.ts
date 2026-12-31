@@ -163,7 +163,8 @@ describe('a folder', () => {
     })
     await h.mount('folder', FOLDER)
     expect(h.prop('problem', 'title')).toBe(title)
-    expect(h.findAll({ type: 'Button' }).map((b) => b.props?.testTag)).toEqual(does)
+    const buttons = h.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag))
+    expect(buttons.filter((tag) => tag.startsWith('do-'))).toEqual(does)
     if (!does.includes('do-again')) return
     s.fails = {}
     await h.press('do-again')
