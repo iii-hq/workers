@@ -65,6 +65,35 @@ async fn what_a_person_does_an_agent_is_refused() {
     assert!(desk.around.saved.lock().unwrap().is_empty());
 }
 
+/// It carries no mark when another worker makes it, or a harness that forgot.
+#[tokio::test]
+async fn what_is_called_in_a_turn_is_its_agents() {
+    let desk = desk();
+    let canvas = desk.canvas().await;
+    let call = iii_sdk::InvocationCtx {
+        function_id: "canvas::delete".into(),
+        invocation_id: "i-1".into(),
+        caller: None,
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: Some("iii.session.id=s-2".into()),
+    };
+    for (function, ask) in [
+        ("canvas::delete", json!({ "canvas_id": canvas })),
+        // The canvas is of s-1.
+        (
+            "canvas::get",
+            json!({ "canvas_id": canvas, "session_id": "s-1" }),
+        ),
+    ] {
+        let refused = iii_sdk::scope(call.clone(), desk.refused(function, ask)).await;
+        assert_eq!(refused.code, codes::FORBIDDEN, "{function}");
+    }
+    desk.get(&canvas).await;
+}
+
 #[test]
 fn the_rules_say_the_same_as_the_worker() {
     for file in RULES {

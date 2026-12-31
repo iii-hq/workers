@@ -72,18 +72,20 @@ export function PermissionModePicker({
           ]}
         />
         {value === 'auto' ? (
-          <IconButton
-            label="Configure the Auto mode allowlist"
-            disabled={disabled}
-            onClick={() =>
-              openGeneralSettingsRow([
-                GENERAL_ANCHOR.allowlist,
-                GENERAL_ANCHOR.permissions,
-              ])
-            }
-          >
-            <Settings2 aria-hidden className="size-4" />
-          </IconButton>
+          <span className="composer-fold-extra inline-flex">
+            <IconButton
+              label="Configure the Auto mode allowlist"
+              disabled={disabled}
+              onClick={() =>
+                openGeneralSettingsRow([
+                  GENERAL_ANCHOR.allowlist,
+                  GENERAL_ANCHOR.permissions,
+                ])
+              }
+            >
+              <Settings2 aria-hidden className="size-4" />
+            </IconButton>
+          </span>
         ) : null}
       </span>
       <FullModeConfirmDialog
