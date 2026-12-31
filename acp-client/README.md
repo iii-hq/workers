@@ -225,6 +225,15 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 
 An agent that can reach the engine (`iii call`) can also change settings there, the chat's mode included.
 
+**iii's hooks come first.** An `on-pre-call` hook whose `harnesses` names the agent (`acp-codex`, `*`) is asked before a request is allowed, by a mode or by `auto_allow`, or shown as a card, and may refuse it. No hook approves a request.
+
+- **What the agent gets.** Its own "no", which carries no reason; a notice in the Chat says why. Codex often offers only a "no" that ends its turn.
+- **What the hook sees.** The call as the Chat names it: `agent::execute`, with `title`, `kind`, `locations` and `input`, and a command as one line in `command`. When Codex asks for the network, the host is in `title` alone.
+- **What no hook sees.** This covers only what the agent asks for. Codex doesn't ask in full access, for what stays inside its sandbox, or in Auto, where its own review decides. An agent's question (a form) isn't shown to hooks either, and Codex asks for the tools of an MCP server with such a form. Where a hook has to see every command, use a mode that asks, or another harness.
+- **"Don't ask again".** Where a hook covers the chat, a card has no "always" of the agent's own, since the agent would stop asking. A request whose every yes is such an "always" is refused, and the notice says so: Codex's for extra access, which holds for a whole answer at least. One picked before the hook was set stays in the agent's own rules.
+- **After a call.** An `on-post-call` hook whose `harnesses` names the agent is told of each call that ended, also of one the agent ran without asking: the call as above, and the text of its result as the Chat shows it, without pictures. It can only watch: the agent has gone on. A call that a hook refused isn't told.
+- **Time.** Hooks have 50 seconds in all in a turn and 2 between turns; the turn and its Stop don't wait for them. While the harness can't be asked the request is refused, after up to 30 seconds for one that restarts.
+
 ### Allow everything
 
 **Warning:** with `"auto_allow": true`, and by default in a chat on Full, an agent's permission requests are allowed with no card, so it runs commands and changes files on this computer as the worker's user with no approval from iii.

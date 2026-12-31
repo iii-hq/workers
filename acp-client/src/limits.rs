@@ -52,10 +52,10 @@ pub(crate) enum Said {
     Ask(Value),
 }
 
-/// The command a request asks to run, as a shell reads it: one text, or a
-/// list of words. `Some(None)` when it is neither.
-fn command_of(params: &Value) -> Option<Option<String>> {
-    match params.pointer("/toolCall/rawInput/command")? {
+/// The command a request's `tool_call` asks to run, as a shell reads it: one
+/// text, or a list of words. `Some(None)` when it is neither.
+pub(crate) fn command_of(tool_call: &Value) -> Option<Option<String>> {
+    match tool_call.pointer("/rawInput/command")? {
         Value::Null => None,
         Value::String(command) => Some(Some(command.clone())),
         Value::Array(words) => {
@@ -104,7 +104,7 @@ pub(crate) async fn say(host: &dyn Host, session_id: &str, params: &Value) -> Op
             "In this conversation a yes holds for one command.".into(),
         ));
     }
-    let Some(command) = command_of(params)? else {
+    let Some(command) = command_of(&params["toolCall"])? else {
         return Some(Said::Ask(Value::Null));
     };
     let payload = json!({"session_id": session_id, "command": command});

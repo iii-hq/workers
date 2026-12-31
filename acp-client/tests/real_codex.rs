@@ -449,6 +449,64 @@ async fn a_conversations_limits_decide_about_a_command_that_calls_iii() {
     lab.end().await;
 }
 
+/// Prevents: a command a hook of iii refuses running in a real Codex, and a
+/// "don't ask again" there after which no hook hears of the next one.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_of_iii_refuses_a_command_and_the_chat_says_why() {
+    let lab = Lab::new("").await;
+    let report = "harness::hook::report";
+    lab.host.answer_with(report, |payload| {
+        let command = payload["call"]["arguments"]["command"].as_str().unwrap();
+        let watched = !command.contains("unwatched");
+        let mut answer = json!({"observed": watched, "must_answer": watched});
+        if command.contains("refused") {
+            answer["decision"] = json!("deny");
+            answer["reason"] = json!("Run the tests first.");
+        }
+        Ok(answer)
+    });
+    for (turn, file, always) in [("t1", "unwatched", true), ("t2", "watched", false)] {
+        lab.model.will([
+            Step::Run(format!("touch {file}.txt")),
+            Step::Say("all done"),
+        ]);
+        lab.start(turn, "do it").await;
+        let card = lab.answer(turn, YES).await;
+        let labels = card["request"]["questions"][0]["options"].to_string();
+        assert_eq!(labels.contains("ask again"), always, "{file}: {labels}");
+        assert_eq!(lab.ended(turn).await["status"], "completed");
+        assert!(lab.folder.join(format!("{file}.txt")).exists(), "{file}");
+    }
+
+    lab.model
+        .will([Step::Run("touch refused.txt".into()), Step::Say("fine")]);
+    lab.start("t3", "and this").await;
+    lab.ended("t3").await;
+    assert!(!lab.folder.join("refused.txt").exists());
+    let wrote = lab.wrote("t3");
+    assert!(wrote.contains("Run the tests first."), "{wrote}");
+    let calls = lab.host.calls();
+    let mut cards = calls.iter().filter(|(id, _)| id == "harness::ask::open");
+    assert!(cards.all(|(_, card)| card["turn_id"] != "t3"), "no card");
+    let asked = calls.iter().filter(|(id, _)| id == report);
+    let asked: Vec<Value> = asked
+        .map(|(_, call)| call["call"]["arguments"]["command"].clone())
+        .collect();
+    // As a person would write them in a hook, without Codex's shell.
+    assert_eq!(
+        asked,
+        ["unwatched", "watched", "refused"].map(|name| format!("touch {name}.txt"))
+    );
+
+    // And the chat goes on.
+    lab.model.will([Step::Say("still here")]);
+    lab.start("t4", "hello").await;
+    assert_eq!(lab.ended("t4").await["status"], "completed");
+    assert!(lab.wrote("t4").contains("still here"));
+    lab.end().await;
+}
+
 #[ignore = "needs a real Codex, see the top of the file"]
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_ends_the_turn_and_the_command_that_runs() {

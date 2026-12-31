@@ -3184,7 +3184,7 @@ run a changed call or wait for a release. The worker says how long it can wait
 and its `on_error` decides. The input is the one of an iii chat plus `harness`
 and, for a call of the agent's own sub-agent, `subagent { id, name? }`;
 `limited` is set as in an iii chat; `step`, `depth` and `agent_id` are absent,
-and the ids are the transcript's (`claude-code::Bash`).
+and the ids are the transcript's (`claude-code::Bash`, `agent::execute`).
 
 An `on-post-call` observer takes `harnesses` the same way and is told of the calls
 that ended there, those its agent ran without asking included. The agent has read
@@ -3204,8 +3204,9 @@ What a hook can do differs by harness, and each says it in its description's
 reported by the harness's worker, and one with an empty `can` is only told. A
 description that names a `pre` point it cannot refuse at has that point left out.
 `only_when_asked: true` says that the hook is asked only about the calls the agent
-asks permission for, by its own mode and rules: what such an agent runs without
-asking no hook sees. Where a hook has to see every call, pick a mode in which the
+asks permission for, by its own mode and rules, as with acp-client's agents: what
+such an agent runs without asking (Codex in full access, in Auto or inside its
+sandbox) no hook sees. Where a hook has to see every call, pick a mode in which the
 agent asks, or a harness without that mark.
 
 `must_answer` in the answer says that a hook of this chat refuses when it fails.
