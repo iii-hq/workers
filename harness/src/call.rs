@@ -317,7 +317,7 @@ fn content_json(content: &[ContentBlock]) -> Option<Value> {
 /// Compact one model-visible contract item in place, dropping what carries
 /// no calling contract: response-side schemas (the model reads results, it
 /// never constructs them), the registry bookkeeping (`metadata`,
-/// `observer_count`, `worker_name`), and JSON-Schema boilerplate
+/// `observer_count`, `sealed`, `worker_name`), and JSON-Schema boilerplate
 /// inside the request schema (`$schema`, `title`, `default: null`, and
 /// `definitions` referenced exactly once, which are inlined at their `$ref`).
 /// The id, `namespace`, property names, types, `required`, `enum`, real
@@ -333,6 +333,7 @@ fn compact_contract(item: &mut Value) -> bool {
         "response_format",
         "metadata",
         "observer_count",
+        "sealed",
         "worker_name",
         "$schema",
         "title",
@@ -2953,6 +2954,8 @@ mod tests {
             "description": "Does the thing.",
             "namespace": "default",
             "worker_name": "worker",
+            "observer_count": 0,
+            "sealed": false,
             "metadata": { "k": "v" },
             "response_schema": { "type": "object" },
             "request_schema": {

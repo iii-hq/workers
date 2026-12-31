@@ -834,6 +834,85 @@ async fn a_member_comes_with_an_account_next_to_one_with_an_invite() {
     assert_eq!(code(refused), "NOT_A_MEMBER", "whatever acme says");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_is_found_by_the_account_and_looking_puts_nobody_on_it() {
+    let Some(binaries) = binaries().map(Arc::new) else {
+        return;
+    };
+    // Their doors are the engines' own, as on a computer of iii cloud.
+    let (server, empty, mac, laptop, plain) = tokio::join!(
+        Machine::boot(&binaries, "acme"),
+        Machine::boot(&binaries, "acme"),
+        Machine::boot(&binaries, ""),
+        Machine::boot(&binaries, ""),
+        Machine::boot(&binaries, ""),
+    );
+    let refused = plain.ask("identity::servers::find", json!({})).await;
+    assert_eq!(code(refused), "NO_ACCOUNT");
+    let setup = json!({ "name": "clara", "url": server.url });
+    server.get("identity::team::setup", setup).await;
+    let [dead] = free_ports();
+    let places = json!({ "servers": [
+        { "url": format!("ws://127.0.0.1:{dead}"), "name": "asleep" },
+        { "url": empty.url, "name": "no-team" },
+        { "url": server.url, "name": "team-box" },
+    ] });
+    let mut accounts = vec![provider(&server, ""), provider(&empty, "")];
+    for machine in [&mac, &laptop] {
+        let (acme, places) = (provider(machine, "bia"), places.clone());
+        acme.register_function(
+            "identity-acme::servers",
+            RegisterFunction::new(move |_: Value| Ok::<_, Error>(places.clone())),
+        );
+        accounts.push(acme);
+        until("the provider answers", async || {
+            machine
+                .ask("identity-acme::servers", json!({}))
+                .await
+                .is_ok()
+        })
+        .await;
+    }
+
+    let host = server.url.trim_start_matches("ws://");
+    let mut team = json!({
+        "server": host, "url": server.url, "computer": "team-box", "host": "clara", "name": null, "left": false,
+    });
+    let found = mac.get("identity::servers::find", json!({})).await;
+    assert_eq!(found["teams"], json!([team]));
+    let there = server.get("identity::team::get", json!({})).await;
+    assert_eq!(there["members"], json!([]), "who looks is not on the team");
+    for (having, teams) in [("identity::team::get", 1), ("chat-server::status", 0)] {
+        let found = mac
+            .get("identity::servers::find", json!({ "having": having }))
+            .await;
+        assert_eq!(found["teams"].as_array().unwrap().len(), teams, "{having}");
+    }
+
+    mac.get("identity::join", json!({ "url": server.url }))
+        .await;
+    let found = mac.get("identity::servers::find", json!({})).await;
+    assert_eq!(found["teams"], json!([]), "this machine is on it");
+    team["name"] = json!("bia");
+    let found = laptop.get("identity::servers::find", json!({})).await;
+    assert_eq!(found["teams"], json!([team]), "their other machine is told");
+
+    mac.get("identity::leave", json!({ "server": host })).await;
+    let found = mac.get("identity::servers::find", json!({})).await;
+    let mut gone = team.clone();
+    gone["left"] = json!(true);
+    assert_eq!(found["teams"], json!([gone]), "only where they left it");
+    let unasked = json!({ "url": server.url, "unasked": true });
+    let refused = mac.ask("identity::join", unasked).await.unwrap_err();
+    assert_eq!(refused.code(), Some("LEFT_HERE"));
+
+    server
+        .get("identity::member::remove", json!({ "who": "bia" }))
+        .await;
+    let found = laptop.get("identity::servers::find", json!({})).await;
+    assert_eq!(found["teams"], json!([]), "an admin took them off");
+}
+
 /// A plain request of a browser, and what it gets.
 async fn browse(address: &str, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

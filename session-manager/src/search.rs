@@ -13,7 +13,8 @@
 //! - **fuzzy**: a typo away (`stremline` finds `streamline`): one edit for
 //!   words of four to seven characters, two from eight, the first letter
 //!   always right. Shorter words never match fuzzily — `cat` would find
-//!   half the dictionary. Neither does a number: `2616` is not `2617`.
+//!   half the dictionary. Neither does a word of digits only: `2616`
+//!   is not `2617`.
 //!
 //! Accents don't count (`cafe` finds `café` and the other way round), an
 //! umlaut may be spelled out (`ueber` finds `über`), and Chinese, Japanese or
@@ -24,6 +25,11 @@
 //! anything looser; newest first inside a tier. Content hits carry a
 //! snippet of the best message with the matched words marked, offsets in
 //! UTF-16 code units so a browser can slice the string directly.
+//!
+//! A query that is one pull request reference (`#12`, `owner/repo#12` or its
+//! link) finds the chats that pull request belongs to (see
+//! [`pull_request`]). Any other query also finds the chats whose branch it
+//! names (see [`branch`]).
 //!
 //! An `origin` filter (see [`match_scoped`]) narrows a session to the
 //! messages a stamp covers: an assistant message by its own entry
@@ -41,6 +47,12 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
+
+mod branch;
+mod pull_request;
+
+use pull_request::{ChatPullRequests, PullRequest, Reference, links_in};
+pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
 
 /// How strongly one query word matched one transcript word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +83,27 @@ struct DocMessage {
     /// shared with the assistant message it comes from. `None` for a
     /// message no stamp covers.
     stamp: Option<Arc<JsonMap>>,
+}
+
+impl DocMessage {
+    /// The message around `anchor` (see [`snippet_of`]) of its `text`, with what `hit`
+    /// names of its words marked.
+    fn snippet(
+        &self,
+        text: &str,
+        anchor: Range<usize>,
+        hit: impl Fn(&str) -> Vec<Range<usize>>,
+    ) -> Snippet {
+        let (text, ranges) = snippet_of(text, anchor, hit);
+        Snippet {
+            entry_id: self.entry_id.to_string(),
+            role: self.role,
+            text,
+            ranges,
+            created_at: Some(self.created_at),
+            origin: None,
+        }
+    }
 }
 
 /// Every distinct lowercase word of a text, sorted, a line each. It is only
@@ -136,6 +169,8 @@ pub struct SearchDoc {
     texts: Option<Texts>,
     /// Every distinct lowercase word across `messages`.
     vocabulary: Vocabulary,
+    /// The pull requests the transcript names.
+    pull_requests: Arc<ChatPullRequests>,
 }
 
 /// The other ways to write a word that isn't plain ASCII.
@@ -267,7 +302,7 @@ impl SearchDoc {
             })
             .sum();
         let texts = self.texts.as_ref().map_or(0, |texts| texts.0.len());
-        (messages + texts + self.vocabulary.0.len()) as u64
+        (messages + texts + self.vocabulary.0.len() + self.pull_requests.heap_bytes()) as u64
     }
 
     pub fn has_texts(&self) -> bool {
@@ -313,14 +348,21 @@ fn json_heap(value: &serde_json::Value) -> usize {
 /// Builds a [`SearchDoc`] from a session's entries fed in any order, in
 /// chunks, so a reader can stream a large session through it instead of
 /// holding every entry at once. Of each entry it keeps only what the doc
-/// needs: the text of user and assistant messages and, for the stamps (see
-/// [`SearchDocBuilder::finish`]), each entry's parent, kind and timestamp.
+/// needs: the text of user and assistant messages, the pull requests it names
+/// and, for the stamps (see [`SearchDocBuilder::finish`]), each entry's parent,
+/// kind and timestamp.
 #[derive(Default)]
 pub struct SearchDocBuilder {
     nodes: HashMap<String, Node>,
     messages: Vec<DocMessage>,
     /// The messages' texts, one after the other.
     texts: String,
+    pull_requests: ChatPullRequests,
+    /// The pull requests each message links, by its entry: `texts` lacks the addresses
+    /// behind a link's words.
+    linked: HashMap<Box<str>, Vec<PullRequest>>,
+    /// The calls of `github::pr::create` by the entry that makes them.
+    create_calls: HashMap<String, Vec<String>>,
 }
 
 /// What the stamps need of one entry.
@@ -349,6 +391,12 @@ impl SearchDocBuilder {
             kind: NodeKind::Other,
         };
         self.nodes.insert(id.to_string(), node);
+    }
+
+    /// The calls in the entry `id` that create a pull request. Their results
+    /// say which: the only ones a doc is built from.
+    pub fn create_calls(&self, id: &str) -> &[String] {
+        self.create_calls.get(id).map_or(&[], Vec::as_slice)
     }
 
     pub fn add(&mut self, entry: &SessionEntry) {
@@ -381,8 +429,17 @@ impl SearchDocBuilder {
         };
         let (role, content) = match message.as_ref() {
             AgentMessage::User { content, .. } => (SnippetRole::User, content),
-            AgentMessage::Assistant { content, .. } => (SnippetRole::Assistant, content),
-            _ => return,
+            AgentMessage::Assistant { content, .. } => {
+                let calls = pull_request::create_calls(content);
+                if !calls.is_empty() {
+                    self.create_calls.insert(id.clone(), calls);
+                }
+                (SnippetRole::Assistant, content)
+            }
+            other => {
+                self.pull_requests.add_created(other, *timestamp);
+                return;
+            }
         };
         let text = content
             .iter()
@@ -395,6 +452,18 @@ impl SearchDocBuilder {
             .join("\n");
         if text.trim().is_empty() {
             return;
+        }
+        let linked: Vec<PullRequest> = content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .flat_map(links_in)
+            .map(|(pull_request, _)| pull_request)
+            .collect();
+        if !linked.is_empty() {
+            self.linked.insert(id.as_str().into(), linked);
         }
         let start = self.texts.len();
         self.texts.push_str(&text);
@@ -457,10 +526,15 @@ impl SearchDocBuilder {
             message.stamp = stamps.get(&*message.entry_id).cloned().flatten();
         }
         let texts = &self.texts;
+        let (mut pull_requests, mut linked) = (self.pull_requests, self.linked);
+        for (index, message) in messages.iter().enumerate() {
+            pull_requests.add_said(linked.remove(&*message.entry_id).unwrap_or_default(), index);
+        }
         SearchDoc {
             vocabulary: Vocabulary::of(messages.iter().map(|m| &texts[m.text.clone()])),
             texts: Some(Texts::pack(texts)),
             messages: messages.into(),
+            pull_requests: Arc::new(pull_requests),
         }
     }
 }
@@ -766,19 +840,31 @@ fn address_len(rest: &str) -> Option<usize> {
 /// Ranking tiers, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
+    /// The query names a pull request this session created.
+    PullRequestCreated,
+    /// The query names a pull request this session only names.
+    PullRequestMentioned,
+    /// The query, of several words, is the name of this session's branch.
+    Branch,
     /// The title holds the query as typed, but for case and accents.
-    TitlePhrase = 0,
+    TitlePhrase,
     /// Every word starts a title word.
-    TitleWords = 1,
+    TitleWords,
     /// Every word is in the title, some only with a typo.
-    TitleFuzzy = 2,
+    TitleFuzzy,
     /// One message holds the query's words in order.
-    ContentPhrase = 3,
+    ContentPhrase,
+    /// The query, of several words, is a start or a part of this session's
+    /// branch.
+    BranchPart,
     /// One message holds every word (exact or prefix).
-    ContentWords = 4,
+    ContentWords,
     /// Every word is somewhere — spread over messages or the title, or
     /// with a typo.
-    ContentLoose = 5,
+    ContentLoose,
+    /// The query's single word is this session's branch or starts a word in
+    /// it.
+    BranchWord,
 }
 
 /// A half-open `[start, end)` range in UTF-16 code units.
@@ -815,8 +901,12 @@ pub struct DocMatch {
     pub snippet: Option<Snippet>,
     /// How many messages hold every query word as a whole word or a word's
     /// start (typo matches are not counted); absent when the title alone
-    /// answered the query.
+    /// or the pull request answered the query.
     pub match_count: Option<u32>,
+    /// The pull request the query names, when it is one of this session's.
+    pub pull_request: Option<PullRequestHit>,
+    /// This session's branch, when that is what the query found.
+    pub branch: Option<String>,
 }
 
 /// A parsed query: its words and the phrase they make.
@@ -825,6 +915,9 @@ pub struct Query {
     terms: Vec<Word>,
     /// Lowercase and without accents.
     phrase: String,
+    /// The pull request the whole query names; `terms` and `phrase` are then
+    /// its short form (`owner/repo#12` for a link).
+    reference: Option<Reference>,
 }
 
 /// The longest query accepted, in characters. A search box query is a few
@@ -842,6 +935,9 @@ impl Query {
         if text.chars().count() > MAX_QUERY_CHARS {
             return Err(format!("query is longer than {MAX_QUERY_CHARS} characters"));
         }
+        let reference = Reference::parse(text);
+        let short = reference.as_ref().map(Reference::short);
+        let text = short.as_deref().unwrap_or(text);
         let terms: Vec<Word> = words(text)
             .into_iter()
             .map(|(start, end)| Word::new(&text[start..end]))
@@ -855,6 +951,7 @@ impl Query {
         Ok(Some(Self {
             phrase: plain(&text.trim().to_lowercase()),
             terms,
+            reference,
         }))
     }
 
@@ -993,6 +1090,8 @@ fn match_messages<'a>(
             title_ranges,
             snippet: None,
             match_count: None,
+            pull_request: None,
+            branch: None,
         });
     }
 
@@ -1056,27 +1155,21 @@ fn match_messages<'a>(
                 let part = query.parts(&text[s..e]).swap_remove(0);
                 s + part.start..s + part.end
             });
-        let (text, ranges) = snippet_of(text, anchor, |word| {
+        message.snippet(text, anchor, |word| {
             if lookup(word).iter().any(Option::is_some) {
                 query.parts(word)
             } else {
                 Vec::new()
             }
-        });
-        Snippet {
-            entry_id: message.entry_id.to_string(),
-            role: message.role,
-            text,
-            ranges,
-            created_at: Some(message.created_at),
-            origin: None,
-        }
+        })
     });
     Some(DocMatch {
         tier,
         title_ranges,
         snippet,
         match_count: Some(match_count),
+        pull_request: None,
+        branch: None,
     })
 }
 
@@ -1537,6 +1630,7 @@ mod tests {
             messages: found.into(),
             vocabulary: Vocabulary::of(messages.iter().map(|(text, _)| *text)),
             texts: Some(Texts::pack(&texts)),
+            ..SearchDoc::default()
         }
     }
 
