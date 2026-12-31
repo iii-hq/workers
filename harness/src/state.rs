@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 16] = [
+const PRIVATE_SCOPES: [&str; 17] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1025,6 +1025,9 @@ const PRIVATE_SCOPES: [&str; 16] = [
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
     crate::said::SCOPE,
+    // How many sub-agents a tree started: an agent that could write it would
+    // start more without the person's yes.
+    crate::subagent::day_count::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
 ];
@@ -1043,6 +1046,7 @@ fn is_written_whole(scope: &str) -> bool {
             crate::ask_store::SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
+                | crate::subagent::day_count::SCOPE
                 | crate::chat_key::SCOPE
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
@@ -1135,6 +1139,9 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// The chat whose agent sent it; absent when none is known to have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
     /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
@@ -1873,6 +1880,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -1925,6 +1933,7 @@ mod tests {
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
+            crate::subagent::day_count::SCOPE,
             crate::background::SCOPE,
         ] {
             assert!(

@@ -7,6 +7,8 @@
 //! parent created an observer of its own in that turn. The `ParentLink` serves event filters, console nesting
 //! and the stop cascade.
 
+pub mod day_count;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -231,7 +233,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    Box::pin(seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -1096,7 +1098,8 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
+    // Boxed: what seeds a child is deep enough by itself.
+    let delivered = Box::pin(send::deliver(
         deps,
         cfg,
         &child_session_id,
@@ -1107,6 +1110,7 @@ async fn seed_child(
             message: &task,
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
@@ -1116,7 +1120,7 @@ async fn seed_child(
             budget_ledger: None,
             voice: None,
         },
-    )
+    ))
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
@@ -1656,6 +1660,7 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),

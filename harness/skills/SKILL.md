@@ -70,7 +70,8 @@ is optional; without it no call is held and every allowed call runs un-gated.
   progress, so calling them out of band corrupts the turn record.
 - An in-run agent cannot start turns: `send` / `run` / `turn` / `stop` are denied
   to the model by policy. `harness::spawn` is the only turn-starter an agent calls,
-  and it self-enforces depth, fan-out, and policy subsetting. An observer never
+  and it self-enforces depth, fan-out, and policy subsetting; past
+  `max_children_per_day` in a chat it waits for the person. An observer never
   starts an agent: an agent observes with `harness::observe` to be notified (or
   to have a plain function called), and spawns from the turn the notification
   starts.
@@ -413,10 +414,10 @@ harness::observe {
 Or watch what the work writes. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply notifies you as
 `[notification] child <name> finished: …`. If you created another observer that notifies you in that
-turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end notifies you, as
-`[notification] child ended: …`. A cancelled child never does. Each report ends with
-the other children still running and, once none is, any observer of yours still active. A report that would
-bring the final reply notifies you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed`, `max_turns` or stopped end notifies you, as
+`[notification] child ended: …`. One you stop or delete yourself sends none. Each report ends with
+the other children still running and, once none is, any observer of yours still active. A child may take longer
+than 6 h: its report still comes. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
 key with a deadline before you `harness::spawn` it, so a fast child cannot
 finish unobserved:

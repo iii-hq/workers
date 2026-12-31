@@ -474,9 +474,16 @@ async fn fire(
     }
 
     let now = AgentMessage::now_ms();
-    if binding.is_exhausted(now) {
-        return Ok(stop_spent(deps, &binding, "binding already spent").await);
-    }
+    let binding = if binding.is_exhausted(now) {
+        // An ending can come between a report's deadline and the timer of it.
+        match crate::bindings::expiry::move_deadline(deps, &binding, now).await {
+            Ok(Some(moved)) => moved,
+            Ok(None) => return Ok(stop_spent(deps, &binding, "binding already spent").await),
+            Err(error) => return Ok(DeliverResult::stopped("store", error.to_string())),
+        }
+    } else {
+        binding
+    };
 
     // A child report's event only points at an ending: the gate rebuilds the report.
     let event = match crate::child_report::gate(deps, &binding, event).await {

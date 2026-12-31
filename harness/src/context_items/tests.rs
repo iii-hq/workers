@@ -205,6 +205,33 @@ fn lists_attached_and_tool_images_newest_first() {
     assert_eq!(attachments[0].size, Some(10));
 }
 
+/// Prevents: a picture or file another chat's agent sent listed as the
+/// person's own.
+#[test]
+fn what_another_chat_sent_was_not_sent_by_the_person() {
+    let directions = |sender: Value| {
+        let mut message = json!({ "entry_id": "u1", "message": {
+            "role": "user", "timestamp": 1,
+            "content": [
+                { "type": "text", "text": "look" },
+                { "type": "image", "mime": "image/png", "data": "", "attachment_id": "a1" },
+                { "type": "file", "attachment_id": "a2", "name": "notes.md",
+                  "mime": "text/markdown", "size": 10 },
+            ],
+        }});
+        message["sender"] = sender;
+        let (_, _, attachments, images, _) = lists(&[message], json!({}));
+        (
+            attachments[0].direction.clone(),
+            images[0].direction.clone(),
+        )
+    };
+    let chat = json!({ "kind": "session", "session_id": "s_2", "title": "Fix login bug" });
+    let both = |direction: &str| (direction.to_string(), direction.to_string());
+    assert_eq!(directions(chat), both("received"));
+    assert_eq!(directions(Value::Null), both("sent"));
+}
+
 /// collectChatFiles: attached files are sent; a file the agent wrote outside
 /// the working folder is received; one inside it, a failed write, or a
 /// sandbox write is not listed.

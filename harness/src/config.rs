@@ -51,6 +51,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_children")]
     pub max_children: u32,
 
+    /// How many new sub-agent chats one chat and everything below it start
+    /// in 24 hours before the person is asked for more; 0 never asks. Left
+    /// out of the stored entry while it is the default, as `autocompact`: an
+    /// older harness would not boot on it.
+    #[serde(
+        default = "default_max_children_per_day",
+        skip_serializing_if = "is_default_max_children_per_day"
+    )]
+    pub max_children_per_day: u32,
+
     /// Output-contract validation retries before a best-effort finalise.
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
@@ -586,6 +596,12 @@ fn default_max_children() -> u32 {
     // while the guard still stops runaways.
     8
 }
+fn default_max_children_per_day() -> u32 {
+    60
+}
+fn is_default_max_children_per_day(limit: &u32) -> bool {
+    *limit == default_max_children_per_day()
+}
 fn default_max_validation_retries() -> u32 {
     2
 }
@@ -723,6 +739,7 @@ impl Default for WorkerConfig {
             default_pending_timeout_ms: default_pending_timeout_ms(),
             max_depth: default_max_depth(),
             max_children: default_max_children(),
+            max_children_per_day: default_max_children_per_day(),
             max_validation_retries: default_max_validation_retries(),
             max_transient_resumes: default_max_transient_resumes(),
             max_result_bytes: default_max_result_bytes(),
@@ -810,6 +827,7 @@ mod tests {
         assert_eq!(cfg.default_max_turns, 500);
         assert_eq!(cfg.max_depth, 3);
         assert_eq!(cfg.max_children, 8);
+        assert_eq!(cfg.max_children_per_day, 60);
         assert_eq!(cfg.max_transient_resumes, 3);
         assert_eq!(cfg.max_result_bytes, 262_144);
         assert!(cfg.prompt_cache_sections);
@@ -819,6 +837,20 @@ mod tests {
         assert_eq!(cfg.folders_file_path, "data/harness-folders.json");
         assert!(cfg.descriptions.agent_writes);
         assert_eq!(cfg.autocompact.mode, AutocompactMode::Off);
+    }
+
+    // Prevents: a setting nobody changed, stored, that keeps an older harness
+    // (`deny_unknown_fields`) from booting after a rollback.
+    #[test]
+    fn the_default_day_limit_is_not_stored() {
+        let json = WorkerConfig::default().to_json();
+        assert!(json.get("max_children_per_day").is_none(), "{json}");
+        for limit in [0, 200] {
+            let set = serde_json::json!({ "max_children_per_day": limit });
+            let set = WorkerConfig::from_json(&set).unwrap();
+            assert_eq!(set.max_children_per_day, limit);
+            assert_eq!(set.to_json()["max_children_per_day"], limit);
+        }
     }
 
     /// The default stays out of the stored entry: a harness older than 1.13

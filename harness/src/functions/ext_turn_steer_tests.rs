@@ -8,7 +8,7 @@ const TURN: &str = "cc-steer::harness::turn";
 
 /// A harness that declares `steer`, as provider-claude-code's does, for
 /// session `s1`.
-async fn steering_harness() -> Stack {
+pub(super) async fn steering_harness() -> Stack {
     let stack = Stack::new()
         .await
         .with_registry(&[
@@ -216,6 +216,7 @@ async fn a_turn_being_stopped_takes_nothing_in() {
             turn_id: Some(first.turn_id.clone()),
             ..Default::default()
         },
+        None,
         60_000,
     )
     .await

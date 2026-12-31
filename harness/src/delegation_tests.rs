@@ -796,20 +796,91 @@ async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
     );
 }
 
-// Prevents: a stopped or deleted child speaking to its parent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancelled_child_never_speaks() {
-    let stack = stack().await;
-    let child = started(spawn(&stack, task(json!({}))).await);
-    end(&stack, &child, ReportStatus::Cancelled, None).await;
+/// What the parent reads once the cancelled `child` ended; `None`: nothing.
+async fn told_of_the_cancel(stack: &Stack, child: &ChildIds) -> Option<String> {
+    end(stack, child, ReportStatus::Cancelled, None).await;
     let record = stack.record(&child.session_id).await;
     let event = crate::child_report::foreign_ended(&record, true).unwrap();
-    let report = binding(&stack).await;
+    let report = binding(stack).await;
+    let text = crate::child_report::gate(&stack.deps, &report, json!(event)).await;
+    text.ok()?.as_str().map(str::to_string)
+}
+
+async fn stop_child(stack: &Stack, child: &ChildIds) {
+    let req = crate::functions::stop::StopRequest {
+        session_id: child.session_id.clone(),
+        ..Default::default()
+    };
+    let answer = crate::functions::stop::handle(&stack.deps, req).await;
+    assert!(answer.unwrap().stopping);
+}
+
+// Prevents: a parent never notified because the person stopped its sub-agent in
+// another harness; also when the harness restarted before the turn ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_the_person_stopped_is_told_to_its_parent() {
+    let mut stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    write_reply(&stack, &child.session_id, "Half of it.");
+    stop_child(&stack, &child).await;
+    stack.deps.cancels = Default::default();
+    let text = told_of_the_cancel(&stack, &child).await.expect("it speaks");
+    let turn = &child.turn_id;
     assert!(
-        crate::child_report::gate(&stack.deps, &report, json!(event))
-            .await
-            .is_err()
+        text.starts_with(&format!(
+            "[notification] child ended: session s-new (turn {turn}) status=cancelled. Coder was \
+             stopped and did not finish its task. Its last reply, quoted below"
+        )),
+        "{text}"
     );
+    assert!(text.contains("<sub_agent_reply>\nHalf of it.\n</sub_agent_reply>\nIt was stopped"));
+}
+
+// Prevents: a child that was cancelled by no stop, stopped with its parent, or
+// deleted, speaking to its parent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_not_stopped_alone_is_silent() {
+    let stack_1 = stack().await;
+    let child = started(spawn(&stack_1, task(json!({}))).await);
+    assert_eq!(told_of_the_cancel(&stack_1, &child).await, None);
+
+    // The parent's stop drops the report first; here that failed.
+    let stack_2 = stack().await;
+    let child = started(spawn(&stack_2, task(json!({}))).await);
+    let asked_at = stack_2.deps.cancels.tick(None);
+    stack_2.deps.cancels.note_stop("p", asked_at + 1, None);
+    stop_child(&stack_2, &child).await;
+    assert_eq!(told_of_the_cancel(&stack_2, &child).await, None);
+
+    let stack_3 = stack().await;
+    let child = started(spawn(&stack_3, task(json!({}))).await);
+    let guard = crate::functions::delete_session_tree::GUARDS;
+    let tombstone = (
+        (guard.to_string(), child.session_id.clone()),
+        json!("delete_s-new"),
+    );
+    stack_3.data.lock().unwrap().state.extend([tombstone]);
+    stack_3.deps.liveness.invalidate();
+    stop_child(&stack_3, &child).await;
+    assert_eq!(told_of_the_cancel(&stack_3, &child).await, None);
+}
+
+// Prevents: the result of a sub-agent in another harness lost because it took
+// more than six hours.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_waits_on_while_the_child_works() {
+    use crate::child_report::{EXPIRY_MS, next_deadline};
+    let stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    let report = binding(&stack).await;
+    let now = report.lifecycle.expires_at.unwrap();
+    let next = next_deadline(&stack.deps, &report, now).await.unwrap();
+    assert_eq!(next, Some(now + EXPIRY_MS));
+    end(&stack, &child, ReportStatus::Completed, None).await;
+    let ended_at = stack.record(&child.session_id).await.ended_at.unwrap();
+    let long_after = ended_at + EXPIRY_MS;
+    let next = next_deadline(&stack.deps, &report, long_after).await;
+    assert_eq!(next.unwrap(), None);
 }
 
 /// The parent's next turn spawns into `s-new` again, the session's

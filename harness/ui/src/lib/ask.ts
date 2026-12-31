@@ -346,6 +346,113 @@ export async function readAskEntry(
   return null
 }
 
+/** `deliver_to` of the card a `harness::spawn` past the day's limit waits on. */
+const HELD_SPAWN = 'harness::spawn'
+
+/** The call of a spawn that runs. Call ids are unique in their chat only. */
+export type SpawnCall = { callId: string; sessionId?: string }
+
+/**
+ * The open card a held spawn waits on. The harness opens it itself, so no
+ * `harness::ask` call in the chat carries it. `null` when there is none.
+ */
+export async function readHeldSpawn(
+  iii: Pick<Host['iii'], 'call'>,
+  { callId, sessionId }: SpawnCall,
+): Promise<AskView | null> {
+  let cursor: string | undefined
+  do {
+    const reply = await iii.call(
+      'harness::ask::list',
+      { state: 'open', limit: 200, ...(cursor ? { cursor } : {}) },
+      { timeoutMs: 5000 },
+    )
+    if (!isRecord(reply) || !Array.isArray(reply.entries)) throw new Error('Could not read the question.')
+    for (const row of reply.entries as unknown[]) {
+      if (!isRecord(row) || row.deliver_to !== HELD_SPAWN) continue
+      if (!isRecord(row.permission) || row.permission.tool_use_id !== callId) continue
+      if (sessionId && row.session_id !== sessionId) continue
+      const { question_id, session_id, turn_id } = row
+      if (!isText(question_id) || !isText(session_id) || !isText(turn_id)) return null
+      const questions = Array.isArray(row.questions) ? row.questions.map(parseQuestion) : []
+      if (questions.length === 0 || questions.includes(null)) return null
+      return {
+        questionId: question_id,
+        sessionId: session_id,
+        turnId: turn_id,
+        questions: questions as AskQuestionView[],
+        ...(isRecord(row.about) ? { about: row.about as AskView['about'] } : {}),
+      }
+    }
+    cursor = typeof reply.cursor === 'string' && reply.cursor ? reply.cursor : undefined
+  } while (cursor)
+  return null
+}
+
+/** The task of a spawn's arguments as text: a string, or a message's text blocks. */
+export function spawnTask(input: unknown): string | null {
+  const args = unwrapEnvelope(input)
+  const task = isRecord(args) ? args.task : undefined
+  if (isText(task)) return task
+  const blocks: unknown[] = isRecord(task) && Array.isArray(task.content) ? task.content : []
+  const texts = blocks.flatMap((block) => (isRecord(block) && isText(block.text) ? [block.text] : []))
+  return texts.length > 0 ? texts.join('\n') : null
+}
+
+/**
+ * Look for the card of a running spawn now, on `read`, and whenever the
+ * harness asks something. `onFound` gets the card, or `failed` when it could
+ * not be looked up; the newest look wins, and the first card ends it. Then
+ * `settled` once that card has its answer: the spawn goes on. An answer that
+ * overtakes the look for its card counts too.
+ */
+export function watchHeldSpawn(
+  iii: Pick<Host['iii'], 'call'> & AskSessionIii,
+  call: SpawnCall,
+  scope: string,
+  onFound: (found: AskView | 'failed' | 'settled' | null) => void,
+): { read: () => void; stop: () => void } {
+  let latest = 0
+  let card: AskView | null = null
+  let done = false
+  const answered = new Set<string>()
+  const read = () => {
+    if (done) return
+    const request = ++latest
+    const found = (next: AskView | 'failed' | null) => {
+      if (done || request !== latest) return
+      if (next !== null && next !== 'failed') {
+        done = true
+        card = next
+        if (answered.has(`${next.sessionId}/${next.questionId}`)) return onFound('settled')
+      }
+      onFound(next)
+    }
+    readHeldSpawn(iii, call).then(found, () => found('failed'))
+  }
+  const handler = `iii::harness-ui::held-spawn::${scope}`
+  const settled = (event: unknown) => {
+    if (!isRecord(event)) return
+    if (!card) answered.add(`${event.session_id}/${event.question_id}`)
+    else if (event.question_id === card.questionId && event.session_id === card.sessionId) onFound('settled')
+  }
+  const offs = [
+    iii.on(handler, read),
+    iii.observe({ function_id: 'harness::on-ask' }, `${handler}::${iii.browserId}`),
+    iii.on(`${handler}::settled`, settled),
+    iii.observe({ function_id: 'harness::on-ask-settled' }, `${handler}::settled::${iii.browserId}`),
+  ]
+  read()
+  return {
+    read,
+    stop: () => {
+      done = true
+      card = null
+      for (const off of offs.reverse()) off()
+    },
+  }
+}
+
 /** What became of a card: the answer was sent, or it was dismissed. */
 export type AskOutcome = 'answered' | 'dismissed'
 

@@ -543,7 +543,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, None).await {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
@@ -738,6 +738,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::budget::purge(deps, id, timeout).await?;
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
     crate::todo::delete(&deps.iii, id, timeout).await?;
+    crate::subagent::day_count::delete(deps, id).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::chat_key::end(deps, id).await?;
@@ -921,6 +922,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         entry_id: entry_id.clone(),
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
+        sender: None,
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,

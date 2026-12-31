@@ -69,7 +69,9 @@ conditions, an agent's post-turn validator) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
 call metadata. The last two only decide something and add `"__harness_check": true`:
 they count as unstamped below, or what an observer does about one would bring the
-same check again. A binding's observer captures `[input, output, caller,
+same check again. A call the session's own agent made, in its turn or released
+from a hold, also carries `"__harness_agent_call": true` (who sent a message, who
+stopped a run); delivery does not read it. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches
@@ -315,19 +317,31 @@ child's turn ends for good. The event only points at the ending
 report gate rebuilds the report from the child's turn record and applies the
 rules below, so a forged call cannot change what the parent reads. The report
 carries the child's final reply, or `[notification] child ended: …` for a
-failed or `max_turns` end. After the claim it ends with what is still pending:
+failed, `max_turns` or stopped end. After the claim it ends with what is still pending:
 the parent's other unfired reports (a failures-only one named as coming
 through the parent's own observer), and, with none of them left,
 any once observer of its own (timers included) that is still active. An observer added later (at spawn, at boot or after an
 engine restart) catches up from the child's record, and a store error during
-delivery is retried the same way after 1, 2 and 4 s. A cancelled
-child or a stopped parent retires it silently. If a store error blocks that
-retirement, the report stays active, and its 6 h deadline notice reaches a parent
-that is not stopped. `report: "failures"` (the parent
+delivery is retried the same way after 1, 2 and 4 s. A stopped
+parent retires it silently, and so does a cancelled child, unless a
+`harness::stop` stopped that child alone: then the parent is told so, which
+chat did when that is known, and what the child had written. A stop from above deletes the reports of the whole
+tree before it signals any turn, so a report that is still there, after a restart
+too, is of a child stopped alone; if that delete failed, the stop noted on the
+parent tells. A deletion is told apart by its tombstone. A stop by the parent's
+own agent is not told to it. If a store error blocks that
+retirement, the report stays active, and its deadline
+delivers it, or tells a parent that is not stopped. `report: "failures"` (the parent
 observed for itself in the same turn; a timer, a cron tick, a workflow run's end
 and a shell job's end do not count) does not park the parent and
-speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
-own expiry notice; a failures-only one expires silently. It is listed and disposable like any observer, and agents cannot observe its
+speaks only on `failed`, `max_turns` or a stop. When a report's 6 h deadline passes, by its
+timer or found by a binding pass, `expiry::move_deadline` reads the child: while
+its turn runs, promises another or is parked, the deadline moves on by 6 h; an
+ending that is not told yet is delivered, until 6 h after it. What keeps a stale
+record from holding the parent is what repairs that record: the orphan redrive
+for an iii turn, the liveness check for a foreign one. A child that is gone, or
+still unreadable after the retries, expires the report: a parking one with its own
+expiry notice, a failures-only one silently. It is listed and disposable like any observer, and agents cannot observe its
 source.
 
 ## Restarts, the binding pass, and stored records

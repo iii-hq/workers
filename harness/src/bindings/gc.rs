@@ -344,6 +344,22 @@ pub(crate) fn spawn_observe_again(deps: &Deps, binding_id: &str) {
     });
 }
 
+/// A child report whose deadline passed and moved on: observe it when nothing
+/// does, as a boot leaves out what is past its deadline, and deliver an ending
+/// that came meanwhile.
+pub(crate) fn resume_report(deps: &Deps, binding: crate::bindings::Binding) {
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        let id = binding.id.clone();
+        if deps.observer_handles.contains(&id) {
+            spawn_observe_again(&deps, &id);
+        } else {
+            recreate_observer(&deps, binding, true).await;
+        }
+        crate::child_report::catch_up_detached(deps, id).await;
+    });
+}
+
 fn is_dead(deps: &Deps, binding_id: &str) -> bool {
     deps.observer_handles
         .get(binding_id)

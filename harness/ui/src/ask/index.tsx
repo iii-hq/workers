@@ -32,12 +32,16 @@ import {
   sendLanded,
   type SendPhase,
   settlementsOf,
+  type SpawnCall,
+  spawnTask,
   splitQuestion,
   turnPositionOf,
   watchAskSession,
+  watchHeldSpawn,
 } from '../lib/ask'
 
 const ASK_ID = 'harness::ask'
+const SPAWN_ID = 'harness::spawn'
 const STATUS_ID = 'harness::status'
 const SETTLEMENTS_ID = 'harness::ask::settlements'
 const SETTLE_ID = 'harness::ask::settle'
@@ -742,6 +746,72 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
   return {
     id: 'harness/page.js#ask',
     isMatch: (functionId) => functionId === ASK_ID,
+    metadata: { display: true },
+    tryRender: render,
+    tryRenderDisplay: render,
+  }
+}
+
+const RUNNING_NOTES = {
+  waits: 'This sub-agent has not started yet.',
+  failed: 'Could not check whether this waits for you.',
+  settled: 'The question is closed.',
+}
+
+/**
+ * A spawn that runs: the card it waits on past the day's limit until it has its
+ * answer, else its task.
+ * The console asks this renderer before its own view, so both are drawn here.
+ */
+function RunningSpawn({ host, call, task }: { host: Host; call: SpawnCall; task: string | null }) {
+  const { callId, sessionId } = call
+  const [found, setFound] = useState<AskView | 'failed' | 'settled' | null>(null)
+  const reread = useRef(() => {})
+  useEffect(() => {
+    const scope = Math.random().toString(36).slice(2, 10)
+    const watch = watchHeldSpawn(host.iii, { callId, sessionId }, scope, setFound)
+    reread.current = watch.read
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') watch.read()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      watch.stop()
+    }
+  }, [host, callId, sessionId])
+  if (found && typeof found === 'object') {
+    return <AskCard key={`${found.sessionId}/${found.questionId}`} host={host} view={found} />
+  }
+  return (
+    <div className="harness-ui-ask">
+      {task ? <p className="harness-ui-ask-task">{task}</p> : null}
+      <div className="harness-ui-ask-foot">
+        <span className="harness-ui-ask-note" role="status">
+          {RUNNING_NOTES[typeof found === 'string' ? found : 'waits']}
+        </span>
+        {found === 'failed' ? (
+          <Button type="button" variant="secondary" size="sm" onClick={() => reread.current()}>
+            Retry
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** Claims a spawn only while it runs: its result is the console's to draw. */
+export function createHeldSpawnRenderer(host: Host): FunctionCallRenderer {
+  const render = (message: FunctionCallMessage) => {
+    // The console hands over the call's ids beside the published fields.
+    const { functionCallId: callId, sessionId } = message as FunctionCallMessage & Partial<Record<string, string>>
+    const writing = typeof message.input === 'object' && message.input !== null && '_streaming' in message.input
+    if (!message.running || writing || !callId) return null
+    return <RunningSpawn host={host} call={{ callId, sessionId }} task={spawnTask(message.input)} />
+  }
+  return {
+    id: 'harness/page.js#held-spawn',
+    isMatch: (functionId) => functionId === SPAWN_ID,
     metadata: { display: true },
     tryRender: render,
     tryRenderDisplay: render,

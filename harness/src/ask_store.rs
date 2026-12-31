@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::subagent::day_count;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -203,6 +204,16 @@ impl Entry {
         matches!(self.state, AskState::Open | AskState::Expired)
     }
 
+    /// The choice of its permission object the person answered with.
+    pub(crate) fn permission_choice(&self) -> Option<&Value> {
+        let answers = self.answers.as_ref()?;
+        let chosen = answers.first()?.choice.as_deref()?;
+        let choices = self.card.permission.as_ref()?.get("choices")?.as_array()?;
+        choices
+            .iter()
+            .find(|choice| choice["label"].as_str() == Some(chosen))
+    }
+
     fn already_answered(&self) -> HarnessError {
         if self.state == AskState::Answering && self.outcome.is_none() {
             return invalid("ask_busy: expiry notice in delivery, retry");
@@ -287,12 +298,16 @@ impl RelayCaller {
     /// The current invocation's caller.
     pub fn current() -> Self {
         let ctx = iii_sdk::current_invocation();
-        let activation = ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some());
-        let caller = ctx.and_then(|ctx| ctx.caller);
+        ctx.as_ref().map(Self::of).unwrap_or_default()
+    }
+
+    /// The caller of `ctx`.
+    pub fn of(ctx: &iii_sdk::InvocationCtx) -> Self {
+        let caller = ctx.caller.as_ref();
         Self {
-            activation,
-            worker_id: caller.as_ref().and_then(|caller| caller.worker_id.clone()),
-            worker_name: caller.and_then(|caller| caller.worker_name),
+            activation: ctx.activation.is_some(),
+            worker_id: caller.and_then(|caller| caller.worker_id.clone()),
+            worker_name: caller.and_then(|caller| caller.worker_name.clone()),
         }
     }
 }
@@ -712,6 +727,8 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         // So is the one a conversation's limits ask about.
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
+        // A spawn that waits for room in the day's count is held in the harness too.
+        Some(day_count::DELIVER_TO) => day_count::answered(deps, &entry).await?,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -853,6 +870,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    day_count::closed(deps, &next);
     Ok(next)
 }
 
@@ -941,15 +959,15 @@ async fn connected_worker(
     }
 }
 
-/// Whether `caller` is the connection that registered `answer_fn` in this
+/// Whether `caller` is the connection that registered `function_id` in this
 /// harness's namespace: the worker the engine knows by the caller's name
 /// there must be the caller's own connection (same id), and must register
-/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// `function_id`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
 pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
-    answer_fn: &str,
+    function_id: &str,
 ) -> Result<bool, HarnessError> {
     let (Some(id), Some(name), false) = (
         caller.worker_id.as_deref(),
@@ -961,7 +979,7 @@ pub(crate) async fn is_registrant(
     Ok(connected_worker(deps, name)
         .await?
         .is_some_and(|(worker, functions)| {
-            worker == id && functions.iter().any(|f| f == answer_fn)
+            worker == id && functions.iter().any(|f| f == function_id)
         }))
 }
 
@@ -1237,6 +1255,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    day_count::closed(deps, &next);
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }

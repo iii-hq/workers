@@ -1347,6 +1347,38 @@ async fn only_a_step_calling_memory_reads_the_recall_ledger() {
     assert_eq!(turn["recall_sent"], true, "{turn}");
 }
 
+/// A whole step on a message another chat's agent sent: the request says so
+/// from assembly to the provider; a pre-generate hook, which looks for the
+/// user's words, gets the message as it was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
+    let line = "[Sent by the agent in chat s_2, titled \"Fix login bug\", not by the user.]";
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let user = |content: Value| json!({"role": "user", "timestamp": 1, "content": content});
+    let sender = json!({"kind": "session", "session_id": "s_2", "title": "Fix login bug"});
+    let stored = json!([{"entry_id": "e_u2", "sender": sender,
+        "message": user(json!([text("do it")]))}]);
+    let noted = user(json!([text(line), text("do it")]));
+    let hooks = json!({
+        "context::assemble": {"messages": [user(json!([text("hold")])), noted],
+            "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100},
+        "harness::hook::on-pre-generate": {"decision": "continue"},
+    });
+    let reply = Some(text_reply(0.25)["message"].clone());
+    let (result, calls, _) = run_on_fake_engine(json!({}), stored, reply, hooks, step_one).await;
+    result.unwrap();
+    let last = |function: &str, at: &str| {
+        let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
+        let messages = data.pointer(at).and_then(Value::as_array).unwrap();
+        messages.last().unwrap()["content"].clone()
+    };
+    let told = json!([text(line), text("do it")]);
+    assert_eq!(last("context::assemble", "/messages"), told);
+    assert_eq!(last("router::chat", "/messages"), told);
+    let seen = last("harness::hook::on-pre-generate", "/generate/messages");
+    assert_eq!(seen, json!([text("do it")]));
+}
+
 /// A compaction that summarized the `harness::todo` call away tells an open
 /// list back once; the state read happens only when the window lacks it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2533,6 +2565,193 @@ async fn only_the_approval_gates_release_starts_a_sub_agent_in_another_harness()
     }
 }
 
+// Prevents: a mode that lets every call run (Full), or the person's yes in
+// approval-gate, that goes past the day's count; and a second question there
+// about a call that waited for room in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_past_the_days_count_waits_in_every_mode_and_the_gate_judges_it_once() {
+    let spawn = json!({"task": "fix the test"});
+    let judged = |calls: &[(String, Value)]| {
+        let gate = |(f, _): &&(String, Value)| f == "harness::hook::on-pre-call";
+        calls.iter().filter(gate).count()
+    };
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let holds_before_it_asks = |calls: &[(String, Value)]| {
+        let hold = calls.iter().position(stores_a_hold_of_the_count);
+        let card = calls.iter().position(opens_a_card);
+        hold.expect("no hold") < card.expect("no card")
+    };
+    let mut hooks = gate_lets_it_through();
+    // A count nobody can read asks, as a full one does.
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": spawn});
+    let (result, calls, turn) = generate_observed(reply, hooks.clone()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let held = &turn["calls"]["call_hold"];
+    assert_eq!(held["state"], "pending", "{turn}");
+    assert_eq!(held["held_by"], "harness::spawn::day-count");
+    assert_eq!((judged(&calls), created(&calls)), (1, false));
+    assert!(holds_before_it_asks(&calls), "{calls:?}");
+
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    held["held_arguments"] = spawn;
+    let (_, calls, turn) = release(json!({"call_hold": held}), hooks).await;
+    let waits = &turn["calls"]["call_hold"];
+    assert_eq!(waits["held_by"], "harness::spawn::day-count::approved");
+    assert!(!created(&calls), "{calls:?}");
+    assert!(holds_before_it_asks(&calls), "{calls:?}");
+
+    // Room by now: it starts, and the gate is not asked again.
+    let waits = json!({"call_hold": waits});
+    let (_, calls, _) = release(waits, gate_lets_it_through()).await;
+    assert_eq!((judged(&calls), created(&calls)), (0, true), "{calls:?}");
+    let runs = calls.iter().position(|(_, data)| {
+        data["scope"] == "harness_turn"
+            && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+    });
+    let child = calls.iter().position(|(f, _)| f == "session::create");
+    assert!(runs.expect("not dispatched") < child.unwrap(), "{calls:?}");
+}
+
+// Prevents: a second sub-agent for one call, when the harness dies between the
+// start and its result, and the release comes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_spawn_whose_result_was_not_stored_starts_once() {
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!("harness::spawn::day-count");
+    held["held_arguments"] = json!({"task": "fix the test"});
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        gate_lets_it_through(),
+        |function, data| {
+            function == "session::append" && data["message"]["function_call_id"] == "call_hold"
+        },
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(created(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "dispatched");
+
+    let (again, calls, _) = release(turn["calls"].clone(), gate_lets_it_through()).await;
+    assert!(!again.unwrap().resolved);
+    assert!(!created(&calls), "{calls:?}");
+}
+
+fn stores_a_hold_of_the_count((_, data): &(String, Value)) -> bool {
+    data["scope"] == "harness_turn"
+        && data["value"]["calls"]["call_hold"]["held_by"]
+            .as_str()
+            .is_some_and(day_count::holds)
+}
+
+fn opens_a_card((_, data): &(String, Value)) -> bool {
+    data["scope"] == crate::ask_store::SCOPE && data["value"].is_object()
+}
+
+// Prevents: a card about a call whose hold was not stored: its answer would
+// find nothing that waits, and the turn would wait for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_spawn_whose_hold_is_not_stored_asks_nobody() {
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!(crate::hooks::APPROVAL_GATE_ID);
+    held["held_arguments"] = json!({"task": "fix the test"});
+    let mut hooks = gate_lets_it_through();
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        hooks,
+        |function, data| stores_a_hold_of_the_count(&(function.into(), data.clone())),
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!calls.iter().any(opens_a_card), "{calls:?}");
+    // Its yes in approval-gate can come again.
+    let call = &turn["calls"]["call_hold"];
+    assert_eq!(call["state"], "pending");
+    assert_eq!(call["held_by"], crate::hooks::APPROVAL_GATE_ID);
+}
+
+// Prevents: a tree whose next spawns wait behind a call nobody is asked about,
+// because its hold could not be stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_whose_hold_is_not_stored_leaves_the_count() {
+    let mut hooks = gate_lets_it_through();
+    hooks[day_count::SCOPE] = json!("unreadable");
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": crate::functions::SPAWN_ID, "payload": {"task": "fix the test"}});
+    let (result, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        hooks,
+        |function, data| stores_a_hold_of_the_count(&(function.into(), data.clone())),
+        step_one,
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!calls.iter().any(opens_a_card), "{calls:?}");
+    let failed = calls.iter().rposition(stores_a_hold_of_the_count).unwrap();
+    let left = calls[failed..]
+        .iter()
+        .any(|(_, data)| data["scope"] == day_count::SCOPE);
+    assert!(left, "{calls:?}");
+}
+
+fn stores_that_it_runs((_, data): &(String, Value)) -> bool {
+    data["scope"] == "harness_turn" && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+}
+
+// Prevents: a yes on the count's card taken back, and the call asked about or
+// refused with others, because one write failed after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_count_let_go_keeps_its_place_when_a_write_fails() {
+    for (holder, kept) in [
+        ("harness::spawn::day-count", true),
+        (crate::hooks::APPROVAL_GATE_ID, false),
+    ] {
+        let mut held = held_call();
+        held["function_id"] = json!(crate::functions::SPAWN_ID);
+        held["held_by"] = json!(holder);
+        held["held_arguments"] = json!({"task": "fix the test"});
+        let (result, calls, _) = run_on_faulty_engine(
+            json!({"call_hold": held}),
+            json!([]),
+            None,
+            gate_lets_it_through(),
+            |function, data| stores_that_it_runs(&(function.into(), data.clone())),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+            },
+        )
+        .await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(!calls.iter().any(|(f, _)| f == "session::create"));
+        let failed = calls.iter().rposition(stores_that_it_runs).unwrap();
+        let left = calls[failed..]
+            .iter()
+            .any(|(_, data)| data["scope"] == day_count::SCOPE);
+        assert_eq!(!left, kept, "{holder}: {calls:?}");
+    }
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.
@@ -2610,6 +2829,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -3088,6 +3308,7 @@ async fn queue_three_messages(deps: &Deps) {
             message: AgentMessage::user_text("hi"),
             entry_id: format!("e_{queued_at}"),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3179,6 +3400,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             message: AgentMessage::user_text(entry_id),
             entry_id: entry_id.into(),
             origin,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3676,7 +3898,7 @@ async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
                     .await
                     .unwrap();
                 if let Some(asked_at) = second_stop {
-                    deps.cancels.stop("t1", asked_at);
+                    deps.cancels.stop("t1", asked_at, None);
                 }
                 answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
             })
@@ -4072,6 +4294,7 @@ async fn finalize_t1_after_queueing_a_notification(
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        sender: None,
         voice: None,
         queued_at: 1,
         channel: None,
@@ -5154,6 +5377,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "harness::state::get" if data["scope"] == day_count::SCOPE => {
+                    hooks[day_count::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();

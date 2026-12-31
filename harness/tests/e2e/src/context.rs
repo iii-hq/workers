@@ -487,6 +487,7 @@ mod tests {
             result: None,
             result_error: None,
             stop_reason: None,
+            stopped_by: None,
             failure: None,
             context: None,
             todo: None,

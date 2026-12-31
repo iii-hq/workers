@@ -151,6 +151,10 @@ pub struct TurnCompletedEvent {
     pub parent: Option<ParentLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// The chat whose agent stopped the turn (`cancelled`). Absent when a
+    /// person did, and when nobody knows who.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// The latest generation's context accounting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::context_snapshot::ContextSnapshotV1>,
@@ -355,8 +359,8 @@ impl TurnEvents {
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
              agents cannot observe it. A sub-agent's end reaches its spawning session \
-             as a `[notification] child …` notification, except a cancelled child, and a \
-             successful one when the spawn result says only failures report.",
+             as a `[notification] child …` notification, except a child cancelled with it or \
+             deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
@@ -364,8 +368,8 @@ impl TurnEvents {
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
              infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
-             session as a `[notification] child …` notification, except a cancelled child, and \
-             a successful one when the spawn result says only failures report.",
+             session as a `[notification] child …` notification, except a child cancelled with \
+             it or deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
@@ -597,6 +601,7 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
+        stopped_by: Option<&crate::calling_chat::Sender>,
     ) {
         tracing::info!(
             session_id,
@@ -638,6 +643,9 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
+        if let Some(stopped_by) = stopped_by {
+            payload["stopped_by"] = serde_json::json!(stopped_by);
+        }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 

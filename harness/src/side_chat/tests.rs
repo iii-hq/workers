@@ -28,6 +28,8 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many reads of a tree's count of sub-agents fail before one answers.
+    pub(crate) unread_counts: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
     /// What approval-gate denies, whatever the conversation: a function, or
@@ -75,6 +77,12 @@ impl Data {
                 if scope == crate::state::TURN_SCOPE && self.unread_turns > 0 =>
             {
                 self.unread_turns -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
+            "state::get" | "harness::state::get"
+                if scope == crate::subagent::day_count::SCOPE && self.unread_counts > 0 =>
+            {
+                self.unread_counts -= 1;
                 return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::get" | "harness::state::get" => self.get(&scope, &key),
@@ -1809,6 +1817,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2449,4 +2458,17 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

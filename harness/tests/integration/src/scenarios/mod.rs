@@ -6,6 +6,7 @@ mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
+mod agent_send_names_its_chat;
 mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
@@ -57,6 +58,7 @@ mod stop_cancel_cascade;
 mod stop_held_call;
 mod stop_parent_waiting_on_child;
 mod stop_parked;
+mod stopped_child_notifies_parent;
 mod streamed_text;
 mod timer_observer;
 mod todo_after_compaction;
@@ -86,6 +88,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
+        agent_send_names_its_chat::scenario(),
         agent_shared_prompt_prefix::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
@@ -130,6 +133,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         stop_parked::agent_stop(),
         stop_parent_waiting_on_child::scenario(),
         stop_held_call::scenario(),
+        stopped_child_notifies_parent::scenario(),
         call_argument_contract::scenario(),
         queued_message_edit_unqueue::scenario(),
         streamed_text::scenario(),
@@ -155,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 68);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
