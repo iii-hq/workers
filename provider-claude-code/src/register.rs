@@ -2,7 +2,7 @@
 //! declare-with-backoff loop (spec § Registration lifecycle).
 use crate::accounts::{AccountSource, TmuxAccounts};
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
-use crate::discovery::{make_refresh_models, refresh_models, refresh_models_periodically};
+use crate::discovery::{make_refresh_models, refresh_models};
 use crate::errors::{invalid_request, invalid_request_from_serde};
 use crate::stream_fn::make_stream;
 use crate::surface;
@@ -304,13 +304,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     // Boot declare, off the boot path (a missing router must not block boot).
-    tokio::spawn(declare_and_refresh(
-        iii.clone(),
-        http.clone(),
-        declare_lock,
-        accounts.clone(),
-    ));
-    tokio::spawn(refresh_models_periodically(iii, http, accounts));
+    tokio::spawn(declare_and_refresh(iii, http, declare_lock, accounts));
     Ok(())
 }
 

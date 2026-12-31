@@ -124,7 +124,8 @@ provider id `anthropic`.
   listing and `credential_env_var: None` (OAuth-only); identity binds via the
   `registration_token` persisted in state (scope `provider-claude-code`).
 - **Models:** attempts the authenticated `GET /v1/models` at startup, on
-  explicit refresh, after router readiness, and every ~15 minutes. Picker-visible
+  explicit refresh, after router readiness, and when `llm-router` asks again
+  (`models_refresh_s`, every 15 minutes). Picker-visible
   results become **namespaced** router ids (`claude-code/<upstream-id>`). If the
   models endpoint refuses the subscription OAuth token (403) — or returns
   nothing — a small **curated fallback slice** is reconciled instead of blanking

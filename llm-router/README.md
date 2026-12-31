@@ -549,7 +549,7 @@ request handlers never poll `configuration::get`.
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
 | `model_manifest_url` | the file in this repository | Where the model file is downloaded from every hour (see [Thinking levels](#thinking-levels)). Set another address for a mirror, or `""` to download nothing. |
-| `models_refresh_s` | `900` | How often each running provider is asked for its models again, in seconds, so a new model or effort level shows without a restart. `0` asks only when a provider starts, its key changes or somebody presses refresh. |
+| `models_refresh_s` | `900` | How often each running provider is asked for its models again, in seconds, so a new model or effort level shows without a restart. `0` asks only when a provider starts, its key changes or somebody presses refresh. `provider-openai-codex` has a timer of its own beside this: it asks Codex every three minutes, with `0` too. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that

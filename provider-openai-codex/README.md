@@ -237,7 +237,8 @@ is removed by hand.
   `registration_token` persisted in state (scope `provider-openai-codex`).
 - **Models:** fetches the account-scoped Codex catalog from authenticated
   `GET /backend-api/codex/models?client_version=…` at startup, on explicit
-  refresh, after successful sign-in, after router readiness, and every three minutes. The backend
+  refresh, after successful sign-in, after router readiness, and every three minutes, as the Codex app does. The
+  router's own rounds (`models_refresh_s`) get what was read last. The backend
   was observed (2026-12-11) to list and serve a model only to clients at or
   above that model's minimum version, so a model missing here usually means
   the pinned Codex CLI version (`CODEX_COMPAT_VERSION`) needs raising. Picker-visible
