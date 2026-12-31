@@ -14,7 +14,15 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 const REPO_ROOT = process.env.OPENWIKI_DATA || '/tmp/openwiki-data';
-export const repoDir = (id) => path.join(REPO_ROOT, 'repos', id);
+/** The clone folder of one wiki. Callers pass the id, so it must be a single folder name. */
+export function repoDir(id) {
+  if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) {
+    const e = new Error('not a wiki id (list the ids with openwiki::wikis)');
+    e.code = 'openwiki/bad_request';
+    throw e;
+  }
+  return path.join(REPO_ROOT, 'repos', id);
+}
 
 let worker = null;
 /** Wire the iii worker used for all state calls. Call once at startup. */
@@ -154,6 +162,7 @@ export async function deletePage(wikiId, slug) {
 // records, the wiki meta, and the ephemeral clone. Best-effort per key so a
 // partial store still clears the wiki from the list.
 export async function deleteWiki(wikiId) {
+  const dir = repoDir(wikiId); // refuse a wrong id before anything is deleted
   // sdel already swallows per-key errors, so the deletions below are each
   // best-effort on their own. Guard the page enumeration too: if getIndex or
   // slist throws we still want the side records and the wiki meta removed, so a
@@ -172,7 +181,7 @@ export async function deleteWiki(wikiId) {
   await sdel(S_LOG, wikiId);
   await sdel(S_WIKIS, wikiId);
   try {
-    await fs.rm(repoDir(wikiId), { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
   } catch {
     /* ephemeral */
   }
