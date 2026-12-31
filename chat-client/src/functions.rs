@@ -95,8 +95,17 @@ struct TeamChange {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct JoinInput {
-    /// The invite as it was sent: an address, `#` and a code.
+    /// The invite as it was sent: an address, `#` and a code. Or, with an account to come with, only the team's
+    /// address, or its link.
     invite: String,
+    /// What the team will call you, for an invite for anybody. Left out: the name of this computer's user.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct TeamLink {
+    link: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -509,6 +518,18 @@ fn host_and_port(url: &str) -> Option<String> {
     })
 }
 
+/// The address in a team's link, `http://…/#/worker/chat-client/chat-client?context={"join":"wss://…"}`: pasted where
+/// a click does not lead here, as in the iii app.
+fn address_in_link(text: &str) -> Option<String> {
+    let (page, context) = text.trim().split_once("?context=")?;
+    if !page.starts_with("http") {
+        return None;
+    }
+    let context = percent_encoding::percent_decode_str(context.split('&').next()?);
+    let context: Value = serde_json::from_str(&context.decode_utf8().ok()?).ok()?;
+    context["join"].as_str().map(|join| join.trim().to_owned())
+}
+
 fn missing(what: &str) -> ChatError {
     ChatError::new("NOT_FOUND", format!("There is no {what} here."))
 }
@@ -838,21 +859,42 @@ fn teams(chat: &Arc<Chat>) {
         Some("Join a team's chat"),
         "Join a team with the invite somebody on it sent, and open its chat here.",
         async |chat: Arc<Chat>, input: JoinInput| -> Res<Status> {
-            let invite = input.invite.trim();
+            let link = address_in_link(&input.invite);
+            let invite = link.as_deref().unwrap_or(input.invite.trim());
             let how = if invite.contains('#') {
                 "invite"
             } else {
                 "url"
             };
-            let joined =
-                crate::link::ask(&chat.iii, "identity::join", json!({ how: invite }), 60_000)
-                    .await
-                    .map_err(crate::link::plain)?;
+            let mut ask = json!({ how: invite });
+            if let Some(name) = input.name.filter(|name| !name.trim().is_empty()) {
+                ask["name"] = json!(name.trim());
+            }
+            let joined = crate::link::ask(&chat.iii, "identity::join", ask, 60_000)
+                .await
+                .map_err(crate::link::plain)?;
             if let Some(server) = joined["server"].as_str() {
                 configuration::choose(&chat, server).await?;
             }
             chat.wake();
             Ok(chat.status())
+        },
+    );
+    add(
+        chat,
+        "chat-client::team::find",
+        Some("Find your team's chat"),
+        "Look for the teams this person's account leads to, for a machine that is on none. The chats they are in from another machine are opened here; the others can be joined with `chat-client::team::join` and their `address`, without an invite.",
+        async |chat: Arc<Chat>, _: Empty| chat.find().await,
+    );
+    add(
+        chat,
+        "chat-client::team::link",
+        None,
+        "Internal: the link that brings somebody with an account on the team's server into this chat, to share it. Null for a team that takes invites only.",
+        async |chat: Arc<Chat>, _: Empty| {
+            let link = chat.link().await?;
+            Ok(TeamLink { link })
         },
     );
     add(
@@ -1037,6 +1079,7 @@ fn people(chat: &Arc<Chat>) {
         "The number this person and another compare, by voice or face to face, to know that nobody is in between.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             let core = session.core();
             let known = core.people.get(&name);
@@ -1054,6 +1097,7 @@ fn people(chat: &Arc<Chat>) {
         "Remember that the safety numbers were compared and are the same, or, with `verified: false`, forget it.",
         async |chat: Arc<Chat>, input: VerifyInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().set_verified(&name, input.verified)?;
             session.note(session::Note::Lists);
@@ -1067,6 +1111,7 @@ fn people(chat: &Arc<Chat>) {
         "Accept that a person's security key is another now, because they started over. Private messages to them can be sent again.",
         async |chat: Arc<Chat>, input: PersonInput| {
             let session = chat.session()?;
+            session.need_ready()?;
             let name = person(&session, &input.person)?;
             session.core().trust(&name)?;
             session.note(session::Note::Lists);
@@ -1447,6 +1492,25 @@ fn internal(chat: &Arc<Chat>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_says_the_address_of_its_team() {
+        let page = "http://localhost:3113/#/worker/chat-client/chat-client";
+        let link = format!(
+            " {page}?context=%7B%22join%22%3A%22wss%3A%2F%2Fteam.example.com%2F_iii%2Fws%22%7D\n"
+        );
+        let address = address_in_link(&link);
+        assert_eq!(address.as_deref(), Some("wss://team.example.com/_iii/ws"));
+        for other in [
+            "wss://team.example.com#idi_1",
+            "wss://team.example.com/?context=%7B%22join%22%3A%22wss%3A%2F%2Fx%22%7D",
+            page,
+            &format!("{page}?context=%7B%22machines%22%3Atrue%7D"),
+            &format!("{page}?context=x"),
+        ] {
+            assert_eq!(address_in_link(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn a_file_is_given_from_any_place_and_never_too_much_at_once() {

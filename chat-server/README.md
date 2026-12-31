@@ -61,6 +61,15 @@ A member's machine then reaches two functions of this worker,
 the engine. Somebody removed with `identity::member::remove` is out at once, on
 all their machines.
 
+### On a computer of iii cloud
+
+iii cloud is the door there, and it knows people by their account: no proxy, no
+invites. Set `provider: iii-cloud` in the settings of `identity`, use
+`wss://<address>.iii.cloud/_iii/ws` in `identity::team::setup`, and share the
+computer with the team there. Whoever opens Team chat signed in to iii cloud finds
+it and presses **Join**. More in
+[`iii-cloud`](https://github.com/iii-hq/workers/tree/main/iii-cloud).
+
 ## Configuration
 
 ```yaml
@@ -84,6 +93,10 @@ host_can_chat: false          # let who works at this machine chat from this sam
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 
+- Whoever comes in as somebody on the team, with an invite or their account,
+  reads the open channels at once, on a new machine too, and learns how many
+  private conversations the person has. Their private messages, and writing as
+  them, need one of their own machines or their recovery code.
 - Keys are made on people's machines and are never sent here unsealed. Each
   person's machines are a chain of signatures that others check, so this worker
   cannot add a machine to somebody.
