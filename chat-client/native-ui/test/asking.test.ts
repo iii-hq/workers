@@ -140,6 +140,25 @@ describe('a question in the field', () => {
     expect([has(host, 'ask'), field(host)]).toEqual([false, '@Bia Souza @Caio Lima'])
   })
 
+  test('is there again after the app was closed, and nowhere on the device once it went, nor in another team', async () => {
+    const first = await general()
+    await type(first.host, 'message', SAID)
+    await tap(first.host, 'make-it')
+    const kept = Object.fromEntries(first.host.storage)
+    const again = async (storage: Record<string, unknown>) => {
+      const opened = await open(first.w, {}, {}, storage)
+      await opened.host.itemPress('conversations', 'general')
+      await opened.host.tick(20)
+      return opened.host
+    }
+    const host = await again(kept)
+    expect(options(host)).toEqual(ASKED.options)
+    await tap(host, 'send')
+    expect([has(host, 'ask'), host.storage.has('added')]).toEqual([false, false])
+    const other = await again({ added: { ...(kept.added as object), team: 'team:other' } })
+    expect([has(other, 'ask'), other.storage.has('added')]).toEqual([false, false])
+  })
+
   test('can not wait: only words can', async () => {
     const { host } = await general()
     await type(host, 'message', SAID)

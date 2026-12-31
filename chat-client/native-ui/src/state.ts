@@ -8,7 +8,7 @@ import { setPainted } from './face'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
 import { tellReminders } from './reminded'
-import { forgetAdded } from './things'
+import { forgetAdded, readAdded } from './things'
 import { drafts, forgetWriting, readWriting } from './writing'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
@@ -78,6 +78,7 @@ function stand(next: Status) {
     setStatus(next)
     setProblem(null)
   })
+  void readAdded()
 }
 
 /** Shows what was read, unless the team is another by then. */

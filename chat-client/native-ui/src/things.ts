@@ -18,8 +18,32 @@ const NOTHING: Added = { ask: null, things: [] }
 const [all, setAll] = createSignal<ReadonlyMap<string, Added>>(new Map())
 /** What stands in this field. It stays there when the person goes elsewhere, as their words do. */
 export const addedIn = (key: string): Added => all().get(key) ?? NOTHING
-export const change = (key: string, to: Partial<Added>) =>
+export function change(key: string, to: Partial<Added>): void {
   setAll((was) => new Map(was).set(key, { ...addedIn(key), ...to }))
+  store()
+}
+
+/*
+ * The worker keeps the words of a draft and nothing more. A question and cards wait on this device, as words do that
+ * the worker does not have, so an app that is closed loses none.
+ */
+const KEY = 'added'
+let team: string | undefined
+function store() {
+  const some = [...all()].filter(([, { ask, things }]) => ask || things.length > 0)
+  void (some.length > 0 ? iii.storage.set(KEY, { team, some } as never) : iii.storage.remove(KEY)).catch(() => {})
+}
+
+/** What an app that was closed left of this team, once. Of another one nothing stays. */
+export async function readAdded(): Promise<void> {
+  const of = status()?.team?.id
+  if (!of || team === of) return
+  team = of
+  const found = (await iii.storage.get(KEY).catch(() => null)) as { team?: string; some?: [string, Added][] } | null
+  if (team !== of || !found) return
+  if (found.team === of) setAll((now) => new Map([...(found.some ?? []), ...now]))
+  else store()
+}
 
 /** False: there are as many as a message may have. */
 export function addThing(key: string, thing: Thing): boolean {
@@ -45,7 +69,11 @@ export function takeAdded(key: string): Added & { back: () => void } {
 }
 
 /** Another team, or none. */
-export const forgetAdded = () => setAll(new Map())
+export function forgetAdded(): void {
+  team = undefined
+  setAll(new Map())
+  store()
+}
 
 /** What of the other workers of this engine a message can show. */
 export const [kinds, setKinds] = createSignal<readonly ThingKind[]>([])
