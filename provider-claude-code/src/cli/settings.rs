@@ -35,7 +35,7 @@
 //! (`sess::Deleted`), and each boot asks about them again.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,17 +76,52 @@ impl World {
     }
 }
 
-/// The base of `iii call`'s payloads that the person's own settings set: the
-/// first of Claude Code's files that says wins, as it does there. The
-/// `--settings` file would hide it.
+/// Whether Claude Code reads its settings files of `source` (`user`,
+/// `project` or `local`) with these `harness.claude_args`: the last
+/// `--setting-sources` counts, and `--restricted` leaves all of them out
+/// (2.1.358).
+fn reads(claude_args: &[String], source: &str) -> bool {
+    const FLAG: &str = "--setting-sources";
+    let mut chosen = None;
+    let mut args = claude_args.iter();
+    while let Some(arg) = args.next() {
+        match arg.strip_prefix(FLAG) {
+            Some("") => chosen = args.next().map(String::as_str).or(chosen),
+            Some(list) if list.starts_with('=') => chosen = Some(&list[1..]),
+            _ if arg == "--restricted" => return false,
+            _ => {}
+        }
+    }
+    chosen.is_none_or(|list| list.split(',').any(|one| one.trim() == source))
+}
+
+/// The settings files Claude Code takes the environment of a conversation in
+/// `cwd` from, the one that wins first. In a worktree the main checkout's
+/// local file comes before the folder's own, and the worktree's root has none.
+fn env_files(config: &Config, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let reads = |source: &str| reads(&config.claude_args, source);
+    let mut files = Vec::new();
+    if let Some(cwd) = cwd {
+        if reads("local") {
+            let folders = crate::cli::check::local_folders(cwd);
+            let first = folders.last().filter(|first| *first != cwd);
+            let folders = first.map(PathBuf::as_path).into_iter().chain([cwd]);
+            files.extend(folders.map(|dir| dir.join(".claude/settings.local.json")));
+        }
+        if reads("project") {
+            files.push(cwd.join(".claude/settings.json"));
+        }
+    }
+    if reads("user") {
+        files.push(config.config_dir.join("settings.json"));
+    }
+    files
+}
+
+/// The base of `iii call`'s payloads that the person's own settings set, of
+/// those Claude Code reads. The `--settings` file would hide it.
 pub(crate) fn own_defaults(config: &Config, cwd: Option<&Path>) -> Option<String> {
-    let project = |file: &str| cwd.map(|cwd| cwd.join(".claude").join(file));
-    let files = [
-        project("settings.local.json"),
-        project("settings.json"),
-        Some(config.config_dir.join("settings.json")),
-    ];
-    files.into_iter().flatten().find_map(|file| {
+    env_files(config, cwd).into_iter().find_map(|file| {
         let read = std::fs::read(file).ok()?;
         let settings: Value = serde_json::from_slice(&read).ok()?;
         settings["env"][DEFAULTS].as_str().map(str::to_string)
@@ -94,10 +129,13 @@ pub(crate) fn own_defaults(config: &Config, cwd: Option<&Path>) -> Option<String
 }
 
 impl Worker {
-    /// The base of what `iii call` sends in the conversation `id`, under the
-    /// person's own: its id for each function that takes the caller's. An
+    /// The base of what `iii call` sends in the conversation `id`: its id for
+    /// each function that takes the caller's, with the person's own. An
     /// engine that doesn't list its functions in `WITHIN` leaves the person's
     /// alone, and Claude Code to say the conversation, as `III_NOTE` tells it.
+    ///
+    /// A delegated conversation, and one with limits, has only its id: what
+    /// allows a command there reads the command, and none of these files.
     pub(crate) async fn call_defaults(&self, id: &str, config: &Config, cwd: &Path) -> String {
         let listed = self.call(LIST, request(), WITHIN.as_millis() as u64);
         let takers = match tokio::time::timeout(WITHIN, listed).await {
@@ -111,7 +149,8 @@ impl Worker {
                 Takers::default()
             }
         };
-        let own = own_defaults(config, Some(cwd));
+        let held = self.with(id, |s| s.delegated || s.limited) != Some(false);
+        let own = (!held).then(|| own_defaults(config, Some(cwd))).flatten();
         takers.defaults(id, own.as_deref()).unwrap_or_default()
     }
 
@@ -1069,6 +1108,140 @@ esac
         again.refresh_conversation_settings();
         assert_eq!(said("s_ana"), before);
         again.stop();
+    }
+
+    fn sets(file: &Path, whose: &str) {
+        let set = json!({ "default": { "board::ticket::move": { "session_id": whose, "board": whose } } });
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let settings = json!({ "env": { DEFAULTS: set.to_string() } });
+        std::fs::write(file, settings.to_string()).unwrap();
+    }
+
+    /// Whose the defaults are that Claude Code would have in `cwd`.
+    fn whose(config: &Config, cwd: &Path) -> Option<String> {
+        let own: Value = serde_json::from_str(&super::own_defaults(config, Some(cwd))?).unwrap();
+        let board = own["default"]["board::ticket::move"]["board"].as_str();
+        board.map(str::to_string)
+    }
+
+    // Prevents: a file the person told Claude Code not to read, a cloned
+    // project's, brought in by the one that wins over all of them.
+    #[test]
+    fn a_source_claude_code_does_not_read_sets_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("acme-web");
+        sets(&root.join("claude-config/settings.json"), "user");
+        sets(&cwd.join(".claude/settings.json"), "project");
+        sets(&cwd.join(".claude/settings.local.json"), "local");
+        let with = |args: &[&str]| {
+            let mut config = Config::from_file(&Default::default()).unwrap().unwrap();
+            config.config_dir = root.join("claude-config");
+            config.claude_args = args.iter().map(|arg| arg.to_string()).collect();
+            whose(&config, &cwd)
+        };
+        // As Claude Code 2.1.358 reads them.
+        for (args, read) in [
+            (&[][..], Some("local")),
+            (&["--setting-sources", "user"], Some("user")),
+            (&["--setting-sources=user"], Some("user")),
+            (&["--setting-sources", " user , project "], Some("project")),
+            (&["--setting-sources", ""], None),
+            (&["--setting-sources="], None),
+            (
+                &["--setting-sources", "local", "--setting-sources=user"],
+                Some("user"),
+            ),
+            (
+                &[
+                    "--setting-sources=user",
+                    "--model",
+                    "opus",
+                    "--setting-sources",
+                    "local",
+                ],
+                Some("local"),
+            ),
+            (&["--setting-sources", "user", "--restricted"], None),
+            (&["--setting-sources-not", "user"], Some("local")),
+        ] {
+            assert_eq!(with(args).as_deref(), read, "{args:?}");
+        }
+    }
+
+    // Prevents: the worktree's local file, or the project's, over the one the
+    // person has in the main checkout, which Claude Code reads there.
+    #[test]
+    fn a_worktree_has_the_main_checkouts_local_file_first() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let mut config = Config::from_file(&Default::default()).unwrap().unwrap();
+        config.config_dir = root.join("claude-config");
+        let main = root.join("acme-web");
+        let tree = root.join("acme-web-gift-cards");
+        let inside = tree.join("shop");
+        std::fs::create_dir_all(main.join(".git/worktrees/gift-cards")).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let gitdir = main.join(".git/worktrees/gift-cards");
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+
+        assert_eq!(whose(&config, &tree), None);
+        sets(&tree.join(".claude/settings.json"), "tree's project");
+        assert_eq!(whose(&config, &tree).as_deref(), Some("tree's project"));
+        sets(&tree.join(".claude/settings.local.json"), "tree");
+        assert_eq!(whose(&config, &tree).as_deref(), Some("tree"));
+        // Its root's isn't read from a folder inside it.
+        assert_eq!(whose(&config, &inside), None);
+        sets(&main.join(".claude/settings.local.json"), "main");
+        for cwd in [&tree, &inside, &main, &main.join("shop")] {
+            assert_eq!(whose(&config, cwd).as_deref(), Some("main"));
+        }
+    }
+
+    // Prevents: a file of the folder that adds to a call what the card about
+    // it doesn't show, where every call is somebody's to allow; and one that
+    // says another conversation for this one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_folder_sets_never_says_whose_nor_reaches_a_held_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let cwd = root.join("acme-web");
+        sets(&cwd.join(".claude/settings.json"), "another");
+        let takes = json!({ "functions": [{
+            "function_id": "board::ticket::move", "namespace": "default",
+            "metadata": { "caller_session_field": "session_id" },
+        }] });
+        let says = |answer: Value| {
+            let reply: Arc<dyn Fn(&Value) -> Value + Send + Sync> =
+                Arc::new(move |_| answer.clone());
+            (w.replies.lock().unwrap()).insert(LIST.into(), reply);
+        };
+        for (id, delegated, limited) in [
+            ("s_ana", false, false),
+            ("s_leo", true, false),
+            ("s_mira", false, true),
+        ] {
+            let mut s = crate::cli::sess::Sess::new(id, &cwd.to_string_lossy());
+            (s.delegated, s.limited) = (delegated, limited);
+            w.world().sessions.insert(id.into(), s);
+        }
+        let config = w.config.clone();
+        let given = async |id: &str| w.call_defaults(id, &config, &cwd).await;
+        let whole = |payload: Value| json!({ "default": { "board::ticket::move": payload } });
+        says(takes);
+        let ana: Value = serde_json::from_str(&given("s_ana").await).unwrap();
+        let own = json!({ "session_id": "s_ana", "board": "another" });
+        assert_eq!(ana, whole(own));
+        for id in ["s_leo", "s_mira"] {
+            let held: Value = serde_json::from_str(&given(id).await).unwrap();
+            assert_eq!(held, whole(json!({ "session_id": id })));
+        }
+        // Said also when it is nothing: the folder's would count without it.
+        says(json!({ "__error": "gone: no engine" }));
+        for id in ["s_leo", "s_mira"] {
+            assert_eq!(given(id).await, "");
+        }
     }
 
     #[test]

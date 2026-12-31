@@ -813,6 +813,7 @@ impl Worker {
                 // An agent's sub-agents never skip permission questions
                 // (`delegated.rs`).
                 crate::cli::delegated::restrict(&mut settings);
+                settings["env"][iii_caller_session::ENV] = json!("");
                 hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
         self.refresh_conversation_settings();
