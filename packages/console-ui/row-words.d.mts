@@ -35,11 +35,34 @@ export declare function callState(message: {
 export declare function actionTitle(state: CallState, forms: ActionForms, thing?: string): string
 
 /**
+ * The title of a call that runs a command or code: what the agent said it is
+ * for, else `actionTitle` with a general `thing` (`Ran a command`). The command
+ * is in the opened row. A call that waits for approval gets the plain sentence,
+ * and the card shows what runs.
+ * `state` is for an answer that holds an error the call itself does not show.
+ */
+export declare function intentTitle(
+  message: {
+    readonly description?: string
+    readonly running?: boolean
+    readonly pendingApproval?: boolean
+    readonly output?: unknown
+  },
+  forms: ActionForms,
+  thing: string,
+  state?: CallState,
+): string
+
+/**
  * What failed among the entries of a batch (`{ success: false, error }`)
  * inside a call that itself succeeded. `all`: nothing worked. `line`: the
- * reason, or `1 of 3 failed`. Undefined when nothing failed.
+ * reason, or `1 of 3 failed`. Undefined when nothing failed. `quote: false`
+ * gives `failed` alone, without the entry's error.
  */
-export declare function failedEntries(results: unknown): { all: boolean; line?: string } | undefined
+export declare function failedEntries(
+  results: unknown,
+  options?: { quote?: boolean },
+): { all: boolean; line?: string } | undefined
 
 /**
  * The files a sentence names: one by its name, with the link that opens it,
@@ -51,3 +74,10 @@ export declare function namedFiles(paths: readonly unknown[]):
       link?: { text: string; to: { file: string; line?: number } }
     }
   | undefined
+
+/**
+ * Why a command or a script that ended did not succeed (`exit 3`, `killed`,
+ * `timed out`), from an answer with `exit_code` and `timed_out`. Undefined when
+ * it did, or when nothing tells. What it printed is in the opened row.
+ */
+export declare function commandFailure(output: unknown): string | undefined

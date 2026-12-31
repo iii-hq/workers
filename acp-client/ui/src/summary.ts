@@ -1,12 +1,12 @@
-/* The collapsed row's words for an `agent::<kind>` call: what ran and how it
-   ended, so a turn's list of calls reads without opening each one. Built
+/* The collapsed row's words for an `agent::<kind>` call: what it was for and
+   how it ended, so a turn's list of calls reads without opening each one. The
+   command, what it printed and what was searched for are in the opened row. Built
    from the same readers as the cards. Every string is cut here with
    `oneLine`, which keeps an emoji whole, so the host's own clip never cuts. */
 
 import type { FunctionCallMessage, FunctionCallRowSummary } from '@iii-dev/console-ui'
 import {
   argsOf,
-  commandOf,
   descriptionOf,
   firstText,
   isAgentToolCall,
@@ -43,7 +43,6 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
   }
 
   if (isExecuteCall(message.functionId, args)) {
-    const command = commandOf(args) ?? ''
     const description = descriptionOf(args)
     let outcome: string | undefined
     // Some agents (Antigravity) settle a command that exited nonzero as a completed call: say it failed.
@@ -54,37 +53,34 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
       else if (result.failed) outcome = 'failed'
       if (exitCode !== undefined && exitCode !== 0) exited = { failed: true }
     }
-    if (description) {
-      return {
-        title: oneLine(description, ROW_CHARS),
-        subtitle: oneLine(outcome ? `${outcome} · ${command}` : command, ROW_CHARS),
-        ...exited,
-      }
-    }
-    const title = oneLine(command, ROW_CHARS)
+    // The command and what it printed are in the opened row.
+    const title = description ? oneLine(description, ROW_CHARS) : message.running ? 'Running a command' : 'Ran a command'
     return outcome ? { title, subtitle: outcome, ...exited } : { title }
   }
 
-  const title = oneLine(args.title.trim() ? args.title : kind, ROW_CHARS)
   const { input } = args
-  const firstCodeLine = typeof input.code === 'string' ? input.code.split('\n').find((line) => line.trim()) : undefined
-  const firstCommand = Array.isArray(input.commands) ? input.commands[0] : undefined
-  const found = firstText(
-    args.locations[0]?.path,
-    input.path,
-    input.file_path,
-    input.filePath,
-    input.url,
-    input.query,
-    input.pattern,
-    firstCodeLine,
-    firstCommand,
-    input.command,
-  )
+  const address = typeof input.url === 'string' ? shownAddress(input.url) : undefined
+  // A title that is only what the call looks for or runs: the kind says more.
+  const inside = [input.query, input.pattern, input.code, input.command, input.commands].flat()
+  const quotes =
+    inside.some((part) => typeof part === 'string' && part.trim() !== '' && args.title.includes(part.trim())) ||
+    (address !== undefined && address !== input.url && args.title.includes(String(input.url)))
+  const title = oneLine(args.title.trim() && !quotes ? args.title : kind, ROW_CHARS)
+  const found = firstText(args.locations[0]?.path, input.path, input.file_path, input.filePath, address)
   const target = found === undefined ? undefined : oneLine(found, ROW_CHARS)
   // The outcome first, and the joined line cut again, so a long target never pushes `failed` out.
   const parts = [result?.failed ? 'failed' : undefined, target === title ? undefined : target].filter(
     (part): part is string => part !== undefined,
   )
   return parts.length > 0 ? { title, subtitle: oneLine(parts.join(' · '), ROW_CHARS) } : { title }
+}
+
+/** An address without its sign-in and its query. */
+function shownAddress(url: string): string | undefined {
+  try {
+    const { protocol, host, pathname } = new URL(url)
+    return `${protocol}//${host}${pathname === '/' ? '' : pathname}`
+  } catch {
+    return undefined
+  }
 }

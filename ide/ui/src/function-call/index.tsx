@@ -41,6 +41,7 @@ import {
 } from './parsers'
 import { FunctionIdLabel } from './shared'
 import { ShellStatusView } from './StatusView'
+import { shellRowSummary } from './words'
 
 function render(
   host: Host,
@@ -135,6 +136,7 @@ export function createShellCallRenderer(host: Host): FunctionCallRenderer {
     /** Alias kept deliberately; running state lives inside `render`. */
     tryRenderRunning: renderCall,
     tryRenderPreview,
+    rowSummary: shellRowSummary,
     FunctionIdLabel: FunctionIdLabel,
   }
 }
