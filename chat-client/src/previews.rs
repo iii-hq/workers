@@ -74,6 +74,14 @@ impl Drop for Held<'_> {
     }
 }
 
+/// A message that is queued already, and may wait for what its links say.
+pub struct Saying<'a> {
+    pub id: String,
+    session: &'a Arc<Session>,
+    links: Vec<String>,
+    held: Option<(Held<'a>, String)>,
+}
+
 /// A message as it is with what waits here: its text, whom it names, and its previews.
 struct Now {
     conversation: String,
@@ -105,6 +113,16 @@ impl Session {
         conversation: &str,
         content: Content,
     ) -> Res<String> {
+        self.begin(id, conversation, content)?.end().await
+    }
+
+    /// The first half of [`Self::say`], for who does something between a message that is taken and its waiting.
+    pub fn begin(
+        self: &Arc<Self>,
+        id: Option<String>,
+        conversation: &str,
+        content: Content,
+    ) -> Res<Saying<'_>> {
         let id = id.unwrap_or_else(new_id);
         let links = match &content {
             Content::Text(text) if text.previews.is_empty() && text.forward.is_none() => {
@@ -113,27 +131,19 @@ impl Session {
             _ => Vec::new(),
         };
         let item = Item::Content { content };
-        if links.is_empty() || self.knows(&id)? || !self.reads_links() {
-            return self.queue_as(id, conversation, item);
-        }
-        self.held().insert(id.clone(), conversation.to_owned());
-        let held = Held(self, id.clone());
+        let held = if links.is_empty() || self.knows(&id)? || !self.reads_links() {
+            None
+        } else {
+            self.held().insert(id.clone(), conversation.to_owned());
+            Some((Held(self, id.clone()), conversation.to_owned()))
+        };
         self.queue_as(id.clone(), conversation, item)?;
-        let (session, to) = (self.clone(), conversation.to_owned());
-        let mut reading = tokio::spawn(async move { session.read_links(&to, links).await });
-        match tokio::time::timeout(WAIT, &mut reading).await {
-            Ok(previews) => self.add_previews(&id, previews.unwrap_or_default())?,
-            Err(_) => {
-                let (session, id) = (self.clone(), id.clone());
-                tokio::spawn(async move {
-                    if let Ok(previews) = reading.await {
-                        session.previews_came(&id, previews).await;
-                    }
-                });
-            }
-        }
-        drop(held);
-        Ok(id)
+        Ok(Saying {
+            id,
+            session: self,
+            links,
+            held,
+        })
     }
 
     /// Queues another text for a message of this person. The previews of links that are not in it any more go, those of
@@ -307,6 +317,34 @@ impl Session {
         self.core().store.queue_again(out)?;
         self.note_of(out);
         Ok(())
+    }
+}
+
+impl Saying<'_> {
+    pub async fn end(self) -> Res<String> {
+        let Self {
+            id,
+            session,
+            links,
+            held,
+        } = self;
+        let Some((_held, to)) = held else {
+            return Ok(id);
+        };
+        let reads = session.clone();
+        let mut reading = tokio::spawn(async move { reads.read_links(&to, links).await });
+        match tokio::time::timeout(WAIT, &mut reading).await {
+            Ok(previews) => session.add_previews(&id, previews.unwrap_or_default())?,
+            Err(_) => {
+                let (session, id) = (session.clone(), id.clone());
+                tokio::spawn(async move {
+                    if let Ok(previews) = reading.await {
+                        session.previews_came(&id, previews).await;
+                    }
+                });
+            }
+        }
+        Ok(id)
     }
 }
 

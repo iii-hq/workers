@@ -53,7 +53,8 @@ async fn only_what_fits_is_offered() {
     let (_hub, ana, _bia) = ana_and_bia().await;
     let names = |id: &str| {
         let all = list(&ana.session, id).unwrap().into_iter();
-        all.map(|c| c.name).collect::<Vec<_>>().join(" ")
+        let here = all.filter(|c| c.here).map(|c| c.name);
+        here.collect::<Vec<_>>().join(" ")
     };
     let channel = ana.session.create_channel("launch", "", false, &[]);
     let channel = channel.await.unwrap();

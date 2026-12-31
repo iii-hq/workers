@@ -209,11 +209,13 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
     let files = session.uploaded(&id, &input.files)?;
     let thread = thread(&session, input.thread.as_ref())?;
     let content = session.content(&input.text, thread.clone(), files, agent);
-    let message = session.say(input.id, &id, content).await?;
+    let saying = session.begin(input.id, &id, content)?;
     if !agent {
-        // What was begun there is sent now, whichever page or machine it was begun on.
+        // What was begun there is sent now, whichever page or machine it was begun on. Not after the links were read:
+        // by then the next may be begun.
         session.set_draft(&id, thread.as_deref(), "")?;
     }
+    let message = saying.end().await?;
     for file in &input.files {
         session.core().store.drop_upload(file)?;
     }

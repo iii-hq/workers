@@ -29,6 +29,8 @@ pub struct CommandView {
     pub about: String,
     /// How many words come after the name at least. With fewer the line is not complete.
     pub least: u32,
+    /// It does something where the person writes: a direct message has no topic.
+    pub here: bool,
 }
 
 /// What came of one.
@@ -112,19 +114,18 @@ fn first_word(text: &str) -> (&str, &str) {
     (&text[..end], text[end..].trim())
 }
 
-/// The commands that fit where the person writes.
+/// Every command, and whether it fits where the person writes.
 pub fn list(session: &Session, conversation: &str) -> Res<Vec<CommandView>> {
     let known = session.conversation(conversation)?;
     let direct = known.kind == iii_chat_protocol::conversation::Kind::Direct;
-    let fits = |c: &&Command| !(c.channel && direct) && !(c.name == "leave" && known.main);
     Ok(COMMANDS
         .iter()
-        .filter(fits)
         .map(|c| CommandView {
             name: c.name.into(),
             shown: c.shown.into(),
             about: c.about.into(),
             least: c.least,
+            here: !(c.channel && direct) && !(c.name == "leave" && known.main),
         })
         .collect())
 }
@@ -147,11 +148,13 @@ impl Session {
             read(line.text.trim()).ok_or_else(|| hint("A command begins with /."))?;
         let known = list(self, line.conversation)?;
         let name = name.to_lowercase();
-        if !known.iter().any(|c| c.name == name) {
-            return Err(match COMMANDS.iter().any(|c| c.name == name) {
-                true => ChatError::new("NOT_ALLOWED", format!("/{name} does nothing here.")),
-                false => ChatError::new("NO_COMMAND", format!("No command is called /{name}.")),
-            });
+        let Some(command) = known.iter().find(|c| c.name == name) else {
+            let say = format!("No command is called /{name}.");
+            return Err(ChatError::new("NO_COMMAND", say));
+        };
+        if !command.here {
+            let say = format!("/{name} does nothing here.");
+            return Err(ChatError::new("NOT_ALLOWED", say));
         }
         let here = line.conversation;
         match name.as_str() {
