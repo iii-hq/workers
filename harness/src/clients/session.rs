@@ -37,6 +37,11 @@ impl LoadedEntry {
             .as_ref()
             .is_some_and(|origin| origin["notification"] == Value::Bool(true))
     }
+
+    /// Another chat's agent sent it, in the user role.
+    pub fn is_from_a_chat(&self) -> bool {
+        (self.sender.as_ref()).is_some_and(|sender| sender.session_id().is_some())
+    }
 }
 
 /// How much of each message [`SessionClient::messages_from`] asks for.
