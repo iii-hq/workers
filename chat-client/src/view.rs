@@ -662,7 +662,7 @@ pub fn threads(core: &Core, limit: u32) -> Res<Vec<ThreadItem>> {
     Ok(threads)
 }
 
-fn kind(conversation: &Conversation) -> &'static str {
+pub(crate) fn kind(conversation: &Conversation) -> &'static str {
     match conversation.kind {
         Kind::Open => "open",
         Kind::Private => "private",

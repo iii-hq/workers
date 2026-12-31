@@ -45,6 +45,10 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The zones, compiled in: a moment is said in that of the person who looks.
 chrono-tz = "0.10"
+# Names are found without their accents.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# Where this machine is, for who asks without saying where they are.
+iana-time-zone = "0.1"
 # Reads why a server turns a connection down, which the SDK does not tell. The version and TLS are the SDK's.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"

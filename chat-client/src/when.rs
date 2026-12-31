@@ -108,6 +108,17 @@ impl Clock {
         self.there(at).format(form).to_string()
     }
 
+    /// A day as a filter has it: "today", "1 December", "1 December 2025".
+    pub fn date(&self, day: NaiveDate) -> String {
+        let today = self.today();
+        match (day - today).num_days() {
+            0 => "today".to_owned(),
+            -1 => "yesterday".to_owned(),
+            _ if day.year() == today.year() => day.format("%-d %B").to_string(),
+            _ => day.format("%-d %B %Y").to_string(),
+        }
+    }
+
     /// As in a sentence: "today at 15:20", "on Thursday 14 January at 8:30".
     pub fn words(&self, at: i64) -> String {
         let (day, today) = (self.there(at).date_naive(), self.today());

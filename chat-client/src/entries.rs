@@ -360,9 +360,13 @@ impl Core {
                     return self.without_message(checked, &target, plain);
                 };
                 let done = older && !self.store.was_added_again(conversation, &target)?;
-                if message.conversation == *conversation && !message.deleted && !done {
-                    self.store
-                        .react(&target, &emoji, &entry.person, on, stored.seq)?;
+                if message.conversation == *conversation && !message.deleted {
+                    let (person, when) = (&entry.person, (stored.seq, stored.at));
+                    if !done {
+                        self.store.react(&target, &emoji, person, on, when)?;
+                    } else if on {
+                        self.store.reacted_at(&target, &emoji, person, stored.at)?;
+                    }
                 }
                 Ok(Touched::message(&target).news().when(!done))
             }

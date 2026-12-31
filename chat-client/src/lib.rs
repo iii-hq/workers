@@ -29,6 +29,8 @@ pub mod link;
 pub mod native_ui;
 pub mod people;
 pub mod personal;
+pub mod query;
+pub mod search;
 pub mod session;
 pub mod store;
 pub mod ui;

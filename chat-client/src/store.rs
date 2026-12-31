@@ -88,6 +88,13 @@ CREATE TABLE again_taken (
   PRIMARY KEY (conversation, id)) WITHOUT ROWID;
 INSERT INTO again (conversation) SELECT id FROM conversations WHERE cursor > 0;
 ",
+    // What happened when, over all conversations, and which reminders this machine told.
+    "
+ALTER TABLE reactions ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX reaction_times ON reactions (at);
+CREATE INDEX message_times ON messages (at);
+CREATE TABLE reminded (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -110,6 +117,7 @@ const PRIVATE: &[&str] = &[
     "again_taken",
     "outbox",
     "uploads",
+    "reminded",
 ];
 
 /// The data is of a version of the chat after this one.
@@ -334,9 +342,9 @@ pub(crate) fn maybe<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::
     }
 }
 
-const MESSAGE: &str = "id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt, edits, also, previews, more";
+pub(crate) const MESSAGE: &str = "id, conversation, seq, person, at, text, thread, files, mentions, agent, edited, deleted, change, doubt, edits, also, previews, more";
 
-fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
+pub(crate) fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         conversation: row.get(1)?,
@@ -762,16 +770,23 @@ impl Store {
     }
 
     /// The last one by number counts, so one that was taken back is kept as such.
-    pub fn react(&self, target: &str, emoji: &str, person: &str, on: bool, seq: u64) -> Res<()> {
-        let which = params![target, emoji, person, seq];
+    pub fn react(
+        &self,
+        target: &str,
+        emoji: &str,
+        person: &str,
+        on: bool,
+        (seq, at): (u64, i64),
+    ) -> Res<()> {
         if on {
             self.run(
-                "INSERT OR IGNORE INTO reactions (target, emoji, person, seq) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
+                "INSERT OR IGNORE INTO reactions (target, emoji, person, seq, at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
                    SELECT 1 FROM reactions_off WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND seq > ?4)",
-                which,
+                params![target, emoji, person, seq, at],
             )?;
             return Ok(());
         }
+        let which = params![target, emoji, person, seq];
         self.run(
             "DELETE FROM reactions WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND seq < ?4",
             which,
@@ -780,6 +795,15 @@ impl Store {
             "INSERT INTO reactions_off (target, emoji, person, seq) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (target, emoji, person) DO UPDATE SET seq = max(seq, ?4)",
             which,
+        )
+        .map(drop)
+    }
+
+    /// An older version kept a reaction without its time.
+    pub fn reacted_at(&self, target: &str, emoji: &str, person: &str, at: i64) -> Res<()> {
+        self.run(
+            "UPDATE reactions SET at = ?4 WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND at = 0",
+            params![target, emoji, person, at],
         )
         .map(drop)
     }
@@ -981,41 +1005,6 @@ impl Store {
             "SELECT DISTINCT person FROM messages WHERE id = ?1 OR (thread = ?1 AND {SAME})"
         );
         Ok(self.rows(&sql, [root], |r| r.get(0))?.into_iter().collect())
-    }
-
-    /// The newest messages with every word, the last one also when it is only begun.
-    pub fn search(
-        &self,
-        query: &str,
-        conversation: Option<&str>,
-        person: Option<&str>,
-        limit: u32,
-    ) -> Res<Vec<Message>> {
-        let words: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .map(|word| format!("\"{word}\"*"))
-            .collect();
-        if words.is_empty() {
-            return Ok(Vec::new());
-        }
-        let columns = MESSAGE
-            .split(", ")
-            .map(|column| format!("m.{column}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT {columns} FROM words w JOIN messages m ON m.n = w.rowid
-             JOIN conversations c ON c.id = m.conversation
-             WHERE words MATCH ?1 AND NOT m.deleted AND NOT c.gone
-               AND (?2 IS NULL OR m.conversation = ?2) AND (?3 IS NULL OR m.person = ?3)
-             ORDER BY m.at DESC LIMIT ?4"
-        );
-        self.rows(
-            &sql,
-            params![words.join(" "), conversation, person, limit],
-            message,
-        )
     }
 
     /* what can not be opened yet */

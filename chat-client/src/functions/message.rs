@@ -1,4 +1,4 @@
-//! Messages and threads: reading, writing, search.
+//! Messages and threads: reading and writing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,8 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DONE, IdInput, MessageInput, add, by_agent, conversation, missing, person, shown, the_message,
-    yes,
+    DONE, IdInput, MessageInput, add, by_agent, conversation, missing, shown, the_message, yes,
 };
 use crate::chat::{self, Chat};
 use crate::session::{self, Session};
@@ -102,33 +101,6 @@ struct ReactInput {
     /// False takes it back.
     #[serde(default = "yes")]
     on: bool,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-struct SearchInput {
-    /// Words that are all in the message, in any order; accents do not matter.
-    query: String,
-    #[serde(default)]
-    conversation: Option<String>,
-    /// Only what this person wrote.
-    #[serde(default)]
-    person: Option<String>,
-    #[serde(default)]
-    limit: Option<u32>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-struct Hit {
-    message: MessageView,
-    /// The conversation it is in.
-    title: String,
-    kind: String,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-struct Hits {
-    /// Newest first, from this machine's copy.
-    hits: Vec<Hit>,
 }
 
 /// Sends what waits and answers the message as it is then.
@@ -238,36 +210,6 @@ fn list(session: &Session, id: &str, input: &ListInput) -> Res<Page> {
         more_before,
         more_after,
     })
-}
-
-fn search(session: &Session, input: SearchInput, conversation: Option<String>) -> Res<Hits> {
-    let person = input
-        .person
-        .as_deref()
-        .map(|name| person(session, name))
-        .transpose()?;
-    let core = session.core();
-    let found = core.store.search(
-        &input.query,
-        conversation.as_deref(),
-        person.as_deref(),
-        input.limit.unwrap_or(30).clamp(1, 100),
-    )?;
-    let mut hits = Vec::new();
-    for message in found {
-        let talk = core.store.talk(&message.conversation)?.unwrap_or_default();
-        let Some(conversation) = view::conversation(&core, &talk)? else {
-            continue;
-        };
-        if let Some(message) = view::one(&core, &message.conversation, &message.id)? {
-            hits.push(Hit {
-                message,
-                title: conversation.title,
-                kind: conversation.kind,
-            });
-        }
-    }
-    Ok(Hits { hits })
 }
 
 pub(super) fn register(chat: &Arc<Chat>) {
@@ -401,20 +343,6 @@ pub(super) fn register(chat: &Arc<Chat>) {
         async |chat: Arc<Chat>, input: IdInput| {
             chat.session()?.discard(&input.id)?;
             Ok(DONE)
-        },
-    );
-    add(
-        chat,
-        "chat-client::message::search",
-        Some("Search messages"),
-        "Search every message this person can read, private ones too, in this machine's copy.",
-        async |chat: Arc<Chat>, input: SearchInput| {
-            let session = chat.session()?;
-            let id = match &input.conversation {
-                Some(reference) => Some(conversation(&session, reference, false).await?),
-                None => None,
-            };
-            search(&session, input, id)
         },
     );
 }

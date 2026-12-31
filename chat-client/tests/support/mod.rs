@@ -310,8 +310,11 @@ pub fn as_the_first_release(folder: &Path) {
         "outbox",
         "uploads",
     ];
-    db.execute_batch("DROP INDEX pinned_messages; DELETE FROM reactions WHERE length(emoji) > 16")
-        .unwrap();
+    db.execute_batch(
+        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX reaction_times;
+         DELETE FROM reactions WHERE length(emoji) > 16",
+    )
+    .unwrap();
     for table in tables(&db) {
         if !released.contains(&table.as_str()) {
             db.execute_batch(&format!("DROP TABLE {table}")).unwrap();
@@ -322,6 +325,7 @@ pub fn as_the_first_release(folder: &Path) {
         "messages.more",
         "messages.previews",
         "messages.previews_seq",
+        "reactions.at",
     ] {
         let (table, column) = column.split_once('.').unwrap();
         db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))

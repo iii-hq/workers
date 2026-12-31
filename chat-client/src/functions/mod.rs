@@ -11,6 +11,7 @@ mod file;
 mod machine;
 mod message;
 mod person;
+mod search;
 mod team;
 mod when;
 
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 use crate::chat::Chat;
 use crate::session::Session;
 use crate::view::{self, ConversationView};
+use crate::when::Clock;
 
 fn coded(error: ChatError) -> Error {
     Error::Remote {
@@ -133,6 +135,25 @@ fn from_a_session(baggage: &str) -> bool {
     })
 }
 
+/// Where the person who asks is, so that a day begins when theirs does.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct Whereabouts {
+    /// Such as `America/Sao_Paulo`. Left out: where this machine is.
+    #[serde(default)]
+    zone: Option<String>,
+    /// Times are written as 9:00 AM.
+    #[serde(default)]
+    hour12: bool,
+}
+
+impl Whereabouts {
+    fn clock(&self) -> Res<Clock> {
+        let here = || iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into());
+        let zone = self.zone.clone().unwrap_or_else(here);
+        Clock::new(crate::now_ms(), &zone, self.hour12)
+    }
+}
+
 fn missing(what: &str) -> ChatError {
     ChatError::new("NOT_FOUND", format!("There is no {what} here."))
 }
@@ -220,6 +241,7 @@ pub fn register(chat: &Arc<Chat>) {
     conversation::register(chat);
     message::register(chat);
     file::register(chat);
+    search::register(chat);
     when::register(chat);
 }
 
