@@ -67,7 +67,7 @@ import {
   hydrateDraftAttachments,
   needsHydration,
 } from '@/lib/attachments/draft-hydrate'
-import { shiftOffsets } from '@/lib/attachments/placement'
+import { shiftOffsets, withPlacedNames } from '@/lib/attachments/placement'
 import {
   type FileBlock,
   hasStorableAttachments,
@@ -2880,7 +2880,10 @@ export function ChatView({
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
         try {
-          await ensureSession(conversationId, payload.text)
+          await ensureSession(
+            conversationId,
+            withPlacedNames(payload.text, payload.attachments),
+          )
         } catch (err) {
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.

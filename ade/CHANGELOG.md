@@ -121,6 +121,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The first title of a chat keeps file names in their places.** A message such as
+  “Make shop.png look like bikes.png” keeps both names in the sidebar.
 - **Pictures appear together above a sent message.** Their chips stay in the sentence. Open a
   picture to zoom, use the arrows to step through that message's pictures, or right-click to
   save or copy the one in view.

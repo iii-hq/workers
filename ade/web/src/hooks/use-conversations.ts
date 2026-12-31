@@ -60,6 +60,7 @@ import {
   releaseStoredAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { inNameOrder } from '@/lib/attachments/names'
+import { withPlacedNames } from '@/lib/attachments/placement'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { setConversationAccount } from '@/lib/backend/claude-accounts'
 import { upsertSavedFolder } from '@/lib/backend/folders'
@@ -1838,7 +1839,9 @@ export function appendMessageToConversation(
     next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
-    next.title = deriveTitle(message.content)
+    next.title = deriveTitle(
+      withPlacedNames(message.content, message.attachments),
+    )
   }
   return next
 }
@@ -4554,7 +4557,7 @@ export function useConversations(
           id,
           message.content,
           before.model,
-          deriveTitle(message.content),
+          deriveTitle(withPlacedNames(message.content, message.attachments)),
         )
       }
     },
