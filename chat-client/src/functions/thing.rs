@@ -103,7 +103,7 @@ pub(super) fn register(chat: &Arc<Chat>) {
         chat,
         "chat-client::ticket::make",
         Some("Make a ticket of a message"),
-        "A new ticket in Kanban with the words of a message, who wrote it and its link. Whoever sees the board reads them. From an open channel it goes to the team's board when this machine is on one, else to this machine's own. From a private conversation it goes to this machine's own board, and only with `sure: true`: without it the call is refused with the code `LEAVES_PRIVATE`.",
+        "A new ticket in Kanban with the words of a message, who wrote it and its link. Whoever sees the board reads them. From an open channel it goes to the team's board when this machine is on one, else to this machine's own. From a private conversation it goes to this machine's own board, and only the person can make it, with `sure: true`: without it the call is refused with the code `LEAVES_PRIVATE`, and an agent's with `PERSON_ONLY`.",
         async |chat: Arc<Chat>, input: TicketInput| -> Res<Made> {
             let session = chat.session()?;
             let message = the_message(&session, &input.message)?;

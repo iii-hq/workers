@@ -78,10 +78,7 @@ fn add<I, O, Fut>(
             let (run, state) = (run.clone(), state.clone());
             async move {
                 if own && by_agent() {
-                    return Err(coded(ChatError::new(
-                        "PERSON_ONLY",
-                        "Only the person can do this, on their own screen. Ask them to open Team chat.",
-                    )));
+                    return Err(coded(person_only()));
                 }
                 run(state, input).await.map_err(coded)
             }
@@ -118,13 +115,27 @@ fn yes() -> bool {
     true
 }
 
+fn person_only() -> ChatError {
+    ChatError::new(
+        "PERSON_ONLY",
+        "Only the person can do this, on their own screen. Ask them to open Team chat.",
+    )
+}
+
 /// Who may read this person's private messages, and which team this is: never an agent's to decide. A line with a
-/// command is what the person typed; an agent has a function for each of them.
+/// command is what the person typed; an agent has a function for each of them. Nor may one listen to the person, or say
+/// who may.
 fn persons_own(id: &str) -> bool {
     let name = id.strip_prefix("chat-client::").unwrap_or(id);
-    ["setup::", "machine::", "recovery::", "team::", "command::"]
-        .iter()
-        .any(|group| name.starts_with(group))
+    let groups = [
+        "setup::",
+        "machine::",
+        "recovery::",
+        "team::",
+        "command::",
+        "voice::",
+    ];
+    groups.iter().any(|group| name.starts_with(group))
         || matches!(
             name,
             // Nor whether the person is at their machine.
@@ -259,10 +270,15 @@ fn the_message(session: &Session, id: &str) -> Res<crate::store::Message> {
 }
 
 /// The words of a private conversation go to another worker only when the person knows it. `what` says to them where
-/// they go.
+/// they go. An agent can not say it for them.
 fn leaves(session: &Session, message: &crate::store::Message, sure: bool, what: &str) -> Res<()> {
-    let open = session.conversation(&message.conversation)?.kind == Kind::Open;
-    if open || sure {
+    if session.conversation(&message.conversation)?.kind == Kind::Open {
+        return Ok(());
+    }
+    if by_agent() {
+        return Err(person_only());
+    }
+    if sure {
         return Ok(());
     }
     Err(ChatError::new("LEAVES_PRIVATE", what))
@@ -320,6 +336,8 @@ mod tests {
             "person::trust",
             "presence::set",
             "command::run",
+            "voice::begin",
+            "voice::agree",
             "held::send",
             "held::drop",
             "agent::give",

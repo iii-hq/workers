@@ -1897,6 +1897,11 @@ async fn a_question_and_a_card_are_answered_and_seen_on_another_machine() {
     assert!(kanban.of("kanban::ticket::create").is_empty());
     let mut sure = make;
     sure["sure"] = json!(true);
+    // An agent can not say yes for her.
+    let turn = [("iii.session.id", "s_1")];
+    let made = run_with_baggage(&turn, ana.ask("chat-client::ticket::make", sure.clone())).await;
+    assert_eq!(refused(made), "PERSON_ONLY");
+    assert!(kanban.of("kanban::ticket::create").is_empty());
     let made = ana.get("chat-client::ticket::make", sure).await;
     assert_eq!(made["key"], "WEB-32");
     assert_eq!(made["thing"]["kind"], "ticket");
