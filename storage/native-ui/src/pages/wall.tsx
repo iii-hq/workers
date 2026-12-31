@@ -10,14 +10,24 @@ import {
   List,
   Row,
   Show,
+  Text,
+  Timestamp,
 } from '@iii-dev/native-ui'
 import { copyLink, download, fileMenu, openFile, openFolder } from '../actions'
 import type { Latest } from '../api'
 import { type Band, bandsOf } from '../bands'
+import { faceRead, wantFaces } from '../faces'
 import type { Wall } from '../latest'
-import { gap, isWide, Label, Notice, Piece, SLOTS, type Slot, tall, Ways } from '../ui'
+import { gap, isWide, Label, Notice, Piece, SLOTS, type Slot, tall, unit, Ways } from '../ui'
 
-export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Element; empty?: JSX.Element }) {
+/** `above`: how much of the page's height is over the wall, its header apart. */
+export function WallView(props: {
+  wall: Wall
+  inside?: boolean
+  above?: number
+  header?: JSX.Element
+  empty?: JSX.Element
+}) {
   const bands = createList<Band>({ key: 'key', kind: 'kind' })
   /** The file a person put in the large place: it stands before the others until something newer comes. */
   const [lead, setLead] = createSignal<string | null>(null)
@@ -27,7 +37,11 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
     const at = lead() === null ? -1 : files.findIndex((f) => idOf(f) === lead())
     return at > 0 ? [files[at], ...files.slice(0, at), ...files.slice(at + 1)] : files
   })
-  createEffect(() => bands.set(bandsOf(shown(), isWide(), props.inside)))
+  const high = (n: number) => tall(n, props.above)
+  createEffect(() => wantFaces(shown()))
+  createEffect(() =>
+    bands.set(bandsOf(shown(), { wide: isWide(), column: unit(), inside: props.inside, face: faceRead })),
+  )
 
   const fileAt = (b: Band, slot: Slot): Latest | undefined => shown()[b.at + SLOTS.indexOf(slot)]
   const largest = (b: Band, what: (f: Latest) => unknown) => {
@@ -57,6 +71,16 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
   const slots = (row: Parameters<typeof Piece>[0]['band'], of: readonly Slot[], height: () => number) =>
     of.map((slot) => <Piece band={row} slot={slot} height={height()} onPress={press} onMenu={menu} />)
 
+  const label = (row: Parameters<typeof Piece>[0]['band']) => (
+    <Label height={high(5)} wide={row.label}>
+      <Text role="strong" text={row.title} maxLines={1} overflow="middle" />
+      <Row gap={4}>
+        <Text role="small" text={row.where} maxLines={1} />
+        <Timestamp role="small" at={row.when} style="relative" />
+      </Row>
+    </Label>
+  )
+
   return (
     <Column weight={1} gap={0}>
       <Show when={props.wall.waiting()}>
@@ -78,36 +102,36 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
         empty={props.empty}
         templates={[
           (row) => (
-            <Row gap={gap()} height={tall(5)}>
+            <Row gap={gap()} height={high(5)}>
               <Piece
                 band={row}
                 slot="p0"
-                height={tall(5)}
+                height={high(5)}
                 onPress={press}
                 onMenu={menu}
                 over={
                   <Ways
                     band={row}
-                    height={tall(5)}
+                    height={high(5)}
                     onOpen={(b) => largest(b, openFile)}
                     onLink={(b) => largest(b, (f) => copyLink(f.bucket, f.key))}
                     onDownload={(b) => largest(b, download)}
                   />
                 }
               >
-                <Label band={row} height={tall(5)} />
+                {label(row)}
               </Piece>
               <Column weight={6} gap={gap()}>
-                <Row gap={gap()}>{slots(row, ['p1', 'p2'], () => tall(3))}</Row>
-                <Row gap={gap()}>{slots(row, ['p3', 'p4'], () => tall(2))}</Row>
+                <Row gap={gap()}>{slots(row, ['p1', 'p2'], () => high(3))}</Row>
+                <Row gap={gap()}>{slots(row, ['p3', 'p4'], () => high(2))}</Row>
               </Column>
             </Row>
           ),
-          (row) => <Row gap={gap()}>{slots(row, SLOTS, () => tall(3))}</Row>,
+          (row) => <Row gap={gap()}>{slots(row, SLOTS, () => high(3))}</Row>,
           (row) => (
             <Row>
-              <Piece band={row} slot="p0" height={tall(5)} onPress={press} onMenu={menu}>
-                <Label band={row} height={tall(5)} />
+              <Piece band={row} slot="p0" height={high(5)} onPress={press} onMenu={menu}>
+                {label(row)}
               </Piece>
             </Row>
           ),

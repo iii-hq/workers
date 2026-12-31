@@ -10,7 +10,7 @@ const many = (n: number) => Array.from({ length: n }, (_, i) => file(i % 3 ? 'ac
 describe('the bands', () => {
   it.each([true, false])('hold every file once, in order (wide: %s)', (wide) => {
     for (const n of [0, 1, 4, 5, 6, 10, 11, 33, 200]) {
-      const bands = bandsOf(many(n), wide)
+      const bands = bandsOf(many(n), { wide, column: 100 })
       const tiles = bands.flatMap((b) => [b.p0, b.p1, b.p2, b.p3, b.p4].filter((t) => t.on))
       expect(tiles.map((t) => t.name)).toEqual(many(n).map((f) => f.key.slice(2)))
       expect(bands.map((b) => b.at)).toEqual(bands.map((_, i) => tiles.slice(0, bands[i].at).length))
@@ -18,7 +18,7 @@ describe('the bands', () => {
   })
 
   it('give a piece the width the layout gives it', () => {
-    const bands = bandsOf(many(40), true)
+    const bands = bandsOf(many(40), { wide: true, column: 100 })
     expect(bands.flatMap((b) => [b.p0, b.p1, b.p2, b.p3, b.p4].filter((t) => t.on).map((t) => t.w))).toEqual(
       wall(40, true).map((p) => p[2]),
     )
@@ -53,7 +53,7 @@ describe('Latest', () => {
     expect(h.items('wall')[0]).toMatchObject({
       kind: 0,
       title: 'kyoto.png',
-      where: 'acme-media',
+      where: 'acme-media,',
       when: Date.parse(s.files[0].last_modified),
     })
     expect(piece(h, 0, 'p0')).toMatchObject({ drawn: true, said: 'kyoto.png, picture, acme-media' })
@@ -67,7 +67,7 @@ describe('Latest', () => {
       },
       key: '"acme-media-postcards/kyoto.png"',
     })
-    expect(piece(h, 0, 'p1')).toMatchObject({ plain: true, ending: 'MD', name: 'notes.md', file: null })
+    expect(piece(h, 0, 'p1')).toMatchObject({ dark: true, name: 'notes.md', file: null })
   })
 
   it('opens on what it showed last until the engine answers, and then keeps nothing of it', async () => {
@@ -133,7 +133,7 @@ describe('Latest', () => {
       files: [file('reports', 'nightly/0412.log', 1, { rest: { prefix: 'nightly/', files: 1048 } })],
     })
     await h.mount('root')
-    expect(piece(h, 0, 'p0')).toMatchObject({ folds: true, more: '+1,048', name: 'nightly' })
+    expect(piece(h, 0, 'p0')).toMatchObject({ folds: true, more: '+1,048', folder: 'nightly' })
     await h.itemPress('wall', '0', pressed(h, 0, 0))
     expect(h.deck.at(-1)).toMatchObject({ name: 'folder', params: { bucket: 'reports', prefix: 'nightly/' } })
   })
@@ -198,6 +198,35 @@ describe('without', () => {
   })
 })
 
+describe('the faces', () => {
+  it('say what was read of a file, and the rest its ending and its name', async () => {
+    const { h, s } = await shop()
+    await h.mount('root')
+    await h.settle()
+    // notes.md: the made-up worker answers every text with the same page.
+    expect(piece(h, 0, 'p1')).toMatchObject({ headed: true, head: 'Quay', worded: true, titled: false })
+    expect(piece(h, 0, 'p3')).toMatchObject({ titled: true, big: '.pdf', name: 'plan.pdf', dark: true })
+    const reads = s.asked.filter((a) => a.fn === 'readForMessage').map((a) => [a.ask.key, a.ask.length])
+    expect(reads).toEqual([
+      ['notes.md', 4096],
+      ['orders.csv', 16_384],
+    ])
+  })
+
+  it('are read four at a time, those of the first sixty pieces and no other', async () => {
+    let answer: () => void = () => {}
+    const files = Array.from({ length: 150 }, (_, i) => file('reports', `n/${i}.md`, i))
+    const { h, s } = await shop({ files })
+    s.gate = new Promise<void>((r) => (answer = r))
+    await h.mount('root')
+    const reads = () => s.asked.filter((a) => a.fn === 'readForMessage').length
+    expect(reads()).toBe(4)
+    answer()
+    await h.settle()
+    expect(reads()).toBe(60)
+  })
+})
+
 describe('Buckets', () => {
   it('has a cover for each, the newest first, and another one last', async () => {
     const { h } = await shop({ buckets: [bucket('empty'), bucket('reports'), bucket('acme-media')] })
@@ -256,7 +285,7 @@ describe('inside a bucket', () => {
     await h.mount('bucket', { bucket: 'acme-media' })
     expect(h.prop('bucket', 'subtitle')).toBe('This engine’s disk, 3 files')
     expect(h.findAll({ type: 'Chip' }).map((c) => c.props?.text)).toEqual(['postcards 1', 'clips 1', 'All folders'])
-    expect(h.items('wall')[0]).toMatchObject({ title: 'kyoto.png', where: 'postcards' })
+    expect(h.items('wall')[0]).toMatchObject({ title: 'kyoto.png', where: 'postcards,' })
     expect(s.asked.find((a) => a.fn === 'latestObjects')?.ask.buckets).toEqual(['acme-media'])
     await h.press('all-folders')
     expect(h.deck.at(-1)).toMatchObject({ name: 'folder', params: { bucket: 'acme-media', prefix: '' } })

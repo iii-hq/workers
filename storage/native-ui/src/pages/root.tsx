@@ -10,7 +10,6 @@ import {
   Match,
   Page,
   Row,
-  Segmented,
   Show,
   Spinner,
 } from '@iii-dev/native-ui'
@@ -20,6 +19,7 @@ import { buckets, bucketsFailed, readBuckets, rememberBuckets, useWall } from '.
 import { problemOf } from '../problem'
 import { Notice, Trouble } from '../ui'
 import { CoversView } from './covers'
+import { Bring, Switch } from './header'
 import { WallView } from './wall'
 
 /** The reading the page was left on, for as long as the VM lives: a new start opens on Latest. */
@@ -46,22 +46,23 @@ export function RootPage() {
 
   return (
     <Page
-      title="Storage"
+      title=""
       testTag="storage"
       shortcuts={[
         { id: 'latest', keys: 'l', label: 'Latest' },
         { id: 'buckets', keys: 'b', label: 'Buckets' },
       ]}
       onShortcut={(id: string) => setReading(id === 'buckets' ? 'buckets' : 'latest')}
+      leading={
+        <Switch
+          second={showsBuckets()}
+          shown={!wall.older() && (buckets()?.length ?? 0) > 0}
+          onSelect={(second) => setReading(second ? 'buckets' : 'latest')}
+        />
+      }
       actions={
-        <Show when={!wall.older() && (buckets()?.length ?? 0) > 0}>
-          <Segmented
-            testTag="reading"
-            compact
-            options={['Latest', 'Buckets']}
-            selected={showsBuckets() ? 1 : 0}
-            onSelect={(i: number) => setReading(i ? 'buckets' : 'latest')}
-          />
+        <Show when={(buckets()?.length ?? 0) > 0}>
+          <Bring />
         </Show>
       }
     >
@@ -124,6 +125,7 @@ export function RootPage() {
           <Match when={true}>
             <WallView
               wall={wall}
+              above={slow().length ? 36 : 0}
               empty={
                 <EmptyState
                   testTag="no-file"

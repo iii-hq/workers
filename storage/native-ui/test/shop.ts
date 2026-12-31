@@ -39,6 +39,8 @@ export interface Shop {
   fails: Record<string, { code: string; message?: string; stage?: string }>
   /** Until then no answer comes. */
   after?: Promise<void>
+  /** Until then no bytes of a file come. */
+  gate?: Promise<void>
 }
 
 /** A part of a text, as the worker's own (src/handlers/read_for_message.rs). */
@@ -109,7 +111,10 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
       }
     },
     headObject: ({ bucket, key }: any) => s.files.find((f) => f.bucket === bucket && f.key === key),
-    readForMessage: (ask: any) => text('# Quay\n\nThe market opens on Tuesday.\n', ask),
+    readForMessage: async (ask: any) => {
+      await s.gate
+      return text('# Quay\n\nThe market opens on Tuesday.\n', ask)
+    },
     moveObject: () => ({ source_deleted: true }),
     getBucket: ({ name }: any) => ({
       name,

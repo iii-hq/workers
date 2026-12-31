@@ -3,29 +3,11 @@
  * different sizes: so the script cuts the layout into bands as wide as the page, each with up to five pieces. Every
  * piece belongs to a place of its band, never to its file: no file can move from one place to another.
  */
-import type { HostFile, Hue, IconName } from '@iii-dev/native-ui'
-import { type Latest, picture } from './api'
-import { drawable, endingOf, folderOf, kindOf, look, nameOf } from './kinds'
+import type { Latest } from './api'
+import { across, type Face } from './face'
+import { nameOf } from './kinds'
 import { type Piece, wall } from './layout'
-import { grouped } from './words'
-
-/** A piece as its template reads it. */
-export interface Tile {
-  on: boolean
-  /** Its share of the band's width, in columns. */
-  w: number
-  said: string
-  file: HostFile | null
-  drawn: boolean
-  plain: boolean
-  ending: string
-  name: string
-  icon: IconName
-  hue: Hue
-  /** "+48": it stands for older ones of its folder. */
-  more: string
-  folds: boolean
-}
+import { NOTHING, placeIn, type Tile, tileOf } from './tile'
 
 export interface Band {
   key: string
@@ -38,51 +20,13 @@ export interface Band {
   p2: Tile
   p3: Tile
   p4: Tile
-  /** The large piece's label. */
+  /** The large piece's label, and how wide its ground is. */
   title: string
   where: string
   when: number | null
+  label: number
   /** The large piece has its buttons: a file by itself, on a wide page. */
   ways: boolean
-}
-
-const NOTHING: Tile = {
-  on: false,
-  w: 0,
-  said: '',
-  file: null,
-  drawn: false,
-  plain: false,
-  ending: '',
-  name: '',
-  icon: 'file',
-  hue: 'none',
-  more: '',
-  folds: false,
-}
-
-/** "postcards" of "postcards/kyoto.png"; "" at the bucket's root. */
-export const placeIn = (key: string) => nameOf(folderOf(key) || '/').replace('(no name)', '')
-
-function tileOf(f: Latest, w: number, large: boolean): Tile {
-  const name = nameOf(f.key)
-  const kind = kindOf(f.key, f.content_type)
-  const drawn = drawable(f.key)
-  const more = f.rest ? `+${grouped(f.rest.files)}` : ''
-  return {
-    on: true,
-    w,
-    said: `${name}, ${look(kind).word}, ${f.bucket}${f.rest ? `, and ${grouped(f.rest.files)} more in ${placeIn(f.key) || f.bucket}` : ''}`,
-    file: drawn ? picture(f, large ? 1280 : 640) : null,
-    drawn,
-    plain: !drawn,
-    ending: endingOf(name).slice(0, 5).toUpperCase() || 'FILE',
-    name: f.rest ? placeIn(f.key) || f.bucket : name,
-    icon: look(kind).icon,
-    hue: look(kind).hue,
-    more,
-    folds: more !== '',
-  }
 }
 
 /** The pieces of a wall by the band they are in: the first five of a wide page together, then each row. */
@@ -97,26 +41,44 @@ export function cut(pieces: readonly Piece[], wide: boolean): (readonly Piece[])
   return out
 }
 
-/** `inside`: the wall of one bucket, whose large piece says its folder. */
-export function bandsOf(files: readonly Latest[], wide: boolean, inside = false): Band[] {
+/** How wide a label with these two lines is: 14 in at each side, and room for "23 minutes ago" when it has a time. */
+export const labelWide = (title: string, below: string, size = 14, timed = true) =>
+  Math.ceil(Math.max(across(title, size), across(below, 12) + (timed ? 98 : 0))) + 30
+
+export interface View {
+  wide: boolean
+  /** How wide one column is, in dp. */
+  column: number
+  /** The wall of one bucket: its large piece says its folder. */
+  inside?: boolean
+  face?(f: Latest): Face | undefined
+}
+
+export function bandsOf(files: readonly Latest[], view: View): Band[] {
   let at = 0
-  return cut(wall(files.length, wide), wide).map((pieces, i) => {
-    const kind = i ? 1 : wide ? 0 : 2
-    const tiles = pieces.map((p, k) => tileOf(files[at + k], p[2], i === 0 && k === 0))
+  return cut(wall(files.length, view.wide), view.wide).map((pieces, i) => {
+    const tiles = pieces.map((p, k) => {
+      const f = files[at + k]
+      return tileOf(f, p[2], p[2] * view.column, i === 0 && k === 0 ? 1280 : 640, view.face?.(f))
+    })
     const lead = files[at]
+    const kind = i ? 1 : view.wide ? 0 : 2
+    const title = i ? '' : nameOf(lead.key)
+    const where = i ? '' : `${view.inside ? placeIn(lead.key) || lead.bucket : lead.bucket},`
     const band: Band = {
       key: String(i),
       kind,
       at,
-      ways: kind === 0 && !lead?.rest,
+      ways: kind === 0 && !lead.rest,
       p0: tiles[0] ?? NOTHING,
       p1: tiles[1] ?? NOTHING,
       p2: tiles[2] ?? NOTHING,
       p3: tiles[3] ?? NOTHING,
       p4: tiles[4] ?? NOTHING,
-      title: i ? '' : nameOf(lead.key),
-      where: i ? '' : inside ? placeIn(lead.key) || lead.bucket : lead.bucket,
+      title,
+      where,
       when: i ? null : Date.parse(lead.last_modified),
+      label: i ? 0 : Math.min(labelWide(title, where), pieces[0][2] * view.column - (view.wide ? 300 : 24)),
     }
     at += pieces.length
     return band
