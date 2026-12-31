@@ -37,18 +37,6 @@ describePlaces(Composer, {
       },
       { discrete: true },
     ),
-  moveUnheard(dom, to) {
-    const deaf = (event: Event) => event.stopImmediatePropagation()
-    window.addEventListener('selectionchange', deaf, true)
-    const text = document
-      .createTreeWalker(dom, NodeFilter.SHOW_TEXT)
-      .nextNode() as Text
-    getSelection()?.collapse(text, to)
-    setTimeout(
-      () => window.removeEventListener('selectionchange', deaf, true),
-      10,
-    )
-  },
   undo: (dom) => editorOf(dom).dispatchCommand(UNDO_COMMAND, undefined),
   redo: (dom) => editorOf(dom).dispatchCommand(REDO_COMMAND, undefined),
   selectAll(dom) {

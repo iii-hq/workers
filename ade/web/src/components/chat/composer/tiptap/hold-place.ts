@@ -28,6 +28,18 @@ import {
 } from './place'
 import { inlineAt } from './place-lines'
 
+/**
+ * The browser tells of a moved caret a moment later, and a press on the mic can
+ * come before that: let ProseMirror look now, as it does before each key.
+ */
+function readCaret({ view }: Editor): void {
+  // Not in ProseMirror's types, and it has no public way to ask for this.
+  const { domObserver } = view as unknown as {
+    domObserver: { forceFlush(always: boolean): void }
+  }
+  domObserver.forceFlush(true)
+}
+
 /** What is written on either side of `from` to `to` once a word stands there. */
 function writtenAround(
   { state }: Editor,
@@ -166,6 +178,7 @@ export function holdEditorPlace(
   opened: () => OpenedDraft,
   saved?: SavedPlace | null,
 ): EditorPlace {
+  if (saved === undefined) readCaret(editor)
   const { state } = editor
   const end = TextSelection.atEnd(state.doc).from
   const read =
@@ -187,6 +200,7 @@ export function holdEditorPlace(
     alive: () => !editor.isDestroyed,
     around: () => place.around(),
     insert(text: string) {
+      readCaret(editor)
       const range = place.range()
       const marks = place.marksAt(range)
       const write = () => writeWords(editor, text, range, marks)
