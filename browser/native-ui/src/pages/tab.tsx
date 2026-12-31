@@ -58,6 +58,7 @@ import {
   currentStep,
   desk,
   framed,
+  goTo,
   handoffOf,
   handoffOver,
   heardHandoff,
@@ -75,6 +76,7 @@ import {
   sessionOf,
   since,
   starting,
+  stay,
 } from '../state'
 import { Bars } from './bars'
 import { Line, nameOf, type Say, useSteps } from './dock'
@@ -361,10 +363,14 @@ export function TabPage(props: TabPageProps) {
     ),
   )
   const barAway = () => kind === 'dock' && filming() !== undefined && !barToo() && !tab.editing() && !tab.find()
+  const stop = () => {
+    const rec = filming()?.rec
+    if (rec) void stopRecording(rec)
+  }
   const recorder = (press?: () => void) => (
     <Show when={filming()}>
       {(film: () => NonNullable<ReturnType<typeof filming>>) => (
-        <Recorder film={film()} onStop={() => void stopRecording(tab.id)} onPress={press} />
+        <Recorder film={film()} onStop={stop} onPress={press} />
       )}
     </Show>
   )
@@ -429,7 +435,12 @@ export function TabPage(props: TabPageProps) {
   }
 
   const screenshot = async () => {
+    const isHere = stay()
     const shot = await browser.screenshot(tab.id)
+    if (!isHere()) {
+      iii.ui.toast('You left the page before its picture was there')
+      return
+    }
     const image = shot?.content?.find((c) => c.type === 'image')
     const data = image && 'data' in image ? image.data : undefined
     if (!data) throw new Error('No image came back')
@@ -462,15 +473,20 @@ export function TabPage(props: TabPageProps) {
       destructive: true,
     })
     if (!ok) return
+    // The worker takes the site that is there by now, which nobody asked about.
+    if ((hostOf(tab.url()) || 'this site') !== host) {
+      iii.ui.toast('The page changed meanwhile')
+      return
+    }
     const cleared = await browser.clearData(tab.id)
     iii.ui.toast(cleared.length ? `Forgot its ${cleared.join(', ')}` : 'Nothing to forget for this site')
     await history(tab, 'reload')
   }
 
-  const devtools = (page: 'console' | 'network') => iii.nav.push(page, { session: tab.id })
+  const devtools = (page: 'console' | 'network') => goTo(page, { session: tab.id })
 
   const visits = async () => {
-    const picked = await iii.nav.push<{ url: string }>('history', { session: tab.id })
+    const picked = await goTo<{ url: string }>('history', { session: tab.id })
     if (picked && typeof picked.url === 'string') await navigate(tab, picked.url)
   }
 
@@ -499,8 +515,8 @@ export function TabPage(props: TabPageProps) {
     reload: () => history(tab, 'reload'),
     find: () => tab.setFind(tab.find() ?? { query: '', count: 0, index: 0 }),
     picture: screenshot,
-    record: () => (filming() ? stopRecording(tab.id) : record(tab)),
-    recordings: () => iii.nav.push('recordings', { session: tab.id }),
+    record: () => (filming() ? stop() : record(tab)),
+    recordings: () => goTo('recordings', { session: tab.id }),
     wrong: () => setWrong(true),
     visits,
     zoom,
@@ -523,19 +539,20 @@ export function TabPage(props: TabPageProps) {
       return
     }
     const wrongs = sessionOf(tab.id)?.wrong
+    const made = filming()?.rec
     const items: [MenuAction, () => unknown][] = [
       [{ label: 'Find in page', icon: 'search' }, acts.find],
       [{ label: 'Zoom in', icon: 'zoom-in' }, () => zoom('in')],
       [{ label: 'Zoom out', icon: 'zoom-out' }, () => zoom('out')],
       [{ label: 'Actual size', hint: `${tab.zoom()}%` }, () => zoom('reset')],
       [{ label: 'Picture', icon: 'camera' }, screenshot],
-      // What it says is what it does, though somebody records the page while the menu is there. Neither is there while
-      // a recording is about to begin or to end: an item of a menu can't be disabled.
+      // What it says is what it does, though somebody records the page, or records it anew, while the menu is there.
+      // Neither is there while a recording is about to begin or to end: an item of a menu can't be disabled.
       ...((filming()?.busy
         ? []
         : [
-            filming()
-              ? [{ label: 'Stop recording', icon: 'circle-stop' }, () => stopRecording(tab.id)]
+            made
+              ? [{ label: 'Stop recording', icon: 'circle-stop' }, () => stopRecording(made)]
               : [{ label: 'Record', icon: 'film' }, () => record(tab)],
           ]) as [MenuAction, () => unknown][]),
       ...(filmed()
@@ -631,8 +648,9 @@ export function TabPage(props: TabPageProps) {
     const px = x as number
     const py = y as number
     const hold = ++holds
+    const isHere = stay()
     const h = await partAt(px, py, () => hold === holds)
-    if (hold !== holds || tab.closed()) return
+    if (hold !== holds || tab.closed() || !isHere()) return
     if (!h) {
       await choose([...pointActs(px, py), addressAct])
       return

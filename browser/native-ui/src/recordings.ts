@@ -8,7 +8,7 @@ import { batch, createSignal, createStore, IiiError, iii, reconcile, unwrap } fr
 import { isBlank, tabTitle } from './address'
 import { browser, EVENT, listen, type Recording } from './api'
 import { oneLine, readable, short } from './format'
-import { draft, type OpenTab, selected, since } from './state'
+import { goTo, type OpenTab, since, stay } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
 export interface Fault {
@@ -111,14 +111,14 @@ export function readRecordings(): Promise<void> {
 }
 
 async function read(): Promise<void> {
-  try {
-    while (again) {
-      again = false
+  while (again) {
+    again = false
+    try {
       apply(await browser.recordings())
+      setRecordingsError(null)
+    } catch (err) {
+      setRecordingsError(readable(err))
     }
-    setRecordingsError(null)
-  } catch (err) {
-    setRecordingsError(readable(err))
   }
 }
 
@@ -192,7 +192,7 @@ export function followRecordings(): () => void {
 
 // ── What a person does ──────────────────────────────────────────────────────
 
-export const show = (id: string): Promise<unknown> => iii.nav.push('recording', { id })
+export const show = (id: string): Promise<unknown> => goTo('recording', { id })
 
 export async function record(tab: OpenTab): Promise<void> {
   if (filmOf(tab.id) || tab.closed()) return
@@ -211,18 +211,23 @@ export async function record(tab: OpenTab): Promise<void> {
         (d) => d?.recording_available !== false,
         () => true,
       )
-      change(tab.id, { fault: { of: able ? 'start' : 'ffmpeg', detail: readable(err) } })
+      // Somebody may have begun one while that was asked.
+      if (!unwrap(films)[tab.id]?.rec)
+        change(tab.id, { fault: { of: able ? 'start' : 'ffmpeg', detail: readable(err) } })
     }
   } finally {
     change(tab.id, { busy: undefined })
   }
 }
 
+/** Whether it is `rec` that is being made of its tab: it may have ended, and another begun. */
+export const isMade = (rec: Recording): boolean => unwrap(films)[rec.tab]?.rec?.id === rec.id
+
 /** The recordings whose stop the person is asked about. */
 const asked = new Set<string>()
 
-/** Whether somebody else's recording of tab `id` is to be stopped, as the person says. */
-async function maybeStop(id: string, rec: Recording): Promise<boolean> {
+/** Whether `rec`, which is somebody else's, is to be stopped, as the person says. */
+async function maybeStop(rec: Recording): Promise<boolean> {
   if (asked.has(rec.id)) return false
   asked.add(rec.id)
   try {
@@ -234,41 +239,43 @@ async function maybeStop(id: string, rec: Recording): Promise<boolean> {
     })
     if (!ok) return false
     await readRecordings()
-    // It may have ended while that was asked, and another begun.
-    const now = unwrap(films)[id]
-    return now?.rec?.id === rec.id && !now.busy
+    return isMade(rec) && !unwrap(films)[rec.tab]?.busy
   } finally {
     asked.delete(rec.id)
   }
 }
 
 /**
- * Stops the recording of tab `id`, and shows it; not from its own page, which
+ * Stops `rec`, and no other of its tab, and shows it; not from its own page, which
  * says whether it `isSeen` still. One that isn't whole is told in the worker's
  * words. Its page gets them from here where nothing of it was kept.
  */
-export async function stopRecording(id: string, isSeen?: () => boolean): Promise<string | null> {
-  const film = unwrap(films)[id]
-  const rec = film?.rec
-  if (!rec || film.busy) return null
-  if (!isYours(rec) && !(await maybeStop(id, rec))) return null
+export async function stopRecording(rec: Recording, isSeen?: () => boolean): Promise<string | null> {
+  const id = rec.tab
+  if (!isMade(rec)) {
+    iii.ui.toast('That recording had ended already')
+    return null
+  }
+  if (unwrap(films)[id]?.busy) return null
+  const isHere = stay()
+  if (!isYours(rec) && !(await maybeStop(rec))) return null
   change(id, { busy: 'stopping' })
   stopping.add(rec.id)
-  const here = selected()
   try {
     const failed = await browser.stopRecording(id).then(() => null, readable)
     await readRecordings()
     const now = recordings()?.find((r) => r.id === rec.id)
     if (failed === null || (now && now.state !== 'recording')) {
       const why = brokenOf(now)
-      if (!isSeen) done(rec.id, here, why)
+      if (!isSeen) done(rec.id, why, isHere())
       else if (why && !isSeen()) offerBroken(rec.id, why)
     } else if (now) iii.ui.toast(failed, 'error')
     else {
-      change(id, { fault: { of: 'stop', detail: failed } })
+      const isAnew = unwrap(films)[id]?.rec !== undefined
+      if (!isAnew) change(id, { fault: { of: 'stop', detail: failed } })
       if (isSeen?.()) return failed
-      // The line that says so is the tab's.
-      if (iii.env.visible && (selected() !== id || draft()))
+      // The line that says so is the tab's, unless it is recorded anew.
+      if (iii.env.visible && (isAnew || !isHere()))
         iii.ui.toast(`The recording of ${nameOf(rec)} wasn't saved: ${inShort(failed)}`, 'error')
     }
     return null
@@ -279,10 +286,9 @@ export async function stopRecording(id: string, isSeen?: () => boolean): Promise
 }
 
 /** It is there to be seen, and its page says why it isn't whole: where the person still is, else when they say so. */
-function done(id: string, here: string | null, why: string | null): void {
+function done(id: string, why: string | null, isHere: boolean): void {
   if (!iii.env.visible) return
-  // A new tab's screen over it is somewhere else: they are writing there.
-  if (selected() === here && !draft()) void show(id)
+  if (isHere) void show(id)
   else if (why) offerBroken(id, why)
   else offer('The recording is ready', id)
 }

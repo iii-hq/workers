@@ -1,4 +1,5 @@
 /** Recording a page: what says so while it lasts, the videos after it, and what is done with one. */
+import { readFileSync } from 'node:fs'
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
@@ -34,6 +35,14 @@ async function record(host: TestHost) {
   await host.press('tab-menu')
   await host.press('more-record')
 }
+
+/** What the worker says of several buckets, from its own source: the script knows that answer by these words. */
+const SEVERAL = (() => {
+  const source = readFileSync(new URL('../../src/recorder/keep.rs', import.meta.url), 'utf8')
+  const refuses = source.split('fn the_bucket(')[1]?.match(/_ => Err\(format!\(\s*"([^"]+)"/)?.[1]
+  if (!refuses?.includes('{}')) throw new Error('recording::keep no longer refuses there: see `keep` in src/keep.ts')
+  return refuses.replace('{}', 'studio, client')
+})()
 
 const FULL = 'ffmpeg: No space left on device'
 
@@ -383,6 +392,24 @@ describe('while a page is recorded', () => {
     expect([...calls(host, 'start'), ...calls(host, 'stop')]).toEqual([])
   })
 
+  it('nor does it stop another than the one it was opened for', async () => {
+    let meanwhile = async () => {}
+    const picks = choose('Stop recording')
+    const actionMenu = async (args: unknown) => {
+      await meanwhile()
+      return picks.actionMenu(args)
+    }
+    const mine = running({ started_by: { kind: 'person' } })
+    const { host, fake } = await opened({ env: MAC, recordings: [mine], ui: { actionMenu } })
+    meanwhile = async () => {
+      fake.recordings = [film({ session_id: 's1', ...mine, recording_id: 'r2' })]
+      await fake.tell('r2', 'started')
+    }
+    await host.press('tab-menu')
+    expect(calls(host, 'stop')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('That recording had ended already')
+  })
+
   it('one that can’t be stopped goes on, and says why', async () => {
     const { host, fake } = await opened({ recordings: [running({ started_by: { kind: 'person' } })] })
     fake.overrides['browser::recording::stop'] = () => Promise.reject(new HostError('invocation_failed', 'Not now'))
@@ -489,6 +516,79 @@ describe('a recording that ends without a press', () => {
   })
 })
 
+describe('a video that is there after the person went to another page', () => {
+  const RECORDED = { recordings: [{ recording_id: 'r1' }], ui: { toast: () => false } }
+
+  it('is told of, not opened over it; where they are back, it opens', async () => {
+    const { host, fake } = await opened(RECORDED)
+    await record(host)
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await host.press('tab-menu')
+    await host.press('more-recordings')
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(exists(host, 'recordings-page')).toBe(true)
+    expect(exists(host, 'recording')).toBe(false)
+    expect(host.toasts.at(-1)?.text).toBe('The recording is ready')
+    await host.back()
+    await record(host)
+    await host.press('recorder-stop')
+    expect(exists(host, 'recording')).toBe(true)
+  })
+
+  it('nor over the list that was opened beside the tab', async () => {
+    const { host, fake } = await opened({ ...RECORDED, env: { windowClass: 'wide' } })
+    await record(host)
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await host.press('recordings')
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(exists(host, 'recording')).toBe(false)
+    expect(host.toasts.at(-1)?.text).toBe('The recording is ready')
+  })
+
+  it('nor over another video', async () => {
+    let see = (_: boolean) => {}
+    const toast = () => new Promise<boolean>((resolve) => (see = resolve))
+    const { host, fake } = await opened({ ...RECORDED, ui: { toast } })
+    const stopAndGo = async () => {
+      await record(host)
+      fake.hold('browser::recording::stop')
+      await host.press('recorder-stop')
+    }
+    await stopAndGo()
+    await host.press('tab-menu')
+    await host.press('more-recordings')
+    await fake.release('browser::recording::stop')
+    await host.back()
+    const seeFirst = see
+    await stopAndGo()
+    seeFirst(true)
+    await host.settle()
+    expect(exists(host, 'recording')).toBe(true)
+    const pages = host.requests.filter((r) => r.method === 'navPush').length
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(host.requests.filter((r) => r.method === 'navPush')).toHaveLength(pages)
+    expect(host.toasts.map((t) => t.text)).toEqual(['The recording is ready', 'The recording is ready'])
+  })
+
+  it('nor is it lost there without a word', async () => {
+    const { host, fake } = await opened(RECORDED)
+    await record(host)
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await host.press('tab-menu')
+    await host.press('more-recordings')
+    fake.recordings = []
+    fake.waiting('browser::recording::stop')[0].reject(new HostError('invocation_failed', FULL))
+    await host.settle()
+    expect(host.toasts.map((t) => t.text)).toEqual([`The recording of Desk lamp, brass wasn't saved: ${FULL}`])
+  })
+})
+
 describe('a recording that doesn’t come to be', () => {
   it('without ffmpeg it says what is missing, and an agent can be asked for it', async () => {
     const { host, fake } = await opened({ tab: { conversation: TALK } })
@@ -550,6 +650,34 @@ describe('a recording that doesn’t come to be', () => {
     fake.recordings = []
     await fake.tell('r1', 'deleted')
     expect(exists(host, 'record-error')).toBe(false)
+  })
+
+  it('nor is it said beside one that began while the worker was asked why', async () => {
+    const { host, fake } = await opened()
+    fake.overrides['browser::recording::start'] = () =>
+      Promise.reject(new HostError('invocation_failed', 'No room left'))
+    fake.hold('browser::doctor')
+    await record(host)
+    fake.recordings = [film({ recording_id: 'r9', session_id: 's1', state: 'recording' })]
+    await fake.tell('r9', 'started')
+    fake.ffmpeg = false
+    await fake.release('browser::doctor')
+    await host.settle()
+    expect(exists(host, 'recorder-stop')).toBe(true)
+    expect(exists(host, 'record-error')).toBe(false)
+  })
+
+  it('nor beside one that began after the one that was lost', async () => {
+    const { host, fake } = await opened()
+    await record(host)
+    fake.overrides['browser::recording::stop'] = () => {
+      fake.recordings = [film({ recording_id: 'r9', session_id: 's1', state: 'recording' })]
+      return Promise.reject(new HostError('invocation_failed', FULL))
+    }
+    await host.press('recorder-stop')
+    expect(exists(host, 'recorder-stop')).toBe(true)
+    expect(exists(host, 'record-error')).toBe(false)
+    expect(host.toasts.map((t) => t.text)).toEqual([`The recording of Desk lamp, brass wasn't saved: ${FULL}`])
   })
 
   it('it had begun, and only the answer was lost', async () => {
@@ -774,6 +902,30 @@ describe('the recordings', () => {
     expect(exists(host, 'recorder-stop')).toBe(true)
   })
 
+  it('also where the first reading fails', async () => {
+    const { host, fake } = await opened()
+    fake.hold('browser::recording::list')
+    await fake.tell('r1', 'deleted')
+    fake.recordings = [film({ recording_id: 'r1', session_id: 's1', state: 'recording' })]
+    await fake.tell('r1', 'started')
+    const before = calls(host, 'list').length
+    const [first] = fake.waiting('browser::recording::list')
+    fake.release('browser::recording::list', Promise.reject(new HostError('invocation_failed', 'No disk')))
+    await host.settle()
+    expect(first).toBeDefined()
+    expect(calls(host, 'list')).toHaveLength(before + 1)
+    expect(exists(host, 'recorder-stop')).toBe(true)
+  })
+
+  it('a reading that fails is not tried again for nothing', async () => {
+    const { host, fake } = await opened()
+    fake.overrides['browser::recording::list'] = () => Promise.reject(new HostError('invocation_failed', 'No disk'))
+    const before = calls(host, 'list').length
+    await fake.tell('r1', 'deleted')
+    await host.settle()
+    expect(calls(host, 'list')).toHaveLength(before + 1)
+  })
+
   it('nobody hears of them while the app is away, and they are read on the way back', async () => {
     const { host, fake } = await opened()
     expect(subsOf(host, 'browser::on-recording-changed')).toHaveLength(1)
@@ -934,7 +1086,7 @@ describe('a recording', () => {
       return ' client '
     }
     const { host, fake } = await seen({ ui: { prompt } })
-    const refuse = 'handler error: Storage has several buckets (studio, client); say which one in `bucket`'
+    const refuse = `handler error: ${SEVERAL}`
     fake.overrides['browser::recording::keep'] = (p) => {
       if (!p.bucket) return Promise.reject(new HostError('invocation_failed', refuse))
       delete fake.overrides['browser::recording::keep']
@@ -953,9 +1105,7 @@ describe('a recording', () => {
     fake.overrides['browser::recording::keep'] = () => new Promise((_, reject) => (refuse = reject))
     await host.press('recording-save')
     await host.back()
-    refuse(
-      new HostError('invocation_failed', 'Storage has several buckets (studio, client); say which one in `bucket`'),
-    )
+    refuse(new HostError('invocation_failed', SEVERAL))
     await host.settle()
     expect(asked).toEqual([])
     expect(calls(host, 'keep')).toHaveLength(1)
@@ -964,8 +1114,7 @@ describe('a recording', () => {
 
   it('goes nowhere when the person names no bucket', async () => {
     const { host, fake } = await seen({ ui: { prompt: () => null } as never })
-    const refuse = 'Storage has several buckets (studio, client); say which one in `bucket`'
-    fake.overrides['browser::recording::keep'] = () => Promise.reject(new HostError('invocation_failed', refuse))
+    fake.overrides['browser::recording::keep'] = () => Promise.reject(new HostError('invocation_failed', SEVERAL))
     await host.press('recording-save')
     expect(calls(host, 'keep')).toHaveLength(1)
     expect(host.toasts).toEqual([])
@@ -1121,6 +1270,22 @@ describe('a recording', () => {
     expect(exists(host, 'recording-making')).toBe(false)
     expect(exists(host, 'recording-video')).toBe(true)
     expect(host.deck.length).toBe(deck)
+  })
+
+  it('Stop on its page is for no other of that tab: then the page is read again', async () => {
+    const { host, fake } = await seen({ of: running({ started_by: { kind: 'person' } }) })
+    // It ended, which this page couldn't read, and another began.
+    fake.overrides['browser::recording::get'] = () => Promise.reject(new HostError('invocation_failed', 'Not now'))
+    Object.assign(fake.recordings[0], { state: 'ready' })
+    fake.recordings.unshift(film({ session_id: 's1', ...running({ recording_id: 'r2' }), duration_ms: 90_000 }))
+    await fake.tell('r2', 'started')
+    expect(exists(host, 'recording-making')).toBe(true)
+    expect(exists(host, 'film-clock')).toBe(false)
+    delete fake.overrides['browser::recording::get']
+    await host.press('recording-stop')
+    expect(calls(host, 'stop')).toEqual([])
+    expect(host.dialogs).toEqual([])
+    expect(exists(host, 'recording-video')).toBe(true)
   })
 
   it('stopped from its page, and left before it is whole, brings nobody back', async () => {

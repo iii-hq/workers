@@ -822,6 +822,40 @@ eachApp('the page menu', ({ grid }) => {
     expect(host.toasts.map((t) => t.text)).toEqual(says)
   })
 
+  it('a picture that is there after the person went elsewhere opens nothing over that', async () => {
+    const { host, fake } = await opened('t1', { ui: choose('Picture', 'Console', 'Picture', 'Share') })
+    fake.hold('browser::screenshot')
+    await menu(host, 'Picture')
+    await menu(host, 'Console')
+    const menus = host.menus.length
+    await fake.release('browser::screenshot')
+    await host.settle()
+    expect(host.menus).toHaveLength(menus)
+    expect(host.toasts.at(-1)?.text).toBe('You left the page before its picture was there')
+    await host.back()
+    await menu(host, 'Picture')
+    expect(host.shared).toHaveLength(1)
+  })
+
+  it('no other site is forgotten than the one that was asked about', async () => {
+    let meanwhile: () => unknown = () => {}
+    const confirm = async () => {
+      await meanwhile()
+      return true
+    }
+    const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm } })
+    const goes = (url: string) => () =>
+      host.emitObserved('browser::on-navigated', { session_id: 't1', url, timestamp: 1 })
+    meanwhile = goes('https://paylane.example/')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('The page changed meanwhile')
+    // Another page of the same site is what was asked about.
+    meanwhile = goes('https://paylane.example/docs')
+    await menu(host, 'Forget this site…')
+    expect(callsOf(host, 'browser::clear-data')).toHaveLength(1)
+  })
+
   it('clearing site data asks first (destructive), then reloads', async () => {
     let ok = false
     const { host } = await opened('t1', { ui: { ...always('Forget this site…'), confirm: () => ok } })

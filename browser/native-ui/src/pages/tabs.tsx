@@ -41,6 +41,7 @@ import { readable } from '../format'
 import {
   closeTab,
   draft,
+  goTo,
   incognito,
   listError,
   loaded,
@@ -388,7 +389,7 @@ export function RecordingsButton() {
       icon="film"
       label="Recordings"
       enabled={online()}
-      onPress={() => void iii.nav.push('recordings')}
+      onPress={() => void goTo('recordings')}
     />
   )
 }

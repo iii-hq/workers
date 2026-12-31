@@ -33,7 +33,17 @@ import { browser, EVENT, listen, type Recording, type Step } from '../api'
 import { asking, talkOf, tell, wordsFor } from '../chat'
 import { day, long, readable, size } from '../format'
 import { fileOf, keep, madeIn, momentsOf, SHARE_MOST, toShow } from '../keep'
-import { byWhom, filmOf, isYours, nameOf, readRecordings, recordings, stopRecording, whoOf } from '../recordings'
+import {
+  byWhom,
+  filmOf,
+  isMade,
+  isYours,
+  nameOf,
+  readRecordings,
+  recordings,
+  stopRecording,
+  whoOf,
+} from '../recordings'
 import { desk, inOrder, sessionOf, since } from '../state'
 import { When } from './dock'
 import { Clock } from './recorder'
@@ -171,7 +181,11 @@ export function RecordingPage(props: { params: JsonObject }) {
   }
 
   const stop = async (r: Recording) => {
-    const why = await stopRecording(r.tab, () => here)
+    // The tab may be recorded anew by now, or the list not be read yet: then this page is behind.
+    if (!isMade(r)) await readRecordings()
+    if (!here) return
+    if (!isMade(r)) return load()
+    const why = await stopRecording(r, () => here)
     if (!why || !here) return
     setLost(why)
     setGone(true)
@@ -333,7 +347,11 @@ export function untilOf(r: Recording): string {
 
 /** It is being made: how long it has been, and its end. */
 function Making(props: { rec: Recording; onStop: () => void }) {
-  const film = () => filmOf(props.rec.tab)
+  /** Not that of another recording of the same tab. */
+  const film = () => {
+    const now = filmOf(props.rec.tab)
+    return now?.rec?.id === props.rec.id ? now : undefined
+  }
   return (
     <StatusPanel
       testTag="recording-making"

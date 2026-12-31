@@ -664,6 +664,19 @@ describe('what nobody can tell', () => {
     expect(callsOf(host, 'browser::act')).toEqual([])
   })
 
+  it('nor over a page that was opened meanwhile', async () => {
+    const { host, fake } = await opened({ ui: choose('Right-click here') })
+    fake.recordings = []
+    fake.hold(PICK)
+    await press(host)
+    await host.press('tab-menu')
+    await host.press('more-visits')
+    expect(exists(host, 'history')).toBe(true)
+    await host.tick(5000)
+    expect(host.menus).toEqual([])
+    expect(callsOf(host, 'browser::act')).toEqual([])
+  })
+
   it('a page only to look at is not asked, nor one held at no point', async () => {
     const { host } = await opened({ ui: choose(null) }, { read_only: true })
     await press(host)

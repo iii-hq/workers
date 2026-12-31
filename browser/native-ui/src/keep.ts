@@ -70,7 +70,8 @@ export async function keep(rec: Recording, here: () => boolean): Promise<void> {
     await browser.keepRecording(rec.id)
   } catch (err) {
     const words = readable(err)
-    // The worker names them; nothing here can list them.
+    // The worker names them, and nothing here can list them. These are its words in `the_bucket`
+    // (browser/src/recorder/keep.rs): a test reads them there, and fails when they part.
     if (!/several buckets/i.test(words)) throw err
     const which = words.replace(/;.*$/s, '')
     if (!here()) throw new Error(`The recording isn't saved: ${which}`)
