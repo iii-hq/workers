@@ -229,6 +229,7 @@ mod tests {
             max: 1,
             idle_timeout_ms: 1_000,
             acquire_timeout_ms: 500,
+            ..Default::default()
         };
         let tls = TlsConfig {
             mode: TlsMode::Disable,

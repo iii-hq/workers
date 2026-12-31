@@ -2890,6 +2890,8 @@ fn recording_http_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Ve
             let log = log.clone();
             std::thread::spawn(move || {
                 let mut stream = stream;
+                // A speculative connection that never sends must not hold a thread.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                 if let Some(line) = read_request_line(&mut stream) {
                     log.lock().unwrap().push(line);
                     answer_page(&mut stream, title);
@@ -2956,10 +2958,7 @@ fn recording_socks5_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<
     (format!("socks5://{addr}"), seen)
 }
 
-fn read_request_line(stream: &mut std::net::TcpStream) -> Option<String> {
-    use std::io::Read;
-    // A speculative connection that never sends must not hold a thread.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+fn read_request_line(stream: &mut impl std::io::Read) -> Option<String> {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -2973,8 +2972,7 @@ fn read_request_line(stream: &mut std::net::TcpStream) -> Option<String> {
     text.lines().next().map(str::to_string)
 }
 
-fn answer_page(stream: &mut std::net::TcpStream, title: &str) {
-    use std::io::Write;
+fn answer_page(stream: &mut impl std::io::Write, title: &str) {
     let html = format!("<!doctype html><title>{title}</title><p>{title}</p>");
     let _ = stream.write_all(
         format!(
@@ -3169,6 +3167,126 @@ async fn incognito_tab_through_its_own_proxy() {
     // Doctor counts the allowlist, never shows it.
     let doctor = call("browser::doctor", json!({})).await;
     assert_eq!(doctor["allowed_proxy_count"], 2, "{doctor}");
+
+    client.shutdown_async().await;
+}
+
+/// A loopback HTTPS server on a certificate nobody signed, answering every
+/// request with a page titled `title` and recording its request line. As an
+/// HTTP proxy it answers every host the same way.
+///
+/// The certificate and its key are test data, for `self-signed.test`,
+/// `localhost` and `127.0.0.1`:
+/// `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes
+/// -days 36500 -subj /CN=self-signed.test -addext
+/// subjectAltName=DNS:self-signed.test,DNS:localhost,IP:127.0.0.1
+/// -keyout key.pem -outform DER -out self-signed.cert.der`, then
+/// `openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out self-signed.key.der`.
+fn self_signed_server(title: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use std::io::Write;
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(
+            include_bytes!("support/self-signed.cert.der").as_slice(),
+        )],
+        PrivatePkcs8KeyDer::from(include_bytes!("support/self-signed.key.der").as_slice()).into(),
+    )
+    .expect("the test certificate");
+    let tls = Arc::new(tls);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("local addr").port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (tls, log) = (tls.clone(), log.clone());
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let mut first = [0u8; 1];
+                stream.peek(&mut first).ok()?;
+                // TLS opens with a handshake record; anything else is a CONNECT.
+                if first[0] != 0x16 {
+                    read_request_line(&mut stream)?;
+                    stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").ok()?;
+                }
+                let tls = rustls::ServerConnection::new(tls).ok()?;
+                let mut stream = rustls::StreamOwned::new(tls, stream);
+                let line = read_request_line(&mut stream)?;
+                log.lock().unwrap().push(line);
+                answer_page(&mut stream, title);
+                Some(())
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// A site whose certificate nobody signed is an error, and it gets no request;
+/// a server on this machine may sign its own.
+#[tokio::test]
+async fn a_certificate_nobody_signed_is_refused_except_on_localhost() {
+    let (port, seen) = self_signed_server("self-signed");
+    let proxy = format!("http://127.0.0.1:{port}");
+    let Some(h) = boot_seeded(&format!("browser:\n  allowed_proxies: [\"{proxy}\"]\n")).await
+    else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+
+    // `.test` never resolves: the tab reaches the server through its proxy.
+    let refused = call(
+        "browser::sessions::start",
+        json!({ "incognito": true, "proxy": proxy, "url": "https://self-signed.test/" }),
+    )
+    .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("net::ERR_CERT_")),
+        "{refused}"
+    );
+    assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+
+    for host in ["localhost", "127.0.0.1"] {
+        let local = call(
+            "browser::sessions::start",
+            json!({ "url": format!("https://{host}:{port}/") }),
+        )
+        .await;
+        assert!(local["error"].is_null(), "{local}");
+        let title = call(
+            "browser::evaluate",
+            json!({ "session_id": local["session_id"], "expression": "document.title" }),
+        )
+        .await;
+        assert_eq!(title["value"], "self-signed", "{host}");
+    }
 
     client.shutdown_async().await;
 }
@@ -3907,6 +4025,7 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
             "browser::evaluate",
             json!({
                 "session_id": sid,
+                "by": "person",
                 "expression": "document.querySelectorAll('[id^=\"iii-handoff-\"]').length"
             }),
         )
@@ -3958,6 +4077,11 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let (handoff, first) = tokio::join!(handoff, until_waiting(sid.clone()));
     assert_eq!(first["confirm_label"], "Continue", "{first}");
     assert_eq!(handoff["via"], "timeout", "{handoff}");
+    // Whoever comes later still finds it, and can say that it is done.
+    assert_eq!(waiting(sid.clone()).await, Some(vec![first.clone()]));
+    let late = json!({ "handoff_id": first["handoff_id"] });
+    let late = call("browser::handoff::confirm", late).await;
+    assert_eq!(late["ok"], true, "{late}");
     assert_eq!(waiting(sid.clone()).await, Some(vec![]));
 
     // A page whose script never ends answers nothing: the request is
@@ -3995,7 +4119,8 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let close = async {
         let words = timeout(Duration::from_secs(5), asked.recv()).await;
         assert_eq!(words, Ok(Some("stuck page".to_string())));
-        call("browser::sessions::stop", json!({ "session_id": sid })).await
+        let close = json!({ "session_id": sid, "by": "person" });
+        call("browser::sessions::stop", close).await
     };
     let (handoff, _) = tokio::join!(handoff, close);
     assert_eq!(handoff["via"], "cancelled", "{handoff}");
@@ -4503,6 +4628,22 @@ async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
     let count = |method: &str| methods.iter().filter(|m| *m == method).count();
     assert_eq!(count("Network.getCookies"), 2, "{methods:?}");
     assert_eq!(count("Network.deleteCookies"), 3, "{methods:?}");
+
+    // The browser keeps its own certificate check, attached or only listed.
+    let (cdp_url, listing) = cdp_proxy(&chromium.ws, false).await;
+    call("browser::tabs::list", json!({ "cdp_url": cdp_url }))
+        .await
+        .expect("list the tabs");
+    for (by, passed_on) in [("attach", passed_on), ("tabs::list", listing)] {
+        let methods = passed_on.lock().unwrap().clone();
+        let sent = |method: &str| methods.iter().any(|m| m == method);
+        // Both would go out together, as each tab is set up.
+        assert!(sent("Network.enable"), "{by}: {methods:?}");
+        assert!(
+            !sent("Security.setIgnoreCertificateErrors"),
+            "{by}: {methods:?}"
+        );
+    }
 
     client.shutdown_async().await;
 }

@@ -39,10 +39,24 @@
       "ref"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "inline_style": {
         "description": "The element's inline `style` attribute, when present.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
           "null"
         ]
       },
