@@ -40,8 +40,10 @@
 //! A `harness::todo` result before the slice is not in it: the caller checks
 //! the log for one only when it would tell the list back
 //! ([`crate::clients::SessionClient::path_holds_successful_result`], on the
-//! path that ends at the read's last entry). Memory's recall reads history
-//! of any age, so a step that calls it reads the whole path.
+//! path that ends at the read's last entry). Memory's recall looks at delivered
+//! messages of any age: a step that calls it reads those besides, without the
+//! replies and tool output between them
+//! ([`crate::clients::SessionClient::delivered_messages`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::Future;

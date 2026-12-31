@@ -926,8 +926,9 @@ async fn generate_step(
     let calls_memory = crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id);
     // Load the active path (custom entries carry the compaction record):
     // from the latest compaction record when the step needs nothing before
-    // it (crate::context_path). Memory's recall reads history of any age.
-    let context = if calls_memory {
+    // it (crate::context_path). A step that quotes messages by their number
+    // needs those of any age.
+    let context = if crate::side_chat::summary::quotes_sources(&record, payload.step) {
         crate::context_path::ContextPath {
             entries: session.messages(&record.session_id, true).await?,
             partial: false,
@@ -958,8 +959,17 @@ async fn generate_step(
         ))
         .await);
     }
+    // Memory's recall looks at delivered messages of any age, so it gets those
+    // from before the slice as well, and nothing else of them.
+    let delivered = if calls_memory && partial_path {
+        let last = entries.last().map(|e| e.entry_id.as_str());
+        Some(Box::pin(session.delivered_messages(&record.session_id, last)).await?)
+    } else {
+        None
+    };
+    let recall_entries = delivered.as_deref().unwrap_or(&entries);
     record.recall_context = if calls_memory {
-        crate::hooks::recall::resolve(deps, &record, &entries).await
+        crate::hooks::recall::resolve(deps, &record, recall_entries).await
     } else {
         None
     };
@@ -1330,7 +1340,7 @@ async fn generate_step(
                 &assembled.messages,
                 current_generation,
                 &decision_tools,
-                &entries,
+                recall_entries,
             ))
             .await
             {

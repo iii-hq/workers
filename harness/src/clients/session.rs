@@ -191,6 +191,11 @@ pub const ROOT_PAGE: u64 = 500;
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
 
+/// How the error starts that [`SessionClient::delivered_messages`] gives when the
+/// chat went to another branch after the step read it. The step then starts
+/// again (`functions::turn`), so it reads both from the same path.
+pub(crate) const PATH_MOVED: &str = "the active path changed while the step read it";
+
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
     pub fn meta_str(&self, key: &str) -> Option<&str> {
@@ -1028,12 +1033,68 @@ impl SessionClient {
         include_custom: bool,
         handoff: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        self.read_pages(session_id, |cursor| {
+            path_page_payload(session_id, include_custom, handoff, cursor)
+        })
+        .await
+    }
+
+    /// The user and custom messages on the path that ends at `until`, oldest
+    /// first, without the bytes of stored images: what a person, an agent or a
+    /// worker sent. Reads the whole active path up to `until` when that read
+    /// fails, and fails with [`PATH_MOVED`] when `until` is not on it any more:
+    /// what the step loaded before is of another branch.
+    pub async fn delivered_messages(
+        &self,
+        session_id: &str,
+        until: Option<&str>,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let delivered = self
+            .read_pages(session_id, |cursor| {
+                let mut payload = json!({
+                    "session_id": session_id,
+                    "roles": ["user", "custom"],
+                    "include_image_data": false,
+                    "limit": 500,
+                });
+                if let Some(until) = until {
+                    payload["from_entry_id"] = json!(until);
+                }
+                if let Some(cursor) = cursor {
+                    payload["cursor"] = json!(cursor);
+                }
+                payload
+            })
+            .await;
+        match delivered {
+            Ok(messages) => Ok(messages),
+            Err(error) => {
+                tracing::debug!(session_id, %error, "delivered messages read from the whole path");
+                let path = self.messages(session_id, true).await?;
+                match until {
+                    Some(until) => path_up_to(path, until).ok_or_else(|| {
+                        HarnessError::Dependency(format!("{PATH_MOVED}: {session_id}"))
+                    }),
+                    None => Ok(path),
+                }
+            }
+        }
+    }
+
+    /// Every page of `session::messages`, each asked for with `payload` of its
+    /// cursor.
+    async fn read_pages(
+        &self,
+        session_id: &str,
+        payload: impl Fn(Option<&str>) -> Value + Send + Sync,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let payload = path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
-            let resp = self.call("session::messages", payload).await?;
+            let resp = self
+                .call("session::messages", payload(cursor.as_deref()))
+                .await?;
             let arr = resp
                 .get("messages")
                 .and_then(Value::as_array)
@@ -1310,6 +1371,13 @@ fn custom_append_payload(
     payload
 }
 
+/// `path` up to and with the entry `until`; `None` when it is not on it.
+fn path_up_to(mut path: Vec<LoadedEntry>, until: &str) -> Option<Vec<LoadedEntry>> {
+    let at = path.iter().position(|entry| entry.entry_id == until)?;
+    path.truncate(at + 1);
+    Some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1505,5 +1573,19 @@ mod tests {
         .to_string();
         assert!(mismatched.contains("s_2"), "{mismatched}");
         assert!(mismatched.contains("s_1"), "{mismatched}");
+    }
+
+    // Prevents: a step answering one branch of a chat while Memory is asked about
+    // another one, because the chat moved between the step's two reads.
+    #[test]
+    fn a_path_without_the_entry_the_step_ended_at_is_another_one() {
+        let path = |ids: &[&str]| -> Vec<LoadedEntry> {
+            let entry = |id: &&str| serde_json::from_value(json!({ "entry_id": id })).unwrap();
+            ids.iter().map(entry).collect()
+        };
+        let same = path_up_to(path(&["e_1", "e_2", "e_3"]), "e_2").unwrap();
+        let ids: Vec<&str> = same.iter().map(|e| e.entry_id.as_str()).collect();
+        assert_eq!(ids, ["e_1", "e_2"], "nothing that came after the read");
+        assert!(path_up_to(path(&["e_1", "e_9"]), "e_2").is_none());
     }
 }

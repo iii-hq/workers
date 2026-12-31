@@ -301,6 +301,9 @@
   already has such messages is read anew once, on its first turn after the update: its cached
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
+- **A step that asks Memory reads a compacted chat from its last summary too.** It
+  read the whole chat each time, every tool output included. Memory looks only at
+  the messages that were sent, of any age, so the step reads those besides.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was

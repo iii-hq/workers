@@ -2,6 +2,7 @@
 //! `harness-turn` queue). Consumers never call it directly. An unexpected
 //! step error finalises the turn as failed rather than retrying forever.
 
+use crate::clients::session::PATH_MOVED;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::turn_loop::{self, TurnStepPayload, TurnStepResult};
@@ -98,8 +99,11 @@ const TRANSIENT_STEP_BACKOFF_MS: u64 = 500;
 /// real failure. Enqueue exhaustion is excluded: `enqueue_step` already
 /// retries internally, and re-running a step whose record already advanced
 /// would ack as stale and silently wedge the turn instead of failing it.
+/// [`PATH_MOVED`] starts the step again too: it then reads the branch the chat
+/// is on now.
 fn is_transient_step_error(error: &HarnessError) -> bool {
     let message = match error {
+        HarnessError::Dependency(m) if m.starts_with(PATH_MOVED) => return true,
         HarnessError::Dependency(m) => m.to_ascii_lowercase(),
         // Retrying a read from the top of the step is safe. Do not classify
         // state writes broadly: a lost acknowledgement after a successful
@@ -237,6 +241,11 @@ mod tests {
         assert!(!is_transient_step_error(&HarnessError::Dependency(
             "router::chat: invocation timed out".into()
         )));
+        // The chat went to another branch between the step's two reads: the
+        // step starts again instead of failing the turn.
+        assert!(is_transient_step_error(&HarnessError::Dependency(format!(
+            "{PATH_MOVED}: s_1"
+        ))));
         // Ordinary failures stay terminal.
         assert!(!is_transient_step_error(&HarnessError::Dependency(
             "router::chat: provider rejected the request".into()

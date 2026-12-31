@@ -95,10 +95,16 @@ fn sources_of(record: &TurnRecord) -> Option<Vec<String>> {
     serde_json::from_value(ids.clone()).ok()
 }
 
+/// Whether [`notice`] quotes messages in this step, which may be older than the
+/// last compaction.
+pub fn quotes_sources(record: &TurnRecord, step: u64) -> bool {
+    step == 0 && sources_of(record).is_some()
+}
+
 /// How to answer, and the numbered messages: on the first step of the turn,
 /// once.
 pub fn notice(record: &TurnRecord, step: u64, entries: &[LoadedEntry]) -> Option<String> {
-    if step != 0 {
+    if !quotes_sources(record, step) {
         return None;
     }
     let sources = sources_of(record)?;
