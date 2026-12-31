@@ -388,6 +388,10 @@ has the metadata (`reads()`, `checks(&["conversation"])`, `binds()`) and
   does not stop that. A long random key is safe from it: nobody comes upon one
   by guessing. So the form says when what is typed is short, and nothing here is
   a reason to choose a short password.
+- Cutting takes a processor, so a few answers are cut at a time. One with more
+  than 64 KB of text is a long one: when it gets no place within ten seconds
+  because others that long are being cut, it is not checked, and the harness
+  holds it back. Shorter ones have places of their own.
 - The marks of erased values are in memory and go when this worker restarts;
   those of kept ones come back.
 - A person who types a key in the conversation itself has put it there.

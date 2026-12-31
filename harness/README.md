@@ -1334,6 +1334,9 @@ could not check is held back, with `private_value_check_failed`, or
 `private_value_check_late` when it was too long to be checked in ten seconds.
 While `secrets` is not there at all, as when it is updated, only the
 conversations where a form was filled (and their sub-agents) hold answers back.
+The engine is asked whether that is so (`engine::functions::info`), since this
+worker's own list of functions is a moment behind; when it does not say, answers
+are held back as while `secrets` does not answer.
 A value cut in pieces or rewritten is not recognised, and neither is one that a
 hook puts in a call's `arguments`.
 
@@ -1346,12 +1349,16 @@ without, also after a restart and after another form. A conversation that its
 agent opens (`harness::send` without a session, or the first message of one) is
 the same conversation here: the two are counted and closed together, whether the
 agent sends itself, through a queue or through a worker it calls, and the person
-is told in both. Only a new conversation of the person's starts without it. After a
-few different answers with a key or a password cut out of them, every such
-answer is held back as well (`private_value_repeated`); the same words again
-count once. The widgets of a conversation count apart from its agent, all of
-them together. The person is told in the conversation. A new form starts this
-count again, and so does a restart.
+is told in both. For what a schedule or a script sends or opens nobody can say
+which agent it is for (`code-runner` calls without the conversation that runs the
+script). All of that is one conversation here: once a list was held back in one
+of them, they are in all, later ones too. A conversation that the person opens
+starts without any of it. After a few different answers with a key or a password
+cut out of them, every such answer is held back as well
+(`private_value_repeated`); the same words again count once. The widgets of a
+conversation count apart from its agent, all of them together. The person is
+told in the conversation. A new form starts this count again, and so does a
+restart.
 
 All of that is for an agent that comes upon a list. It does not protect a short
 number or a word from one that sets out to find it, and the README of `secrets`
@@ -1375,11 +1382,12 @@ held back in every conversation. This is said:
   and the times come from a clock that asks `secrets` every 30 seconds: a word
   about one event would say that its filter matched.
 - To a worker that sends a message: `harness::send` fails with
-  `harness/dependency`, and nothing of the message is taken in, so a schedule,
-  the board or the command line sends it again.
+  `harness/dependency`, and nothing of the message is taken in. Whether it comes
+  again is up to who sent it. `cron` calls once for each time and does not try
+  again, and the board puts the card back in Backlog, blocked, with the reason.
 
-What was begun is kept in the private state scope `harness_private_away`, so a
-restart of this worker does not lose it.
+What was begun, and that something is stored, is kept in the private state scope
+`harness_private_away`, so a restart of this worker does not lose it.
 
 While a private value is stored, a worker's error is not in this worker's log,
 and the calls that carry workers' words (`harness::observer::deliver`,

@@ -13,7 +13,8 @@
   when `secrets` can't check it, or when an answer lists many guesses, it is
   held back and the agent is told so. After the first such list, that
   conversation and those its agent opens get no list shaped like a stored key or
-  password, with one in it or without. While `secrets` does not answer, the
+  password, with one in it or without. All that schedules and scripts send and
+  open counts as one conversation for this. While `secrets` does not answer, the
   person reads that answers are held back, a worker's `harness::send` fails
   instead of being taken in, and conversations that observe with `filters` hear
   afterwards in which time events may be missing. The form waits in "Needs you"
