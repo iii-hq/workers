@@ -472,9 +472,20 @@ describe('a chat that moves', () => {
     await saved()
     expect(here.words).toBe('make  it  red')
     expect(here.files).toEqual(['f1'])
-    expect(main.api().getDraftAttachments(A)?.map((a) => a.offset)).toEqual([
-      'make  it '.length,
-    ])
+    const places = () =>
+      main.api().getDraftAttachments(A)?.map((a) => a.offset)
+    expect(places()).toEqual(['make  it '.length])
+    // Moved back and forth: each return shows where it is now.
+    for (const [draft, at] of [
+      ['make @attachment(id="f1") it  red', 'make '.length],
+      ['make  it @attachment(id="f1") red', 'make  it '.length],
+    ] as const) {
+      await open(main)
+      land(A, draft, ['f1'])
+      main.windows.bringBack(A)
+      await settle()
+      expect(places()).toEqual([at])
+    }
     expect(server.saves).toEqual([])
   })
 
