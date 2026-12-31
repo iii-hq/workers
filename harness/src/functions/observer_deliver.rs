@@ -835,7 +835,9 @@ async fn call_target(
         // As a call of the agent's own: allowed when the rule was made and
         // now, and no card. The approval gate is asked again too.
         let may = |policy: Option<&_>| CompiledPolicy::from(policy).offers(target);
-        if !may(binding.capability.as_ref()) || (now.is_some() && !may(now.as_ref())) {
+        // With a turn here, no policy means that nothing may be called.
+        let may_now = (turn.is_none() && now.is_none()) || may(now.as_ref());
+        if !may(binding.capability.as_ref()) || !may_now {
             let refused = format!("`{target}` is not allowed in this conversation");
             return (payload, Err(refused));
         }
@@ -1396,6 +1398,24 @@ mod tests {
             let asked = fake.calls_to("approval::evaluate").pop().unwrap();
             assert_eq!(asked["function_id"], settle, "{asked}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rule_settles_nothing_once_its_conversation_may_call_nothing() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let settle = crate::functions::settle::ID;
+        let fake = Fake::with_conversation().await;
+        let mut record = main_record();
+        record.options.functions = None;
+        fake.put_turn(&record).await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": { "ask": ["*"] },
+            "owner": { "session_id": MAIN }, "target": { "function_id": settle },
+        }))
+        .unwrap();
+        let (_, outcome) = call_target(&fake.deps, &binding, settle, json!({})).await;
+        assert!(outcome.unwrap_err().contains("not allowed"));
+        assert!(fake.calls_to("session::settle").is_empty());
     }
 
     // Prevents: a chat that its own call wakes, to call the same again, for as

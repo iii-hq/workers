@@ -728,10 +728,10 @@ session::fork  never
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
-session::groups::assign  asks
-session::groups::delete  each time
+session::groups::assign  never
+session::groups::delete  never
 session::groups::list  asks
-session::groups::save  asks
+session::groups::save  never
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -750,16 +750,16 @@ session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  never
 session::read-attachment  asks
-session::reopen  asks
+session::reopen  never
 session::search  asks
 session::set-active-leaf  never
 session::set-draft  never
 session::set-harness  never
 session::set-meta  never
 session::set-status  never
-session::settle  asks
+session::settle  never
 session::sizes  read
-session::snooze  asks
+session::snooze  never
 session::store::add-attachment  never
 session::store::append-upload  never
 session::store::commit-append  never
@@ -791,7 +791,7 @@ session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
-session::unsnooze  asks
+session::unsnooze  never
 session::update-message  never
 session::upload-abort  never
 session::upload-chunk  never

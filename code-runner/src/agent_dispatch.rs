@@ -30,6 +30,7 @@ const SESSION_READS: &[&str] = &[
     "session::read-attachment",
     "session::search",
     "session::sizes",
+    "session::groups::list",
     "session::mention::search",
     "session::mention::get",
 ];

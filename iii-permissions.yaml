@@ -223,7 +223,7 @@ rules:
   - '!session::archive'
   - '!session::unarchive'
   # Settling any of them (an agent settles its own with harness::settle),
-  # snoozing one and sorting them into groups are left to it too.
+  # snoozing one and sorting them into groups are among those it refuses.
   - '!session::settle'
   - '!session::reopen'
   - '!session::snooze'

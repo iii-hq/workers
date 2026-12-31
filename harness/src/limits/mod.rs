@@ -162,7 +162,7 @@ fn writes_files(function_id: &str) -> bool {
 /// counts until it is listed here among those that don't. `devin::session::*`
 /// are the conversations of Devin's cloud, not chats.
 fn writes_session(function_id: &str) -> bool {
-    const OPEN: [&str; 19] = [
+    const OPEN: [&str; 20] = [
         "get",
         "list",
         "messages",
@@ -171,6 +171,7 @@ fn writes_session(function_id: &str) -> bool {
         "get-message",
         "search",
         "sizes",
+        "groups::list",
         "get-attachment",
         "list-attachments",
         "read-attachment",
