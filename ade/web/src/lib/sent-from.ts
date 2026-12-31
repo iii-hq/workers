@@ -99,7 +99,9 @@ export function answeringFromHere<T extends Pick<IiiClient, 'call'>>(
   const call: IiiClient['call'] = (functionId, payload, ...options) =>
     iii.call(
       functionId,
-      ANSWERS.includes(functionId) ? { from: thisDevice(), ...payload } : payload,
+      ANSWERS.includes(functionId)
+        ? { from: thisDevice(), ...payload }
+        : payload,
       ...options,
     )
   return { ...iii, call, trigger: call }
