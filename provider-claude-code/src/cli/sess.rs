@@ -351,6 +351,14 @@ pub struct Pending {
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
 }
 
+/// A card's answer that waits for the card's hook to come back.
+pub struct EarlyAnswer {
+    pub question: String,
+    pub answer: CardAnswer,
+    /// Told once the hook has it.
+    pub taken: oneshot::Sender<()>,
+}
+
 /// Runs a session's Chat writes one after another, in order.
 #[derive(Clone)]
 pub struct Chain(mpsc::UnboundedSender<BoxFuture<()>>);
@@ -445,6 +453,8 @@ pub struct Sess {
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
+    /// Answers that were here before their hook ([`EarlyAnswer`]).
+    pub early_answers: Vec<EarlyAnswer>,
     pub waking: bool,
     /// What the last wake said in the Chat.
     pub woke_for: Option<String>,
@@ -677,6 +687,7 @@ impl Sess {
             streamed: BoundedSet::new(500),
             chain: Chain::new(),
             asks: Vec::new(),
+            early_answers: Vec::new(),
             waking: false,
             woke_for: None,
             ended_without_turn: false,

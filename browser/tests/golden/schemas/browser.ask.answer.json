@@ -1,6 +1,6 @@
 {
   "function_id": "browser::ask::answer",
-  "description": "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. With nobody there an alert is accepted and the others refused after a second.",
+  "description": "Answer what a page asks, by the id of the question (from browser::ask::get, or `asked` in the answer of browser::act): secret_answer is { ok: true } or { ok: false }, with `value` for a prompt, a date or a colour and `picked` for a list. ok is false when nothing waits for it any more. With nobody there an alert is accepted and the others refused after a second. While a person watches, a confirm, a prompt and whether to leave a page are theirs to answer: wait for them with browser::handoff.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "AskAnswerInput",
@@ -84,9 +84,30 @@
       "ok"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "description": "False when that question is not open any more: somebody else answered, or the page is gone.",
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     }
   }

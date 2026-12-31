@@ -214,6 +214,9 @@
   Claude read the two as one, or the shell ran them. The worker now erases what
   was put back, when nothing of the person's stands beside it, and such a Stop
   ends the turn at once, not after 8 s.
+- **A stopped `/command` with a long text leaves nothing behind.** Stopped before it was
+  sent, only its text was erased from Claude Code's prompt. Its name stayed there, and
+  the next message ran as that command.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
@@ -225,6 +228,11 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **An answer on a card given right after a restart is no longer lost without a
+  word.** In the first seconds the card is still open and its hook not back yet:
+  the answer waits for it, up to 5 s. When none comes (Claude Code went away with
+  its question), the chat says that the answer did not arrive, with the
+  answer to a question in it to send again.
 - **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
   think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
   Sonnet 5, which accept it. The provider now runs them at the lowest effort

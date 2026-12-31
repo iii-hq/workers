@@ -58,7 +58,7 @@ pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
      history with the session's (or the named) model, keep the recent tail verbatim, and tell \
      every client watching the session. `/compact` through harness::send starts the same \
-     compaction without waiting.";
+     compaction without waiting. Only a person does either: agents are refused.";
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
