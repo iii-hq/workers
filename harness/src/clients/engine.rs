@@ -115,6 +115,17 @@ pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
 }
 
+/// Beside [`SESSION_STAMP`], on a call the harness makes only to decide something
+/// for the session: a condition of its observers, its validator at the end of a
+/// turn. No observer of an agent is told of one: what it does then may bring the
+/// same check again, with nobody writing.
+pub const CHECK_STAMP: &str = "__harness_check";
+
+/// The call metadata of a check made for `session_id`.
+pub fn check_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id, CHECK_STAMP: true })
+}
+
 /// The call-metadata key naming the chat whose OWN turn makes the call. Only
 /// this harness's turn loop sets it ([`EngineClient::in_own_turn`]), so a
 /// function may let the chat act on what is its own.
@@ -519,7 +530,7 @@ pub fn own_namespace() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(crate) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())

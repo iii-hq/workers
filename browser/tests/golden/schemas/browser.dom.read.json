@@ -41,6 +41,20 @@
       "truncated"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "root": {
         "$ref": "#/definitions/DomNode"
       },

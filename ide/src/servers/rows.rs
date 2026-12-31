@@ -423,9 +423,10 @@ impl<'a> Look<'a> {
     /// only when it was started in it, or began it. This worker starts each command
     /// in a session of its own
     /// ([`build_command`](crate::exec::host::build_command)) with the chat's mark.
-    /// So one such mark in the group or on the process that began the session, or a
-    /// job of the chat that began it, speaks for all of them. An agent's
-    /// `III_SESSION_ID` doesn't: its shells can run in the session of a terminal.
+    /// So that mark on the process that began the session, or a job of the chat that
+    /// began it, speaks for all of them. The mark of another member doesn't: a
+    /// program can write it for itself. Nor does an agent's `III_SESSION_ID`: its
+    /// shells can run in the session of a terminal.
     fn is_all_from(&self, chat: &str, members: &[u32]) -> bool {
         members.iter().any(|pid| {
             let session = self.machine.session(*pid);
@@ -433,8 +434,7 @@ impl<'a> Look<'a> {
                 let env = self.machine.env(pid);
                 env.is_some_and(|env| env.started_from.as_deref() == Some(chat))
             };
-            marked(*pid)
-                || session.is_some_and(marked)
+            session.is_some_and(marked)
                 || self.roots.jobs.iter().any(|job| {
                     session == Some(job.pid)
                         && job.session.as_deref() == Some(chat)

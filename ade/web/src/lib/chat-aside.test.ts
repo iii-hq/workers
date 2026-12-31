@@ -18,7 +18,6 @@ import {
   keepUnread,
   lastSpokenEntry,
   type PullRequestRow,
-  parseGithubRemote,
   parseNumstat,
   parseNumstatFiles,
   parseStatusFiles,
@@ -277,15 +276,31 @@ describe('collectChatLinks', () => {
 })
 
 describe('git parsing', () => {
-  it('reads owner/name from GitHub remotes only', () => {
-    expect(parseGithubRemote('git@github.com:iii-hq/workers.git\n')).toBe(
-      'iii-hq/workers',
-    )
-    expect(parseGithubRemote('https://github.com/iii-hq/workers')).toBe(
-      'iii-hq/workers',
-    )
-    expect(parseGithubRemote('ssh://git@github.com/o/r.git')).toBe('o/r')
-    expect(parseGithubRemote('git@gitlab.com:o/r.git')).toBeNull()
+  it.each([
+    ['on GitHub', { repository: 'O/r', host: 'github.com' }, 'o/r'],
+    ['on another host', { repository: 'o/r', host: 'gitlab.com' }, null],
+    [
+      'on a look-alike',
+      { repository: 'o/r', host: 'github.com.example.com' },
+      null,
+    ],
+    ['without a remote', { repository: null, host: null }, null],
+    ['from a worker that names no host', { repository: 'o/r' }, null],
+    ['from a worker without the function', new Error('not found'), null],
+  ])('names the repository only %s', async (_case, origin, repo) => {
+    const calls: string[] = []
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      calls.push(`${fn} ${JSON.stringify(payload)}`)
+      if (fn !== 'shell::scm::repository')
+        return { exit_code: 0, stdout: '## main\n' }
+      if (origin instanceof Error) throw origin
+      return origin
+    }) as Parameters<typeof readGitSummary>[0]
+    const summary = await readGitSummary(call, '/repo')
+    expect(summary).toMatchObject({ branch: 'main', repo })
+    expect(calls).toContain('shell::scm::repository {"path":"/repo"}')
+    // The remote's address never reaches the page.
+    expect(calls.join()).not.toContain('get-url')
   })
 
   it('reads branch and ahead from the status header', () => {
@@ -320,10 +335,11 @@ describe('git parsing', () => {
         stdout: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
       },
       diff: { exit_code: 0, stdout: '5\t1\ta.ts\n' },
-      remote: { exit_code: 0, stdout: 'git@github.com:o/r.git\n' },
       'rev-parse': { exit_code: 0, stdout: '/repo\n' },
     }
-    const call = (async (_fn: string, payload?: Record<string, unknown>) => {
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      if (fn === 'shell::scm::repository')
+        return { repository: 'o/r', host: 'github.com' }
       const args = payload?.args as string[]
       return outputs[args.find((arg) => arg in outputs) ?? '']
     }) as Parameters<typeof readGitSummary>[0]
@@ -535,11 +551,6 @@ describe('review fixes', () => {
     expect(pullRequests).toHaveLength(1)
   })
 
-  it('reads GitHub remotes that carry a user or a port', () => {
-    expect(parseGithubRemote('https://bot@github.com/o/r.git')).toBe('o/r')
-    expect(parseGithubRemote('ssh://git@github.com:22/o/r.git')).toBe('o/r')
-  })
-
   it('tags a fork and drops the harness links to its parent', () => {
     expect(
       sideChatMetadata(
@@ -623,8 +634,8 @@ describe('review fixes', () => {
 
   it('reads git with fsmonitor off, counting untracked files like the IDE', async () => {
     const calls: string[][] = []
-    const call = (async (_fn: string, payload?: Record<string, unknown>) => {
-      calls.push(payload?.args as string[])
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      if (fn === 'shell::exec') calls.push(payload?.args as string[])
       return { exit_code: 0, stdout: '## main\n' }
     }) as Parameters<typeof readGitSummary>[0]
     await readGitSummary(call, '/repo')
