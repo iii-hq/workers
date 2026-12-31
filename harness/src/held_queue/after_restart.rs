@@ -19,6 +19,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::resume::{self, End, Tried};
 use crate::side_chat::voice;
+use crate::stack::boxed;
 use crate::state::{QueuedMessage, list_all_queued, list_queued};
 use crate::types::message::AgentMessage;
 
@@ -143,7 +144,7 @@ pub(crate) async fn pass(deps: &Deps) {
     sessions.sort();
     sessions.dedup();
     for session_id in sessions {
-        let refused = match Box::pin(resume::after_restart(deps, &session_id)).await {
+        let refused = match boxed(|| resume::after_restart(deps, &session_id)).await {
             Tried::NotYet | Tried::WentOn => continue,
             Tried::Refused(error) => error,
         };

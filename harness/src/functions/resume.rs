@@ -21,6 +21,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::held_queue;
 use crate::needs_you::{self, ItemKind};
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
@@ -361,7 +362,7 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // The person asked, so a limit that would still hold is tried: another model or
     // account may have been picked since.
     let state = answer(&facts, i64::MAX);
-    go(deps, &req, state, route, None, asked_at).await
+    boxed(|| go(deps, &req, state, route, None, asked_at)).await
 }
 
 /// How the last turn of a chat stands, for what waits behind it when the harness starts:
@@ -422,7 +423,7 @@ pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
         picked: Picked::default(),
     };
     let by = Some(held_queue::Release::AfterRestart);
-    match go(deps, &req, state, route, by, asked_at).await {
+    match boxed(|| go(deps, &req, state, route, by, asked_at)).await {
         Ok(went) if went.already || went.released > 0 => Tried::WentOn,
         Ok(_) => Tried::Refused(None),
         Err(error) => Tried::Refused(Some(error)),
