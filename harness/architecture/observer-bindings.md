@@ -69,7 +69,9 @@ conditions, an agent's post-turn validator) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
 call metadata. The last two only decide something and add `"__harness_check": true`:
 they count as unstamped below, or what an observer does about one would bring the
-same check again. A binding's observer captures `[input, output, caller,
+same check again. A call the session's own agent made, in its turn or released
+from a hold, also carries `"__harness_agent_call": true` (who sent a message, who
+stopped a run); delivery does not read it. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches
