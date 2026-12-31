@@ -215,13 +215,27 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
-/// The calls in what `call` is given, also in one another, that can be read:
-/// each with whether what it is given is only known once it runs, or it runs on
-/// another engine. [`persons_only`] refuses what is deeper.
-pub(super) fn calls_inside(call: Called, depth: usize) -> Vec<(String, Value, bool)> {
+/// A call in what another one is given.
+pub(crate) struct Made {
+    pub function_id: String,
+    pub namespace: String,
+    pub payload: Value,
+    /// What it is given, or where it runs, can't be told for certain before it
+    /// runs, or it runs on another engine.
+    pub open: bool,
+}
+
+/// The calls in what `call` is given, also in one another, that can be read.
+/// [`persons_only`] refuses what is deeper.
+pub(super) fn calls_inside(call: Called, depth: usize) -> Vec<Made> {
     if depth == DEEPEST {
         return Vec::new();
     }
+    // A command that is not plainly one call can name another engine, and an id
+    // with its machine before it runs its calls there.
+    let plain = inside(call).iter().all(|made| matches!(made, Inside::Call(_)));
+    let id = call.function_id;
+    let unsure = !plain || bare(id) != id.strip_prefix("engine::").unwrap_or(id);
     let mut calls = Vec::new();
     for inner in makes(call) {
         let deeper = Called {
@@ -230,10 +244,18 @@ pub(super) fn calls_inside(call: Called, depth: usize) -> Vec<(String, Value, bo
             payload: &inner.payload,
         };
         // What lands in a call can land in the ones it makes.
-        let open = inner.landing.is_some() || inner.elsewhere;
+        let open = unsure || inner.landing.is_some() || inner.elsewhere;
         let deeper = calls_inside(deeper, depth + 1).into_iter();
-        calls.extend(deeper.map(|(id, given, inner_open)| (id, given, open || inner_open)));
-        calls.push((inner.function_id, inner.payload, open));
+        calls.extend(deeper.map(|made| Made {
+            open: open || made.open,
+            ..made
+        }));
+        calls.push(Made {
+            function_id: inner.function_id,
+            namespace: inner.namespace,
+            payload: inner.payload,
+            open,
+        });
     }
     calls
 }

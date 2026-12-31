@@ -453,7 +453,7 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
-    if let Some(refusal) = crate::own_chats::refusal(deps, function_id, arguments, session_id).await
+    if let Some(refusal) = crate::own_chats::refusal(deps, function_id, namespace, arguments, session_id).await
     {
         return call::invocation_error_result(Some("other_chat".into()), refusal);
     }
@@ -1668,7 +1668,7 @@ async fn resolve_target(
             .await
             .map_err(HarnessError::InvalidRequest)?;
             if let Some(refusal) =
-                crate::own_chats::refusal(deps, &target.function_id, &arguments, session_id).await
+                crate::own_chats::refusal(deps, &target.function_id, None, &arguments, session_id).await
             {
                 return Err(HarnessError::InvalidRequest(refusal));
             }
@@ -1707,7 +1707,7 @@ async fn authorize_conditions(
             "context": { "owner_session_id": session_id },
         });
         if let Some(refusal) =
-            crate::own_chats::refusal(deps, &condition.function_id, &arguments, session_id).await
+            crate::own_chats::refusal(deps, &condition.function_id, None, &arguments, session_id).await
         {
             return Err(HarnessError::InvalidRequest(refusal));
         }
@@ -1911,7 +1911,7 @@ async fn observe_post_turn(
     crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
         .await
         .map_err(HarnessError::InvalidRequest)?;
-    if let Some(refusal) = crate::own_chats::refusal(deps, &validator, &template, session_id).await
+    if let Some(refusal) = crate::own_chats::refusal(deps, &validator, None, &template, session_id).await
     {
         return Err(HarnessError::InvalidRequest(refusal));
     }

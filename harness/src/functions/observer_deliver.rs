@@ -757,7 +757,7 @@ pub(crate) async fn as_agents_call(
     }
     // The event or the turn's result can name the chat, and the person's setting
     // may have changed since the agent set this up.
-    if let Some(refusal) = crate::own_chats::refusal(deps, target, payload, session_id).await {
+    if let Some(refusal) = crate::own_chats::refusal(deps, target, None, payload, session_id).await {
         return Err(refusal);
     }
     // A starting scaffold runs compose::add inside the ide, which nobody asks

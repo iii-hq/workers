@@ -33,7 +33,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, Called, Judged, judged};
+use judged::{Asks, Called, Judged, Made, judged};
 
 pub mod check;
 mod judged;
@@ -335,10 +335,8 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
     judged::persons_only(call, in_folder, 0)
 }
 
-/// The calls a payload names plainly: the function, what it is given, and
-/// whether that can't be told for certain before it runs.
-pub(crate) fn calls_inside(function_id: &str, payload: &Value) -> Vec<(String, Value, bool)> {
-    let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
+/// The calls that the payload of `function_id`, called in `namespace`, names.
+pub(crate) fn calls_inside(function_id: &str, namespace: &str, payload: &Value) -> Vec<Made> {
     let call = Called {
         function_id,
         namespace,
@@ -520,8 +518,9 @@ pub async fn pre_call(
     if let Err(reason) = queues(deps, session_id, Some(&policy), function_id, arguments).await {
         return PreCallOutcome::Deny(reason);
     }
+    let there = Some(namespace);
     if let Some(refusal) =
-        crate::own_chats::refusal(deps, function_id, arguments, &record.session_id).await
+        crate::own_chats::refusal(deps, function_id, there, arguments, session_id).await
     {
         return PreCallOutcome::Deny(refusal);
     }

@@ -139,7 +139,7 @@ async fn family() -> Fake {
 
 async fn stops(fake: &Fake, caller: &str, chat: &str) -> bool {
     let args = json!({ "session_id": chat });
-    refusal(&fake.deps, STOP_ID, &args, caller).await.is_none()
+    refusal(&fake.deps, STOP_ID, None, &args, caller).await.is_none()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,7 +154,7 @@ async fn an_agent_reaches_its_own_chat_and_its_sub_agents() {
         assert!(!stops(&fake, "child", chat).await, "{chat}");
     }
     let archive = json!({ "session_id": "s_other" });
-    let refused = refusal(&fake.deps, "session::archive", &archive, MAIN).await;
+    let refused = refusal(&fake.deps, "session::archive", None, &archive, MAIN).await;
     assert!(refused.unwrap().contains("s_other is another chat"));
 }
 
@@ -206,11 +206,11 @@ async fn on_an_agent_reaches_any_chat() {
     assert!(stops(&fake, "child", MAIN).await);
     assert!(stops(&fake, MAIN, "s_other").await);
     let new = json!({ "message": "hi" });
-    assert_eq!(refusal(&fake.deps, SEND_ID, &new, MAIN).await, None);
+    assert_eq!(refusal(&fake.deps, SEND_ID, None, &new, MAIN).await, None);
     // It holds from the next call on.
     let_agents(&fake, false).await;
     assert!(!stops(&fake, MAIN, "s_other").await);
-    let refused = refusal(&fake.deps, SEND_ID, &new, MAIN).await.unwrap();
+    let refused = refusal(&fake.deps, SEND_ID, None, &new, MAIN).await.unwrap();
     assert!(refused.contains("harness::spawn"), "{refused}");
 }
 
@@ -219,7 +219,7 @@ async fn reading_is_not_covered() {
     let fake = Fake::with_conversation().await;
     let args = json!({ "session_id": "s_other" });
     for id in ["session::messages-tail", "harness::status"] {
-        assert_eq!(refusal(&fake.deps, id, &args, MAIN).await, None, "{id}");
+        assert_eq!(refusal(&fake.deps, id, None, &args, MAIN).await, None, "{id}");
     }
 }
 
@@ -376,7 +376,7 @@ async fn a_call_inside_another_reaches_no_other_chat_either() {
             true,
         ),
     ] {
-        let why = refusal(&fake.deps, id, &args, MAIN).await;
+        let why = refusal(&fake.deps, id, None, &args, MAIN).await;
         assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
     }
     // Each counts for the chat it names.
@@ -413,15 +413,18 @@ async fn a_call_inside_another_reaches_no_other_chat_either() {
         ("harness::status", json!({ "session_id": "s_other" }), false),
     ] {
         let args = queued(id, data);
-        let why = refusal(&fake.deps, "engine::queue::enqueue", &args, MAIN).await;
+        let why = refusal(&fake.deps, "engine::queue::enqueue", None, &args, MAIN).await;
         assert_eq!(why.is_some(), refused, "{args}: {why:?}");
         // A direct call of it isn't held here.
-        let own = refusal(&fake.deps, id, &args["data"], MAIN).await;
+        let own = refusal(&fake.deps, id, None, &args["data"], MAIN).await;
         assert_eq!(own, None, "{id}");
     }
     let_agents(&fake, true).await;
     let batch = json!({ "calls": [step("s_other")] });
-    assert_eq!(refusal(&fake.deps, "fp::batch", &batch, MAIN).await, None);
+    assert_eq!(
+        refusal(&fake.deps, "fp::batch", None, &batch, MAIN).await,
+        None
+    );
 }
 
 /// A schedule with a prompt writes to a chat too: to the one it names, or to one
@@ -502,14 +505,14 @@ async fn a_schedule_writes_to_no_other_chat() {
             true,
         ),
     ] {
-        let why = refusal(&fake.deps, id, &args, MAIN).await;
+        let why = refusal(&fake.deps, id, None, &args, MAIN).await;
         assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
         // Whose it is stays with cron.
         assert!(!why.unwrap_or_default().contains("schedule s_"));
     }
     let_agents(&fake, true).await;
     let args = json!({ "id": "others", "target": to(json!("s_other")) });
-    assert_eq!(refusal(&fake.deps, update, &args, MAIN).await, None);
+    assert_eq!(refusal(&fake.deps, update, None, &args, MAIN).await, None);
 }
 
 /// No send can say in which permission mode its chat runs.
@@ -521,4 +524,82 @@ fn a_send_carries_no_permission_mode() {
     for word in ["permission_mode", "default_mode", "approval_mode"] {
         assert!(!text.contains(word), "{word}");
     }
+}
+
+/// The same id is another chat in another namespace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_makes_no_chat_of_another_namespace_its_parent_s() {
+    let fake = family().await;
+    let mine = json!({ "owner": { "kind": "agent", "session_id": MAIN } });
+    let schedules = [("mine".to_string(), mine)];
+    fake.data.lock().unwrap().schedules.extend(schedules);
+    let child = json!({ "session_id": "child" });
+    let prompt = json!({ "agent": { "prompt": "Read the mail" } });
+    let to_child = json!({ "agent": { "prompt": "Read the mail", "session_id": "child" } });
+    let why = async |id: &str, there: Option<&str>, args: &Value| {
+        refusal(&fake.deps, id, there, args, MAIN).await
+    };
+    for (id, args) in [
+        ("session::archive", child.clone()),
+        ("session::unarchive", child.clone()),
+        (STOP_ID, child.clone()),
+        ("cron::schedules::create", json!({ "target": to_child })),
+        (
+            "cron::schedules::update",
+            json!({ "id": "mine", "target": prompt }),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [{ "function": STOP_ID, "payload": child }] }),
+        ),
+    ] {
+        assert_eq!(why(id, None, &args).await, None, "{id}");
+        assert_eq!(why(id, Some("default"), &args).await, None, "{id}");
+        let there = why(id, Some("laptop"), &args).await;
+        assert!(there.unwrap().contains("another namespace"), "{id}");
+        // An id with its machine before it.
+        let there = why(&format!("laptop::{id}"), None, &args).await;
+        assert!(there.is_some(), "laptop::{id}");
+    }
+    // A call inside another one says where it runs too.
+    let step = |more: Value| {
+        let mut step = json!({ "function": "session::archive", "payload": child });
+        step.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({ "calls": [step] })
+    };
+    let shell = |command: &str| json!({ "command": command });
+    let there = json!({ "namespace": "laptop" });
+    for (id, args, refused) in [
+        ("fp::batch", step(json!({})), false),
+        ("fp::batch", step(json!({ "namespace": "default" })), false),
+        ("fp::batch", step(there), true),
+        (
+            "shell::exec",
+            shell("iii call -n laptop session::archive session_id=child"),
+            true,
+        ),
+        (
+            "shell::exec",
+            shell("iii call session::archive session_id=child"),
+            false,
+        ),
+        // It may go to another engine.
+        (
+            "shell::exec",
+            shell("iii call session::archive session_id=child --address 10.0.0.2"),
+            true,
+        ),
+        (
+            "shell::exec",
+            shell("III_URL=ws://10.0.0.2:1 iii call session::archive session_id=child"),
+            true,
+        ),
+    ] {
+        let why = why(id, None, &args).await;
+        assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
+    }
+    let_agents(&fake, true).await;
+    assert_eq!(why("session::archive", Some("laptop"), &child).await, None);
 }

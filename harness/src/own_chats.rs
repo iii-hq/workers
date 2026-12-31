@@ -2,7 +2,8 @@
 //!
 //! Its own and those of the sub-agents it started. Every other chat only when
 //! the person lets agents manage chats (`agents_manage_chats` in the chat
-//! settings, off by default). Off is a refusal in every mode, never a question:
+//! settings, off by default). Its own are in this harness: a call to another
+//! namespace reaches none of them. Off is a refusal in every mode, never a question:
 //! it is checked before the hooks that ask a person, and again on the arguments
 //! as they left them.
 //!
@@ -13,6 +14,8 @@
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
+use crate::call_card::is_here;
+use crate::clients::engine::resolve_namespace;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::limits::{calls_inside, function_of};
@@ -41,6 +44,8 @@ enum Change {
     ChosenId,
     /// Something, to a chat that can't be told from what the call is given.
     Unnamed,
+    /// Something, to a chat of another namespace or another machine.
+    Elsewhere,
 }
 
 /// What a call does to a chat, also one named with its machine before it
@@ -108,34 +113,50 @@ fn change_inside(function_id: &str, arguments: &Value) -> Vec<Change> {
     }
 }
 
-/// Everything a call does to chats, itself and by the calls in what it is given
-/// (a pipe's steps, an `iii call` in a shell).
-fn changes(function_id: &str, arguments: &Value) -> Vec<Change> {
-    let inside = calls_inside(function_id, arguments).into_iter();
-    let inside = inside.flat_map(|(function_id, arguments, open)| {
-        let mut changes = change_inside(&function_id, &arguments);
-        for change in &mut changes {
-            if open && matches!(change, Change::Chat(_) | Change::Schedule(_)) {
-                *change = Change::Unnamed;
-            }
-        }
-        changes
+/// Everything a call in `namespace` does to chats, itself and by the calls in
+/// what it is given (a pipe's steps, an `iii call` in a shell).
+fn changes(function_id: &str, namespace: &str, arguments: &Value) -> Vec<Change> {
+    let inside = calls_inside(function_id, namespace, arguments).into_iter();
+    let inside = inside.flat_map(|made| {
+        let changes = change_inside(&made.function_id, &made.payload).into_iter();
+        changes.map(move |change| match change {
+            Change::Chat(_) | Change::Schedule(_) if made.open => Change::Unnamed,
+            change => placed(change, &made.function_id, &made.namespace),
+        })
     });
-    std::iter::once(change(function_id, arguments))
+    let own = change(function_id, arguments);
+    std::iter::once(placed(own, function_id, namespace))
         .chain(inside)
         .filter(|change| *change != Change::Nothing)
         .collect()
 }
 
+/// `change`, told apart by where the call runs: the same id is another chat in
+/// another namespace, and this harness knows only its own.
+fn placed(change: Change, function_id: &str, namespace: &str) -> Change {
+    let families = ["harness::", "session::", "cron::"];
+    let here = is_here(function_id, namespace)
+        && families
+            .iter()
+            .any(|family| function_id.starts_with(family));
+    match change {
+        Change::Chat(_) | Change::Schedule(_) if !here => Change::Elsewhere,
+        change => change,
+    }
+}
+
 /// Why an agent in the chat `caller` may not make this call, in words for it;
-/// `None` when it may, or when the call does nothing to a chat.
+/// `None` when it may, or when the call does nothing to a chat. `namespace` is
+/// the one the call names, if any.
 pub(crate) async fn refusal(
     deps: &Deps,
     function_id: &str,
+    namespace: Option<&str>,
     arguments: &Value,
     caller: &str,
 ) -> Option<String> {
-    let changes = changes(function_id, arguments);
+    let namespace = resolve_namespace(function_id, namespace);
+    let changes = changes(function_id, &namespace, arguments);
     if changes.is_empty() {
         return None;
     }
@@ -159,6 +180,9 @@ pub(crate) async fn refusal(
                 ));
             }
             Change::Unnamed => return Some(refused("the call doesn't say for certain which chat")),
+            Change::Elsewhere => {
+                return Some(refused("a chat of another namespace is another chat"));
+            }
             Change::Schedule(id) => {
                 let own = match owner_of_schedule(deps, &id, cfg.session_timeout_ms).await {
                     Ok(Some(chat)) => {

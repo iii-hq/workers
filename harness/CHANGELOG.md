@@ -28,7 +28,8 @@
   default. **This takes something away:** an agent that sends to another iii chat,
   starts one with `harness::send`, or stops, retries or archives one is refused
   until it is switched on. A call inside another one, and the chat a schedule
-  names, count as reaching that chat. Reading is as before.
+  names, count as reaching that chat. A chat in another namespace counts as another
+  chat. Reading is as before.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
