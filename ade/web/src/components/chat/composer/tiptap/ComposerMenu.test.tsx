@@ -429,6 +429,16 @@ describe('a menu that was closed', () => {
   })
   const history = (redo = false) =>
     press('z', { ctrlKey: true, shiftKey: redo })
+  /** The caret behind the last place with this text. */
+  const behind = (text: string) =>
+    act(async () => {
+      let at = 0
+      editor().state.doc.descendants((node, pos) => {
+        const found = node.text?.lastIndexOf(text) ?? -1
+        if (found >= 0) at = pos + found + text.length
+      })
+      editor().commands.setTextSelection(at)
+    })
 
   it.each([
     ['Tab', '- a\n  - b\n- /rev', false],
@@ -445,6 +455,24 @@ describe('a menu that was closed', () => {
     // Another sign is another question.
     await type(' /rev')
     expect(rows()).toEqual(['review'])
+  })
+
+  it.each([
+    ['Tab', '- a\n- b\n- /rv', false],
+    ['Shift+Tab', '- a\n  - b\n- /rv', true],
+  ])('stays closed when %s moves a line above it', async (_, text, back) => {
+    await render(undefined, undefined, { initialText: text })
+    await behind('/r')
+    await type('e')
+    expect(rows()).toEqual(['review'])
+    await press('Escape')
+    const before = editor().state.doc
+    await behind('b')
+    await press('Tab', { shiftKey: back })
+    expect(editor().state.doc.eq(before)).toBe(false)
+    await behind('/re')
+    await settle()
+    expect(rows()).toEqual([])
   })
 
   it('stays closed when a page adds a line below', async () => {
@@ -520,11 +548,6 @@ describe('a menu that was closed', () => {
 
   it('stays closed in a style whose marks come and go', async () => {
     await render(undefined, undefined, { initialText: 'so **see /rv**' })
-    const behind = (text: string) =>
-      act(async () => {
-        const at = words().indexOf(text) + text.length + 1
-        editor().commands.setTextSelection(at)
-      })
     await behind('/r')
     await type('e')
     expect(rows()).toEqual(['review'])
