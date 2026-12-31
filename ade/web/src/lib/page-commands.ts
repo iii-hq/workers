@@ -135,6 +135,19 @@ export function getPageCommands(): readonly RegisteredPageCommand[] {
   return snapshot
 }
 
+/** What the palette lists: the commands that can run now, one per key, as the
+ *  same page in two panes registers twice. */
+export function offeredPageCommands(
+  commands: readonly RegisteredPageCommand[],
+): RegisteredPageCommand[] {
+  const byKey = new Map<string, RegisteredPageCommand>()
+  for (const entry of commands) {
+    if (entry.command.enabled?.() === false || byKey.has(entry.key)) continue
+    byKey.set(entry.key, entry)
+  }
+  return [...byKey.values()]
+}
+
 /** The keyed commands of one pane, for the dispatcher. */
 export function paneCommands(paneId: string): readonly RegisteredPageCommand[] {
   return snapshot.filter(

@@ -34,6 +34,8 @@ import {
   engineSocketUrl,
   redactEngineUrl,
   type SavedEngine,
+  setConnectedEngine,
+  setHomeEngineAddress,
 } from '@/lib/engines'
 
 export type { IIIConnectionState }
@@ -248,6 +250,7 @@ export function __resetIiiClientForTests(): void {
 
 async function bootstrap(deps: Deps): Promise<IiiClient> {
   const saved = engineWsOverride() ? undefined : deps.savedEngine()
+  setConnectedEngine(saved ?? null)
   if (saved) return bootstrapSaved(deps, saved)
   const wsUrl = deps.resolveWsUrl()
   const namespace = await deps.resolveNamespace()
@@ -595,6 +598,7 @@ async function resolveNamespace(): Promise<string | undefined> {
     typeof value.engine_url === 'string' && value.engine_url.length > 0
       ? value.engine_url
       : undefined
+  setHomeEngineAddress(engineWsOverride() ? undefined : _runtimeEngineUrl)
   // Older ADE workers do not report it; `compose::*` then follows the
   // engine's "registered in namespace(s)" answer.
   _runtimeComposeNamespace =

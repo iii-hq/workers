@@ -14,7 +14,7 @@ import type {
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SavedEngine } from './engines'
+import { getHomeEngineAddress, type SavedEngine } from './engines'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
@@ -248,6 +248,32 @@ describe('namespaced browser connection', () => {
         },
       },
     ])
+  })
+
+  it('keeps the address of the engine behind the worker, for editor links', async () => {
+    const { sdk } = fakeSdk()
+    vi.stubGlobal('window', {
+      location: { href: 'http://localhost:3113/#/chat' },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          namespace: 'project-a',
+          engine_url: 'ws://build-box:49134',
+        }),
+      })),
+    )
+    __setIiiClientDepsForTests({
+      resolveWsUrl: () => 'ws://localhost:3113/ws',
+      makeBrowserId: () => BROWSER_ID,
+      registerWorker: () => sdk,
+    })
+
+    await getIiiClient()
+
+    expect(getHomeEngineAddress()).toBe('ws://build-box:49134')
   })
 
   it('inherits project calls and routes engine control-plane calls to default', async () => {

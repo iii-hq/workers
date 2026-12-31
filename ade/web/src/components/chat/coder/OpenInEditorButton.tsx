@@ -14,15 +14,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { EDITORS, type EditorId, editorById } from '@/lib/editor-links'
+import { isOpenablePath } from '@/lib/editor-links'
+import { EditorMenuItems, useCanOpenInEditor } from '../OpenInEditor'
 
 /**
  * "open in editor" affordance for coder file-change rows: one button that
- * always opens a menu of editors (cursor / vs code / zed) — each entry
- * launches that editor via its URL scheme — plus "copy path", the fallback
- * when the browser isn't on the machine that has the files. No editor is
- * privileged; the menu is shown every time so the choice stays explicit.
- * Renders nothing for non-absolute paths (result resolution failed —
+ * always opens the menu of editors, plus "Copy path".
+ * Renders nothing for a path no link can name (result resolution failed —
  * `coder` results are jail-resolved absolute on success).
  */
 export function OpenInEditorButton({
@@ -33,11 +31,8 @@ export function OpenInEditorButton({
   line?: number
 }) {
   const [copied, setCopied] = useState(false)
-  if (!path.startsWith('/')) return null
-
-  const openWith = (id: EditorId) => {
-    window.location.href = editorById(id).buildUrl(path, line)
-  }
+  const canOpen = useCanOpenInEditor(path)
+  if (!isOpenablePath(path)) return null
 
   const copyPath = () => {
     void copyTextToClipboard(path).then((ok) => {
@@ -66,18 +61,14 @@ export function OpenInEditorButton({
         <TooltipContent side="bottom">Open in editor</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="start">
-        {EDITORS.map((e) => (
-          <DropdownMenuItem key={e.id} onSelect={() => openWith(e.id)}>
-            open in {e.label}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
+        <EditorMenuItems target={{ path, kind: 'file', line }} />
+        {canOpen ? <DropdownMenuSeparator /> : null}
         <DropdownMenuItem
           // Keep the menu open so the "copied" flip is visible.
           closeOnClick={false}
           onSelect={() => copyPath()}
         >
-          {copied ? 'copied' : 'copy path'}
+          {copied ? 'Copied' : 'Copy path'}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

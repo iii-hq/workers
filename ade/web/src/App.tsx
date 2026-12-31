@@ -18,6 +18,7 @@ import {
   registerDecisionChatWorkspace,
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
+import { EditorSettingsDialog } from '@/components/EditorSettingsDialog'
 import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
@@ -692,6 +693,7 @@ export function App({
           />
         ) : null}
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <EditorSettingsDialog />
         <EmailPrompt />
         <OnboardingWizardHost />
         <PaletteHost
