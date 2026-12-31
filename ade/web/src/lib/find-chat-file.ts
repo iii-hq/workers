@@ -142,11 +142,11 @@ export async function findChatFile(
     const above = names.map((_, i) => `/${names.slice(0, i + 1).join('/')}`)
     // A checkout begins where a `.git` is: a folder, which answers that it is no
     // file, or a file in a linked worktree.
-    const gits = await look(above.map((at) => `${at}/.git`)).catch(() => null)
-    const top = gits
-      ?.reverse()
-      .find((at) => !at.missing)
-      ?.place.slice(0, -'/.git'.length)
+    const gits = await look(above.map((at) => below(at, '.git'))).catch(
+      () => null,
+    )
+    const git = gits?.reverse().find((at) => !at.missing)
+    const top = git && (git.place.slice(0, -'/.git'.length) || '/')
     return { where, hit, unclear: gits === null || (first && !hit), top }
   }
   const inside = (folder: string, of: string) =>

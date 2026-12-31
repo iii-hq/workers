@@ -46,6 +46,11 @@ const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
   stdbuf: { valued: /^-[ioe]$/ },
   time: { valued: /^-[fo]$/ },
 }
+/** Words in front of a command that begin a group or a loop, those that only
+    stand there, and what ends one. */
+const OPENS = /^(?:\{|if|while|until|for|case|select)$/
+const LEADS = /^(?:!|then|elif|else|do)$/
+const CLOSES = /^(?:\}|fi|done|esac)$/
 /** The programs whose words name a folder. */
 const GOES = /^(?:git|cd|pushd|(?:ba|da|z|k)?sh)$/
 /** Programs that run what they are given on another disk. */
@@ -156,7 +161,9 @@ class Trail {
     return at
   }
 
-  script(script: string, from: string | null): void {
+  script(written: string, from: string | null): void {
+    // A line that goes on in the next one.
+    const script = written.replace(/\\\n/g, '')
     if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
     let at = from
     // What runs in a pipe or behind a `&` has a shell of its own: after it the
@@ -164,9 +171,16 @@ class Trail {
     let list = from
     let pipe = from
     let piped = false
-    /** Where the shell is again after a `)`. */
-    const outer: { at: string | null; list: string | null; piped: boolean }[] =
-      []
+    // The same before each group or loop that is open. After a `)` the shell is
+    // back where it was, too.
+    type Before = {
+      at: typeof at
+      list: typeof at
+      pipe: typeof at
+      piped: boolean
+    }
+    let groups: Before[] = []
+    const outer: { before: Before; groups: Before[] }[] = []
     let words: string[] = []
     let redirected = false
     let last = ''
@@ -174,15 +188,22 @@ class Trail {
       // A line may end behind a `|` or `&&`: the next one goes on.
       if (by === '\n' && words.length === 0 && /[|&]$/.test(last)) return
       last = by === '&' ? '' : by
-      const alone = by === '|' || by === '&'
-      // `{ cd a; b; } | c`: where the group began isn't kept.
-      if (alone && /^(?:\}|done|fi|esac)$/.test(words[0])) this.complete = false
+      let began = at
+      for (const word of words) {
+        if (OPENS.test(word)) {
+          groups.push({ at, list, pipe, piped })
+          list = pipe = at
+          piped = false
+        } else if (!LEADS.test(word)) break
+      }
+      const group = CLOSES.test(words[0]) ? groups.pop() : undefined
+      if (group) ({ at: began, list, pipe, piped } = group)
       const then = this.command(words, at)
       words = []
       redirected = false
       if (by === '|') piped = true
       // Some shells run the last part of a pipe themselves.
-      else if (piped && then !== at) this.complete = false
+      else if (piped && then !== began) this.complete = false
       at = by === '&' ? list : piped ? pipe : then
       if (by !== '|') piped = false
       if (by !== '|') pipe = at
@@ -205,16 +226,17 @@ class Trail {
         const twice = /[&|]/.test(token) && following === token
         if (twice || (token === '|' && following === '&')) skipped = index + 1
         if (token === '(') {
-          const before = { list, piped }
+          const before = { list, pipe, piped }
           end('(')
-          outer.push({ at, ...before })
+          outer.push({ before: { at, ...before }, groups })
+          groups = []
         } else if (token === ')') {
           end(')')
           const back = outer.pop()
-          at = back?.at ?? null
-          pipe = at
-          list = back?.list ?? null
-          piped = back?.piped ?? false
+          if (back) {
+            ;({ at, list, pipe, piped } = back.before)
+            groups = back.groups
+          } else at = list = pipe = null
         } else end(twice ? token + token : token)
       } else if (redirected) redirected = false
       else if (!token.startsWith('#')) {

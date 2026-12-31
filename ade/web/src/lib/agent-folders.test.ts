@@ -43,6 +43,24 @@ describe('foldersOfCall', () => {
       { command: 'make &> /tmp/log; cd /b |& cat; cd src', cwd: '/a' },
       ['/a', '/b', '/a/src'],
     ],
+    [
+      { command: '{ cd /b; ls; } | cat; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: '{ cd /b; ls; } && make & wait; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'cd /b && { ls; } & cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'for f in *; do echo $f; done | sort; cd /b', cwd: '/a' },
+      ['/a', '/b'],
+    ],
+    [{ command: 'if cd /b; then make; fi; cd src' }, ['/b', '/b/src']],
+    [{ command: 'true && \\\ncd /b &&\\\n cd src' }, ['/b', '/b/src']],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -127,7 +145,17 @@ describe('foldersOfCall', () => {
     [{ command: 'ls', cwd: '/repo/link/../other' }, []],
     // Where a shell is after these, not every shell agrees on.
     [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
-    [{ command: '{ cd /b; ls; } | cat', cwd: '/a' }, ['/a', '/b']],
+    [
+      {
+        command: 'ls | while read f; do cd /b; done; cd src',
+        cwd: '/a',
+      },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'ls | { read x; cd /b; }; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
     [{ command: 'cat > "$F"<<\'EOF\'\ncd /y\nEOF\ncd /b', cwd: '/a' }, ['/a']],
   ])('says that it cannot read all of %j', (input, folders) => {
     expect(foldersOfCall(input)).toEqual({ folders, complete: false })
