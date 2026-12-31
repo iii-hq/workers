@@ -61,6 +61,23 @@ describe('foldersOfCall', () => {
     ],
     [{ command: 'if cd /b; then make; fi; cd src' }, ['/b', '/b/src']],
     [{ command: 'true && \\\ncd /b &&\\\n cd src' }, ['/b', '/b/src']],
+    [
+      { command: 'time -p { cd /b; ls; } | cat; cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [{ command: 'cd /b && { (make) & cd src; }' }, ['/b', '/b/src']],
+    [
+      {
+        command: 'while read x; do cd /b; done < <(ls) | cat; cd src',
+        cwd: '/a',
+      },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'case x in x) ls;; esac; cd src', cwd: '/a' },
+      ['/a', '/a/src'],
+    ],
+    [{ command: 'cd /b # so \\\ncd src' }, ['/b', '/b/src']],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -143,6 +160,7 @@ describe('foldersOfCall', () => {
     // A symlink on the way leads up to somewhere else.
     [{ command: 'cd ../other', cwd: '/repo/link' }, ['/repo/link']],
     [{ command: 'ls', cwd: '/repo/link/../other' }, []],
+    [{ command: 'f() { cd /b; }; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
     // Where a shell is after these, not every shell agrees on.
     [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
     [

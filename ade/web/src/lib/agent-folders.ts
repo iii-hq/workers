@@ -49,7 +49,7 @@ const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
 /** Words in front of a command that begin a group or a loop, those that only
     stand there, and what ends one. */
 const OPENS = /^(?:\{|if|while|until|for|case|select)$/
-const LEADS = /^(?:!|then|elif|else|do)$/
+const LEADS = /^(?:!|then|elif|else|do|time|-p)$/
 const CLOSES = /^(?:\}|fi|done|esac)$/
 /** The programs whose words name a folder. */
 const GOES = /^(?:git|cd|pushd|(?:ba|da|z|k)?sh)$/
@@ -162,8 +162,10 @@ class Trail {
   }
 
   script(written: string, from: string | null): void {
-    // A line that goes on in the next one.
-    const script = written.replace(/\\\n/g, '')
+    // A line that goes on in the next one, but no comment does.
+    const script = written.replace(/(?:^|\s)#[^\n]*|\\\n/g, (text) =>
+      text === '\\\n' ? '' : text,
+    )
     if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
     let at = from
     // What runs in a pipe or behind a `&` has a shell of its own: after it the
@@ -181,6 +183,10 @@ class Trail {
     }
     let groups: Before[] = []
     const outer: { before: Before; groups: Before[] }[] = []
+    /** What a `(` leaves as it is. */
+    let stands = { list, pipe, piped }
+    /** A function's body runs later, from wherever that is. */
+    let defines = false
     let words: string[] = []
     let redirected = false
     let last = ''
@@ -198,7 +204,9 @@ class Trail {
       }
       const group = CLOSES.test(words[0]) ? groups.pop() : undefined
       if (group) ({ at: began, list, pipe, piped } = group)
+      stands = { list, pipe, piped }
       const then = this.command(words, at)
+      if (defines && then !== began) this.complete = false
       words = []
       redirected = false
       if (by === '|') piped = true
@@ -226,9 +234,10 @@ class Trail {
         const twice = /[&|]/.test(token) && following === token
         if (twice || (token === '|' && following === '&')) skipped = index + 1
         if (token === '(') {
-          const before = { list, pipe, piped }
+          if (words.length > 0 && /^\(\s*\)/.test(script.slice(index)))
+            defines = true
           end('(')
-          outer.push({ before: { at, ...before }, groups })
+          outer.push({ before: { at, ...stands }, groups })
           groups = []
         } else if (token === ')') {
           end(')')
@@ -236,7 +245,7 @@ class Trail {
           if (back) {
             ;({ at, list, pipe, piped } = back.before)
             groups = back.groups
-          } else at = list = pipe = null
+          }
         } else end(twice ? token + token : token)
       } else if (redirected) redirected = false
       else if (!token.startsWith('#')) {
