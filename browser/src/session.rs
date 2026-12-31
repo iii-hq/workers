@@ -63,10 +63,10 @@ use crate::steps::{Doing, Element};
 use crate::wrong::Wrongs;
 
 pub mod holds;
+mod local_requests;
 mod message;
 mod pose;
 pub mod steps;
-mod window_requests;
 mod windows;
 
 use pose::Pose;
@@ -1110,7 +1110,6 @@ pub struct SharedBrowser {
     /// then serve the page they serve any Chrome.
     user_agent: Mutex<String>,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    let_go: window_requests::LetGo,
     /// The `lightpanda serve` / `obscura serve` process for those engines:
     /// chromiumoxide only *connected* to it, so closing the browser means
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
@@ -1169,7 +1168,6 @@ impl SharedBrowser {
             one_ratio: std::sync::OnceLock::new(),
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
-            let_go: window_requests::LetGo::default(),
             child: tokio::sync::Mutex::new(child),
             live_loaded: AtomicBool::new(false),
             live_dir: std::sync::OnceLock::new(),
@@ -3576,7 +3574,7 @@ impl Sessions {
             self.load_live_extension(&shared, dir).await;
         }
         self.note_port(&shared).await;
-        if let Err(error) = self.guard_windows(&shared).await {
+        if let Err(error) = self.guard_local_requests(&shared).await {
             shared.close(CLOSE_GRACE).await;
             return Err(error);
         }

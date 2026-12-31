@@ -179,6 +179,16 @@ async fn no_page_loads_a_file_of_the_workers_folder() {
     let shown = shown(&tab).await;
     assert!(shown.contains(FREE), "{shown}");
     assert!(!shown.contains(APART), "{shown}");
+    // Sent there again, after the refusal: a frame may be a process apart by then.
+    for n in 0..5 {
+        let again = format!(
+            "document.querySelectorAll('iframe').forEach((f) => {{ f.src = {there} + '?{n}' }}); 0"
+        );
+        tab.page.evaluate(again).await.expect("the page answers");
+        sleep(Duration::from_millis(500)).await;
+        let shown = self::shown(&tab).await;
+        assert!(!shown.contains(APART), "time {n}: {shown}");
+    }
     sessions.stop_all().await;
 }
 

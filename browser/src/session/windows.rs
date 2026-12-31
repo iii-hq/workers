@@ -424,6 +424,20 @@ impl Sessions {
         live.find(|session| session.has_target(target))
     }
 
+    /// The tab whose page `frame` is; of a window that is no tab yet, the one that
+    /// opened it. None for a frame in a page.
+    pub(super) async fn tab_going(&self, frame: &str) -> Option<Arc<Session>> {
+        // Chromium tells of the window on another way.
+        let known = |coming: &HashMap<String, Coming>| {
+            coming.contains_key(frame) || self.session_of(frame).is_some()
+        };
+        self.windows.until(LATE, known).await;
+        self.session_of(frame).or_else(|| {
+            let window = self.windows.0.borrow().get(frame).cloned();
+            self.session_of(&window?.opener)
+        })
+    }
+
     /// A tab in the same browser as a window that is none yet: the one that
     /// opened it, or the first of them.
     fn near(&self, window: &Coming) -> Option<Arc<Session>> {
@@ -734,10 +748,6 @@ impl Sessions {
         tracing::warn!(tab = %window.first, reason = %why, "a site's window was closed as it opened");
         if let Some(opener) = self.session_of(&window.opener) {
             opener.note_opened(Opened::refused(url, why));
-        }
-        tokio::select! {
-            () = shared.let_go.until(target) => {}
-            () = self.windows.goes(target) => return,
         }
         // Chromium answers once the page is gone, and one that stands still
         // takes its time: the browser's lock is not kept for it.
