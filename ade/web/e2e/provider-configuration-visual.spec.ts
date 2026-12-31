@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, type Page, test } from '@playwright/test'
+import { openProviders } from './open-providers'
 
 test.use({
   channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL,
@@ -23,21 +24,6 @@ async function runtime() {
     throw new Error('Console URL and live configuration id are required')
   }
   return { consoleUrl, configurationId }
-}
-
-async function openModelPicker(page: Page) {
-  const settings = page.getByRole('button', {
-    name: 'attach files, model and settings',
-  })
-  if (await settings.count()) {
-    await settings.click()
-    await page.locator('[aria-labelledby="chat-settings-model"] button').click()
-  } else {
-    await page.locator('button[aria-label^="model"]:visible').first().click()
-    // The desktop menu shows the favorites; the provider catalog (and its
-    // Configure links) lives in the library dialog behind Manage models.
-    await page.getByRole('button', { name: 'Manage models' }).click()
-  }
 }
 
 async function installLongSchemaFailure(page: Page, configurationId: string) {
@@ -104,15 +90,9 @@ async function restore(page: Page) {
 async function openErrorPanel(
   page: Page,
   live: Awaited<ReturnType<typeof runtime>>,
-  pickerSurface: 'sheet' | 'menu',
 ) {
   await installLongSchemaFailure(page, live.configurationId)
-  await openModelPicker(page)
-  if (pickerSurface === 'menu') {
-    await expect(page.locator('[aria-label="model library"]')).toBeVisible()
-  } else {
-    await expect(page.locator('[role="dialog"]')).toBeVisible()
-  }
+  await openProviders(page)
   const group = page.locator(`[data-provider-group="${providerId}"]`)
   await expect(group).toBeVisible()
   await group
@@ -165,49 +145,42 @@ const visualCases: Array<{
   width: number
   height: number
   theme: 'light' | 'dark'
-  pickerSurface: 'sheet' | 'menu'
 }> = [
   {
     name: 'phone-light',
     width: 390,
     height: 844,
     theme: 'light',
-    pickerSurface: 'sheet',
   },
   {
     name: 'phone-dark',
     width: 390,
     height: 844,
     theme: 'dark',
-    pickerSurface: 'sheet',
   },
   {
-    name: 'desktop-app-sheet-light',
+    name: 'tablet-light',
     width: 700,
     height: 900,
     theme: 'light',
-    pickerSurface: 'sheet',
   },
   {
-    name: 'desktop-app-sheet-dark',
+    name: 'tablet-dark',
     width: 700,
     height: 900,
     theme: 'dark',
-    pickerSurface: 'sheet',
   },
   {
-    name: 'desktop-wide-menu-light',
+    name: 'desktop-light',
     width: 1440,
     height: 900,
     theme: 'light',
-    pickerSurface: 'menu',
   },
   {
-    name: 'desktop-wide-menu-dark',
+    name: 'desktop-dark',
     width: 1440,
     height: 900,
     theme: 'dark',
-    pickerSurface: 'menu',
   },
 ]
 
@@ -226,7 +199,7 @@ for (const item of visualCases) {
     await page.goto(live.consoleUrl)
     await expect(page).toHaveTitle(/iii ADE/i)
     try {
-      await openErrorPanel(page, live, item.pickerSurface)
+      await openErrorPanel(page, live)
       await expect(page.locator('html')).toHaveAttribute(
         'data-theme',
         item.theme,

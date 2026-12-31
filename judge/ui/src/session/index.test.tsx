@@ -6,7 +6,7 @@ import { act, type ReactNode, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Engine, REMOVE_GIVE_UP_MS, removeWorker } from './engine'
-import { JudgeSessionPicker, SESSION_PROVIDER_KEY } from './index'
+import { forgetDefault, JudgeSessionPicker, SESSION_PROVIDER_KEY } from './index'
 
 // The console provides these via its import map; the menu opens on mount,
 // and a hidden control asks it to close the way an outside click would.
@@ -113,6 +113,7 @@ afterEach(() => {
   host?.remove()
   root = null
   host = null
+  forgetDefault()
 })
 
 const MODELS: Record<string, string> = {
@@ -310,10 +311,12 @@ async function mount(
     iii = engine(),
     setMetadata = vi.fn<(patch: Record<string, unknown>) => void>(),
     panel = FakePanel as typeof FakePanel | null,
+    reportAtDefault,
   }: {
     iii?: ReturnType<typeof engine>
     setMetadata?: ReturnType<typeof vi.fn<(patch: Record<string, unknown>) => void>>
     panel?: typeof FakePanel | null
+    reportAtDefault?: (atDefault: boolean) => void
   } = {},
 ) {
   host = document.createElement('div')
@@ -328,6 +331,7 @@ async function mount(
         isStreaming={false}
         metadata={metadata}
         setMetadata={setMetadata}
+        reportAtDefault={reportAtDefault}
       />,
     )
   })
@@ -429,6 +433,77 @@ describe('per-session decision model provider', () => {
     // `off` is not a provider: it never shows up as a row, and the rows dim.
     expect(options()).not.toContain('off')
     expect(view.querySelector('.judge-ui-session-options')?.hasAttribute('data-off')).toBe(true)
+  })
+
+  it.each([
+    ['follows the default', {}, () => {}, true],
+    ['chose a decision model', { [SESSION_PROVIDER_KEY]: 'semif' }, () => {}, false],
+    ['turned it off', { [SESSION_PROVIDER_KEY]: 'off' }, () => {}, false],
+    [
+      'follows a default that is not configured',
+      {},
+      (iii: ReturnType<typeof engine>) => {
+        iii.state.status.typesafe = { configured: false }
+      },
+      false,
+    ],
+    [
+      'cannot read the list',
+      {},
+      (iii: ReturnType<typeof engine>) => {
+        iii.call.mockRejectedValue(new Error('engine is down'))
+      },
+      false,
+    ],
+    [
+      'cannot read which judge is the default',
+      {},
+      (iii: ReturnType<typeof engine>) => {
+        const answer = iii.call.getMockImplementation()!
+        iii.call.mockImplementation(async (id, payload) => {
+          if (id === 'configuration::get') throw new Error('no such entry')
+          return answer(id, payload)
+        })
+      },
+      false,
+    ],
+  ] as const)(
+    'tells the composer whether there is something to see: a chat that %s',
+    async (_, metadata, set, atDefault) => {
+      const iii = engine()
+      set(iii)
+      const reportAtDefault = vi.fn()
+      const { view } = await mount(metadata, { iii, reportAtDefault })
+      await act(async () => view.querySelector<HTMLButtonElement>('[data-close-menu]')!.click())
+      await settle()
+      expect(reportAtDefault).toHaveBeenLastCalledWith(atDefault)
+    },
+  )
+
+  it('starts the next chat with what was wrong in the last', async () => {
+    const iii = engine()
+    iii.state.status.typesafe = { configured: false }
+    await mount({}, { iii })
+    await settle()
+    act(() => root?.unmount())
+    host?.remove()
+    const reportAtDefault = vi.fn()
+    await mount({}, { iii, reportAtDefault })
+    expect(reportAtDefault).toHaveBeenCalled()
+    expect(reportAtDefault).not.toHaveBeenCalledWith(true)
+  })
+
+  it('leaves the composer as it is while its menu is open', async () => {
+    const iii = engine()
+    iii.state.status.typesafe = { configured: false }
+    const reportAtDefault = vi.fn()
+    const { view } = await mount({}, { iii, reportAtDefault })
+    await settle()
+    // The menu opened before the list was read: the warning waits.
+    expect(view.querySelector('.judge-ui-session-trigger')?.hasAttribute('data-warning')).toBe(true)
+    expect(reportAtDefault).not.toHaveBeenCalledWith(false)
+    await act(async () => view.querySelector<HTMLButtonElement>('[data-close-menu]')!.click())
+    expect(reportAtDefault).toHaveBeenLastCalledWith(false)
   })
 
   it('keeps a stored provider that is not running selectable', async () => {

@@ -145,6 +145,13 @@ export interface ChatStreamOptions {
    */
   speed?: import('@/types/chat').SpeedLevel
   /**
+   * Every option of the model as `{ id, value }`, effort and speed among
+   * them: `options.model_options`. The harness keeps a turn's list for the
+   * next one, so once a chat chose something each send names all of it, and
+   * `[]` goes back to the model's own. Absent while nothing was chosen.
+   */
+  modelOptions?: import('@/types/chat').Conversation['modelOptions']
+  /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
    */
@@ -387,9 +394,11 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle.
+   * tab's sends. Empty when idle; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /** Resolves once the engine can be reached: at once while it is. */
+  connected?(): Promise<void>
   /**
    * Whether the harness has this message, queued or in the transcript:
    * asked when a send failed, since the message can arrive and only the

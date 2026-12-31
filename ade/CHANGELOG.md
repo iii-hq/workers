@@ -29,8 +29,37 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
+- **You choose which buttons the message box has.** Right-click them, open "Edit buttons" behind the
+  "+", or go to Settings › Chat. Decision model, agent, memory, mode, permissions and the controls
+  workers add can each be taken out; the model always stays. What you take out is behind the "+",
+  and comes back by itself while it isn't at its default, so a chat that runs on Full still says so.
+  Nothing is taken out until you do it. The choice is one entry in `configuration`
+  (`console-message-bar`), so every device follows.
+- **The message box is calmer, on a phone most of all.** The microphone and Send share one place:
+  the microphone while there is nothing to send, Send once there is. On a phone the box is one line
+  until you tap it, with the permissions in sight when they let more through than asking. The "+" is
+  a list on a desktop too: files, commands, dictation and what the chat's other choices are set to.
+  The palette opens it as "Chat options". What is at its default is only its icon; Auto and Full
+  always say their word. Both message boxes have it.
+- **"Create repository" is in the folder's menu.** It stood beside the folder above the message box,
+  where it took the room of the branch. In a started chat it is in the Context pane, under Project.
+  A worker can put a row of its own there: `host.chat.registerFolderAction`.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  agent and the effort fold earlier than before, one after the other, and the permissions give up
+  everything but their word.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
@@ -41,6 +70,14 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own:
+  a shield for Manual, one with a check for Auto, a crossed-out one for Full.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where
@@ -50,6 +87,29 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A model's name in the picker comes first.** In Line and T3 Code's style it has the row to
+  itself: where two providers serve the same model, the provider stands under the name, and a long
+  name takes a second line. In Classic the provider stays beside it and gives way first.
+- **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
+  one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
+  are starred, and the five that stand first. It does so for every harness. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  one picker for all three: the harnesses in a thin column, their models beside them, and with
+  those the effort, speed and other options of the current model. It searches all harnesses and
+  works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
+  can't be changed. The separate harness button is gone.
+- **Three styles for the model picker.** Classic is the one you know, with the thin column of
+  harnesses and, where a model has a choice, its context size; on a phone it stays the sheet with
+  each provider's models, and the harnesses stand over them. Line shows harness, model and effort
+  in three columns with one line through what is set, and a dotted one to what you only look at.
+  T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
+  it changes at once, and on every device.
+- **The models you use come first.** A harness with many models shows your starred ones, in the
+  order you give them, the ones you used last there, and then the newest of each line. All the
+  others are one row below. You can star as many as you like; Classic shows the first five.
+  A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -67,6 +127,12 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
+  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
+  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
+  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
+  the project's or the general one, or to the workers page, and the tooltip says which.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
@@ -90,10 +156,23 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Keep folder and branch above the composer,** in Settings › Chat. A started chat has them in the
+  Context pane; with this they stay above the message box as well. Off at first.
+- **A star on every model.** A click on it puts the model among the starred ones, or takes it out.
+  There is no limit of five any more. A star belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Which look of a part is drawn is one entry in `configuration`,** so every device follows. The
+  first is `console-model-picker`: `ade:NAME` for one of the console's own looks, `null` while
+  none was chosen.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -104,9 +183,12 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
+  same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
+  are still rearranged by dragging them within the list.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -122,8 +204,15 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
+  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -167,6 +256,8 @@
   line above the buttons says which function "approve always" allows, and in which chat.
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
+- **A tap in the phone composer's row gets its click in every browser.** The composer kept the keyboard
+  open in a way that made some browsers drop the click of the same tap, on "+", the model or Send.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
   can't be stored, the chat says so: the call was approved, and the function asks again.
@@ -200,11 +291,6 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
   that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
   it was.
@@ -217,7 +303,11 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - The context pane names a sub-agent once when its title is its display name.
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -272,6 +362,8 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

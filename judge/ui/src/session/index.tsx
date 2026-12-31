@@ -18,6 +18,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -87,6 +88,13 @@ function dispose(off: (() => void) | null) {
 
 /** Unique per mounted picker: two pickers never share a handler. */
 let liveSeq = 0
+/** Whether the default had nothing wrong when it was last read: each chat's picker reads it anew. */
+let defaultWasFine = true
+
+/** For tests: nothing read yet. */
+export function forgetDefault() {
+  defaultWasFine = true
+}
 
 type Page = 'judges' | 'add' | 'configure'
 
@@ -197,6 +205,7 @@ export function JudgeSessionPicker({
   iii,
   metadata,
   setMetadata,
+  reportAtDefault,
   configurationPanel: ConfigurationPanel,
 }: ComposerControlProps & { iii: Engine; configurationPanel?: ComponentType<WorkerConfigurationPanelProps> }) {
   const raw = metadata[SESSION_PROVIDER_KEY]
@@ -218,6 +227,8 @@ export function JudgeSessionPicker({
   const [providers, setProviders] = useState<JudgeProvider[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [settings, setSettings] = useState<JudgeSettings | null>(null)
+  // Answered or failed: with no settings then, nobody knows the default.
+  const [settingsRead, setSettingsRead] = useState(false)
   // Kept across pages and reopenings: a compose::add outlives the menu.
   const [adds, setAdds] = useState<ReadonlyMap<string, AddState>>(new Map())
   // Codex is signed in here: the OpenAI judge can answer with it, no key.
@@ -246,6 +257,7 @@ export function JudgeSessionPicker({
     readJudgeSettings(iii)
       .then(setSettings)
       .catch(() => {})
+      .finally(() => setSettingsRead(true))
     codexConnected(iii).then(setCodex)
     listJudges(iii)
       .then((list) => {
@@ -647,6 +659,20 @@ export function JudgeSessionPicker({
           : effectiveEntry.problem
             ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
             : null
+
+  // Following the default without a warning, there is nothing to see in the
+  // toolbar. What could not be read may hide a problem, so it stays. Until it
+  // is read, what held last does: the control doesn't come and go in each chat.
+  const read = providers !== null && settingsRead
+  const defaultFine = read ? !warning && !listError && settings !== null : defaultWasFine
+  const atDefault = stored === undefined && defaultFine
+  // Not while the menu is open: its trigger would go from under it. Before the
+  // paint, so a new chat doesn't show the control for a moment.
+  useLayoutEffect(() => {
+    // A chat's own choice says nothing about the default.
+    if (read && stored === undefined) defaultWasFine = defaultFine
+    if (!open) reportAtDefault?.(atDefault)
+  }, [open, read, stored, defaultFine, atDefault, reportAtDefault])
 
   const registered = new Set((providers ?? []).map((entry) => entry.provider))
   const problems = new Map(

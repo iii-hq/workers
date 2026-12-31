@@ -44,6 +44,10 @@ async function render(compact: boolean) {
   )
 }
 
+const open = () =>
+  act(async () =>
+    document.querySelector<HTMLElement>('.composer-editor')?.focus(),
+  )
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find(
     (el) =>
@@ -56,7 +60,9 @@ describe('the compact composer on a phone', () => {
     await render(true)
     const shell = document.querySelector('[data-composer-compact]')
     expect(shell).not.toBeNull()
-    const row = button('attach files, model and settings')?.parentElement
+    const row = button('attach files, model and settings')?.closest(
+      '.composer-one-line',
+    )
     expect(row?.querySelector('.composer-editor-slot')).not.toBeNull()
     expect(row?.querySelector('[aria-label="send message"]')).not.toBeNull()
     expect(button('chat settings')).toBeUndefined()
@@ -75,6 +81,7 @@ describe('the compact composer on a phone', () => {
 
   it('keeps the regular layout unless asked', async () => {
     await render(false)
+    await open()
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
   })

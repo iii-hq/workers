@@ -11,12 +11,16 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  modelPicker: 'settings-general-model-picker',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  composer: 'settings-general-composer',
+  messageBar: 'settings-general-message-bar',
+  folderRow: 'settings-general-folder-row',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -24,6 +28,8 @@ export const GENERAL_ANCHOR = {
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
+  newChats: 'settings-general-new-chats',
+  defaultModel: 'settings-general-default-model',
   permissions: 'settings-general-permissions',
   defaultMode: 'settings-general-default-mode',
   allowlist: 'settings-general-allowlist',
@@ -67,6 +73,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  {
+    key: 'modelPicker',
+    label: 'Model picker',
+    trail: ['Appearance'],
+    description: 'How the model picker looks.',
+    keywords: ['style', 'look', 'T3 Code', 'harness', 'effort'],
+    anchor: A.modelPicker,
   },
   {
     key: 'notifications',
@@ -125,6 +139,41 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'composer',
+    label: 'Rich text composer',
+    trail: ['Chat'],
+    description: 'Shows bold, headings, lists and code as you type.',
+    keywords: ['message box', 'editor', 'markdown', 'formatting'],
+    anchor: A.composer,
+  },
+  {
+    key: 'message-bar',
+    label: 'Message box buttons',
+    trail: ['Chat'],
+    description: 'Which of them stand there; the others are behind the “+”.',
+    keywords: [
+      'composer',
+      'toolbar',
+      'bar',
+      'hide',
+      'agent',
+      'profile',
+      'memory',
+      'decision model',
+      'judge',
+      'permissions',
+    ],
+    anchor: A.messageBar,
+  },
+  {
+    key: 'folder-row',
+    label: 'Keep folder and branch above the composer',
+    trail: ['Chat'],
+    description: 'They stay there after a chat has started.',
+    keywords: ['directory', 'working directory', 'worktree', 'message box'],
+    anchor: A.folderRow,
   },
 ]
 
@@ -200,6 +249,18 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
       'yolo',
     ],
     anchor: A.skipPermissions,
+  },
+]
+
+/** New chats, on a harness that keeps what they start on. */
+const NEW_CHATS_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'default-model',
+    label: 'Model',
+    trail: ['New chats'],
+    description: 'Default model for new chats. Projects can override it.',
+    keywords: ['default', 'effort', 'reasoning', 'start', 'new chat'],
+    anchor: A.defaultModel,
   },
 ]
 
@@ -353,11 +414,13 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    newChats?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.newChats ? NEW_CHATS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),

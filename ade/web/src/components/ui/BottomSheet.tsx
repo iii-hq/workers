@@ -97,6 +97,8 @@ interface BottomSheetContentProps
   closeLabel?: string
   headerClassName?: string
   overlayClassName?: string
+  /** Gets the focus back; without it, what had it before. */
+  returnFocusTo?: React.RefObject<HTMLElement | null>
 }
 
 /** Viewport-bounded mobile dialog with in-sheet page navigation and focus recovery. */
@@ -113,6 +115,7 @@ export const BottomSheetContent = React.forwardRef<
       closeLabel = 'Close',
       headerClassName,
       overlayClassName,
+      returnFocusTo,
       'aria-labelledby': ariaLabelledBy,
       'aria-describedby': ariaDescribedBy,
       ...props
@@ -235,7 +238,11 @@ export const BottomSheetContent = React.forwardRef<
                   : null
               return closeButtonRef.current
             }}
-            finalFocus={() => returnFocusRef.current}
+            // Nothing had it: whatever took it meanwhile keeps it.
+            finalFocus={() => {
+              const back = returnFocusTo?.current ?? returnFocusRef.current
+              return back === document.body ? false : back
+            }}
             {...pageAria}
             {...props}
           >

@@ -21,6 +21,7 @@ import {
 } from '@/lib/autocompact'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import type { ProjectNewChats } from '@/lib/new-chats'
 import {
   type ProjectSkipPermissions,
   SKIP_REJECTED,
@@ -128,6 +129,8 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /** What its new chats start on (read it with `parseProjectNewChats`). */
+  new_chats?: unknown
 }
 
 export interface ProjectList {
@@ -212,6 +215,7 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  if ('new_chats' in record) project.new_chats = record.new_chats
   return project
 }
 
@@ -260,6 +264,7 @@ export async function createProject(input: {
   autocompact?: AutocompactSetting
   /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
   skip_permissions?: ProjectSkipPermissions
+  new_chats?: ProjectNewChats
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -275,6 +280,7 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  new_chats?: ProjectNewChats
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -287,6 +293,7 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.new_chats !== undefined) payload.new_chats = input.new_chats
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -436,6 +443,7 @@ export interface ProjectErrorDisplay {
     | 'account'
     | 'autocompact'
     | 'skipPermissions'
+    | 'newChats'
     | 'form'
   message: string
 }
@@ -515,6 +523,9 @@ export function describeProjectError(
       }
       if (parsed.field?.startsWith('skip_permissions')) {
         return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      if (parsed.field?.startsWith('new_chats')) {
+        return { field: 'newChats', message: said ?? 'Choose another model' }
       }
       return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':

@@ -92,7 +92,8 @@ export function effortStopLabel(effort: string): string {
 
 interface ReasoningEffortSliderProps {
   /** Levels in ascending order — `default` first, the deepest effort last. */
-  options: ReasoningEffortOption[]
+  /** `label` names a level where its id alone doesn't. */
+  options: Array<ReasoningEffortOption & { label?: string }>
   value: ThinkingLevel
   onChange: (next: ThinkingLevel) => void
   disabled?: boolean
@@ -106,6 +107,8 @@ interface ReasoningEffortSliderProps {
   /** Name every stop under the track (click one to jump to it). Defaults on. */
   showStops?: boolean
 }
+
+const FIRST_KEYS = ['ArrowLeft', 'ArrowRight', 'Home', 'Enter', ' ']
 
 /**
  * Reasoning effort as a pill slider: drag, click a dot, or arrow the thumb
@@ -127,12 +130,17 @@ export function ReasoningEffortSlider({
 }: ReasoningEffortSliderProps) {
   const id = useId()
   const foundIndex = options.findIndex((option) => option.effort === value)
-  const index = foundIndex >= 0 ? foundIndex : 0
+  // An empty value: nobody chose, and the model doesn't say what it takes.
+  const index = foundIndex >= 0 ? foundIndex : value === '' ? -1 : 0
   const current = options[index]
-  const ratio = effortRatio(index, options.length)
-  const swap = useTextSwap(current?.effort ?? '')
+  const ratio = effortRatio(Math.max(0, index), options.length)
+  const swap = useTextSwap(current?.label ?? current?.effort ?? '')
 
-  if (!current) return null
+  if (options.length === 0) return null
+  const takeFirst = () => {
+    const first = options.find((option) => !option.disabled)
+    if (first) onChange(first.effort)
+  }
 
   return (
     <div
@@ -180,9 +188,11 @@ export function ReasoningEffortSlider({
           min={0}
           max={Math.max(0, options.length - 1)}
           step={1}
-          value={index}
-          aria-valuetext={current.effort}
-          title={current.description}
+          value={Math.max(0, index)}
+          aria-valuetext={
+            current ? (current.label ?? current.effort) : 'Not set'
+          }
+          title={current?.description}
           disabled={disabled}
           onChange={(event) => {
             let at = Number(event.target.value)
@@ -193,6 +203,16 @@ export function ReasoningEffortSlider({
             const next = options[at]
             if (next && next.effort !== value) onChange(next.effort)
           }}
+          // Nothing chosen stands where the first level is, so going there is
+          // no change for the browser.
+          onClick={() => {
+            if (index < 0) takeFirst()
+          }}
+          onKeyDown={(event) => {
+            if (index >= 0 || !FIRST_KEYS.includes(event.key)) return
+            event.preventDefault()
+            takeFirst()
+          }}
           className="reasoning-effort__range"
         />
       </div>
@@ -200,7 +220,7 @@ export function ReasoningEffortSlider({
  cell keeps the widest label's width and the track never resizes. */}
       <span
         className="reasoning-effort__value grid font-sans text-sm font-semibold capitalize sm:text-body"
-        title={current.description}
+        title={current?.description}
       >
         {options.map((option) => (
           <span
@@ -208,7 +228,7 @@ export function ReasoningEffortSlider({
             aria-hidden
             className="invisible col-start-1 row-start-1 text-right"
           >
-            {option.effort}
+            {option.label ?? option.effort}
           </span>
         ))}
         <span
@@ -223,7 +243,7 @@ export function ReasoningEffortSlider({
         <div className="reasoning-effort__stops" data-effort-stops>
           {options.map((option, optionIndex) => {
             const current = optionIndex === index
-            const name = effortStopLabel(option.effort)
+            const name = option.label ?? effortStopLabel(option.effort)
             return (
               <Pressable
                 key={option.effort}

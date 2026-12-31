@@ -22,6 +22,8 @@ export interface WorkerPresence {
   present: boolean
   /** Initial presence probe in flight. */
   loading: boolean
+  /** The engine has answered: `present: false` is a fact, not a failed probe. */
+  answered: boolean
 }
 
 /** Whether an `engine::workers::list` answer lists a worker named `name`. */
@@ -61,6 +63,7 @@ export function useWorkerPresence({
 }: UseWorkerPresenceOptions): WorkerPresence {
   const [present, setPresent] = useState<boolean>(!enabled)
   const [loading, setLoading] = useState<boolean>(enabled)
+  const [answered, setAnswered] = useState<boolean>(!enabled)
 
   // Overlapping reads can resolve out of order: a reply older than one
   // already applied is dropped so it never overwrites newer presence.
@@ -78,6 +81,7 @@ export function useWorkerPresence({
       try {
         const client = await getIiiClient()
         applyPresence(seq, await checkWorkerPresent(client, workerName))
+        setAnswered(true)
       } catch {
         // keep the last known presence
       }
@@ -99,7 +103,9 @@ export function useWorkerPresence({
       try {
         const client = await getIiiClient()
         const found = await checkWorkerPresent(client, workerName)
-        if (!cancelled) applyPresence(seq, found)
+        if (cancelled) return
+        applyPresence(seq, found)
+        setAnswered(true)
       } catch {
         if (!cancelled) applyPresence(seq, false)
       } finally {
@@ -111,7 +117,10 @@ export function useWorkerPresence({
     }
   }, [enabled, workerName, applyPresence])
 
-  return useMemo(() => ({ present, loading }), [present, loading])
+  return useMemo(
+    () => ({ present, loading, answered }),
+    [present, loading, answered],
+  )
 }
 
 /**

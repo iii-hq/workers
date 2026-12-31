@@ -58,10 +58,84 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 27,
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
   },
-  'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
+  'components/chat/ModelPicker.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
+  'components/chat/model-picker/ComposerEffortColumn.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/DockedModelPicker.tsx': {
+    max: 9,
+    reason: 'phone chrome: the effort goes under the models on a phone',
+  },
+  'components/chat/model-picker/ModelPickerList.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ProviderModelPicker.tsx': {
+    max: 1,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
+  'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
+  'components/chat/model-picker/looks/classic/Columns.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/classic/LastLine.tsx': {
+    max: 1,
+    reason: 'phone chrome: what a narrow line leaves out',
+  },
+  'components/chat/model-picker/looks/classic/Rows.tsx': {
+    max: 2,
+    reason: 'phone chrome: what a narrow row leaves out',
+  },
+  'components/chat/model-picker/looks/classic/index.tsx': {
+    max: 6,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
+  'components/chat/model-picker/looks/iii/Columns.tsx': {
+    max: 2,
+    reason: 'phone chrome: the list takes the width of the phone',
+  },
+  'components/chat/model-picker/looks/iii/EffortHeading.tsx': {
+    max: 1,
+    reason: 'phone chrome: the levels start under the models',
+  },
+  'components/chat/model-picker/looks/iii/ModelListRow.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/iii/ModelPickerSidebar.tsx': {
+    max: 2,
+    reason:
+      'phone chrome: as wide as the levels under it are moved in, a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/looks/iii/SearchInput.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/iii/index.tsx': {
+    max: 12,
+    reason: 'phone chrome: the levels go under the models on a phone',
+  },
+  'components/chat/model-picker/looks/t3/ModelListRow.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/t3/ModelPickerSidebar.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/looks/t3/SearchInput.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
+  'components/chat/model-picker/looks/t3/index.tsx': {
+    max: 11,
+    reason: 'phone chrome: the effort goes under the models on a phone',
+  },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
-  'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
   'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
@@ -126,6 +200,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
 
 /** CSS files that may keep width media queries, with today's count. */
 const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
+  'components/chat/ReasoningEffortSlider.css': {
+    max: 1,
+    reason: 'phone chrome: a wide settings page has it on one row',
+  },
   'index.css': {
     max: 4,
     reason:
@@ -135,10 +213,6 @@ const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
     max: 4,
     reason:
       'phone chrome: touch heights, 48px switch hit area and 16px settings text',
-  },
-  'components/chat/ReasoningEffortSlider.css': {
-    max: 1,
-    reason: 'phone chrome: one row in the popover, stacked in the phone sheet',
   },
   'pages/Workers/workers.css': {
     max: 1,

@@ -104,7 +104,7 @@ function NewConversation({
                   { id: crypto.randomUUID(), text },
                 ])
               }
-              agentPicker={
+              agentPicker={() => (
                 <AgentProfilePicker
                   systemPrompt={prompt}
                   onSystemPromptChange={setPrompt}
@@ -122,7 +122,7 @@ function NewConversation({
                     </button>
                   }
                 />
-              }
+              )}
             />
           </div>
         </footer>

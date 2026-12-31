@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react'
+import { act, type ComponentProps, type ReactNode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -30,6 +30,21 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
+vi.mock('@/lib/backend/folders', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listSavedFolders: async () => [
+    { path: '/work/other', name: 'other', last_used_at: 1 },
+  ],
+  upsertSavedFolder: async (path: string) => ({
+    path,
+    name: 'other',
+    last_used_at: 2,
+  }),
+}))
+vi.mock('@/lib/working-dir', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  validateWorkspaceDir: async (path: string) => ({ ok: true, path }),
+}))
 vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
 }))
@@ -39,7 +54,7 @@ import {
   MISSED_READS,
   SLOW_ROUND,
 } from '@/hooks/use-live-checks'
-import { ChatContextPanel } from './ChatContextPanel'
+import { ChatContextPanel, type ChatFolderChoice } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
   status: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
@@ -138,6 +153,14 @@ const say = (content: string): Message => ({
   createdAt: 1,
 })
 
+/** The pane around it keeps what the Project section is asked to open. */
+function Panel(props: ComponentProps<typeof ChatContextPanel>) {
+  const [asked, setAsked] = useState(false)
+  return (
+    <ChatContextPanel {...props} branchAsked={asked} onBranchAsked={setAsked} />
+  )
+}
+
 let root: Root | null = null
 let container: HTMLElement | null = null
 
@@ -151,6 +174,7 @@ async function render(
     observers = [],
     finishedChecklists,
     phone,
+    folder,
     rerender = false,
   }: {
     conversations?: Conversation[]
@@ -160,6 +184,7 @@ async function render(
     observers?: SessionObserverInfo[]
     finishedChecklists?: FinishedChecklist[]
     phone?: boolean
+    folder?: ChatFolderChoice
     /** Render again into the root of the last render (new props). */
     rerender?: boolean
   } = {},
@@ -172,7 +197,7 @@ async function render(
   await act(async () => {
     root?.render(
       <TooltipProvider delay={0}>
-        <ChatContextPanel
+        <Panel
           conversation={main}
           conversations={conversations}
           connectionState="connected"
@@ -188,6 +213,7 @@ async function render(
           onAutoFixChange={mocks.autoFix}
           finishedChecklists={finishedChecklists}
           phone={phone}
+          folder={folder}
         />
       </TooltipProvider>,
     )
@@ -195,7 +221,8 @@ async function render(
   // The git read, then the PR read it unlocks, then their state updates.
   for (let i = 0; i < 4; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+      else await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
   return container
@@ -1144,11 +1171,100 @@ describe('ChatContextPanel', () => {
     })
   })
 
-  it('asks for a folder when the chat has none', async () => {
+  it('says so when the chat has no folder', async () => {
     const view = await render(chat('main'))
     expect(view.textContent).toContain('No folder')
     expect(mocks.call).toHaveBeenCalledExactlyOnceWith('ade::context::list', {
       session_id: 'main',
     })
+  })
+})
+
+describe('the folder in the Project section', () => {
+  const choice = (extra: Partial<ChatFolderChoice> = {}): ChatFolderChoice => ({
+    controls: <button type="button">switch branch</button>,
+    ...extra,
+  })
+  /** All that was due by then, by the test's clock and not the machine's. */
+  const settle = () => act(async () => vi.advanceTimersByTimeAsync(400))
+  const openFolderMenu = async () => {
+    act(() =>
+      container
+        ?.querySelector<HTMLElement>('[aria-label^="Folder /work/repo"]')
+        ?.click(),
+    )
+    await settle()
+  }
+  const item = (label: string) =>
+    [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
+      (el) => el.textContent?.includes(label),
+    )
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  // A chat keeps the folder it was started in.
+  it('names it, and offers no other one', async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('repo')
+    await openFolderMenu()
+    expect(
+      document.querySelectorAll('[role^="menuitem"]').length,
+    ).toBeGreaterThan(0)
+    expect(item('Change folder')).toBeUndefined()
+    expect(document.querySelector('[aria-label="Choose a folder"]')).toBeNull()
+  })
+
+  // Nothing was chosen there yet, so this isn't changing it.
+  it('offers one, once, to a chat that was started without', async () => {
+    const onChange = vi.fn()
+    const picker = { value: null, onChange, disabled: false }
+    const view = await render(chat('main'), { folder: choice({ picker }) })
+    expect(view.textContent).toContain('No folder')
+    act(() => byText('Choose a folder')?.click())
+    await settle()
+    act(() =>
+      document
+        .querySelector<HTMLElement>('button[title="/work/other"]')
+        ?.click(),
+    )
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
+  })
+
+  it('says so where none can be chosen', async () => {
+    const view = await render(chat('main'), { folder: choice() })
+    expect(view.textContent).toContain('This chat works without one.')
+    expect(byText('Choose a folder')).toBeUndefined()
+  })
+
+  it("shows the workers' controls at the branch", async () => {
+    const view = await render(chat('main', { workingDir: '/work/repo' }), {
+      folder: choice(),
+    })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.textContent).toContain('switch branch')
+  })
+
+  // Prevents: a worktree that is made while a phone shows only its links, and
+  // a chat that never moves there.
+  it("keeps the workers' controls behind a phone's filter", async () => {
+    const main = chat('main', {
+      workingDir: '/work/repo',
+      messages: [say('see https://example.com/a')],
+    })
+    const view = await render(main, { folder: choice(), phone: true })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.closest('[hidden]')).toBeNull()
+    act(() =>
+      view.querySelector<HTMLElement>('[data-context-chip="links"]')?.click(),
+    )
+    expect(view.querySelector('section[aria-label="Links"]')).not.toBeNull()
+    expect(project?.isConnected).toBe(true)
+    expect(project?.textContent).toContain('switch branch')
+    expect(project?.closest('[hidden]')).not.toBeNull()
   })
 })

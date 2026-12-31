@@ -64,6 +64,7 @@ import {
 } from '@/lib/models-catalog'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
+import { VOICE_WORKER } from '@/lib/voice-setup'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
 
@@ -104,6 +105,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
+  /** The engine answered, and no `approval-gate` is connected: nothing asks. */
+  approvalGateMissing: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -131,6 +134,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * backend.
    */
   memoryAvailable: boolean
+  /** The engine has said that no voice worker is connected. */
+  voiceMissing?: boolean
   /**
    * Whether the optional `github` worker is connected. Gates the pull
    * requests in the chat's side panel.
@@ -176,9 +181,12 @@ export function ConversationsProvider({
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
   const chatCapabilities = useChatCapabilities(backend.id === 'real')
-  const approvalGateAvailable = isApprovalGateAvailable(
-    useApprovalGateStatus(backend.id === 'real'),
-  )
+  const approvalGateStatus = useApprovalGateStatus(backend.id === 'real')
+  const approvalGateAvailable = isApprovalGateAvailable(approvalGateStatus)
+  const approvalGateMissing =
+    harnessAvailable &&
+    approvalGateStatus.answered &&
+    !approvalGateStatus.present
   const shellStatus = useShellStatus(backend.id === 'real')
   const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
@@ -201,6 +209,12 @@ export function ConversationsProvider({
       enabled: backend.id === 'real',
     }),
   )
+  const voice = useWorkerPresence({
+    workerName: VOICE_WORKER,
+    watchFnId: 'ade::voice-watch',
+    enabled: backend.id === 'real',
+  })
+  const voiceMissing = voice.answered && !voice.present
   const {
     modelOptions,
     catalogKeys,
@@ -320,13 +334,15 @@ export function ConversationsProvider({
   activeIdRef.current = api.activeId
   /** The model a new chat starts on right now, read at call time. */
   const startingModelRef = useRef<() => string | null>(() => null)
-  startingModelRef.current = () =>
-    startingModel(
-      loadLastModel(),
-      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+  startingModelRef.current = () => {
+    const offered = catalogKeys.length > 0 ? new Set(catalogKeys) : null
+    return startingModel(
+      loadLastModel(offered),
+      offered,
       preferredModel,
       catalogKeys[0] ?? null,
     )
+  }
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
@@ -459,10 +475,12 @@ export function ConversationsProvider({
     newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
+    approvalGateMissing,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,
     memoryAvailable,
+    voiceMissing,
     githubAvailable,
     kanbanAvailable,
     openConversationInPanel,

@@ -23,7 +23,7 @@ import { createAgentRunRenderer } from './src/function-call/AgentRunView'
 import { createFileChangesRenderer } from './src/function-call/FileChangesView'
 import { createScaffoldRenderer } from './src/function-call/ScaffoldView'
 import { ShellExplorerPage } from './src/page'
-import { createBranchPicker } from './src/page/BranchPicker'
+import { createBranchPicker, createRepositoryAction } from './src/page/BranchPicker'
 import { registerShellPalette } from './src/page/palette'
 import { ShellTurnSummary } from './src/page/ShellTurnSummary'
 import { createTerminalOutputRouter } from './src/page/terminal-output-router'
@@ -63,6 +63,12 @@ export default function setup(host: Host) {
     id: 'ide-worktree-switcher',
     placement: 'project',
     render: createBranchPicker(host),
+  })
+
+  // A folder without a repository gets one from the folder's menu.
+  host.chat?.registerFolderAction?.({
+    id: 'ide-create-repository',
+    render: createRepositoryAction(host),
   })
 
   // The palette reaches the shell before the page is open: files by name

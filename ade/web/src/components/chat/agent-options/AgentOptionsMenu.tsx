@@ -62,6 +62,14 @@ export function agentOptionsLabel(view: AgentOptionsView): string {
   return names.length > 0 ? names.join(' · ') : 'Options'
 }
 
+/** Set for this chat, or it lets something run without a question: never to be
+ *  out of sight, whatever was taken out of the message box. Where the permission
+ *  mode decides instead, that has a button of its own. */
+export function agentModeStandsOut(view: AgentOptionsView): boolean {
+  const rule = requestsRule(view)
+  return view.chosen || rule === 'Allows edits' || rule === 'Allows all'
+}
+
 /** What happens to the chat's permission requests. */
 function requestsNote(
   view: AgentOptionsView,

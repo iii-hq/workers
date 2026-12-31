@@ -275,15 +275,26 @@ export function Select<T extends string>({
         className={triggerClassName}
       >
         {leading ? (
-          <span aria-hidden className="flex shrink-0 items-center">
+          <span
+            aria-hidden
+            data-slot="select-leading"
+            className="flex shrink-0 items-center"
+          >
             {leading}
           </span>
         ) : null}
-        <span className="min-w-0 flex-1 truncate text-left">
+        <span
+          data-slot="select-label"
+          className="min-w-0 flex-1 truncate text-left"
+        >
           {selected?.label ?? placeholder}
         </span>
         {chevronVisible ? (
-          <span aria-hidden className="shrink-0 text-ink-faint">
+          <span
+            aria-hidden
+            data-slot="select-chevron"
+            className="shrink-0 text-ink-faint"
+          >
             <ChevronDown size={16} strokeWidth={1} />
           </span>
         ) : (

@@ -13,6 +13,7 @@ import type {
   ConfigFormLayout,
   ConfigFormProps,
   ContextSectionRegistration,
+  FolderActionRegistration,
   FunctionCallRenderer,
   MentionRendererRegistration,
   MessageBlockRendererRegistration,
@@ -113,6 +114,11 @@ export interface RegisteredComposerControl extends ComposerControlRegistration {
   path: string
 }
 
+export interface RegisteredFolderAction extends FolderActionRegistration {
+  scope: string
+  path: string
+}
+
 export interface RegisteredOverlay extends OverlayRegistration {
   scope: string
   path: string
@@ -205,6 +211,7 @@ const contextSectionsStore = createStore<RegisteredContextSection>()
 let lastContextSectionRegistration = 0
 const composerActionsStore = createStore<RegisteredComposerAction>()
 const composerControlsStore = createStore<RegisteredComposerControl>()
+const folderActionsStore = createStore<RegisteredFolderAction>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
@@ -317,6 +324,22 @@ export function registerExtComposerAction(
     )
   }
   return composerActionsStore.add(entry)
+}
+
+/** Duplicate action id: last registration wins in the folder's menu. */
+export function registerExtFolderAction(
+  entry: RegisteredFolderAction,
+): () => void {
+  const duplicate = folderActionsStore
+    .get()
+    .find((action) => action.id === entry.id)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate folder action id '${entry.id}' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  return folderActionsStore.add(entry)
 }
 
 /** Duplicate control id: last registration wins in the composer footer. */
@@ -693,6 +716,19 @@ function dedupeComposerControls(
   const byId = new Map<string, RegisteredComposerControl>()
   for (const control of controls) byId.set(control.id, control)
   return [...byId.values()]
+}
+
+/** Workers' rows in the folder's menu, by id; last registration wins. */
+export function useExtFolderActions(): readonly RegisteredFolderAction[] {
+  const actions = useSyncExternalStore(
+    folderActionsStore.subscribe,
+    folderActionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(
+    () => [...new Map(actions.map((each) => [each.id, each])).values()],
+    [actions],
+  )
 }
 
 /** Composer footer controls deduplicated by id; last registration wins. */

@@ -11,7 +11,7 @@
    `git status` per worktree). The IDE's header keeps the full menu
    (`WorktreeMenu`). */
 
-import type { ComposerControlProps, Host, LiveAnnouncement } from '@iii-dev/console-ui'
+import type { ComposerControlProps, FolderActionProps, Host, LiveAnnouncement } from '@iii-dev/console-ui'
 import {
   Button,
   Dialog,
@@ -143,6 +143,20 @@ const removable = (wt: Worktree) => !wt.main && !wt.bare
 /** What Enter or a click on a row does. */
 type Item = { kind: 'entry'; key: string; entry: Entry } | { kind: 'create'; key: string; name: string }
 
+/** The console has a place for what belongs to the folder: its menu, and the
+    Context pane. One without keeps the chip beside the folder. */
+const takesFolderActions = (host: Host) => host.chat?.registerFolderAction !== undefined
+
+/** "Create repository", for a folder that has none. */
+export function createRepositoryAction(host: Host) {
+  return function RepositoryAction({ workingDir, disabled }: FolderActionProps) {
+    // Undefined while it is read: nothing appears that would go again.
+    return useHeadProbe(host, workingDir, '') === null ? (
+      <CreateRepository host={host} dir={workingDir} frozen={!!disabled} className="shui-bp-menu-row" />
+    ) : null
+  }
+}
+
 export function createBranchPicker(host: Host) {
   return function BranchPickerControl({ sessionId, isStreaming, workingDir, locked }: ComposerControlProps) {
     const dir = workingDir ?? null
@@ -241,7 +255,11 @@ function BranchPicker({
       </span>
     )
   }
-  if (head === null) return <NoRepoChip host={host} dir={dir} frozen={frozen} />
+  if (head === null) {
+    return takesFolderActions(host) ? null : (
+      <CreateRepository host={host} dir={dir} frozen={frozen} className="shui-bp-chip" />
+    )
+  }
 
   const note = ops.note
   const target = list?.defaultBranch ?? null
@@ -818,15 +836,25 @@ function GithubMark() {
   return <span aria-hidden className="shui-bp-chip-icon shui-bp-github" />
 }
 
-/** A folder in no repository: the chip offers to start one, in the IDE's
+/** A folder in no repository: the button offers to start one, in the IDE's
     own setup (git init, then backing it up on GitHub if wanted). */
-function NoRepoChip({ host, dir, frozen }: { host: Host; dir: string; frozen: boolean }) {
+function CreateRepository({
+  host,
+  dir,
+  frozen,
+  className,
+}: {
+  host: Host
+  dir: string
+  frozen: boolean
+  className: string
+}) {
   const [open, setOpen] = useState(false)
   return (
     <span className="shui-bp-root">
       <button
         type="button"
-        className="shui-bp-chip"
+        className={className}
         disabled={frozen}
         aria-label="This folder has no git repository. Create one"
         onClick={() => setOpen(true)}
@@ -841,7 +869,7 @@ function NoRepoChip({ host, dir, frozen }: { host: Host; dir: string; frozen: bo
               host={host}
               root={dir}
               start="init"
-              // The chip turns into the branch once the worker sees the new `.git`.
+              // The branch comes once the worker sees the new `.git`.
               onInitialized={() => undefined}
               onClose={() => setOpen(false)}
             />

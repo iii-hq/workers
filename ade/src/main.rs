@@ -150,8 +150,16 @@ async fn main() -> Result<()> {
             %error,
             "console configuration registration failed; continuing with the local seed"
         );
-    } else if let Err(error) = configuration::register_date_time(&iii).await {
-        tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
+    } else {
+        if let Err(error) = configuration::register_date_time(&iii).await {
+            tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
+        }
+        if let Err(error) = configuration::register_parts(&iii).await {
+            tracing::warn!(%error, "look preferences unavailable; each browser keeps its own");
+        }
+        if let Err(error) = configuration::register_message_bar(&iii).await {
+            tracing::warn!(%error, "message box buttons unavailable; each browser keeps its own");
+        }
     }
     let runtime_config =
         match configuration::fetch_runtime_config(&iii, cfg.http_port, &cfg.data_dir).await {

@@ -79,9 +79,20 @@ export function BankPicker({ value, onChange, disabled }: BankPickerProps) {
       onChange={(next) => onChange(next === AUTO ? null : next)}
       disabled={disabled}
       aria-label="memory bank"
-      leading={<Brain className="size-4" />}
+      leading={
+        <span className="flex items-center gap-1.5">
+          <Brain className="size-4" />
+          <span
+            data-slot="select-label"
+            data-memory-word
+            className="text-ink-faint"
+          >
+            Memory:
+          </span>
+        </span>
+      }
       appearance="pill"
-      className="max-w-40"
+      className="max-w-56"
       options={options}
     />
   )

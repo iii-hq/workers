@@ -1,6 +1,8 @@
+import type { ProviderOptionDescriptor } from '@/components/chat/model-picker/lib/types'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
+import { parseOptionDescriptors } from '@/lib/option-descriptors'
 import type {
   ModelOption,
   ReasoningEffortOption,
@@ -19,6 +21,11 @@ export interface CatalogModelRow {
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
   speeds?: SpeedOption[]
+  option_descriptors?: ProviderOptionDescriptor[]
+  /** The provider keeps it for those who still use it; absent means current. */
+  legacy?: boolean
+  /** Who made it (`openai`), where the provider serves several makers' models. */
+  maker?: string
 }
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
@@ -57,7 +64,11 @@ function parseReasoningEfforts(
       typeof row.description === 'string' && row.description.trim()
         ? row.description.trim()
         : undefined
-    efforts.push({ effort, description })
+    efforts.push({
+      effort,
+      description,
+      ...(row.default === true ? { default: true } : {}),
+    })
   }
   return efforts.length > 0 ? efforts : undefined
 }
@@ -74,9 +85,15 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
 /**
  * The `models` rows of a `router::models::list` (or
  * `harness::harnesses::models`) reply. A row without an id or a provider is
- * left out.
+ * left out. `takesOptions` is whether a send hands `model_options` on: a
+ * harness from before them passes a newer worker's `option_descriptors` through
+ * all the same and drops the choice without a word, so there the older fields
+ * are what can be chosen.
  */
-export function parseModelRows(rows: unknown): CatalogModelRow[] {
+export function parseModelRows(
+  rows: unknown,
+  takesOptions = false,
+): CatalogModelRow[] {
   if (!Array.isArray(rows)) return []
   const out: CatalogModelRow[] = []
   for (const raw of rows) {
@@ -100,6 +117,9 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
     const speeds = parseSpeeds(o.speeds)
+    const option_descriptors = takesOptions
+      ? parseOptionDescriptors(o.option_descriptors)
+      : undefined
     if (!id || !provider) continue
     out.push({
       id,
@@ -111,6 +131,9 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
       supports_thinking_off,
       reasoning_efforts,
       speeds,
+      ...(option_descriptors ? { option_descriptors } : {}),
+      ...(o.legacy === true ? { legacy: true } : {}),
+      ...(typeof o.maker === 'string' && o.maker ? { maker: o.maker } : {}),
     })
   }
   return out
@@ -171,6 +194,11 @@ export function catalogRowsToModelOptions(
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
     speeds: m.speeds,
+    ...(m.option_descriptors
+      ? { optionDescriptors: m.option_descriptors }
+      : {}),
+    ...(m.legacy ? { older: true } : {}),
+    ...(m.maker ? { maker: m.maker } : {}),
   }))
 }
 
@@ -298,15 +326,25 @@ export interface HarnessModelList {
  */
 export async function fetchHarnessModels(
   harness: string,
+  timeoutMs?: number,
 ): Promise<HarnessModelList> {
   const client = await getIiiClient()
-  const res = await client.call<{ providers?: unknown; models?: unknown }>(
+  const res = await client.call<{
+    providers?: unknown
+    models?: unknown
+    /** The harness takes `options.model_options` on a send. */
+    model_options?: unknown
+  }>(
     HARNESS_MODELS_FN,
     { harness },
+    ...(timeoutMs === undefined ? [] : ([{ timeoutMs }] as const)),
   )
   const providers = parseProviderList(res?.providers)
   if (harness === 'iii') rememberProviderList(providers)
-  return { providers, rows: parseModelRows(res?.models) }
+  return {
+    providers,
+    rows: parseModelRows(res?.models, res?.model_options === true),
+  }
 }
 
 /**

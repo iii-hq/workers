@@ -216,7 +216,10 @@ describe('JudgeSetupPill', () => {
     })
   })
 
-  it('hands focus to the decision model picker that takes its place', async () => {
+  it.each([
+    ['the decision model picker that takes its place', false],
+    ['the menu that lists that picker at its default', true],
+  ])('hands focus to %s', async (_, inMenu) => {
     const container = document.createElement('div')
     container.className = 'composer-shell'
     document.body.append(container)
@@ -225,11 +228,16 @@ describe('JudgeSetupPill', () => {
       act(() =>
         root.render(
           picker ? (
-            <div data-iii-ui="judge">
-              <button type="button" aria-haspopup="menu">
-                Decision model
-              </button>
-            </div>
+            <>
+              <button type="button" data-chat-options-trigger="" />
+              <span hidden={inMenu}>
+                <div data-iii-ui="judge">
+                  <button type="button" aria-haspopup="menu">
+                    Decision model
+                  </button>
+                </div>
+              </span>
+            </>
           ) : (
             <JudgeSetupPill />
           ),
@@ -256,7 +264,9 @@ describe('JudgeSetupPill', () => {
       () => new Promise((resolve) => requestAnimationFrame(() => resolve(0))),
     )
     expect(document.activeElement).toBe(
-      container.querySelector('[aria-haspopup="menu"]'),
+      container.querySelector(
+        inMenu ? '[data-chat-options-trigger]' : '[aria-haspopup="menu"]',
+      ),
     )
   })
 

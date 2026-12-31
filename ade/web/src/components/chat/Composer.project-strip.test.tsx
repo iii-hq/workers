@@ -8,11 +8,11 @@ import {
   registerExtComposerControl,
 } from '@/lib/ui-slots'
 import type { ComposerControlProps } from '@/types/injectable-ui'
+import { Composer } from './Composer'
 import {
-  Composer,
   ComposerPickerListContext,
   composerControlNodes,
-} from './Composer'
+} from './composer/worker-controls'
 
 function control(
   id: string,
@@ -89,7 +89,8 @@ describe('composer controls placement', () => {
     expect(worktree).toBeGreaterThan(folder)
     expect(above).not.toContain('judge-provider')
     const toolbar = html.slice(desktop)
-    const attach = toolbar.indexOf('aria-label="attach files"')
+    const attach = toolbar.indexOf('data-chat-options-trigger')
+    expect(attach).toBeGreaterThan(-1)
     const judge = toolbar.indexOf('data-control="judge-provider"')
     expect(toolbar).toContain('data-fold="controls"')
     // Prevents: the controls' group shrinking under its own buttons, which

@@ -746,23 +746,33 @@ export interface ComposerControlProps {
    * none, and on consoles that predate it; then read `metadata.agent_profile`.
    */
   agentProfile?: { id: string; name?: string; icon?: string; color?: string }
+  /**
+   * Tells the console whether there is nothing to see here: the chat follows
+   * the default, and nothing is wrong. It counts once the person has taken the
+   * control out of the composer: the composer's menu lists it then, under its
+   * `label`, and it is back in view while it reports `false`. One that never
+   * reports stays in the menu until it is opened there. Report from an effect,
+   * on every change, but not while the control has something open. Absent where
+   * the console always shows the control, and on consoles that predate it.
+   */
+  reportAtDefault?(atDefault: boolean): void
 }
 
 /**
  * A compact per-session control rendered in the composer: beside the model
  * picker (a value that applies to the session from its next turn on, the way
- * the model does), or with `placement: 'project'` in the working-directory
- * strip after the folder. Duplicate `id`: last registration wins.
+ * the model does), or with `placement: 'project'` beside the chat's folder. Duplicate `id`: last registration wins.
  */
 export interface ComposerControlRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
   render: React.ComponentType<ComposerControlProps>
   /**
-   * `footer` (the default) sits beside the model picker. `project` sits in
-   * the working-directory strip above the composer, right after the folder,
-   * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. `agent` sits right after the agent
+   * `footer` (the default) sits beside the model picker. `project` sits
+   * beside the chat's folder, for what belongs to that folder (its git
+   * branch): above the composer in a new chat, and in the Context pane's
+   * Project section once it has started. It can be mounted in both at once.
+   * `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.
@@ -775,6 +785,28 @@ export interface ComposerControlRegistration {
    * renders `null`.
    */
   label?: string
+}
+
+/** Props for a worker's row that belongs to the chat's folder. */
+export interface FolderActionProps {
+  /** Absolute path of the folder. */
+  workingDir: string
+  /** The folder can't be changed right now: show the row, but let it do nothing. */
+  disabled?: boolean
+}
+
+/**
+ * A row for something to do with the chat's folder itself, such as making it a
+ * repository: at the foot of the folder's menu, below "Add folder", and in the
+ * Context pane's Project section once the chat has started and keeps its
+ * folder. It can be mounted in both at once. Render `null` for a folder it has
+ * nothing to offer. A dialog opened from it leaves the menu open. Duplicate
+ * `id`: last registration wins.
+ */
+export interface FolderActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  render: React.ComponentType<FolderActionProps>
 }
 
 /**
@@ -1002,6 +1034,7 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    registerFolderAction(action: FolderActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**
