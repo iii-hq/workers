@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iii_sdk::IIIClient;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Ctx, EmptyInput, EmptyOutput, FunctionSpec, register_fn, spec};
 use crate::accounts::launch::Launch;
@@ -14,7 +14,7 @@ use crate::accounts::{GLOBAL, tmux_env};
 use crate::model::{
     ClaudeAccount, ClaudeSnapshot, LoginBrowser, RulesMode, SwitchRules, Threshold,
 };
-use crate::terminal::protocol::text;
+use crate::terminal::protocol::quietly;
 use crate::tmux_cli::Tmux;
 
 pub const LIST: &str = "tmux::accounts::list";
@@ -90,16 +90,24 @@ pub struct LoginStartOutput {
     pub browser: LoginBrowser,
 }
 
+fn secret_code<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    quietly(deserializer, "`secret_code` must be a string")
+}
+
+fn code<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    quietly(deserializer, "`code` must be a string")
+}
+
 // No `Debug`: it carries the code.
 #[derive(Deserialize, JsonSchema)]
 pub struct LoginCodeInput {
     /// From tmux::accounts::login_start.
     pub login_id: String,
     /// The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out. Either this or `code`: iii masks a `secret_` field in its traces and logs.
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "secret_code")]
     pub secret_code: Option<String>,
     /// The same code, as older apps send it: `secret_code` is the one iii masks.
-    #[serde(default, deserialize_with = "text")]
+    #[serde(default, deserialize_with = "code")]
     pub code: Option<String>,
 }
 
