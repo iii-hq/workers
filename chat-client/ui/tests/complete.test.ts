@@ -112,6 +112,7 @@ describe('a command', () => {
     expect(complete('/remind me lunch at 12')).toBe(true)
     expect(complete('/mute')).toBe(true)
     expect(complete('/mu')).toBe('begun')
+    expect(complete('/')).toBe('begun')
     expect(complete('hello')).toBeUndefined()
   })
 

@@ -52,6 +52,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
   const [refused, setRefused] = useState<string | null>(null)
   const [typed, setTyped] = useState<string | null>(null)
   const chooser = useRef<HTMLInputElement>(null)
+  const field = useRef<HTMLInputElement>(null)
   const { busy, error, submit } = useSubmit(onClose)
   const name = typed ?? (picture ? emojiName(picture.name) : '')
   const wrong =
@@ -70,23 +71,33 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
     try {
       const blob = await small(file)
       setPicture({ name: file.name, blob, url: URL.createObjectURL(blob) })
+      field.current?.focus()
     } catch (e) {
       setRefused(say(e))
     }
   }
   useEffect(() => () => void (picture && URL.revokeObjectURL(picture.url)), [picture])
 
-  // A picture from the clipboard, wherever the caret is.
-  const paste = useRef(take)
-  paste.current = take
+  // A picture that is pasted, or dropped, wherever that is while the dialog is open.
+  const given = useRef(take)
+  given.current = take
   useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      if (!e.clipboardData?.files.length) return
+    const onGiven = (e: ClipboardEvent | DragEvent) => {
+      const data = 'clipboardData' in e ? e.clipboardData : (e as DragEvent).dataTransfer
+      if (!data?.files.length) return
       e.preventDefault()
-      void paste.current(e.clipboardData.files)
+      void given.current(data.files)
     }
-    document.addEventListener('paste', onPaste)
-    return () => document.removeEventListener('paste', onPaste)
+    // Without it the browser would open the file in the place of the page.
+    const onOver = (e: DragEvent) => e.dataTransfer?.types.includes('Files') && e.preventDefault()
+    document.addEventListener('paste', onGiven)
+    document.addEventListener('drop', onGiven)
+    document.addEventListener('dragover', onOver)
+    return () => {
+      document.removeEventListener('paste', onGiven)
+      document.removeEventListener('drop', onGiven)
+      document.removeEventListener('dragover', onOver)
+    }
   }, [])
 
   return (
@@ -100,15 +111,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
       })}
       title="Add emoji"
     >
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the button in it does the same */}
-      <div
-        className="tc-field"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault()
-          void take(e.dataTransfer.files)
-        }}
-      >
+      <div className="tc-field">
         <span className="tc-field__label">Picture</span>
         <div className="tc-upload-emoji">
           <span className="tc-upload-emoji__see">
@@ -162,6 +165,7 @@ export function AddEmoji({ onClose }: { onClose: () => void }) {
             onChange={(value: string) =>
               setTyped(value.toLowerCase().replace(/[:\s]+/g, (all) => (all.includes(':') ? '' : '_')))
             }
+            ref={field}
             spellCheck={false}
             value={name}
           />

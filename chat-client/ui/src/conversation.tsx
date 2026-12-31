@@ -114,7 +114,9 @@ export function Typing({ id }: { id: string }) {
 function useDrop(composer: RefObject<ComposerHandle | null>, enabled: boolean) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
-  const carries = (e: React.DragEvent) => enabled && e.dataTransfer.types.includes('Files')
+  // What is over a dialog is the dialog's: for React it stands in here, too.
+  const carries = (e: React.DragEvent) =>
+    enabled && e.dataTransfer.types.includes('Files') && e.currentTarget.contains(e.target as Node)
   return {
     over,
     handlers: {

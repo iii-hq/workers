@@ -492,7 +492,7 @@ export function Composer({
               ) : null}
               {draft.sending ? (
                 <span role="status">Goes out when the files are there</span>
-              ) : !touch && !narrow && text.trim() ? (
+              ) : !touch && !narrow && text.trim() && !mayBeCommand ? (
                 <span>
                   {inCode(text.slice(0, caret))
                     ? 'Enter for a new line, the button sends'

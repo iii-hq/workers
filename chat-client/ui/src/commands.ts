@@ -19,6 +19,7 @@ export type CommandLine =
 
 /** Null: no command, a text as any. */
 export function commandLine(text: string, commands: readonly Command[]): CommandLine | null {
+  if (text.trim() === '/') return { is: 'begun' }
   const line = readCommand(text)
   if (!line) return null
   const command = commands.find((c) => c.name === line.name)
