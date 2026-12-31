@@ -75,6 +75,39 @@ describe('the sheet', () => {
     expect(exists(host, 'more-wrong-count')).toBe(false)
   })
 
+  it('stays away as a tab comes back that a read had missed', async () => {
+    const { host, fake } = await opened()
+    await host.press('tab-menu')
+    const { tabs } = fake
+    for (const there of [[], tabs]) {
+      fake.tabs = there
+      await host.emitObserved('browser::on-session-updated', { session_id: 's9', active: true, timestamp: 1 })
+      await host.tick(150)
+      expect(exists(host, 'screen')).toBe(there.length > 0)
+      expect(isOpen(host, 'more')).toBe(false)
+    }
+  })
+
+  it('says the size that was asked for last, whichever answer comes first', async () => {
+    const fake = new FakeBrowser([SHOP])
+    const { host } = await start({ fake })
+    fake.hold('browser::zoom')
+    await openTab(host, 's1')
+    await host.press('tab-menu')
+    await host.press('zoom-in')
+    await host.press('zoom-in')
+    const [read, once, twice] = fake.waiting('browser::zoom')
+    for (const [answer, level] of [
+      [twice, 125],
+      [once, 110],
+      [read, 100],
+    ] as const) {
+      answer.resolve({ ok: true, level })
+      await host.settle()
+      expect(props(host, 'zoom-reset').text).toBe('125%')
+    }
+  })
+
   it('the page grows and shrinks behind it, step by step', async () => {
     const { host, fake } = await opened()
     await host.press('tab-menu')

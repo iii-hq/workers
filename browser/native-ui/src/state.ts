@@ -621,6 +621,23 @@ export interface Room {
   place: string
 }
 
+/** Called as something is asked, it gives what says, once the answer is there, that no later one is already in. */
+export type Order = () => () => boolean
+
+/** For what may answer in another order than it was asked. */
+export function inOrder(): Order {
+  let asked = 0
+  let last = 0
+  return () => {
+    const nth = ++asked
+    return () => {
+      if (nth < last) return false
+      last = nth
+      return true
+    }
+  }
+}
+
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
   readonly id: string
@@ -655,8 +672,9 @@ export interface OpenTab {
   /** What agents did here lately, the newest first. */
   steps: Accessor<readonly Step[]>
   setSteps: Setter<readonly Step[]>
-  /** Reads of them asked for, and the last of those whose answer is in: an earlier one that comes later is old. */
-  stepReads: { asked: number; read: number }
+  /** The order of the reads of them, and of what is asked about the zoom. */
+  stepReads: Order
+  zooms: Order
   /** Opened asleep: the live view wakes it. */
   waking: Accessor<boolean>
   setWaking: Setter<boolean>
@@ -743,7 +761,8 @@ export function openTab(id: string): OpenTab {
     setBusy,
     steps,
     setSteps,
-    stepReads: { asked: 0, read: 0 },
+    stepReads: inOrder(),
+    zooms: inOrder(),
     waking,
     setWaking,
     taking,
@@ -803,10 +822,9 @@ export function heardSteps(tab: OpenTab, steps: readonly Step[]): void {
 /** Reads them: what the worker no longer has goes (it began again), and what was heard meanwhile stays. */
 export async function readSteps(tab: OpenTab): Promise<void> {
   const began = news
-  const nth = ++tab.stepReads.asked
+  const isNew = tab.stepReads()
   const read = await browser.steps(tab.id)
-  if (nth < tab.stepReads.read) return
-  tab.stepReads.read = nth
+  if (!isNew()) return
   tab.setSteps((old) =>
     mergeSteps(
       read,

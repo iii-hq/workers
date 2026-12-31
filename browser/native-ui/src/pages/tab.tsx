@@ -159,8 +159,13 @@ export function TabPage(props: TabPageProps) {
   })
 
   // The zoom of an awake page (a waking one reloads at 100 %).
+  const zoomed = async (action: 'read' | 'in' | 'out' | 'reset') => {
+    const isNew = tab.zooms()
+    const level = await browser.zoom(tab.id, action)
+    if (isNew()) tab.setZoom(level)
+  }
   onMount(() => {
-    if (!tab.waking()) browser.zoom(tab.id, 'read').then(tab.setZoom, () => {})
+    if (!tab.waking()) zoomed('read').catch(() => {})
   })
 
   const handoff = createMemo(() => askedOf(tab))
@@ -347,7 +352,7 @@ export function TabPage(props: TabPageProps) {
     })
 
   const zoom = async (action: 'in' | 'out' | 'reset') => {
-    tab.setZoom(await browser.zoom(tab.id, action))
+    await zoomed(action)
     setMark(null)
   }
 
@@ -411,6 +416,12 @@ export function TabPage(props: TabPageProps) {
 
   const [more, setMore] = createSignal(false)
   const [wrong, setWrong] = createSignal(false)
+  // They go with the tab: one that comes back finds them put away.
+  createEffect(() => {
+    if (!tab.closed()) return
+    setMore(false)
+    setWrong(false)
+  })
   const acts: Acts = {
     forward: () => history(tab, 'forward'),
     reload: () => history(tab, 'reload'),
@@ -483,7 +494,8 @@ export function TabPage(props: TabPageProps) {
   }
 
   const change = async (h: Held, wish: string) => {
-    if (await ask(tab.id, toChange(tab.url(), tab.id, h, wish))) letGo()
+    // Another part may be held by the time the Chat is there.
+    if ((await ask(tab.id, toChange(tab.url(), tab.id, h, wish))) && held() === h) letGo()
   }
 
   /** What a press at a point of the page does there, as with a mouse. */
@@ -601,7 +613,7 @@ export function TabPage(props: TabPageProps) {
         <MoreSheet
           tab={tab}
           title={title()}
-          open={more() && !tab.closed()}
+          open={more()}
           acts={acts}
           run={(act) => void run(tab, act)}
           onClose={() => setMore(false)}
@@ -610,7 +622,7 @@ export function TabPage(props: TabPageProps) {
       <Show when={wasWrong()}>
         <WrongSheet
           tab={tab}
-          open={wrong() && !tab.closed()}
+          open={wrong()}
           onClose={() => setWrong(false)}
           onAll={(page) => {
             setWrong(false)

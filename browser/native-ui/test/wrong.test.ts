@@ -198,6 +198,19 @@ eachApp('the sheet', () => {
     expect(text(host, 'wrong-detail')).toBe('GET /img/mug-sand.webp 404')
   })
 
+  it('nor does a late one of the same thing take the place of what is there', async () => {
+    const { host, fake } = await opened()
+    await menu(host, 'What went wrong')
+    fake.hold('browser::wrong::detail')
+    for (let taps = 0; taps < 3; taps++) await host.press('wrong:7')
+    const [first, second] = fake.waiting('browser::wrong::detail')
+    second.resolve({ kept: true, secret_url: 'https://shop.acme.example/img/mug-sand.webp' })
+    await host.settle()
+    first.reject(new Error('late'))
+    await host.settle()
+    expect(text(host, 'wrong-detail')).toBe('GET /img/mug-sand.webp 404')
+  })
+
   it('is read again as one more goes wrong while it is open, and what is open stays so', async () => {
     const { host, fake } = await opened()
     await menu(host, 'What went wrong')
@@ -241,6 +254,33 @@ eachApp('the sheet', () => {
     fake.tabs = []
     await host.emitObserved('browser::on-session-stopped', { session_id: 's1', reason: 'manual', timestamp: 1 })
     expect(isOpen(host, 'wrong')).toBe(false)
+  })
+
+  it('stays away as a tab comes back that a read had missed', async () => {
+    const { host, fake } = await opened()
+    await menu(host, 'What went wrong')
+    const { tabs } = fake
+    for (const there of [[], tabs]) {
+      fake.tabs = there
+      await host.emitObserved('browser::on-session-updated', { session_id: 's9', active: true, timestamp: 1 })
+      await host.tick(150)
+      expect(exists(host, 'screen')).toBe(there.length > 0)
+      expect(isOpen(host, 'wrong')).toBe(false)
+    }
+  })
+
+  it('opened again it says nothing of what couldn’t be read before', async () => {
+    const { host, fake } = await opened({ ui: choose('What went wrong', 'What went wrong') })
+    fake.overrides['browser::wrong::read'] = () => {
+      throw new Error('the page hangs')
+    }
+    await menu(host, 'What went wrong')
+    expect(text(host, 'wrong-failed')).toBe('the page hangs')
+    await host.press('wrong-close')
+    fake.hold('browser::wrong::read')
+    await menu(host, 'What went wrong')
+    expect(isOpen(host, 'wrong')).toBe(true)
+    expect(exists(host, 'wrong-failed')).toBe(false)
   })
 
   it('says that nothing did, and why it doesn’t know', async () => {
@@ -328,6 +368,19 @@ describe('to have it fixed', () => {
     expect(said).toContain('3 things went wrong on https://shop.acme.example/orders')
     expect(isOpen(host, 'wrong')).toBe(false)
     expect(host.clipboard).toEqual([])
+  })
+
+  it('one that was put away and opened again meanwhile stays open', async () => {
+    let answer: (opened: boolean) => void = () => {}
+    const ui = { ...choose('What went wrong'), chat: () => new Promise<boolean>((resolve) => (answer = resolve)) }
+    const { host } = await opened({ ui })
+    await menu(host, 'What went wrong')
+    await host.press('wrong-ask')
+    await host.press('wrong-close')
+    await menu(host, 'What went wrong')
+    answer(true)
+    await host.settle()
+    expect(isOpen(host, 'wrong')).toBe(true)
   })
 
   it('of two conversations it is that of the agent who has the page', async () => {

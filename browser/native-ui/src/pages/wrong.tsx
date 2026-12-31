@@ -23,7 +23,7 @@ import {
 import { browser, type Wrong } from '../api'
 import { ask, asking, askWords } from '../chat'
 import { readable } from '../format'
-import { type OpenTab, sessionOf } from '../state'
+import { inOrder, type OpenTab, sessionOf } from '../state'
 import { counted, detailed, said, toFix } from '../wrong'
 import { When } from './dock'
 
@@ -45,11 +45,15 @@ export function WrongSheet(props: {
   const [shown, setShown] = createSignal<{ id: number; text: string } | null>(null)
   const told = () => sessionOf(tab.id)?.wrong ?? 0
   let reads = 0
+  let openings = 0
+  const details = inOrder()
 
   createEffect(
     on([() => props.open, told, tab.url], ([open], before) => {
       if (!open) return
       if (!before?.[0]) {
+        openings++
+        setFailed(null)
         setRows(null)
         setShown(null)
         setAll(false)
@@ -85,17 +89,20 @@ export function WrongSheet(props: {
       return
     }
     setShown({ id: w.id, text: 'Reading…' })
+    const isNew = details()
     let text: string
     try {
       text = detailed(w, await browser.wrongDetail(tab.id, w.id), tab.url())
     } catch (err) {
       text = readable(err)
     }
-    if (shown()?.id === w.id) setShown({ id: w.id, text })
+    if (isNew() && shown()?.id === w.id) setShown({ id: w.id, text })
   }
 
   const fix = async () => {
-    if (await ask(tab.id, toFix(tab.url(), tab.id, rows() ?? [], count()))) props.onClose()
+    const mine = openings
+    // The person may have put it away and opened it again by the time the Chat is there.
+    if ((await ask(tab.id, toFix(tab.url(), tab.id, rows() ?? [], count()))) && mine === openings) props.onClose()
   }
 
   const list = () => (
