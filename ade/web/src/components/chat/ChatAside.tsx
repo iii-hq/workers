@@ -372,16 +372,18 @@ export function ChatAside({
     [watchedForkId, watchConversation],
   )
 
+  // Read in render, so the callback captures a boolean and not the whole
+  // conversation (which would make every field change rebuild it).
+  const alreadySideChat =
+    isSideChat(conversation) ||
+    (conversation.title ?? '').startsWith('Side chat · ')
   const ensureFork = useCallback(async (): Promise<string | null> => {
     if (forkRef.current) return forkRef.current.id
     if (forkIdRef.current) return forkIdRef.current
     if (forkingRef.current) return forkingRef.current
     // A side chat of a side chat is never wanted, and a loop that forks the
     // fork would fill the session list: refuse outright.
-    if (
-      isSideChat(conversation) ||
-      (conversation.title ?? '').startsWith('Side chat · ')
-    ) {
+    if (alreadySideChat) {
       setForkError('This is already a side chat. Ask in it directly.')
       return null
     }
@@ -446,7 +448,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [conversation.id, conversation.title, alreadySideChat])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats
