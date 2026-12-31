@@ -415,10 +415,15 @@
 [data-iii-ui="chat-client"] .tc-menu--sheet .tc-more__ask {
   height: 56px;
 }
-[data-iii-ui="chat-client"] .tc-more__ask > input {
+[data-iii-ui="chat-client"] .tc-more__words {
   flex: 1;
   min-width: 0;
   height: 44px;
+}
+[data-iii-ui="chat-client"] .tc-more__words > input {
+  display: block;
+  width: 100%;
+  height: 100%;
   padding: 0;
   border: 0;
   outline: none;
@@ -427,7 +432,18 @@
   font-family: inherit;
   font-size: 15px;
 }
-[data-iii-ui="chat-client"] :is(.tc-more__ask, .tc-find__top) > input::placeholder {
+/* As on a choice: 16px for the phone, and drawn as small as it looks elsewhere. */
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-more__words > input {
+    --tc-drawn: calc(15 / 16);
+    width: calc(100% / var(--tc-drawn));
+    height: calc(100% / var(--tc-drawn));
+    padding-top: 2px;
+    transform: scale(var(--tc-drawn));
+    transform-origin: 0 0;
+  }
+}
+[data-iii-ui="chat-client"] :is(.tc-more__words, .tc-find__top) > input::placeholder {
   color: var(--color-ink-ghost);
 }
 [data-iii-ui="chat-client"] .tc-more__ask > button {

@@ -151,19 +151,21 @@ function AskRow({ field, onAsk }: { field: RefObject<HTMLInputElement | null>; o
   return (
     <div className="tc-more__ask">
       <Figure tall={14} />
-      <input
-        aria-label="Ask for something to press"
-        enterKeyHint="done"
-        onChange={(e) => setWords(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
-          e.preventDefault()
-          onAsk(words)
-        }}
-        placeholder="Thursday, Friday or Monday?"
-        ref={field}
-        value={words}
-      />
+      <span className="tc-more__words">
+        <input
+          aria-label="Ask for something to press"
+          enterKeyHint="done"
+          onChange={(e) => setWords(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            onAsk(words)
+          }}
+          placeholder="Thursday, Friday or Monday?"
+          ref={field}
+          value={words}
+        />
+      </span>
       <button onClick={() => onAsk(words)} type="button">
         Make it
       </button>

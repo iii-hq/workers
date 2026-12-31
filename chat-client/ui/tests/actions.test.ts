@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Message } from '../src/api'
 import { conversationButtons, conversationMenu, type OnConversation } from '../src/conversation-actions'
-import { barOf, type MessageActions, menuOf, type OnMessage, wordsOf } from '../src/message-actions'
+import { barOf, comesBack, hasMore, type MessageActions, menuOf, type OnMessage, wordsOf } from '../src/message-actions'
 import type { Screen } from '../src/screen'
 
 const actions = { reply: () => {}, unread: () => {} } as unknown as MessageActions
@@ -59,6 +59,19 @@ describe('the menu of a message', () => {
     // An agent answers there; a ticket is made elsewhere.
     expect(ids(menuOf(onMessage({}, { actions: hands, canWrite: false })))).toContain('ticket')
     expect(ids(menuOf(onMessage({ deleted: true }, { actions: hands })))).toEqual(['link'])
+  })
+  it('may lose its words when it says something without them', () => {
+    const m = onMessage({ text: 'Words', files: [], things: [] }).message
+    const bare = { ...m, forward: null, ask: null, voice: null } as Message
+    expect(hasMore(bare)).toBe(false)
+    for (const more of [{ forward: {} }, { ask: {} }, { voice: {} }, { things: [{}] }, { files: [{}] }])
+      expect(hasMore({ ...bare, ...more } as Message)).toBe(true)
+  })
+  it('goes back into the field only when nothing of it is lost there', () => {
+    const waits = { text: 'Words', files: [], things: [{}], ask: {}, voice: null } as unknown as Message
+    expect(comesBack(waits)).toBe(true)
+    expect(comesBack({ ...waits, voice: {} } as Message)).toBe(false)
+    expect(comesBack({ ...waits, files: [{}] } as Message)).toBe(false)
   })
   it('copies what was passed on without the marks of a quote', () => {
     const forward = { note: 'Look', text: 'We start on Monday.' }

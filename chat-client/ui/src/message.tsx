@@ -21,7 +21,15 @@ import { Files } from './files'
 import { ForwardQuote } from './forward'
 import { Happened } from './happened'
 import { Menu } from './menu'
-import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
+import {
+  barOf,
+  comesBack,
+  labelOf,
+  type MessageAction,
+  type MessageActions,
+  menuOf,
+  type OnMessage,
+} from './message-actions'
 import { sameDay } from './order'
 import { plain } from './plain'
 import { Previews } from './previews'
@@ -211,7 +219,7 @@ export const MessageRow = memo(function MessageRow({
           <Waiting key={m.id}>
             {m.seq === 0 ? (
               <>
-                {m.files.length === 0 ? (
+                {comesBack(m) ? (
                   <button className="tc-link" onClick={() => actions.takeBack(m, true)} type="button">
                     Edit
                   </button>

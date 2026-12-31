@@ -203,6 +203,13 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   },
 ]
 
+/** It says something without words of the person, too. */
+export const hasMore = (m: Message): boolean =>
+  m.forward !== null || m.ask !== null || m.voice !== null || m.things.length > 0 || m.files.length > 0
+
+/** One that waits can go back into the field whole. A file and a voice can not: they would be lost on the way. */
+export const comesBack = (m: Message): boolean => m.files.length === 0 && m.voice === null
+
 /** What it says, or what the message it passed on says. */
 export const wordsOf = (m: Message) =>
   m.forward ? [m.forward.note, m.forward.text].filter(Boolean).join('\n\n') : m.text

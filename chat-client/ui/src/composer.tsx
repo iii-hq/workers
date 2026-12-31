@@ -36,6 +36,7 @@ import { format, type Mark, markOfKey, marksAt, newLine, unmarked, type Written,
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { lookOf } from './look'
+import { hasMore } from './message-actions'
 import { Away, Paused } from './paused'
 import { useTalk } from './recorder'
 import { MicrophoneButton, RecordingField, TalkLine } from './recording'
@@ -215,7 +216,7 @@ export function Composer({
   const ready = tooLong
     ? false
     : editing
-      ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
+      ? (editing.text.trim() !== '' || hasMore(editing.message)) && !saving
       : (text.trim() !== '' || goesAlong(draft)) &&
         !broken &&
         !draft.sending &&
