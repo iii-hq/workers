@@ -32,6 +32,8 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import {
+  asChip,
+  begunNames,
   CHIP_NAMES,
   CHIPS,
   type Chip as ChipOf,
@@ -41,6 +43,7 @@ import {
   HAS,
   isOf,
   looked,
+  mayGoOn,
   nothing,
   peopleFor,
   placesFor,
@@ -136,12 +139,12 @@ export function SearchPage() {
     on(messages.first, (answer) => {
       if (!answer) return
       const typed = standing(words(), answer.filters).filter(
-        (f) => !f.problem && (f.end < words().length || isWhole(f)),
+        (f) => !f.problem && (f.end < words().length ? !mayGoOn(f, words().slice(f.end), people()) : isWhole(f)),
       )
       if (typed.length === 0) return
       batch(() => {
         const rest = without(words(), typed)
-        setChosen((all) => [...new Set([...all, ...typed.map((f) => f.text)])])
+        setChosen((all) => [...new Set([...all, ...typed.map(asChip)])])
         setWords(rest && /\s$/.test(words()) ? `${rest} ` : rest)
         ask()
       })
@@ -310,12 +313,13 @@ export function SearchPage() {
       </Show>
     </Column>
   )
+  const begun = createMemo(() => begunNames(whole(), filters(), people(), conversations()).join(', '))
   const Nothing = () => (
     <EmptyState
       testTag="nothing"
       icon="search"
-      title="Nothing found"
-      description={tab() === 2 ? `Nobody for “${bareWords()}”.` : nothing(whole(), filters())}
+      title={begun() ? 'Go on with the name' : 'Nothing found'}
+      description={begun() || (tab() === 2 ? `Nobody for “${bareWords()}”.` : nothing(whole(), filters()))}
       actions={
         <Show when={filters().length > 0}>
           <Button testTag="clear-filters" onPress={() => drop(filters())}>

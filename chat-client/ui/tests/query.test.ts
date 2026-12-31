@@ -156,7 +156,9 @@ describe('a filter that is typed in full leaves the field', () => {
 
   it('a name of two words when what follows can not be the rest of it', () => {
     const bia = of('from:bia')
-    for (const text of ['from:bia', 'from:bia ', 'from:bia r', 'from:bia ramo']) expect(after('', text, bia)).toBeNull()
+    // Also when it stands there in full, and the answer is of the letters before.
+    const begun = ['from:bia', 'from:bia ', 'from:bia r', 'from:bia ramos', 'from:bia ramos ', 'from:bia ramos plan']
+    for (const text of begun) expect(after('', text, bia)).toBeNull()
     expect(after('', 'from:bia re', bia)).toEqual(['from:bia', 're'])
     const whole = 'from:Bia Ramos'
     expect(after('', whole, of(whole))).toEqual(['from:"Bia Ramos"', ''])

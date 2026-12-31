@@ -76,12 +76,18 @@ export const withoutLast = (set: string): string => without(set, chipsOf(set, []
 const writtenIn = (f: Filter) => f.text.slice(f.text.indexOf(':') + 1)
 const isQuoted = (value: string) => /^["“”„].+["“”„]$/.test(value)
 
-/** `from:Bia` and what stands after it may still become "Bia Ramos". One with an @ is chosen, or typed in full. */
+/**
+ * `from:Bia` and what stands after it is the beginning of "Bia Ramos", or all of it and the worker did not say so yet.
+ * One with an @ is chosen, or typed in full.
+ */
 export function mayGoOn(f: Filter, after: string, people: readonly Person[]): boolean {
   const value = writtenIn(f)
   if ((f.is !== 'from' && f.is !== 'in') || /^["“”„@#]/.test(value)) return false
   const written = bare(value + after.replace(/\s+/g, ' '))
-  return people.some((p) => bare(p.display_name) !== written && bare(p.display_name).startsWith(written))
+  return people.some((p) => {
+    const name = bare(p.display_name)
+    return name.startsWith(`${bare(value)} `) && (name.startsWith(written) || written.startsWith(`${name} `))
+  })
 }
 
 /** As it stands among the chips, where a space ends it. */

@@ -101,14 +101,14 @@ describe('over the list', () => {
 
 /** As the worker reads a query: the filters it knows, with where they stand. */
 function filtersOf(query: string): Filter[] {
-  return [...query.matchAll(/(from|has|after):(\S+)/g)].map((found) => ({
+  return [...query.matchAll(/(from|has|after):("[^"]*"|Bia Ramos\b|\S+)/g)].map((found) => ({
     is: found[1] as Filter['is'],
     text: found[0],
-    label: found[2] === '@bia' ? 'Bia' : found[2],
+    label: /^"?@?bia/i.test(found[2]) ? 'Bia' : found[2],
     says: found[1] === 'from' ? 'from Bia' : 'with a file',
     start: found.index,
     end: found.index + found[0].length,
-    problem: found[2] === '@zoe' ? 'Nobody on the team is called “zoe”.' : null,
+    problem: /^@(zoe|b)$/.test(found[2]) ? `Nobody on the team is called “${found[2].slice(1)}”.` : null,
   }))
 }
 
@@ -155,6 +155,23 @@ describe('the search', () => {
     await host.tick(300)
     expect(asked().at(-1)).toBe('launch n')
     expect(host.findAll('chip from')).toHaveLength(1)
+  })
+
+  test('a name of two words is one chip, and half of a name says whose it can be', async () => {
+    const { host, asked } = await begin(found([]))
+    for (const text of ['from:Bia', 'from:Bia ', 'from:Bia Ram', 'from:Bia Ramos']) {
+      await host.type('query', text)
+      await host.tick(300)
+      expect(host.prop('query', 'value')).toBe(text)
+    }
+    await host.type('query', 'from:Bia Ramos p')
+    await host.tick(300)
+    expect(host.prop('query', 'value')).toBe('p')
+    expect(asked().at(-1)).toBe('from:"Bia Ramos" p')
+    await host.type('query', 'from:@b')
+    await host.tick(300)
+    expect(host.prop('nothing', 'title')).toBe('Go on with the name')
+    expect(host.prop('nothing', 'description')).toBe('Bia Ramos')
   })
 
   test('one of a few words is a chip as soon as it is whole', async () => {
