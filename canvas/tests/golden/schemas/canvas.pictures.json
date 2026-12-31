@@ -59,7 +59,7 @@
         "$ref": "#/definitions/State"
       },
       "why": {
-        "description": "In words for a person: why not, or why the last install didn't end.",
+        "description": "In words for a person: why not, or why the last install failed. `missing` without it: nobody tried to install one yet.",
         "type": [
           "string",
           "null"
