@@ -2892,7 +2892,9 @@ mod tests {
             let turn = log.load("s1").await.unwrap().turns[0].clone();
             assert_eq!(turn.files.len(), MAX_FILES_PER_TURN + 1);
 
-            log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+            log.revert("s1", "t1", None, &|_| Ok(()), None)
+                .await
+                .unwrap();
             assert_eq!(
                 std::fs::read_to_string(&new).ok().as_deref(),
                 Some("before the edit"),
@@ -2913,7 +2915,10 @@ mod tests {
         })
         .await;
 
-        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        let out = log
+            .revert("s1", "t1", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert_eq!(out.results.len(), MAX_FILES_PER_TURN + 1);
         assert_eq!(out.failed, 0);
     }
