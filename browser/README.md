@@ -2003,9 +2003,9 @@ in a tab. Nobody passes them: they are made from the act itself.
 | Calls `browser::run` | Each of its acts, and Waiting for the page | Waited for the page |
 | Fails at one | | Couldn't press “Place order” |
 
-- **Never there:** what was typed, chosen or uploaded, the query of an address,
-  a script, and the goal of a `run`. A key is there by its name, and a letter is
-  writing.
+- **Never there:** what was typed, chosen or uploaded, the query of an address and
+  a password in it, a script, and the goal of a `run`. A key is there by its name,
+  and a letter is writing.
 - **A name** is what a screen reader says, on one line and of 40 characters at
   most. It is the page's own text. An element without one is "a button" or "a
   field". An option, a radio button and an editor that has only its own text for

@@ -217,21 +217,46 @@ fn shown(text: &str) -> String {
 
 /// `shop.example/checkout` of an address: no query, and nobody's password.
 fn address(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        // `data:` is the page itself.
-        return "a page".to_string();
-    };
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let (host, path) = match rest.find('/') {
-        Some(at) => rest.split_at(at),
-        None => (rest, ""),
-    };
-    let host = host.rsplit('@').next().unwrap_or_default();
-    match scheme {
+    let says = says_of(url).map(|says| shown(&says));
+    let says = says.filter(|says| !says.is_empty());
+    says.unwrap_or_else(|| "a page".to_string())
+}
+
+/// None: it says nothing to a person, or may have a password in it.
+fn says_of(url: &str) -> Option<String> {
+    // Read as browsers do (https://url.spec.whatwg.org): what they skip or take
+    // for a slash puts the password where a path would be.
+    let read = url.replace(['\t', '\n', '\r'], "");
+    let (scheme, rest) = read.trim_matches(|c| c <= ' ').split_once(':')?;
+    let scheme = scheme.to_ascii_lowercase();
+    let rest = rest.split(['?', '#']).next()?;
+    let (host, path) = match scheme.as_str() {
         // Whoever has a file knows where; the person who watches needs no more.
-        "file" => shown(path.rsplit('/').next().unwrap_or_default()),
-        _ => shown(&format!("{host}{}", path.trim_end_matches('/'))),
-    }
+        "file" => ("", rest.rsplit(['/', '\\']).next()?.to_string()),
+        "http" | "https" | "ws" | "wss" | "ftp" => {
+            let rest = rest.trim_start_matches(['/', '\\']);
+            let (host, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+            (host, path.replace('\\', "/"))
+        }
+        // `data:` is the page itself.
+        _ => {
+            let rest = rest.strip_prefix("//")?;
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            (host, path.to_string())
+        }
+    };
+    let host = host.rsplit('@').next()?;
+    let says = format!("{host}{}", path.trim_end_matches('/'));
+    let is_clear = !may_have_a_password(&says) && url::Url::parse(url).is_ok();
+    is_clear.then_some(says)
+}
+
+/// Another address can be part of one: `name:password@` in a path.
+fn may_have_a_password(says: &str) -> bool {
+    let says = says.to_ascii_lowercase();
+    let says = says.replace("%3a", ":").replace("%40", "@");
+    says.split_once(':')
+        .is_some_and(|(_, after)| after.contains('@'))
 }
 
 /// What an agent does.
@@ -691,8 +716,31 @@ mod tests {
             ),
             ("file:///home/studio/report.html", "report.html"),
             ("http://[::1]:3000/#token", "[::1]:3000"),
+            ("https://Shop.example/Pay Now/", "Shop.example/Pay Now"),
+            ("https://shop.example/@ana/a:b", "shop.example/@ana/a:b"),
+            ("chrome://settings/help", "settings/help"),
+            // As browsers read them.
+            ("https:///ana:secret@shop.example/a", "shop.example/a"),
+            ("HTTPS:///ana:secret@shop.example/a", "shop.example/a"),
+            ("https:ana:secret@shop.example/a", "shop.example/a"),
+            ("https:\\\\ana:secret@shop.example", "shop.example"),
+            ("https://ana:secret@shop.example\\a", "shop.example/a"),
+            (
+                "\u{1} ht\ntps:/\t/ana:sec\nret@shop.example/a ",
+                "shop.example/a",
+            ),
+            ("FILE:///home/studio/report.html", "report.html"),
+            ("file:\\\\\\C:\\studio\\report.html", "report.html"),
+            ("file:///home/studio/", "a page"),
+            // Another address in it, or a password that ends too soon.
+            ("https://a.test/https://ana:secret@shop.example/", "a page"),
+            ("https://a.test/https%3A//ana%3Asecret%40b.test", "a page"),
+            ("https://ana:12/secret@shop.example/", "a page"),
+            ("view-source:https://ana:secret@shop.example/", "a page"),
+            ("chrome:///ana:secret@shop.example/", "a page"),
+            ("https://ana:sec/ret@shop.example/", "a page"),
         ] {
-            assert_eq!(address(url), says);
+            assert_eq!(address(url), says, "{url}");
         }
     }
 
