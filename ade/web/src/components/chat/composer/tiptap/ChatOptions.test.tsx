@@ -362,7 +362,7 @@ describe('each entry leads to its choice and back', () => {
     // iii's mode counts beside the agent's own, so both are there.
     const both = {
       ...planning,
-      view: { ...planning.view, asks: false, autoAllow: 'chat' },
+      view: { ...planning.view, asks: false, autoAllow: 'chat' as const },
     }
     const chat = { ...everything, agentOptions: both }
     await render(chat)
