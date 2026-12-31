@@ -1,7 +1,7 @@
 // A real engine, the workers a Claude Code conversation needs, and the real
 // Claude Code against the made-up API, each on a free port and in a folder of
 // its own. Nothing of the person's is read: HOME is the folder.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -109,6 +109,13 @@ export async function startStack(bin) {
   // `stream: false` keeps it in its terminal, where the gate is a hook command.
   worker('provider-claude-code', { harness: { claude: CLAUDE, config_dir: at('home/claude'), state_dir: at('state/claude'), stream: false } })
 
+  // Claude Code's sessions run in the background, and outlive the worker.
+  const claude = (...args) => spawnSync(CLAUDE, args, { cwd: at('project'), env: { ...env, CLAUDE_CONFIG_DIR: at('home/claude') }, encoding: 'utf8', timeout: 20_000 })
+  const sessions = () => {
+    const said = claude('agents', '--json').stdout?.trim()
+    return said ? JSON.parse(said).filter((row) => row.id) : []
+  }
+
   return {
     api,
     iii,
@@ -119,6 +126,9 @@ export async function startStack(bin) {
     /** Starts the harness again after a `kill`. */
     harness,
     async stop({ keep }) {
+      for (const { id } of sessions()) claude('stop', id)
+      const left = sessions().map((row) => row.id)
+      if (left.length) console.log(`Claude Code still runs: ${left.join(', ')}`)
       for (const child of Object.values(children)) child.kill('SIGTERM')
       await sleep(1000)
       killAll()

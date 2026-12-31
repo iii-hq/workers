@@ -254,6 +254,26 @@ fn what_iii_put_beside_a_message_is_not_glued_to_it() {
     assert!(!row.contains("aloud") && !row.contains("rye"), "{row}");
 }
 
+// Prevents: the same where the agent keeps a prompt's texts as one, and a
+// person's own words about such a block cut.
+#[test]
+fn what_iii_put_after_the_words_in_one_text_is_cut() {
+    let aloud = format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi");
+    let note = format!("{HOOK_NOTE}not from the person.]\nAna likes rye.\n\nAnd plums.");
+    for beside in [aloud.clone(), note.clone(), format!("{aloud}\n{note}")] {
+        let glued = format!("bake bread\nfor two\n{beside}");
+        let rows = history(vec![user_chunk(&glued, Some("m1"))]).rows;
+        assert_eq!(rows, vec![user("bake bread\nfor two")], "{beside}");
+    }
+    for said in [
+        format!("what is \"{HOOK_NOTE}not from the person.]\" in my chat?"),
+        format!("I read:\n{HOOK_NOTE}and so on\nwhat is it?"),
+    ] {
+        let rows = history(vec![user_chunk(&said, Some("m1"))]).rows;
+        assert_eq!(rows, vec![user(&said)]);
+    }
+}
+
 #[test]
 fn a_left_out_line_glued_to_the_persons_text_keeps_the_text() {
     let before = iii_cli_note_before_context(Duration::from_secs(600), None, None);

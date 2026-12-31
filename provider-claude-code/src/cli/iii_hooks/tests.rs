@@ -206,8 +206,12 @@ async fn a_call_waits_for_a_harness_that_restarts() {
             "deny",
             4,
         ),
+        // It was away before the call, and is not complete at the first look.
+        (true, vec![none(), none(), denies.clone()], "deny", 3),
         // It has none any more.
         (true, vec![gone(), none()], "none", 0),
+        (true, vec![none()], "none", 0),
+        (false, vec![none()], "none", 1),
         // Nobody has to agree: it goes on at once.
         (false, vec![gone()], "none", 1),
     ] {
@@ -353,6 +357,27 @@ fn a_file_that_could_not_be_written_is_written_with_the_next_call() {
     std::fs::remove_dir(known_file(&socket)).unwrap();
     known.set("c1", true);
     assert_eq!(Known::load(&socket).refuses("c1"), Some(UNREACHABLE));
+}
+
+// Prevents: the hook command letting a chat go on by an old word, where a hook
+// has to agree since and that could not be written.
+#[cfg(unix)]
+#[test]
+fn an_old_word_does_not_stay_when_the_new_one_cannot_be_written() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("hook.sock");
+    let known = Known::load(&socket);
+    known.set("c1", false);
+    let event = event("Bash");
+    let offline = || offline(&known_file(&socket), Some("c1"), &event);
+    assert_eq!(offline(), None);
+    // A name as long as a name may be: the temporary file beside it has none.
+    let long = root.path().join(format!("{}.sock", "k".repeat(240)));
+    std::fs::write(known_file(&long), r#"{"c1":false}"#).unwrap();
+    let known = Known::load(&long);
+    known.set("c1", true);
+    assert!(!known_file(&long).exists());
+    assert_eq!(known.refuses("c1"), Some(UNREACHABLE));
 }
 
 // Prevents: a Stop that comes while a hook thinks being forgotten, and the

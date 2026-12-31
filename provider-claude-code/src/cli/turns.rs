@@ -1402,8 +1402,18 @@ impl Worker {
         if !crate::cli::background::notifications(prompt).is_empty() {
             return None;
         }
+        // Its own message's hook may not have reached the worker: then the next
+        // prompt is another one, typed in the terminal.
+        let its = |s: &Sess| {
+            let typed = s.typed.iter().flat_map(|typed| &typed.texts);
+            let mut typed = typed.map(|text| crate::cli::pane::typed_text(text));
+            typed.any(|text| crate::cli::steer::says(prompt, &text))
+        };
         let note = self
-            .with(id, |s| s.note.take_if(|note| note.due))
+            .with(id, |s| {
+                let its = its(s);
+                s.note.take_if(|note| note.due && its)
+            })
             .flatten()?;
         self.save_state();
         Some(note.text)

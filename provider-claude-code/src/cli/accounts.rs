@@ -2304,7 +2304,9 @@ esac
                 .flatten()
         };
         eventually("the note is due", || due() == Some(true)).await;
-        let told = live.w.take_note("c1", "Bake bread");
+        // Its own hook did not reach the worker, or comes later.
+        assert_eq!(live.w.take_note("c1", "Typed in the terminal"), None);
+        let told = live.w.take_note("c1", "Bake bread\n");
         assert_eq!(told.as_deref(), Some("[Note] rye"));
         assert_eq!(live.w.take_note("c1", "And now?"), None, "once");
     }

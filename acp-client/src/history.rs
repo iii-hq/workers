@@ -167,6 +167,24 @@ pub fn beside(piece: &str) -> bool {
         .any(|head| piece.starts_with(head))
 }
 
+/// `piece` without the blocks iii put after the person's words, for an agent
+/// that keeps the texts of one prompt as one, a line each. A block is known by
+/// its whole first line: one that is quoted within a line stays.
+fn without_beside(piece: &str) -> &str {
+    let mut words = piece;
+    for head in [HOOK_NOTE, SAID_ALOUD] {
+        let starts = words.match_indices('\n').map(|(at, _)| at);
+        let block = |at: &usize| {
+            let line = words[at + 1..].lines().next().unwrap_or_default();
+            line.starts_with(head) && line.trim_end().ends_with(']')
+        };
+        if let Some(at) = starts.filter(block).next_back() {
+            words = &words[..at];
+        }
+    }
+    words
+}
+
 /// A piece of the person's message without the note and the earlier
 /// conversation iii put before it, or what was said aloud and what a hook
 /// added after it; `""` when
@@ -255,6 +273,7 @@ pub fn from_replay(replay: Replay, harness: &str, now_ms: i64) -> History {
                 if person.is_some() && text.is_some_and(beside) {
                     continue;
                 }
+                let text = text.map(without_beside);
                 match (&mut person, text) {
                     // A picture: it continues the open message, or opens one with no piece.
                     (Some(_), None) => {}
