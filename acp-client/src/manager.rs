@@ -293,7 +293,7 @@ impl Manager {
             }
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone, shell) = {
+        let (fresh, gone, shell, level_changed) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -324,6 +324,7 @@ impl Manager {
             {
                 inner.caches.remove(key);
             }
+            let level_changed = inner.settings.auto_allow != new.auto_allow;
             inner.settings = new;
             let Inner {
                 settings,
@@ -332,8 +333,11 @@ impl Manager {
             } = &mut *inner;
             failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
-            (fresh, gone, shell)
+            (fresh, gone, shell, level_changed)
         };
+        if level_changed {
+            self.tell_level();
+        }
         for (key, _) in &gone {
             self.end_sign_ins(key, None);
         }
@@ -599,6 +603,12 @@ impl Manager {
                     .get(key)
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
+            }
+            // The probe opened one model: what turns learned of the others stands.
+            if let Some(old) = inner.caches.get(key)
+                && old.fingerprint == cache.fingerprint
+            {
+                cache.keep_model_lists(old);
             }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
@@ -942,9 +952,10 @@ impl Manager {
 
     /// Fails closed when the entry could not be re-read. Waits for an apply
     /// in flight, so an older read cannot turn the switch back on after it.
-    pub(crate) async fn turn_auto_allow_off(&self) {
+    pub(crate) async fn turn_auto_allow_off(self: &Arc<Self>) {
         let _applying = self.applying.lock().await;
         self.lock().settings.auto_allow = AutoAllow::Off;
+        self.tell_level();
     }
 
     /// True while `key` has an enabled entry.

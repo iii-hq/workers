@@ -32,39 +32,46 @@ pub const BETWEEN_TOOLS: ThinkingConfig = ThinkingConfig {
 
 /// Thinking off on Sonnet 5 and Opus 5, which still accept `{type:
 /// "disabled"}` (Opus 5 only at effort high or below, which the server
-/// default satisfies). The 5.5 generation and later reject it.
+/// default satisfies). Opus 5.5 and the 5.6 generation reject it.
 pub const DISABLED: ThinkingConfig = ThinkingConfig {
     mode: "disabled",
     display: None,
 };
 
+/// The models that always think: `{type: "disabled"}` is a 400 on them,
+/// whatever older model their name resembles.
+fn always_thinks(id: &str) -> bool {
+    ["opus-5-5", "opus-5-6", "sonnet-5-6", "fable", "mythos"]
+        .iter()
+        .any(|name| id.contains(name))
+}
+
 /// The `thinking` config that turns reasoning off on `model`, when the docs
-/// (thinking-troubleshooting#supported-models) name one.
+/// (thinking-troubleshooting#supported-models) name one. `disabled` is for
+/// Sonnet 5 and Opus 5 themselves, dated or not: a later 5.x is a model of
+/// its own, and is not taken for them.
 fn off_config(id: &str) -> Option<ThinkingConfig> {
-    if id.contains("sonnet-5-5") {
-        Some(BETWEEN_TOOLS)
-    } else if id.contains("opus-5-5") || id.contains("fable") || id.contains("mythos") {
-        None
-    } else if id.contains("sonnet-5") || id.contains("opus-5") {
-        Some(DISABLED)
-    } else {
-        None
+    if always_thinks(id) {
+        return None;
     }
+    if id.contains("sonnet-5-5") {
+        return Some(BETWEEN_TOOLS);
+    }
+    let base = crate::curated::base_id(id);
+    (base.ends_with("sonnet-5") || base.ends_with("opus-5")).then_some(DISABLED)
 }
 
 /// Whether `thinking_level: off` can be honoured on `model` (base id, no
 /// provider prefix): `Some(true)` where `off_config` names a switch (Sonnet
 /// 5.5 `between_tools`, Sonnet 5 and Opus 5 `disabled`), `Some(false)` for
-/// the always-on models (Opus 5.5, Fable, Mythos), `None` where the docs
-/// read today do not say.
+/// the always-on models (Opus 5.5 and 5.6, Sonnet 5.6, Fable, Mythos),
+/// `None` where the docs read today do not say.
 pub fn supports_off(model: &str) -> Option<bool> {
     let id = model.to_ascii_lowercase();
-    if off_config(&id).is_some() {
-        Some(true)
-    } else if id.contains("opus-5-5") || id.contains("fable") || id.contains("mythos") {
+    if always_thinks(&id) {
         Some(false)
     } else {
-        None
+        off_config(&id).map(|_| true)
     }
 }
 
@@ -204,6 +211,26 @@ mod tests {
         assert_eq!(supports_off("claude-sonnet-5"), Some(true));
         assert_eq!(supports_off("claude-opus-5-5-20260901"), Some(false));
         assert_eq!(supports_off("claude-opus-4-8"), None);
+    }
+
+    // Prevents: a turn with thinking off refused by the API (400) on a model
+    // that always thinks, because its name starts like one that takes
+    // `disabled`.
+    #[test]
+    fn off_degrades_to_low_on_opus_5_6_and_sonnet_5_6() {
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            for id in [id.to_string(), format!("{id}-20261201")] {
+                assert_eq!(supports_off(&id), Some(false), "{id}");
+                let mut m = model(Some(true), Some(true));
+                m.id = format!("claude-code/{id}");
+                let built = build_thinking_config(Some(ThinkingLevel::Off), Some(&m));
+                assert_eq!(built.config, Some(ADAPTIVE), "{id}");
+                assert_eq!(built.effort, Some("low"), "{id}");
+                assert_eq!(built.warnings.len(), 1, "{id}: {:?}", built.warnings);
+            }
+        }
+        // One nobody has described yet is not taken for Opus 5 either.
+        assert_eq!(supports_off("claude-opus-5-9"), None);
     }
 
     fn model(thinking: Option<bool>, xhigh: Option<bool>) -> Model {

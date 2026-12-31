@@ -52,7 +52,7 @@ import {
   useFire,
   useHost,
 } from './core'
-import { useBox } from './files'
+import { pointIn, useBox } from './files'
 import { useTextWidth } from './measure'
 import { type NodeComponent, type NodeProps, NodeView } from './node'
 import { AvatarFace } from './rich'
@@ -222,8 +222,8 @@ export function useReadout(say: (e: PointerEvent) => string | null): {
   useEffect(() => () => clearTimeout(timer.current), [])
   const show = (e: PointerEvent) => {
     const text = say(e)
-    const r = e.currentTarget.getBoundingClientRect()
-    setHeld(text ? { x: e.clientX - r.left, y: e.clientY - r.top, text } : null)
+    const { x, y } = pointIn(e, e.currentTarget)
+    setHeld(text ? { x, y, text } : null)
   }
   const end = () => {
     clearTimeout(timer.current)
@@ -420,8 +420,8 @@ function Ring({ p, parent }: NodeProps): ReactNode {
   const live = subscribed(p, 'select') && !inRow
   const send = (arc: string | null) => fire(p.node, 'select', [arc])
   const under = (e: MouseEvent | PointerEvent) => {
-    const r = e.currentTarget.getBoundingClientRect()
-    return arcAt(ring, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2)
+    const { x, y, w, h } = pointIn(e, e.currentTarget)
+    return arcAt(ring, x - w / 2, y - h / 2)
   }
   const wordsOf = (a: Arc) =>
     say(a.label, countsInWords(a.parts as Json, a.total), !!toneOf(a.tone) && a.tone === 'attention' && 'waits for you')
@@ -589,13 +589,14 @@ export function placeWords(
 
 /** The host's clock, at each minute: null while nothing follows it. */
 export function useClock(on: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
+  const host = useHost()
+  const [now, setNow] = useState(() => host.clock())
   // biome-ignore lint/correctness/useExhaustiveDependencies: each minute sets the next one's timer
   useEffect(() => {
     if (!on) return
-    const timer = setTimeout(() => setNow(Date.now()), 60_050 - (Date.now() % 60_000))
+    const timer = setTimeout(() => setNow(host.clock()), 60_050 - (host.clock() % 60_000))
     return () => clearTimeout(timer)
-  }, [on, now])
+  }, [on, now, host])
   return now
 }
 
@@ -802,11 +803,11 @@ export function PartBlocks({ p, parent }: NodeProps): ReactNode {
   const live = subscribed(p, 'select') && !inRow
   const ids = shown.flatMap((b, i) => (typeof b.id === 'string' ? [i] : []))
   const under = (e: MouseEvent | PointerEvent, some: number[]) => {
-    const r = e.currentTarget.getBoundingClientRect()
+    const { x, y } = pointIn(e, e.currentTarget)
     return nearest(
       some.map((i) => ({ it: i, box: placed.boxes[i] })),
-      e.clientX - r.left,
-      e.clientY - r.top,
+      x,
+      y,
     )
   }
   const { held, handlers } = useReadout((e) => {

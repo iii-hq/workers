@@ -411,6 +411,7 @@ pub(crate) mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
             limited: false,
         }
     }
@@ -576,6 +577,7 @@ pub(crate) mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         }
     }
 
@@ -654,7 +656,7 @@ pub(crate) mod tests {
         match error {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
-            EnsureError::NotTrusted => panic!("not trusted"),
+            EnsureError::NotTrusted(said) => panic!("not trusted: {said}"),
             EnsureError::Behind => panic!("behind a card"),
             EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")
@@ -968,6 +970,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: engine_url.map(str::to_string),
+            models: Vec::new(),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

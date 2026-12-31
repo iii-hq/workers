@@ -148,6 +148,11 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
             .get("cwd")
             .is_some()
     );
+    // Optional, so an older harness's turn is still one.
+    let turn = host.def(TURN).unwrap().request_format;
+    assert!(turn["properties"].get("model_options").is_some(), "{turn}");
+    let required = turn["required"].as_array().unwrap();
+    assert!(!required.contains(&json!("model_options")), "{turn}");
     let changed = host.def(OPTIONS_ON_CHANGED).unwrap().request_format;
     assert_eq!(changed["required"], json!(["session_id"]));
     let description = host.def(DESCRIBE).unwrap().description;

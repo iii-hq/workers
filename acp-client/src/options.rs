@@ -11,11 +11,18 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
-use crate::host::{NOT_DURABLE, private_get, private_restore, private_restore_once, private_set};
+use crate::host::{
+    Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
+};
 use crate::manager::Manager;
 use crate::runtime::lock;
 
 pub const SCOPE: &str = "acp_client_options";
+
+/// approval-gate's read of a chat's permission mode.
+const CHAT_MODE_FN: &str = "approval::get-settings";
+/// A request waits this long for the mode; then it is asked about.
+const CHAT_MODE_TIMEOUT_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -50,7 +57,36 @@ pub struct AgentOption {
     pub current: Option<OptionValue>,
 }
 
+/// The id a model's list has a fast mode under, whatever the agent calls its own.
+pub(crate) const FAST_MODE: &str = "fastMode";
+
 impl AgentOption {
+    /// The value a fast mode has when it is `on` or off; None for an option
+    /// that is none. An agent may list it as `on` and `off` (Codex's adapter
+    /// does on ACP version 1).
+    pub(crate) fn fast(&self, on: bool) -> Option<OptionValue> {
+        let letters = self.id.chars().filter(char::is_ascii_alphanumeric);
+        let name = letters.collect::<String>().to_ascii_lowercase();
+        if !["fast", "fastmode"].contains(&name.as_str()) {
+            return None;
+        }
+        match &self.kind {
+            Kind::Boolean => Some(OptionValue::Bool(on)),
+            Kind::Select(choices) => {
+                let word = OptionValue::Text(if on { "on" } else { "off" }.to_string());
+                let both = ["on", "off"].map(|word| choices.iter().any(|c| c.value == word));
+                (choices.len() == 2 && both == [true, true]).then_some(word)
+            }
+        }
+    }
+
+    /// Whether `value` says that the fast mode is on; None for anything else.
+    pub(crate) fn is_fast(&self, value: &OptionValue) -> Option<bool> {
+        [true, false]
+            .into_iter()
+            .find(|on| self.fast(*on).as_ref() == Some(value))
+    }
+
     pub fn offers(&self, value: &OptionValue) -> bool {
         match (&self.kind, value) {
             (Kind::Boolean, OptionValue::Bool(_)) => true,
@@ -81,12 +117,30 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+    /// The last `model_options` a turn brought, to tell what is new in the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<BTreeMap<String, OptionValue>>,
+    /// The effort an older client named since, with no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_since: Option<String>,
+    /// Of those, the ones not taken: options its model lacks.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored: BTreeSet<String>,
+    /// The model that lacked the effort in `ignored`: another one that does is
+    /// told and set anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_gone_in: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OptionsGet {
     /// The chat's session id; without it, the settings' defaults.
     pub session_id: Option<String>,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,11 +150,21 @@ pub struct OptionsSet {
     pub id: String,
     /// One of the option's values; true or false for a switch.
     pub value: OptionValue,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OptionsReset {
     pub session_id: String,
+    /// The model whose options are meant, as its `option_descriptors` has them:
+    /// the one picked for the next message. Without it, those of the agent's
+    /// last list, which can be another chat's.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// What a call for a chat that left this agent's harness is refused with.
@@ -110,6 +174,8 @@ pub(crate) const MOVED: &str = "This chat runs in another harness now.";
 pub(crate) struct Records {
     /// Every chat read since boot, by session id; an empty record for one with none.
     chats: Mutex<HashMap<String, ChatRecord>>,
+    /// The agent each chat's view was last read for, by session id.
+    shown: Mutex<HashMap<String, String>>,
     /// One per chat, held by each of its writes: a slow one does not hold
     /// another chat's. A read from state needs no lock: it never replaces a
     /// record in memory.
@@ -125,6 +191,11 @@ pub(crate) struct Records {
 fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     let mut row = json!({"id": option.id, "name": option.name, "type": "boolean",
         "permission": option.permission, "value": value});
+    if option.fast(true).is_some() {
+        // The same option in the model's list, for a client that shows both.
+        let on = value.and_then(|value| option.is_fast(&value));
+        row["model_option"] = json!({"id": FAST_MODE, "value": on});
+    }
     if let Some(description) = option.description {
         row["description"] = json!(description);
     }
@@ -135,15 +206,37 @@ fn option_view(option: AgentOption, value: Option<OptionValue>) -> Value {
     row
 }
 
+/// The options a chat has in `model`, at what each is there where nobody picked
+/// it, as far as that is known; without a model, those of the agent's last list.
+fn options_in(cache: Option<&AgentCache>, model: Option<&str>) -> Vec<AgentOption> {
+    let Some(cache) = cache else {
+        return Vec::new();
+    };
+    let Some(model) = model else {
+        return cache.chat_options();
+    };
+    let mut options = cache.in_model(model).chat_options();
+    for option in &mut options {
+        option.current = match option.permission {
+            true => cache.reset_value(model, &option.id, true),
+            false => cache.default_of(model, &option.id),
+        };
+    }
+    options
+}
+
 /// What the options functions answer and `on-changed` carries: the
-/// options with the chat's values, else the defaults.
+/// options with the chat's values, else the defaults. `setting` is the
+/// settings' level and `now` the one the chat's mode makes of it.
 fn view(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
+    model: Option<&str>,
     record: &ChatRecord,
-    auto_allow: AutoAllow,
+    setting: AutoAllow,
+    now: AutoAllow,
 ) -> Value {
-    let options = cache.map(AgentCache::chat_options).unwrap_or_default();
+    let options = options_in(cache, model);
     let mode = cache.and_then(AgentCache::mode_id);
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
@@ -157,20 +250,58 @@ fn view(
             option_view(option, value)
         })
         .collect();
-    json!({
+    let mut view = json!({
         "rev": record.rev,
         "options": options,
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
         "asks": !record.picks.is_empty(),
         // A boolean, which an older ADE reads: true for a level that allows
         // any request alone, so it never shows that level as asking for each.
-        "auto_allow": auto_allow != AutoAllow::Off,
-        "auto_allow_level": auto_allow.to_json(),
-    })
+        "auto_allow": now != AutoAllow::Off,
+        "auto_allow_level": setting.to_json(),
+    });
+    if let Some(model) = model {
+        view["model"] = json!(model);
+    }
+    view
+}
+
+/// `All` in a chat approval-gate says is on `full`. Anything else asks:
+/// `manual`, `auto` (its allowlist names iii functions, not what an agent
+/// does itself), no gate, no session, no answer in time.
+async fn chat_mode_level(host: &dyn Host, session_id: &str) -> AutoAllow {
+    if session_id.is_empty() {
+        return AutoAllow::Off;
+    }
+    let payload = json!({"session_id": session_id});
+    let call = host.call(CHAT_MODE_FN, payload, CHAT_MODE_TIMEOUT_MS);
+    let limit = std::time::Duration::from_millis(CHAT_MODE_TIMEOUT_MS);
+    match tokio::time::timeout(limit, call).await {
+        Ok(Ok(answer)) if answer.pointer("/settings/mode") == Some(&json!("full")) => {
+            AutoAllow::All
+        }
+        Ok(Ok(_)) => AutoAllow::Off,
+        Ok(Err(error)) => {
+            tracing::debug!(%session_id, %error, "could not read the chat's permission mode, so it asks");
+            AutoAllow::Off
+        }
+        Err(_) => {
+            tracing::warn!(%session_id, "the chat's permission mode did not come in time, so it asks");
+            AutoAllow::Off
+        }
+    }
+}
+
+/// Tells `view` to `on-changed`, for the windows that observe it.
+async fn tell(host: &dyn Host, entry: &AgentEntry, session_id: &str, view: &Value) {
+    let mut payload = view.clone();
+    payload["session_id"] = json!(session_id);
+    let id = format!("{}::harness::options::on-changed", entry.harness_id());
+    host.emit(&id, payload).await;
 }
 
 /// Refuses a value `option` does not offer.
-fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
+pub(crate) fn check(agent: &str, option: &AgentOption, value: &OptionValue) -> Result<(), String> {
     match &option.kind {
         _ if option.offers(value) => Ok(()),
         Kind::Boolean => Err(format!(
@@ -197,16 +328,20 @@ impl Manager {
             }
             None => ChatRecord::default(),
         };
-        Ok(view(&entry, cache.as_ref(), &record, self.auto_allow()))
+        if !record.session_id.is_empty() {
+            let mut shown = lock(&self.records.shown);
+            shown.insert(record.session_id.clone(), key.to_string());
+        }
+        let model = req.model.as_deref();
+        Ok(self.view_now(&entry, cache.as_ref(), model, &record).await)
     }
 
     /// Answers once the pick is stored. Needs neither the agent nor the session.
     pub async fn options_set(&self, key: &str, req: OptionsSet) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        let options = cache.as_ref().map(AgentCache::chat_options);
-        let option = options
-            .iter()
-            .flatten()
+        let model = req.model.as_deref();
+        let options = options_in(cache.as_ref(), model);
+        let option = (options.iter())
             .find(|o| o.id == req.id)
             .ok_or_else(|| format!("{} has no option \"{}\".", entry.name, req.id))?;
         check(&entry.name, option, &req.value)?;
@@ -216,10 +351,13 @@ impl Manager {
                 record.waiting.insert(req.id.clone());
                 if option.permission {
                     record.picks.insert(req.id.clone());
+                } else {
+                    // Newer than what a turn's list said about it.
+                    record.ignored.remove(&req.id);
                 }
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        Ok(self.changed(&entry, cache.as_ref(), model, &record).await)
     }
 
     /// Back to the settings' defaults: `auto_allow` decides again. The row
@@ -231,9 +369,26 @@ impl Manager {
                 let dropped = std::mem::take(&mut record.values);
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
+                record.ignored.clear();
+                record.effort_gone_in = None;
             })
             .await?;
-        Ok(self.changed(&entry, cache.as_ref(), &record))
+        let model = req.model.as_deref();
+        Ok(self.changed(&entry, cache.as_ref(), model, &record).await)
+    }
+
+    /// The level a request of this chat is judged by, never `Chat`. The mode
+    /// is read per request, so a change reaches the next one.
+    pub(crate) async fn level_now(&self, session_id: &str, key: &str) -> AutoAllow {
+        let level = match self.allows_alone(session_id, key) {
+            AutoAllow::Chat => chat_mode_level(self.host().as_ref(), session_id).await,
+            set => return set,
+        };
+        // A pick or a setting that came during the read wins over it.
+        match self.allows_alone(session_id, key) {
+            AutoAllow::Chat => level,
+            changed => changed,
+        }
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
@@ -266,7 +421,7 @@ impl Manager {
 
     /// What the agent changed by itself between the two lists goes to the record.
     pub(crate) async fn options_reported(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         key: &str,
         before: &[AgentOption],
@@ -309,7 +464,7 @@ impl Manager {
         });
         match written.await {
             Ok(record) => {
-                self.changed(&entry, cache.as_ref(), &record);
+                self.tell_later(entry, cache, record);
             }
             Err(error) => {
                 tracing::warn!(%session_id, %error, "could not store an option the agent changed");
@@ -364,7 +519,7 @@ impl Manager {
     /// since the release began: a record no longer at `rev`, or one of a
     /// chat that runs in another harness than that of `key` by now.
     pub(crate) async fn release_options(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         key: &str,
         rev: u64,
@@ -398,7 +553,7 @@ impl Manager {
         };
         // An agent no longer configured has no window to tell.
         if let Ok((entry, cache)) = self.snapshot(&record.agent) {
-            self.changed(&entry, cache.as_ref(), &record);
+            self.tell_later(entry, cache, record);
         }
         Ok(())
     }
@@ -467,7 +622,7 @@ impl Manager {
 
     /// Applies `f` to the chat's record, a new one when it has none or
     /// another agent's, and stores it: state first, then memory.
-    async fn write_options(
+    pub(crate) async fn write_options(
         &self,
         key: &str,
         session_id: &str,
@@ -530,19 +685,76 @@ impl Manager {
         Err(format!("Could not save the chat's options: {e}"))
     }
 
-    /// The view of `record`, also told to `on-changed` for the windows that observe it.
-    fn changed(
+    /// The view of `record` in `model`, for whoever changed it. The windows that
+    /// observe `on-changed` are told the one of the agent's last list.
+    async fn changed(
         &self,
         entry: &AgentEntry,
         cache: Option<&AgentCache>,
+        model: Option<&str>,
         record: &ChatRecord,
     ) -> Value {
-        let view = view(entry, cache, record, self.auto_allow());
-        let mut payload = view.clone();
-        payload["session_id"] = json!(record.session_id);
-        let id = format!("{}::harness::options::on-changed", entry.harness_id());
+        let told = self.view_now(entry, cache, None, record);
+        // At once: each may wait for the chat's mode.
+        let (told, view) = match model {
+            Some(_) => tokio::join!(told, self.view_now(entry, cache, model, record)),
+            None => {
+                let told = told.await;
+                (told.clone(), told)
+            }
+        };
         let host = self.host().clone();
-        tokio::spawn(async move { host.emit(&id, payload).await });
+        let (entry, session_id) = (entry.clone(), record.session_id.clone());
+        tokio::spawn(async move { tell(host.as_ref(), &entry, &session_id, &told).await });
         view
+    }
+
+    /// As `changed`, for a caller that must not wait for the chat's mode.
+    pub(crate) fn tell_later(
+        self: &Arc<Self>,
+        entry: AgentEntry,
+        cache: Option<AgentCache>,
+        record: ChatRecord,
+    ) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let view = manager
+                .view_now(&entry, cache.as_ref(), None, &record)
+                .await;
+            tell(manager.host().as_ref(), &entry, &record.session_id, &view).await;
+        });
+    }
+
+    /// The view of `record` with the settings' level and what that is now in
+    /// its chat. Read again when the setting changed meanwhile, so an older
+    /// view never follows the one that tells the change.
+    async fn view_now(
+        &self,
+        entry: &AgentEntry,
+        cache: Option<&AgentCache>,
+        model: Option<&str>,
+        record: &ChatRecord,
+    ) -> Value {
+        loop {
+            let setting = self.auto_allow();
+            let now = match setting {
+                AutoAllow::Chat => chat_mode_level(self.host().as_ref(), &record.session_id).await,
+                level => level,
+            };
+            if self.auto_allow() == setting {
+                return view(entry, cache, model, record, setting, now);
+            }
+        }
+    }
+
+    /// The settings' `auto_allow` changed: tells it to the windows of every
+    /// chat whose view was read, which else show the old one.
+    pub(crate) fn tell_level(self: &Arc<Self>) {
+        let shown = lock(&self.records.shown).clone();
+        for (session_id, key) in shown {
+            if let Ok((entry, cache)) = self.snapshot(&key) {
+                self.tell_later(entry, cache, self.chat_record(&session_id, &key));
+            }
+        }
     }
 }

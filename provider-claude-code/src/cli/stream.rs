@@ -19,6 +19,7 @@ use crate::cli::config::{NS, PROVIDER};
 use crate::cli::proxy::{Headers, Sink, Tap};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
+use crate::curated::base_id;
 
 pub const STREAM_BATCH_MS: u64 = 120;
 
@@ -149,11 +150,22 @@ impl Worker {
         if used == 0 {
             return;
         }
+        // The API leaves out the `[1m]` the model was started with, and may add
+        // its date.
         let model = model
             .and_then(crate::cli::catalog::model_id)
+            .filter(|m| {
+                let launched = launch_model.as_deref().map(crate::cli::catalog::bare);
+                launched.map(base_id) != Some(base_id(m))
+            })
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
-        let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+        // Of a model nobody described the size is not known, so none is said.
+        let Some(size) =
+            crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model)
+        else {
+            return;
+        };
         self.call_void(
             "harness::turn::report",
             json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),

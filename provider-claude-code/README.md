@@ -232,6 +232,13 @@ The first time Claude Code opens in a folder it asks whether to trust it; the
 Chat shows that question as a card, and the answer is kept for the folder, as
 in the terminal.
 
+On a yes, the worker opens `claude` there in a terminal of its own and answers
+its question. It does so with `IS_DEMO=1`, so that Claude Code's first screens
+(a theme, its security notes) do not stand in the way on a computer where nobody
+has opened it yet; they still come the first time the person does. Claude Code
+trusts the home folder for one session at a time, so a conversation cannot run
+there: give it a folder of its own.
+
 What the Chat gets:
 
 - **Streaming.** A local proxy (127.0.0.1 only, with its own certificate
@@ -255,9 +262,44 @@ What the Chat gets:
   transcript, when the worker starts Claude Code again for the conversation,
   or when the worker restarts and finds that conversation's Claude Code gone
   or started after the sub-agent last wrote.
-- **Model and effort.** The models are this provider's (`claude-code/…`). A
-  switch restarts the session as a copy that carries the whole conversation
-  (Claude Code keeps the options a background session started with).
+- **Model and effort.** The models are the ones Claude Code itself reports,
+  a gateway's among them, each with its own efforts up to `max`, and your own
+  (`harness.models`, below). The worker asks Claude Code when it starts and
+  then at most every 10 minutes (after a run that failed, every minute), with
+  no prompt, so it sends nothing to a model; the last answer is served meanwhile. With no answer (no `claude`, or
+  one too old to say) the picker has a fixed list. An effort the model does
+  not have runs at the next one below, and the conversation says so; a word
+  that is no effort fails the turn. A model whose context window nobody said
+  is listed without one. Another model or effort restarts the session as a copy that carries
+  the whole conversation (Claude Code keeps the options a background session
+  started with).
+- **A model's options** (`option_descriptors` on its row; picked with a turn's
+  `model_options`). Each is there only where the model has it, and at what
+  Claude Code does for you when you pick nothing, up to 10 minutes after you
+  change your settings:
+
+  | Option | Who says the model has it | How Claude Code gets the pick |
+  | :- | :- | :- |
+  | `effort` | Claude Code | `--effort`; your `CLAUDE_CODE_EFFORT_LEVEL` is emptied for the conversation, for it would win |
+  | `ultracode` | Claude Code (not with workflows turned off) | the setting `ultracode` |
+  | `fastMode` | Claude Code | the setting `fastMode` |
+  | `thinking` | Claude Code | the setting `alwaysThinkingEnabled` |
+  | `contextWindow` | this worker: Opus 4.6 and Sonnet 4.6 | `--model`, with `[1m]` for the large one |
+
+  The settings go into the conversation's own file, never into yours. A pick
+  stays until it changes: an option a turn's list leaves out goes back to its
+  default, and a turn with no list keeps them all. A switch alone restarts the
+  session once, under the same Claude session id. An option the model does not
+  have is ignored and the conversation says so; a value the option does not
+  have fails the turn. On Opus 5, `xhigh` and `max` need thinking: without it
+  they run at `high`, and the conversation says so. Fast mode is paid from
+  usage credits on a subscription, and Claude Code may turn it off (no credits,
+  or your organization does not allow it): the conversation says so once
+  when Claude answers at normal speed all the same, with the reason Claude Code
+  gives when it is asked. An agent's sub-agent never gets Ultracode or fast mode
+  by a pick: Ultracode starts sub-agents without a limit and, in auto mode,
+  workflows without asking. An `ultracode` or `fastMode` in your own
+  `settings.json` counts there as in any session.
 - **What is typed is the message.** Control characters never reach the
   terminal, and neither do the characters nobody sees that Claude Code takes
   out by itself, such as the marks around a phone number copied on a phone:
@@ -291,11 +333,19 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
-- **Stop** presses Escape. A `!` command it stops is put back in the prompt by
-  Claude Code, still for the shell: the worker erases it there, so the next
-  message is not run behind it. Slash commands Claude Code runs from a prompt work
-  from the Chat; a command that only opens a screen (such as `/status`) comes
-  back as that screen's text.
+- **Stop** presses Escape. A message stopped before Claude answered anything
+  is put back in the prompt by Claude Code, and so is a `!` command that was not
+  over. The Chat keeps it as sent, so the worker erases it there, and the next
+  message goes alone; the turn ends as it does. It goes only when it is all that
+  stands in the prompt: with the person's words beside it, or once they moved the
+  cursor in it, it stays, and the next message is typed behind it, as behind any
+  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
+  from a paste of theirs by its number. An Escape pressed in the terminal leaves
+  the message for whoever pressed it, until the Chat sends another; one taller
+  than the prompt, which shows only its end, stays then too. A message typed in
+  the terminal is never erased.
+- **Slash commands** Claude Code runs from a prompt work from the Chat; a command
+  that only opens a screen (such as `/status`) comes back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very
@@ -308,7 +358,9 @@ What the Chat gets:
 - **Attachments** are saved where Claude Code reads them without asking (the
   session's scratchpad) and listed in the prompt. A stored one is fetched once a
   message, 8 MiB at a time, straight to the disk, and checked against
-  session-manager's size and SHA-256. One that could not be saved is named in
+  session-manager's size and SHA-256. A picture that Claude Code doesn't open (a
+  phone's HEIC, a TIFF) is saved as the one the app made of it, when the
+  message has one, under its name with that one's extension. One that could not be saved is named in
   the prompt and in a notice in the Chat, with the reason when the disk is full.
   The files of a message are given up once session-manager is silent for a
   minute, and after 15 minutes in all (a file of 200 MiB at the slowest its
@@ -324,7 +376,8 @@ What the Chat gets:
   Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
   one name have their ids behind it. A token inside code, or of a file the
   conversation doesn't have, stays as written. A message without tokens has the
-  list of paths alone.
+  list of paths alone. The description says so with
+  `capabilities.attachment_mentions: true`.
 - **Files in a message that Claude Code runs** (`!…`, `/name …`) are paths, never
   names, and there is no list: the shell would run its lines, and a command would
   take its words for arguments. A file the text mentions has its path in that
@@ -376,9 +429,11 @@ tool. The worker gives it three things:
   session_id=$III_SESSION_ID …`. A session that already ran when you updated
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
-  how to call and find iii functions, what not to run, and to link each file
-  a reply names by its absolute path, which the console opens on a click. It
-  is sent only when `iii` is on the PATH the worker gives `claude`. Your own
+  how to call and find iii functions, how to link another chat in a reply
+  (`@session(id="…")`, which the console draws as its title), what not to
+  run, and to link each file a reply names by its absolute path, which the
+  console opens on a click. It is sent only when `iii` is on the PATH the
+  worker gives `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
@@ -417,6 +472,30 @@ hash of the id when that is empty, over 100 characters, or has anything but
 lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
 while Claude Code still lists a session of it (one in a git worktree of its own,
 say), when the worker next starts after that session is gone.
+
+A function may say in its metadata that a field of its payload is the caller's
+own conversation (`"caller_session_field": "session_id"`, as `kanban`'s do, so
+that a ticket knows who wrote it). At each start of Claude Code the worker reads
+those from the engine and sets `III_CALL_DEFAULTS` in the conversation's settings
+file, with its id: `iii call` (0.27 or later) then sends it by itself, unless the
+call says another. Claude Code has nothing to do for it.
+
+- Defaults you set yourself, in the `env` of the settings files Claude Code
+  reads there (`--setting-sources` and `--restricted` in `claude_args` count),
+  stay. Only the field that takes the caller's conversation is this one's,
+  whatever a file says: a file can't know which conversation reads it.
+- In a sub-agent's conversation, and in one with limits, the file has the
+  conversation's id and none of your defaults. What allows a command there reads
+  the command, and a default that comes from a file isn't in it.
+- An engine that doesn't list its functions within a second starts Claude Code
+  without the id, and a worker added later is covered from the next start on.
+- The variable names a namespace and a function, not an engine: `iii call` sends
+  the id to another engine too (`--engine`, `--address`, `--port`).
+- What Claude Code leaves running in its shell, a server say, keeps the
+  conversation's id for as long as it runs.
+- Claude Code could write the field itself, so it proves nothing. Never for
+  `harness::`, `session::` and `engine::` functions, whose `session_id` is
+  whichever conversation the call is about.
 
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
@@ -1441,7 +1520,26 @@ harness:
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
+  models:                  # your own models, beside the ones Claude Code reports (default: none)
+    - id: acme/large       # what `claude --model` takes
+      display_name: Large  # optional
+      efforts: [low, high, max]  # optional; [] for a model with none to choose
 ```
+
+The models are those Claude Code reports, then those of the fixed list it does
+not report, such as Opus 5.5, unless its settings have `availableModels`.
+
+A model of `models` with the id of a reported one takes its place; what it
+leaves out stays as reported. For a new id, the name is the id and the efforts
+are all of `claude --effort`'s.
+
+Claude Code lists a gateway's models when its settings have
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ANTHROPIC_BASE_URL` in their
+`env`. It asks the gateway after it answered the worker, so the worker lets
+that run go on for as long as discovery may take
+(`CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS`, 3 s by default, 30 s at
+most here). The run reaches the gateway's address only, and directly: one that
+needs a proxy is not found by it, but by the conversations themselves.
 
 `compact` (on by default) declares `capabilities.compact`: harness 1.18.0 and
 later pass the Chat's `/compact` on to a harness declaring it (chat-harnesses
@@ -1518,8 +1616,9 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
 | a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | send the message again, or turn Skip permission prompts off |
 | the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
-| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
+| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort or another option) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
+| a `claude-code` turn fails with `Claude Code still does not trust the folder, so it did not get the message. …` | the card was answered with a yes, and Claude Code did not record it: the reason quotes what it said and, when its question never came, what its terminal showed (the worker's log has it too). In the home folder it never does | open `claude` in that folder once, in a terminal, and answer it (for an account with a folder of its own, with the `CLAUDE_CONFIG_DIR` the reason names), then try again; for the home folder, choose another folder |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or `The sign-in of the Claude Code account "…" has expired …`) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |
 | a conversation pinned to an account fails with `There is no Claude Code account "…". Choose another account …` (`harness.unknown_account`) | tmux no longer lists the account (it was removed) | choose an account that exists for the conversation or its project, then try again; there is nothing to sign in |

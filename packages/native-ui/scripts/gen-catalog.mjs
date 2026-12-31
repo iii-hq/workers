@@ -79,10 +79,11 @@ const EVENT_ARGS = {
   },
   check: { '*': 'keys: (string | number)[]' },
   time: { '*': 'seconds: number, playing: boolean' },
+  drag: { '*': 'way: DragWay' },
 }
 
 /** Enums that only an event or a prop typed by hand names. */
-const OTHER_ENUMS = ['blockState', 'holdPhase']
+const OTHER_ENUMS = ['blockState', 'dragWay', 'holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -226,6 +227,7 @@ const ADDED = {
     'Pin.size',
     'Sentence.onChange',
   ],
+  9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -273,8 +275,13 @@ const HAND_TYPED = {
   Diff: { path: 'Prop<ValuePath>' },
   Treemap: { items: 'Prop<readonly TreemapItem[]>' },
   Flow: { columns: 'Prop<readonly (readonly FlowNode[])[]>', links: 'Prop<readonly FlowLink[]>' },
-  Image: { file: 'Prop<HostFile>', region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
-  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  Image: {
+    file: 'Prop<HostFile>',
+    region: 'Prop<PictureRegion>',
+    point: 'Prop<PicturePoint>',
+    mark: 'Prop<PictureRegion>',
+  },
+  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>', mark: 'Prop<PictureRegion>' },
   Markdown: { images: 'Prop<MarkdownImages>' },
   Video: { src: 'Prop<HostFile>', marks: 'Prop<readonly VideoMark[]>' },
   HtmlView: {

@@ -81,7 +81,7 @@ pub enum OptionDescriptor {
 }
 
 /// `xhigh` → `Extra High`, `max` → `Max`.
-fn effort_label(effort: &str) -> String {
+pub fn effort_label(effort: &str) -> String {
     if effort == "xhigh" {
         return "Extra High".to_string();
     }

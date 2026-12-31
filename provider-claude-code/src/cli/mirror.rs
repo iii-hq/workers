@@ -239,7 +239,10 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
-        self.with(id, |s| crate::cli::message::prompt_read(s, entry));
+        self.with(id, |s| {
+            crate::cli::message::prompt_read(s, entry);
+            crate::cli::put_back::follow(s, entry);
+        });
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -304,6 +307,7 @@ impl Worker {
         if m["model"] == "<synthetic>" {
             return;
         }
+        self.tell_slow(id, &m["usage"]);
         let ctx = self.label_ctx(id);
         let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
         if blocks.is_empty() {
@@ -684,7 +688,7 @@ impl Worker {
         }
     }
 
-    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
@@ -756,12 +760,13 @@ impl Worker {
             self.notice(id, &line).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size =
-                    crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
-                self.call_void(
-                    "harness::turn::report",
-                    json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
-                );
+                let config_dir = self.claude_config(id).config_dir;
+                if let Some(size) = crate::cli::catalog::context_window(&config_dir, &model) {
+                    self.call_void(
+                        "harness::turn::report",
+                        json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
+                    );
+                }
             }
             return;
         }
@@ -773,6 +778,9 @@ impl Worker {
                 return self.on_command_output(id, &text).await;
             }
             return;
+        }
+        if let Some(moved) = crate::cli::moved_model::read(entry) {
+            return self.model_moved(id, &moved).await;
         }
         // "Unknown command: /x", and other warnings Claude Code prints for a command.
         let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);
@@ -882,6 +890,7 @@ mod tests {
             entry_id: "e1".into(),
             turn_id: "t1".into(),
             text: Some(text.into()),
+            typed: None,
             held: false,
         });
         s

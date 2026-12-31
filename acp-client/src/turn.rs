@@ -2,7 +2,7 @@
 //! session, apply the model, effort and mode, prompt, stream what the agent
 //! says into the transcript, and report the end to the harness.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::pin::{Pin, pin};
@@ -10,21 +10,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
+use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
+use crate::model_options::{self, Picks};
 use crate::names;
-use crate::options::{AgentOption, OptionValue};
+use crate::options::{AgentOption, ChatRecord, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -32,8 +34,8 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
-    save_row, stop_idle,
+    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
+    clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -113,6 +115,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so observe it as below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the observer's notification.
 - To be notified when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `observing` is false; otherwise observe the same way again, then read it once more. When a read right after observing is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
@@ -197,8 +200,9 @@ struct Turn {
     pictures: Pictures,
     context: Option<Context>,
     last_progress: Option<Instant>,
-    /// For the progress reports, which learn first that the turn is stale.
-    events: UnboundedSender<TurnEvent>,
+    /// For the progress reports, which learn first that the turn is stale,
+    /// and for a wait that a stop ends.
+    events: TurnSender,
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
@@ -208,6 +212,9 @@ struct Turn {
     unshown_questions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
+    /// Permission requests that needed a card while one was open, in order:
+    /// each is judged again and shown once no card is open.
+    waiting: VecDeque<Waiting>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -226,6 +233,13 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// The chat's options as the turn began: a pick made since is newer than
+    /// the turn's `model_options`.
+    options_before: ChatRecord,
+    /// What became of the turn's `model_options`, still to be said.
+    option_notices: Vec<String>,
+    /// What stays out of the chat's folder, still to be said.
+    folder_notice: Option<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -247,6 +261,14 @@ struct OpenQuestion {
     rpc: RpcClient,
 }
 
+/// A permission request that waits behind an open card, not answered yet.
+struct Waiting {
+    /// The agent's request id.
+    id: Value,
+    params: Value,
+    rpc: RpcClient,
+}
+
 enum Asked {
     Permission { card: Card, reject: Option<String> },
     Form(Form),
@@ -259,7 +281,7 @@ pub(crate) async fn run(
     req: TurnRequest,
     row: SessionRow,
     held: Arc<tokio::sync::Mutex<Option<Live>>>,
-    (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
+    (sender, mut events): (TurnSender, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
         manager.host().clone(),
@@ -268,7 +290,10 @@ pub(crate) async fn run(
         &entry.harness_id(),
         manager.options.run.stream_batch,
     );
+    let options_before = manager.chat_record(&req.session_id, &entry.key);
     let mut turn = Turn {
+        options_before,
+        option_notices: Vec::new(),
         turn_idle: tokio::sync::OnceCell::new(),
         sign_ins: manager.sign_in_count(&entry.key),
         mapper: Mapper::new(&req.turn_id),
@@ -281,12 +306,14 @@ pub(crate) async fn run(
         requests: 0,
         unshown_questions: 0,
         question: None,
+        waiting: VecDeque::new(),
         cancelling: false,
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        folder_notice: None,
         failure: None,
         manager,
         entry,
@@ -298,7 +325,7 @@ pub(crate) async fn run(
     let mut live = held.lock().await;
     let result = turn.drive(&conv, &mut live, &mut events).await;
     // A request read after the prompt ended may have opened one.
-    turn.withdraw().await;
+    turn.withdraw_all().await;
     // A progress report may have learned it after the prompt answered.
     while let Ok(event) = events.try_recv() {
         turn.note(&event);
@@ -319,6 +346,9 @@ pub(crate) async fn run(
             .await;
         turn.write(writes).await;
         live.subagents.settled();
+        if end == TurnEnd::Finished {
+            turn.keep_window(&live.values).await;
+        }
     }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
@@ -489,6 +519,28 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
+    /// Says which of the turn's `model_options` were not taken, once.
+    async fn write_options_notice(&mut self) {
+        let told = std::mem::take(&mut self.option_notices);
+        if told.is_empty() {
+            return;
+        }
+        let data = json!({"reason": "model_options", "message": told.join(" "), "tone": "warn"});
+        let writes = self.mapper.notice("model_options", data);
+        self.writer.apply(writes).await;
+    }
+
+    /// Says what stays out of the chat's folder, once for a folder.
+    async fn write_folder(&mut self) {
+        let Some(message) = self.folder_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "folder_not_trusted", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("folder_not_trusted", data);
+        self.writer.apply(writes).await;
+        self.row.left_out = Some(self.row.cwd.clone());
+    }
+
     /// A stale turn writes and saves nothing more.
     fn note(&mut self, event: &TurnEvent) {
         if let TurnEvent::Stale = event {
@@ -609,6 +661,35 @@ impl Turn {
         Live::stop(slot, self.timings().stop_grace).await;
     }
 
+    /// Puts the conversation in what `iii call` sends to the functions that
+    /// take the caller's own (`iii_caller_session`), with the entry's own
+    /// defaults in `env`; an entry that sets them empty wants none. An engine
+    /// that doesn't list its functions in `WITHIN` leaves the agent to say it,
+    /// as the note tells it to.
+    async fn say_whose(&self, env: &mut std::collections::BTreeMap<String, String>) {
+        use iii_caller_session::{ENV, LIST, Takers, WITHIN, request};
+        if env.get(ENV).is_some_and(|own| own.trim().is_empty()) {
+            return;
+        }
+        let host = self.manager.host();
+        let listed = host.call(LIST, request(), WITHIN.as_millis() as u64);
+        let takers = match tokio::time::timeout(WITHIN, listed).await {
+            Ok(Ok(list)) => Takers::in_list(&list),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "which functions take the caller's conversation was not read");
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("which functions take the caller's conversation came too late");
+                return;
+            }
+        };
+        let there = env.get(ENV).map(String::as_str);
+        if let Some(defaults) = takers.defaults(&self.req.session_id, there) {
+            env.insert(ENV.to_string(), defaults);
+        }
+    }
+
     /// `None` when the turn was stopped before the agent was ready; its
     /// process is stopped then.
     async fn start(
@@ -627,6 +708,7 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        self.say_whose(&mut env).await;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -799,6 +881,8 @@ impl Turn {
                 }
             })
             .await;
+        let left_out = process.check_folder(values.agent_info.as_ref());
+        let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
             // Never offered to an agent started another way.
@@ -908,6 +992,7 @@ impl Turn {
             self.row.cwd = cwd.to_string();
             self.save().await;
         }
+        self.folder_notice = left_out.filter(|_| self.row.left_out.as_deref() != Some(cwd));
         Ok((id, values, new.is_some()))
     }
 
@@ -1065,40 +1150,170 @@ impl Turn {
     /// this turn `started` said while it opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
-        let wanted = [
-            (OptionKind::Model, self.req.model.clone()),
-            (OptionKind::Effort, self.req.thinking_level.clone()),
-        ];
-        for (kind, value) in wanted {
-            let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
-                continue;
-            };
-            if !option.values.iter().any(|(v, _)| *v == value) {
-                let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
-                return Err(Failure::Other(format!(
-                    "{} has no {} \"{value}\". It offers: {}.",
-                    self.entry.name,
-                    label(kind),
-                    offers.join(", ")
-                )));
+        let model = self.req.model.clone();
+        self.apply_value(live, OptionKind::Model, model).await?;
+        // Now the session lists what its model has.
+        let list = match self.req.model_options.as_deref() {
+            Some(list) => {
+                let picks = self.manager.picks_of(&self.entry.key, list, &live.values);
+                Some(picks.await)
             }
-            if option.current.as_deref() == Some(value.as_str()) {
-                continue;
-            }
-            let (method, params) = match config_params(live, &option.id, &value) {
-                Some(params) => ("session/set_config_option", params),
-                // v2 has no set_mode or set_model: only config options are set.
-                None if live.process.rpc.wire() == Wire::V2 => continue,
-                None => (
-                    "session/set_model",
-                    json!({"sessionId": live.acp_session_id, "modelId": value}),
-                ),
-            };
-            if !self.set(live, method, params, None).await? {
-                live.values.set_current(kind, &value);
-            }
+            None => None,
+        };
+        let effort = match &list {
+            Some(picks) => self.take_picks(live, picks).await?,
+            None => self.own_effort(live).await,
+        };
+        self.apply_value(live, OptionKind::Effort, effort).await?;
+        self.apply_options(live).await?;
+        if let Some(picks) = &list {
+            let (name, key) = (&self.entry.name, &self.entry.key);
+            let record = self.manager.chat_record(&self.req.session_id, key);
+            let untaken = model_options::untaken(name, picks, &record, &live.values);
+            self.option_notices.extend(untaken);
         }
-        self.apply_options(live).await
+        Ok(())
+    }
+
+    /// Takes the turn's `model_options` into the chat's record; answers the
+    /// effort to set.
+    async fn take_picks(
+        &mut self,
+        live: &mut Live,
+        picks: &Picks,
+    ) -> Result<Option<String>, Failure> {
+        let (entry, session_id) = (&self.entry, &self.req.session_id);
+        let (before, asked) = (&self.options_before, self.req.model.as_deref());
+        let (told, at_default) = (self.manager)
+            .take_model_options(entry, session_id, picks, before, &live.values, asked)
+            .await
+            .map_err(Failure::Other)?;
+        self.option_notices.extend(told);
+        let waits = (self.manager).chat_record(session_id, &entry.key).waiting;
+        if picks.contains_key(EFFORT) || !waits.is_empty() {
+            self.lend_effort(live).await;
+        }
+        if at_default {
+            let start = (self.manager).start_effort(&entry.key, &live.values, asked);
+            return Ok(start.await);
+        }
+        let effort = (self.manager).picked_effort(entry, session_id, picks, &live.values, asked);
+        Ok(effort.await)
+    }
+
+    /// A session resumed without its options has the effort of the agent's
+    /// last list.
+    async fn lend_effort(&self, live: &mut Live) {
+        if !live.values.lists_options()
+            && live.values.effort().is_none()
+            && let Some(shared) = self.manager.cache(&self.entry.key).await
+            && let Some(effort) = shared.effort()
+        {
+            live.values.take_option(&shared, &effort.id);
+        }
+    }
+
+    /// The effort of a turn with no `model_options`: its own, else what the
+    /// chat's last list picked, where the model has it. One that only another
+    /// model has is this model's default.
+    async fn own_effort(&mut self, live: &mut Live) -> Option<String> {
+        let exact = self.req.reasoning_effort.as_deref().map(str::trim);
+        let exact = exact.filter(|effort| !effort.is_empty());
+        let Some(named) = exact.or(self.req.thinking_level.as_deref()) else {
+            return self.kept_effort(live);
+        };
+        let named = named.to_string();
+        if exact.is_some() {
+            self.lend_effort(live).await;
+        }
+        let option = live.values.effort_option();
+        let offers = |value: &str| {
+            let value = OptionValue::Text(value.to_string());
+            option.as_ref().is_some_and(|option| option.offers(&value))
+        };
+        let none = named == model_options::NO_EFFORT && !offers(&named);
+        if none || offers(&named) {
+            self.keep_effort(&named).await;
+        }
+        let gone = option.is_some() && !none && !offers(&named) && {
+            let shared = self.manager.cache(&self.entry.key).await;
+            shared.is_some_and(|shared| shared.knows_effort(&named))
+        };
+        if !none && !gone {
+            return Some(named);
+        }
+        let (key, asked) = (&self.entry.key, self.req.model.as_deref());
+        let start = self.manager.start_effort(key, &live.values, asked).await;
+        if gone {
+            let named = OptionValue::Text(named);
+            let told = model_options::level_gone(&self.entry.name, &named, start.is_some());
+            self.option_notices.push(told);
+        }
+        start
+    }
+
+    fn kept_effort(&self, live: &Live) -> Option<String> {
+        let record = (self.manager).chat_record(&self.req.session_id, &self.entry.key);
+        let sent = record.sent.and_then(|mut sent| sent.remove(EFFORT));
+        let picked = record.named_since.map(OptionValue::Text).or(sent)?;
+        let option = live.values.effort_option()?;
+        match picked {
+            OptionValue::Text(effort) if option.offers(&OptionValue::Text(effort.clone())) => {
+                Some(effort)
+            }
+            _ => None,
+        }
+    }
+
+    /// Notes `effort` beside the chat's last list, if it had one, so that a
+    /// later turn which says nothing goes on with this one.
+    async fn keep_effort(&self, effort: &str) {
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        let record = self.manager.chat_record(session_id, key);
+        if record.sent.is_none() || record.named_since.as_deref() == Some(effort) {
+            return;
+        }
+        let note = |record: &mut ChatRecord| record.named_since = Some(effort.to_string());
+        if let Err(error) = self.manager.write_options(key, session_id, note).await {
+            tracing::warn!(session = %session_id, %error, "a turn's effort was not kept");
+        }
+    }
+
+    /// Sets the session's model or effort where `value` differs from it.
+    async fn apply_value(
+        &mut self,
+        live: &mut Live,
+        kind: OptionKind,
+        value: Option<String>,
+    ) -> Result<(), Failure> {
+        let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
+            return Ok(());
+        };
+        if !option.values.iter().any(|(v, _)| *v == value) {
+            let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
+            return Err(Failure::Other(format!(
+                "{} has no {} \"{value}\". It offers: {}.",
+                self.entry.name,
+                label(kind),
+                offers.join(", ")
+            )));
+        }
+        if option.current.as_deref() == Some(value.as_str()) {
+            return Ok(());
+        }
+        let (method, params) = match config_params(live, &option.id, &value) {
+            Some(params) => ("session/set_config_option", params),
+            // v2 has no set_mode or set_model: only config options are set.
+            None if live.process.rpc.wire() == Wire::V2 => return Ok(()),
+            None => (
+                "session/set_model",
+                json!({"sessionId": live.acp_session_id, "modelId": value}),
+            ),
+        };
+        if !self.set(live, method, params, None).await? {
+            live.values.set_current(kind, &value);
+        }
+        Ok(())
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
@@ -1132,6 +1347,8 @@ impl Turn {
             record.picks.insert(id.clone());
             change = " This conversation's limits need that mode.";
         }
+        let modes = model_options::mode_ids(&live.values, &shared, &record);
+        let model = (live.values).turn_model(self.req.model.as_deref(), &shared);
         // A Mode picked while the agent's thinking levels were offered as one was never a mode.
         let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
         let never_a_mode = |values: &AgentCache, id: &str| {
@@ -1180,9 +1397,9 @@ impl Turn {
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
             // As the view shows it, so a reset reaches the agent.
-            let reset = (shared.chat_options().into_iter())
-                .find(|o| o.id == id && record.waiting.contains(&id))
-                .and_then(|o| o.current);
+            let reset = (record.waiting.contains(&id))
+                .then(|| shared.reset_value(&model, &id, modes.contains(&id)))
+                .flatten();
             let Some(mut value) = picked.clone().or(by_entry.clone()).or(reset) else {
                 continue;
             };
@@ -1397,7 +1614,7 @@ impl Turn {
         self.mapper.take_compactions(live.between.mapper());
         // A turn stopped before its prompt never prompts.
         let pending =
-            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find_map(stops));
+            raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find(TurnEvent::stops));
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
@@ -1413,6 +1630,8 @@ impl Turn {
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
+        self.write_options_notice().await;
+        self.write_folder().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1493,6 +1712,7 @@ impl Turn {
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
         let mut last_inbound = Instant::now();
+        let silent_for = turn_idle + sleep_of(&live.values);
         // The messages after an update being prepared wait for it, so the
         // transcript keeps their order.
         let mut preparing: Option<Preparing> = None;
@@ -1508,7 +1728,7 @@ impl Turn {
             }
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
-            let quiet = sleep_until(last_inbound + turn_idle);
+            let quiet = sleep_until(last_inbound + silent_for);
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
@@ -1605,6 +1825,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.mapper.forget_notice();
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -1627,13 +1848,17 @@ impl Turn {
                         }
                         // ACP: the client answers a cancelled prompt's
                         // pending permission request `cancelled`.
-                        self.withdraw().await;
+                        self.withdraw_all().await;
                         // v2: the first end candidate ends a stopped turn.
                         if v2 && let Some(end) = tracker.cancel() {
                             break Ended::Idle(v2_end(end, failed.take()));
                         }
                     }
                 },
+                // One per pass, so a stop can come in between.
+                () = std::future::ready(()), if self.question.is_none() && !self.waiting.is_empty() => {
+                    self.show_waiting(live).await;
+                }
                 () = kill, if kill_at.is_some() => break Ended::Killed,
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
@@ -1673,7 +1898,7 @@ impl Turn {
             }
         }
         // While the process lives.
-        self.withdraw().await;
+        self.withdraw_all().await;
         let idled = matches!(ended, Ended::Idle(_));
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed))
@@ -1722,7 +1947,7 @@ impl Turn {
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
-                    turn_idle.as_secs_f32()
+                    silent_for.as_secs_f32()
                 );
                 return Err(Failure::Agent {
                     reason: message.clone(),
@@ -1870,12 +2095,16 @@ impl Turn {
                 }
                 return None;
             }
-            // The agent stopped waiting for the open card's request.
+            // The agent stopped waiting for the open card's request, or for
+            // one that waits behind it.
             Inbound::Notification { method, params } if method == "$/cancel_request" => {
                 let id = params.get("requestId");
                 if self.question.as_ref().is_some_and(|q| Some(&q.id) == id) {
                     self.withdraw().await;
                     self.save().await;
+                } else if let Some(at) = self.waiting.iter().position(|w| Some(&w.id) == id) {
+                    let taken = self.waiting.remove(at).expect("just found");
+                    let _ = taken.rpc.respond(taken.id, Ok(permission::cancelled()));
                 }
                 return None;
             }
@@ -2001,8 +2230,9 @@ impl Turn {
     /// The agent asks before a tool call. A request the chat's `auto_allow`
     /// level allows (`"edits"`: a read, or a file change in the chat's
     /// folder) is answered with its allow option at once, with no card.
-    /// Otherwise the person answers on a card; a request that cannot be one, or that comes
-    /// while a card is open, is declined, never allowed on the person's behalf.
+    /// Otherwise the person answers on a card; one that comes while a card is
+    /// open waits for its own, and one that cannot be a card is declined,
+    /// never allowed on the person's behalf.
     async fn permission(
         &mut self,
         rpc: &RpcClient,
@@ -2026,13 +2256,27 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        let mut level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
-        let mut said = None;
-        if self.held() {
-            level = AutoAllow::Off;
-            let host = self.manager.host().as_ref();
-            said = limits::say(host, &self.req.session_id, &params).await;
-        }
+        let held = self.held();
+        let (manager, session_id, key) = (&self.manager, &self.req.session_id, &self.entry.key);
+        // The limits decide where there are some, whatever the chat's mode is.
+        let judged = async {
+            match held {
+                true => {
+                    let said = limits::say(manager.host().as_ref(), session_id, &params);
+                    (AutoAllow::Off, said.await)
+                }
+                false => (manager.level_now(session_id, key).await, None),
+            }
+        };
+        // The turn reads no event meanwhile, so a stop shows here first.
+        let (level, said) = tokio::select! {
+            biased;
+            () = self.events.stopped() => {
+                let _ = rpc.respond(id, Ok(permission::cancelled()));
+                return;
+            }
+            judged = judged => judged,
+        };
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
         named.note(params["sessionId"].as_str(), &params["toolCall"]);
@@ -2052,7 +2296,11 @@ impl Turn {
                 let refusal = reject.as_deref().map(permission::selected);
                 let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
                 let what = permission::title(&params).unwrap_or("a command");
-                let message = format!("{name} may not run “{what}” here. {why}");
+                let verb = match limits::asks_for_access(&params) {
+                    true => "have",
+                    false => "run",
+                };
+                let message = format!("{name} may not {verb} “{what}” here. {why}");
                 let data =
                     json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
                 let writes = self.mapper.notice(&format!("refused_{n}"), data);
@@ -2062,12 +2310,14 @@ impl Turn {
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
-            None if self.held() => limits::card(&params, name, &Value::Null),
+            None if held => limits::card(&params, name, &Value::Null),
             None => permission::card(&params, name),
         };
-        if self.question.is_none()
-            && let Some(card) = card
-        {
+        if let Some(card) = card {
+            if self.question.is_some() {
+                self.wait(rpc, id, params);
+                return;
+            }
             let asked = Asked::Permission {
                 card,
                 reject: reject.clone(),
@@ -2092,6 +2342,19 @@ impl Turn {
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
+    }
+
+    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+        let rpc = rpc.clone();
+        self.waiting.push_back(Waiting { id, params, rpc });
+    }
+
+    /// The next request that waited, judged now: the chat's mode may have changed.
+    async fn show_waiting(&mut self, live: &mut Live) {
+        if let Some(Waiting { id, params, rpc }) = self.waiting.pop_front() {
+            self.permission(&rpc, live.folder.as_ref(), &mut live.named, id, params)
+                .await;
+        }
     }
 
     /// The agent asks the person a question (a form); `auto_allow` never
@@ -2251,6 +2514,15 @@ impl Turn {
         true
     }
 
+    /// The turn ends or is stopped: the open card goes, and the agent is told
+    /// `cancelled` for each request that waited behind it.
+    async fn withdraw_all(&mut self) {
+        for Waiting { id, rpc, .. } in std::mem::take(&mut self.waiting) {
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
+        }
+        self.withdraw().await;
+    }
+
     /// The turn ends, or the agent takes its request back, with the card
     /// open: the request is answered `cancelled` (a question `cancel`) and
     /// the card is withdrawn.
@@ -2308,7 +2580,7 @@ impl Turn {
             match report::send_once(host.as_ref(), &report).await {
                 Ok(Delivery::Ok) => {}
                 Ok(Delivery::Stale { .. }) => {
-                    let _ = events.send(TurnEvent::Stale);
+                    events.send(TurnEvent::Stale);
                 }
                 Err(error) => {
                     tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
@@ -2317,11 +2589,32 @@ impl Turn {
         });
     }
 
+    /// Keeps the window the agent told for the model this turn ran on, for
+    /// the list of models. Only at the end: before the model's first answer
+    /// it can still be that of the model before.
+    async fn keep_window(&self, values: &AgentCache) {
+        let model = values.model().and_then(|m| m.current);
+        let (Some(model), Some(context)) = (model, self.context) else {
+            return;
+        };
+        let known = self.manager.cache(&self.entry.key).await;
+        if known.is_some_and(|c| c.window_of(&model) == Some(context.size)) {
+            return;
+        }
+        self.manager
+            .update_cache(&self.entry.key, self.sign_ins, |c| {
+                c.learn_windows([(model, context.size)]);
+            })
+            .await;
+    }
+
     /// Closes the transcript and answers the turn's completed report.
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
         self.write_fallback().await;
+        self.write_options_notice().await;
+        self.write_folder().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -2439,10 +2732,13 @@ impl Turn {
     }
 }
 
-/// The next event that stops the turn.
+/// The next event that stops the turn, before its prompt. No card is open
+/// there, so an answer finds none: its reply, dropped, says not delivered. A
+/// steer has no prompt to join: its dropped reply refuses it.
 async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
     loop {
-        if let Some(event) = stops(events.recv().await?) {
+        let event = events.recv().await?;
+        if event.stops() {
             return Some(event);
         }
     }
@@ -2459,16 +2755,6 @@ fn v2_end(end: wire::End, answer: Option<Result<Value, RpcError>>) -> Result<Val
         wire::End::Idle(state) => Ok(state),
         // Only an answer ends a turn this way.
         wire::End::PromptError => answer.unwrap_or(Err(RpcError::Closed)),
-    }
-}
-
-/// No card is open before the prompt, so an answer there finds none: its
-/// reply, dropped, says not delivered. A steer there has no prompt to join:
-/// its dropped reply refuses it.
-fn stops(event: TurnEvent) -> Option<TurnEvent> {
-    match event {
-        TurnEvent::Answer(..) | TurnEvent::Steer(..) => None,
-        event => Some(event),
     }
 }
 
@@ -2549,6 +2835,18 @@ fn option(values: &AgentCache, kind: OptionKind) -> Option<SelectOption> {
         OptionKind::Model => values.model(),
         OptionKind::Effort => values.effort(),
         OptionKind::Mode => values.mode(),
+    }
+}
+
+/// How long the agent may sleep in a turn without a word, by the effort it is
+/// at. Codex at `persistent` has a tool that waits up to 12 hours (its
+/// `clock.sleep`), and its adapter tells nobody of it. One that exits meanwhile
+/// is seen at once all the same.
+fn sleep_of(values: &AgentCache) -> Duration {
+    let effort = values.effort().and_then(|effort| effort.current);
+    match effort.as_deref() {
+        Some("persistent") => Duration::from_secs(12 * 60 * 60),
+        _ => Duration::ZERO,
     }
 }
 

@@ -1,5 +1,7 @@
-//! What the Chat's pickers offer for this harness: the models and efforts
-//! (`<ns>::harness::models`) and the slash commands (`<ns>::harness::commands`).
+//! What this worker itself knows of Claude Code's models (names, context
+//! windows, and the list the Chat's picker gets while Claude Code has not
+//! said its own, `models.rs`), and the slash commands
+//! (`<ns>::harness::commands`).
 //!
 //! A model or effort picked in the Chat reaches `claude` as `--model` and
 //! `--effort` when the worker (re)starts it, never as `/model` or `/effort`:
@@ -20,47 +22,110 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use crate::cli::config::PROVIDER;
 use crate::cli::js::{self, clip};
+use crate::cli::models::{Listed, effort::LEVELS};
 
 struct Model {
     id: &'static str,
     /// The name `claude --model` resolves to this model, on the newest of each family.
     alias: Option<&'static str>,
     display_name: &'static str,
+    /// Has fast mode, as 2.1.357 reports it.
+    fast: bool,
 }
 
 #[rustfmt::skip]
 const MODELS: [Model; 6] = [
-    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6" },
-    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6" },
-    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5" },
-    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2" },
-    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5" },
-    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5" },
+    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6", fast: false },
+    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6", fast: false },
+    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5", fast: false },
+    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2", fast: true },
+    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5", fast: true },
+    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5", fast: false },
 ];
 
-/// The efforts `claude --effort` takes that the Chat's thinking levels can name (`max` has no level).
-const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-const WINDOW: u64 = 1_000_000;
+/// The window of the current models.
+pub(crate) const WINDOW: u64 = 1_000_000;
+
+/// The context windows Claude Code 2.1.357 has for the models it knows (its
+/// `/context`). It takes any other for a 1M one, which says nothing about a
+/// gateway's model.
+#[rustfmt::skip]
+const WINDOWS: &[(u64, &[&str])] = &[
+    (WINDOW, &[
+        "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+        "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5",
+    ]),
+    (200_000, &[
+        "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5",
+    ]),
+];
+
+/// The context window of `id`, dated or not, when it is known; an id that
+/// ends in `[1m]` asks for that one.
+pub(crate) fn known_window(id: &str) -> Option<u64> {
+    if id.ends_with("[1m]") {
+        return Some(WINDOW);
+    }
+    let id = crate::curated::base_id(id);
+    WINDOWS
+        .iter()
+        .find(|(_, ids)| ids.contains(&id))
+        .map(|(window, _)| *window)
+}
+
+/// The models listed while Claude Code has not said its own.
+pub(crate) fn fixed() -> Vec<Listed> {
+    MODELS
+        .iter()
+        .map(|m| Listed {
+            id: m.id.to_string(),
+            name: m.display_name.to_string(),
+            efforts: LEVELS.map(str::to_string).to_vec(),
+            fast: Some(m.fast),
+            // They always think.
+            thinking_off: Some(false),
+            ultrathink: true,
+            starts_1m: false,
+        })
+        .collect()
+}
 
 fn read_json(file: &Path) -> Option<Value> {
     let bytes = fs::read(file).ok()?;
     serde_json::from_str(&String::from_utf8_lossy(&bytes)).ok()
 }
 
+/// Whether the person's settings, or their organization's, say which models may
+/// run.
+pub(crate) fn names_models(settings: &Value) -> bool {
+    let named = |settings: &Value| settings.get("availableModels").is_some();
+    let managed = || crate::cli::skip::managed_files();
+    named(settings)
+        || managed()
+            .iter()
+            .filter_map(|f| read_json(f))
+            .any(|s| named(&s))
+}
+
 /// The person's `settings.json`; a missing or broken one reads as no settings.
-fn settings(config_dir: &Path) -> Value {
+pub(crate) fn settings(config_dir: &Path) -> Value {
     read_json(&config_dir.join("settings.json")).unwrap_or(Value::Null)
 }
 
 static BRACKET_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\[{}*\]$", js::DOT)).unwrap());
 
+/// `name` without its `[1m]`.
+pub(crate) fn bare(name: &str) -> &str {
+    let end = BRACKET_SUFFIX.find(name).map_or(name.len(), |m| m.start());
+    js::trim(&name[..end])
+}
+
 /// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-6`).
 pub fn model_id(name: &str) -> Option<String> {
-    let bare = BRACKET_SUFFIX.replace(name, "");
-    let bare = js::trim(&bare);
+    let bare = bare(name);
     if bare.is_empty() {
         return None;
     }
@@ -70,12 +135,10 @@ pub fn model_id(name: &str) -> Option<String> {
     Some(known.map_or(bare, |m| m.id).to_string())
 }
 
-pub fn model_name(id: &str) -> String {
-    MODELS
-        .iter()
-        .find(|m| m.id == id)
-        .map_or(id, |m| m.display_name)
-        .to_string()
+/// The name of a model of the fixed list.
+pub(crate) fn known_name(id: &str) -> Option<String> {
+    let known = MODELS.iter().find(|m| m.id == id)?;
+    Some(known.display_name.to_string())
 }
 
 /// The smallest auto-compact window Claude Code takes: a smaller setting is
@@ -118,11 +181,12 @@ fn var_size(value: &Value) -> Option<u64> {
 /// the model names one. An entry's key is the model id, its alias or either
 /// with `[1m]`; the id's own entry is read first.
 fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
+    let model = model_id(id);
     let entries = settings.get("modelSettings")?.as_object()?;
     let exact = entries.get(id).into_iter();
     let others = entries
         .iter()
-        .filter(|(key, _)| key.as_str() != id && model_id(key).as_deref() == Some(id))
+        .filter(|(key, _)| key.as_str() != id && model_id(key) == model)
         .map(|(_, entry)| entry);
     exact.chain(others).find_map(|entry| {
         let window = entry.get("autoCompactWindow")?;
@@ -138,75 +202,25 @@ fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
 /// settings' `env` (the worker starts `claude` without its own copy), else
 /// the model's `modelSettings` entry (`"auto"` there is the model's window,
 /// whatever the top level says), else the top-level `autoCompactWindow`,
-/// else the model's window; never more than the model's window. Haiku 5.5,
-/// Sonnet 5.5 and 5.6, Opus 5.5 and 5.6 and Fable 5.2 all have a 1M window, which `"auto"`
-/// picks too.
-fn window_in(settings: &Value, id: &str) -> u64 {
+/// else the model's window; never more than the model's window. `None` for a
+/// model whose window nobody said and no setting sizes.
+pub(crate) fn window_in(settings: &Value, id: &str) -> Option<u64> {
     let var = settings
         .get("env")
         .and_then(|env| env.get(WINDOW_VAR))
         .and_then(var_size);
-    let window = var
-        .or_else(|| match model_setting(settings, id) {
-            Some(size) => size,
-            None => settings.get("autoCompactWindow").and_then(setting_size),
-        })
-        .unwrap_or(WINDOW);
-    window.min(WINDOW)
+    let set = var.or_else(|| match model_setting(settings, id) {
+        Some(size) => size,
+        None => settings.get("autoCompactWindow").and_then(setting_size),
+    });
+    let own = known_window(id);
+    // Claude Code takes one it does not know for a 1M one.
+    set.map(|set| set.min(own.unwrap_or(WINDOW))).or(own)
 }
 
 /// The context window the Chat's meter shows for `id`: where Claude Code auto-compacts it ([`window_in`]).
-pub fn context_window(config_dir: &Path, id: &str) -> u64 {
+pub fn context_window(config_dir: &Path, id: &str) -> Option<u64> {
     window_in(&settings(config_dir), id)
-}
-
-/// `<ns>::harness::models`: Claude Code's models, the person's default first in the provider row.
-pub fn model_list(config_dir: &Path) -> Value {
-    let settings = settings(config_dir);
-    let default_model =
-        model_id(&js::or_empty(settings.get("model"))).unwrap_or_else(|| MODELS[0].id.to_string());
-    let default_effort = settings
-        .get("modelSettings")
-        .and_then(|m| m.get(&default_model))
-        .and_then(|m| m.get("effortLevel"))
-        .and_then(Value::as_str)
-        .filter(|effort| EFFORTS.contains(effort));
-    let mut provider = json!({
-        "id": PROVIDER,
-        "display_name": "Claude Code",
-        "default_model": default_model,
-        "icon_svg": include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.svg")),
-    });
-    if let Some(effort) = default_effort {
-        provider["default_thinking_level"] = effort.into();
-    }
-    let models: Vec<Value> = MODELS
-        .iter()
-        .map(|m| {
-            json!({
-                "id": m.id,
-                "provider": PROVIDER,
-                "display_name": m.display_name,
-                "context_window": window_in(&settings, m.id),
-                "supports_thinking": true,
-                "supports_thinking_off": false,
-                "reasoning_efforts": EFFORTS.iter().map(|effort| json!({ "effort": effort })).collect::<Vec<_>>(),
-                "supports_vision": true,
-            })
-        })
-        .collect();
-    json!({ "providers": [provider], "models": models })
-}
-
-/// `claude --effort` for a Chat thinking level (off and minimal are not Claude Code efforts: low).
-pub fn effort_for(thinking_level: &str) -> Option<&'static str> {
-    match thinking_level {
-        "off" | "minimal" | "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        _ => None,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -521,7 +535,7 @@ async fn claude_names(
 
 /// The cache of one config dir and binary: the last good list, and the run in progress.
 #[derive(Default)]
-struct Listed {
+struct CachedNames {
     at: Option<Instant>,
     names: Option<Names>,
     pending: bool,
@@ -532,9 +546,9 @@ struct Listed {
 
 type Key = (PathBuf, PathBuf);
 
-static LISTED: OnceLock<Mutex<HashMap<Key, Listed>>> = OnceLock::new();
+static LISTED: OnceLock<Mutex<HashMap<Key, CachedNames>>> = OnceLock::new();
 
-fn with_listed<T>(key: &Key, f: impl FnOnce(&mut Listed) -> T) -> T {
+fn with_listed<T>(key: &Key, f: impl FnOnce(&mut CachedNames) -> T) -> T {
     let mut map = LISTED
         .get_or_init(Default::default)
         .lock()
@@ -924,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn model_names_and_efforts() {
+    fn model_names() {
         for (name, expected) in [
             ("opus", Some("claude-opus-5-6")),
             ("opus[1m]", Some("claude-opus-5-6")),
@@ -940,20 +954,8 @@ mod tests {
         ] {
             assert_eq!(model_id(name).as_deref(), expected, "{name:?}");
         }
-        assert_eq!(model_name("claude-fable-5-2"), "Fable 5.2");
-        assert_eq!(model_name("custom-model"), "custom-model");
-        for (level, expected) in [
-            ("off", Some("low")),
-            ("minimal", Some("low")),
-            ("low", Some("low")),
-            ("medium", Some("medium")),
-            ("high", Some("high")),
-            ("xhigh", Some("xhigh")),
-            ("max", None),
-            ("", None),
-        ] {
-            assert_eq!(effort_for(level), expected, "{level:?}");
-        }
+        assert_eq!(known_name("claude-fable-5-2").as_deref(), Some("Fable 5.2"));
+        assert_eq!(known_name("custom-model"), None);
         assert_eq!(alias("claude-compact"), Some("compact"));
         assert_eq!(alias("context"), None);
     }
@@ -963,25 +965,26 @@ mod tests {
         let dir = TempDir::new("window");
         write(
             &dir.0.join("settings.json"),
-            r#"{"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0},"a":{"autoCompactWindow":123400.9},"b":{"autoCompactWindow":-5}}}"#,
+            r#"{"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0},"a":{"autoCompactWindow":123400.9},"b":{"autoCompactWindow":150000}}}"#,
         );
         for (id, expected) in [
-            ("claude-sonnet-5-5", 400_000),
-            // A number in a string, zero, a fraction, a negative: not sizes.
-            ("claude-haiku-5-5", 1_000_000),
-            ("claude-fable-5-2", 1_000_000),
-            ("claude-opus-5-5", 1_000_000),
-            ("a", 1_000_000),
-            ("b", 1_000_000),
+            ("claude-sonnet-5-5", Some(400_000)),
+            // A number in a string, zero, a fraction: not sizes.
+            ("claude-haiku-5-5", Some(1_000_000)),
+            ("claude-fable-5-2", Some(1_000_000)),
+            ("claude-opus-5-5", Some(1_000_000)),
+            // Nobody said how much a model of a gateway reads.
+            ("a", None),
+            ("b", Some(150_000)),
         ] {
             assert_eq!(context_window(&dir.0, id), expected, "{id}");
         }
         assert_eq!(
             context_window(&dir.0.join("missing"), "claude-sonnet-5-5"),
-            1_000_000
+            Some(1_000_000)
         );
         write(&dir.0.join("settings.json"), "{ broken");
-        assert_eq!(context_window(&dir.0, "claude-sonnet-5-5"), 1_000_000);
+        assert_eq!(context_window(&dir.0, "claude-sonnet-5-5"), Some(1_000_000));
     }
 
     /// Each case is what `/autocompact` said for Haiku 5.5 on Claude Code
@@ -1110,7 +1113,7 @@ mod tests {
             ),
             ("{}", 1_000_000),
         ] {
-            assert_eq!(haiku(settings), expected, "{settings}");
+            assert_eq!(haiku(settings), Some(expected), "{settings}");
         }
         // The workstation's variable holds Sonnet and Fable at 400k too.
         let workstation: Value = serde_json::from_str(
@@ -1118,74 +1121,19 @@ mod tests {
         )
         .unwrap();
         for m in &MODELS {
-            assert_eq!(window_in(&workstation, m.id), 400_000, "{}", m.id);
+            assert_eq!(window_in(&workstation, m.id), Some(400_000), "{}", m.id);
         }
-        // An unknown model gets the 1M window Claude Code assumes for it.
-        assert_eq!(window_in(&json!({}), "claude-foo-9"), 1_000_000);
-    }
-
-    #[test]
-    fn the_model_list_files_claude_code_s_models_under_the_provider() {
-        let dir = TempDir::new("models");
-        write(
-            &dir.0.join("settings.json"),
-            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-6":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
-        );
-        let list = model_list(&dir.0);
-        let provider = &list["providers"][0];
-        assert_eq!(provider["id"], "claude-code");
-        assert_eq!(provider["display_name"], "Claude Code");
-        assert_eq!(provider["default_model"], "claude-sonnet-5-6");
-        assert_eq!(provider["default_thinking_level"], "high");
-        assert!(provider["icon_svg"].as_str().unwrap().contains("<svg"));
-        let models = list["models"].as_array().unwrap();
-        let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(
-            ids,
-            [
-                "claude-opus-5-6",
-                "claude-sonnet-5-6",
-                "claude-haiku-5-5",
-                "claude-fable-5-2",
-                "claude-opus-5-5",
-                "claude-sonnet-5-5"
-            ]
-        );
-        assert!(models.iter().all(|m| m["provider"] == "claude-code"));
-        assert_eq!(
-            models[1],
-            json!({
-                "id": "claude-sonnet-5-6", "provider": "claude-code", "display_name": "Sonnet 5.6",
-                "context_window": 400000, "supports_thinking": true, "supports_thinking_off": false,
-                "reasoning_efforts": [{ "effort": "low" }, { "effort": "medium" }, { "effort": "high" }, { "effort": "xhigh" }],
-                "supports_vision": true,
-            })
-        );
-        // A number in a string is no size: Claude Code ignores it.
-        assert_eq!(models[2]["context_window"], 1000000);
-        assert_eq!(models[3]["context_window"], 1000000);
-        let defaults = model_list(&dir.0.join("missing"));
-        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-6");
-        assert!(
-            defaults["providers"][0]
-                .get("default_thinking_level")
-                .is_none()
-        );
-        assert!(
-            defaults["models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|m| m["context_window"] == 1_000_000)
-        );
-        // `max` is no Chat thinking level.
-        write(
-            &dir.0.join("settings.json"),
-            r#"{"model":"haiku","modelSettings":{"claude-haiku-5-5":{"effortLevel":"max"}}}"#,
-        );
-        let provider = &model_list(&dir.0)["providers"][0];
-        assert_eq!(provider["default_model"], "claude-haiku-5-5");
-        assert!(provider.get("default_thinking_level").is_none());
+        // An unknown model has no window but the one it is given.
+        assert_eq!(window_in(&json!({}), "claude-foo-9"), None);
+        assert_eq!(window_in(&workstation, "claude-foo-9"), Some(400_000));
+        for (id, expected) in [
+            ("claude-opus-4-6", 200_000),
+            ("claude-opus-4-6[1m]", 1_000_000),
+            ("claude-haiku-4-5-20251001", 200_000),
+            ("acme/large[1m]", 1_000_000),
+        ] {
+            assert_eq!(window_in(&json!({}), id), Some(expected), "{id}");
+        }
     }
 
     #[test]

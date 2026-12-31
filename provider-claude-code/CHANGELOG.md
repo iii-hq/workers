@@ -4,6 +4,45 @@
 
 ### Added
 
+- **The model picker has Claude Code's own models, with `max`.** The harness
+  asks Claude Code for its models and their efforts instead of listing six
+  fixed ones with four efforts each; a gateway's models are listed when Claude
+  Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). Those of the
+  six it does not report, such as Opus 5.5, stay listed after them, unless
+  `availableModels` is set. The six are also the list when Claude Code does not
+  answer.
+- **`harness.models`** in `config.yaml`: models of your own (`id`,
+  `display_name?`, `efforts?`). One with the id of a reported model wins.
+- **Each model has its options in the picker**: `option_descriptors` on a row
+  of `claude-code::harness::models`, with the effort, Ultracode, fast mode,
+  thinking and the context window, where the model has them. Claude Code itself
+  says which it has and what each is at for you, with your `settings.json`.
+- **What you pick reaches Claude Code.** A turn may carry `model_options`
+  (`[{ id, value }]`), read before `thinking_level`, which has no word for
+  `max`; it needs a harness that sends them. From an older client the exact
+  effort comes as `reasoning_effort`. The effort goes to
+  `claude --effort`, the window into the model's name, and the switches into the
+  conversation's own settings file, never into yours. A pick stays until it
+  changes, also through a restart of the worker and a move to another account.
+  Another switch restarts the session once, under the same Claude session id. An
+  option the model does not have is ignored and an effort it does not have is
+  lowered, and the conversation says so; any other wrong value fails the turn.
+  An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **The conversation says when fast mode does not run, and why.** Claude Code
+  answers at normal speed without a word when there are no usage credits, the
+  organization does not allow it, or it pauses after a rate limit. The worker
+  asks it for the reason, without a request to a model.
+- **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
+  settings, for that conversation. Before, Claude Code ran at the variable's.
+- **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
+  the caller's own conversation and say so in their metadata (`caller_session_field`), such
+  as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
+  in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
+  yourself. A call that says another conversation still says that one. A sub-agent's
+  conversation and one with limits get it without your defaults.
+- **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
+  that Claude Code doesn't open is saved as the picture the app made of it, when the
+  message has one, with that picture's extension.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -12,6 +51,9 @@
   of Claude Code's own. A message no person wrote is never a command of Claude
   Code's there, nor the answer to a card, and a Claude Code that nothing would hold
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
+- **`claude-code::harness::describe` says that a file's name in the sentence is
+  read** (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
@@ -30,6 +72,10 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **Claude Code links the chats it names.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click. A conversation that already runs keeps the note it began
+  with.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
@@ -153,16 +199,34 @@
 
 ### Fixed
 
+- **The first message on a new computer gets its reply.** Where Claude Code was
+  signed in from the app and nobody had opened it yet, the yes on the folder card
+  led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
+  theme, its security notes) in place of the question, and after 40 s the turn
+  failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
+  skipping those screens. The person still sees them the first time they open it in
+  a terminal: nothing is chosen for them.
+- **A turn that fails for a reason of the worker's own says so in the Chat.** A
+  folder Claude Code does not trust, a session that did not start or that exited:
+  the turn stopped with no word in the conversation. The reason is now an error row
+  of the turn, and the report carries it as `result_error` too. For a folder, it
+  quotes what Claude Code said and what its terminal showed, which the log has as
+  well.
 - **What a `!` command printed is in the Chat.** Only Claude's reply was, so the
   person read about an output they had not seen. It now stands before the reply,
   in a block of code: what the command printed, errors too, or "The command
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
-- **The message after a stopped `!` command is not run in the shell.** Claude
-  Code puts a command that was stopped back in its prompt, still for the shell,
-  and the next message was typed behind it and ran with it. The worker now
-  erases the command there.
+- **The message after a stopped one is read alone.** Claude Code puts a message
+  that was stopped before Claude answered back in its prompt, and a `!` command
+  that was not over, still for the shell. The next message was typed behind it:
+  Claude read the two as one, or the shell ran them. The worker now erases what
+  was put back, when nothing of the person's stands beside it, and such a Stop
+  ends the turn at once, not after 8 s.
+- **A stopped `/command` with a long text leaves nothing behind.** Stopped before it was
+  sent, only its text was erased from Claude Code's prompt. Its name stayed there, and
+  the next message ran as that command.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
@@ -174,6 +238,23 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **The conversation follows when Claude Code moves to another model by
+  itself:** a model's safeguards refuse a message and another one takes over,
+  or the organization doesn't allow the one picked. The picker kept the old
+  model while another one answered. A line now says what happened, and the
+  picker shows the model that runs, unless you picked another one meanwhile.
+  Claude Code goes on as it runs, with its background commands, unless the
+  model it moved to lacks an effort or an option you had picked.
+- **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
+  think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
+  Sonnet 5, which accept it. The provider now runs them at the lowest effort
+  with a warning, as it does Opus 5.5, and their model rows say
+  `supports_thinking_off: false`.
+- **An answer on a card given right after a restart is no longer lost without a
+  word.** In the first seconds the card is still open and its hook not back yet:
+  the answer waits for it, up to 5 s. When none comes (Claude Code went away with
+  its question), the chat says that the answer did not arrive, with the
+  answer to a question in it to send again.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
@@ -326,8 +407,23 @@
   plugin's folder now, the ones of its skills too, and a command that has no
   description says which plugin it is from. The person's own commands in a
   subfolder (`git:push`) are listed as well.
+- **A message sent as the worker starts is no longer lost.** Sent within
+  about a second of a restart, it failed after 10 s with "Claude Code did not
+  start the turn: invocation timed out". The start took its turn for one the
+  last run had left, and reported it ended; the harness took no report while
+  it handed the message over, and the hand-over waited for the start. The end
+  of a turn left behind is now reported 3 s after the start, and only if the
+  harness has not handed the turn over by then. One handed over later still is
+  refused, so the harness knows the message was not delivered.
 
 ### Changed
+
+- **No 1M context window for a model nobody described.** Models Claude Code
+  has a smaller window for (Opus 4.6, Sonnet 4.6, the 4.5 ones) get 200k, and
+  a gateway's model none, unless Claude Code's settings size it; the context
+  meter then shows no limit in a conversation that starts on one, and the last
+  model's in one that moves there. `[1m]` stays on a model that needs it to
+  have that window.
 
 - **Attachments of up to 200 MiB.** An attachment comes from session-manager in
   pieces of 8 MiB, straight to its file, and is checked against its size and

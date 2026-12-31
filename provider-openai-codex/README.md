@@ -297,19 +297,28 @@ is removed by hand.
   (forward-compat).
 - **Liveness / errors:** `ping` at least every 30s of silence; 401/403 →
   `auth_expired`, 429 → `rate_limited`, `context_length_exceeded` →
-  `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`. The
+  `context_overflow`, 5xx/network → `transient`, other 4xx → `permanent`. A
+  429 whose error `type` is `usage_limit_reached` (the plan's allowance is used
+  up) also carries `error_details {usage_limit, window?, resets_at_ms?}`, so
+  the router doesn't retry it, and its message says when the limit resets if
+  the backend gave a time. A
+  spend limit (`code: spend_limit_reached`) or depleted workspace credits
+  (`x-codex-rate-limit-reached-type`) come with the same type and are
+  `permanent` without them: waiting does not help there. The
   provider attempts one managed-token refresh and retry on HTTP 401 before
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
 
-## Fast mode
+## Speeds
 
-The Codex `/models` catalog lists each model's `service_tiers`; a model with
-a `priority` tier gets a `fast` speed in the router catalog, with the
-catalog's own description. `provider_options.openai-codex.speed: "fast"` then
-sends `service_tier: "priority"` (what the Codex CLI's Fast sends). Models
-without the tier never get the field. A 400/403 about the tier is retried
-once at standard; a 429 is not (the plan's limits are shared).
+The Codex `/models` catalog lists each model's `service_tiers`. They are the
+model's speeds in the router catalog, with the catalog's own descriptions:
+`priority` as `fast`, any other (`ultrafast`) by its own name.
+`provider_options.openai-codex.speed` picks one, and the request carries its
+tier: `"fast"` sends `service_tier: "priority"`, as the Codex CLI's Fast does.
+A speed the model does not have is not sent, and the reply says so. A 400/403
+about the tier is retried once at standard; a 429 is not (the plan's limits are
+shared).
 
 ## Image generation
 

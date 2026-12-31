@@ -42,8 +42,8 @@ export interface SpeedOption {
 
 /**
  * Inference speed. `standard` is the provider's default route; any other
- * value is a tier the model advertises in `ModelOption.speeds` (today only
- * `fast`). The value travels as `provider_options.<provider>.speed`, and the
+ * value is a tier the model advertises in `ModelOption.speeds` (`fast`, or
+ * one of the provider's own such as Codex's `ultrafast`). The value travels as `provider_options.<provider>.speed`, and the
  * provider maps it onto its own wire field.
  */
 export type SpeedLevel = string
@@ -146,6 +146,12 @@ export interface Attachment {
    * the place is not known.
    */
   offset?: number
+  /**
+   * Read after all the words of an older message, where a chip without a
+   * place was put too: its `offset` is the end, but nobody may have put it
+   * there, so the message shows it above the words.
+   */
+  trailing?: true
 }
 
 interface BaseMessage {
@@ -274,6 +280,20 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   description?: string
   input: unknown
+  /**
+   * `input` is what the approval gate holds: the transcript has other
+   * arguments, or this window has no transcript of the call. The gate cuts
+   * long values and masks secrets; one that stands in the same place in the
+   * transcript is put back.
+   */
+  inputExcerpt?: boolean
+  /**
+   * What the agent wrote, where `input` may not be it: the approval gate holds
+   * another request, or the transcript doesn't say which part of the arguments
+   * was sent (a call under its target's own name that can be read as the
+   * wrapper's). A card must not show it as the request that runs.
+   */
+  writtenInput?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -309,6 +329,11 @@ export interface FunctionCallMessage extends BaseMessage {
     errorCode?: string
     onceOnly?: boolean
   }
+  /**
+   * When the approval gate held this call. The gate can hold one call again,
+   * so an answer names the hold the person was shown with it.
+   */
+  pendingAt?: number
   /**
    * A placeholder from a paged transcript read: the call's arguments and
    * result were left out of the page (`TranscriptItem.elided`) because it
@@ -556,7 +581,8 @@ export type Message =
 /**
  * Loose patch shape passed to updateMessage(). Lists every patchable field
  * across every Message variant; consumers pass only what they need. `id`,
- * `role`, and `createdAt` are never patchable.
+ * `role`, and `createdAt` are never patchable. A patch that reads the message
+ * is passed as a function of it (`applyMessagePatch`).
  */
 export interface MessagePatch {
   content?: string
@@ -569,6 +595,12 @@ export interface MessagePatch {
   running?: boolean
   output?: unknown
   pendingApproval?: boolean
+  /** The gate's record of a waiting call, over what the transcript says. */
+  functionId?: string
+  unresolvedTarget?: boolean
+  input?: unknown
+  inputExcerpt?: boolean
+  writtenInput?: unknown
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string
@@ -579,6 +611,7 @@ export interface MessagePatch {
     errorCode?: string
     onceOnly?: boolean
   }
+  pendingAt?: number
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
   kind?: 'notice' | 'compaction' | 'turn-failure' | 'working-dir' | 'skills'
@@ -781,6 +814,10 @@ export interface Conversation {
   started?: boolean
   /** Raw SessionMeta.metadata, retained because session::set-meta replaces it. */
   sessionMetadata?: Record<string, unknown>
+  /** The server holds a title for it. Only then does an empty one in an event
+   *  mean that it was cleared; else the chat keeps the one it has here until
+   *  one is stored. */
+  serverTitled?: boolean
   /** Last authoritative SessionMeta/event timestamp; excludes local UI edits. */
   serverMetaUpdatedAt?: number
   /** Last authoritative title/metadata timestamp for unordered events. */

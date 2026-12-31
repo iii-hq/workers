@@ -600,6 +600,6 @@ describe('examples/catalog8', () => {
       await r.settle()
     }
     const missing = r.host.logs.map((l) => l.text).filter((text) => text.includes('not drawn'))
-    expect(missing).toEqual(['Slider is not drawn in the browser preview'])
+    expect(missing).toEqual([])
   }, 60_000)
 })
