@@ -95,7 +95,8 @@
   with a `sender` opens with one line in the model's request that says so and
   names the chat. The transcript and pre-generate hooks do not get it. Other
   harnesses' workers get it in the message they are handed, except before a
-  command or skill.
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
