@@ -348,6 +348,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::side-chat::",
             "harness::delete-session-tree",
             "harness::state::",
+            "harness::chat-key::",
             "harness::handoff::",
             // What a conversation asks the person about, what they always
             // allow in it, who runs Home's chat and what it may do: a guest
