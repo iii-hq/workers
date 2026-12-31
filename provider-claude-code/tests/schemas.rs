@@ -59,6 +59,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::claude-code::auth::status",
             "provider::claude-code::install",
             "provider::claude-code::install::status",
+            "provider::claude-code::install::on-changed",
         ]
     );
 }

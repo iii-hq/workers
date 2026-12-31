@@ -1,16 +1,23 @@
 /**
  * Getting the Claude Code CLI from the ADE. The provider-claude-code worker
  * runs Anthropic's own installer in the background; the ADE starts it (or
- * joins the one in progress) and reads its status until it ends. The
- * installer reports no download progress, so there is only that it runs and
- * since when.
+ * joins the one in progress) and follows it to its end. The installer reports
+ * no download progress, so there is only that it runs and since when.
+ *
+ * Its status arrives as `provider::claude-code::install::on-changed` events —
+ * no polling. The ADE observes them before it starts the install. They come in
+ * no sure order, and none comes from a worker that is gone, so
+ * `provider::claude-code::install::status` is what decides: it is read once
+ * for an event that says the install ended, once when the events go quiet, and
+ * once when the worker's own time limit is over.
  *
  * A provider-claude-code older than these functions can install nothing: the
  * caller shows the command to run by hand.
  */
 
 import { isFunctionNotFound } from '@/lib/errors'
-import { getIiiClient } from '@/lib/iii-client'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { subscribeObserved } from '@/lib/observe-events'
 import {
   addWorkersWithProgress,
   installedWorkerNames,
@@ -20,11 +27,16 @@ import { awaitFunctions } from './functions'
 
 export const CLAUDE_INSTALL_FN = 'provider::claude-code::install'
 export const CLAUDE_INSTALL_STATUS_FN = 'provider::claude-code::install::status'
+export const CLAUDE_INSTALL_CHANGED_FN =
+  'provider::claude-code::install::on-changed'
 const CLAUDE_WORKER = 'provider-claude-code'
 
-export const CLAUDE_INSTALL_POLL_MS = 2_000
-/** Reads in a row that may fail (a worker restarting) before giving up. */
-export const CLAUDE_INSTALL_MISSES = 30
+/** How long the events may go quiet before the status is read once. */
+export const CLAUDE_INSTALL_SILENCE_MS = 30_000
+/** The worker's own limit: it stops an install that runs longer. */
+export const CLAUDE_INSTALL_LIMIT_MS = 10 * 60_000
+/** For the worker to stop the install and say so. */
+const LIMIT_MARGIN_MS = 30_000
 /** A worker that just connected registers its functions well within this. */
 const REGISTER_TIMEOUT_MS = 5_000
 
@@ -35,7 +47,7 @@ const INTERRUPTED =
 
 const STATES = ['idle', 'running', 'succeeded', 'failed'] as const
 
-/** What both functions answer. */
+/** What the three functions answer. */
 export interface ClaudeInstallStatus {
   /** `idle`: no install ran since the worker started. */
   state: (typeof STATES)[number]
@@ -78,6 +90,13 @@ export function parseClaudeInstallStatus(value: unknown): ClaudeInstallStatus {
   }
 }
 
+const IDLE = parseClaudeInstallStatus({ state: 'idle' })
+const NOT_LIVE = parseClaudeInstallStatus({
+  state: 'failed',
+  error:
+    'The ADE cannot follow this install live. It keeps going in the background.',
+})
+
 /**
  * `claude` as a command, by its path: a shell may not have the installer's
  * folder on its PATH. One shell word, quoted when it needs it; a leading `~/`
@@ -109,6 +128,109 @@ function addClaudeWorker(): Promise<void> {
 }
 
 /**
+ * Start the install, or join the one that runs, and wait for the status it
+ * ends with; `idle` is an install that was interrupted. Resolves to `null`
+ * once `signal` aborts.
+ *
+ * A new observer is told the status from before this install, and that may
+ * arrive after this install's `running`. So no event ends the wait by itself:
+ * one read decides, and an event is believed only when that read fails.
+ *
+ * A worker that goes away tells nobody. A read that finds its function gone
+ * ends the wait, and so does the worker's own limit, after one last read.
+ */
+async function followInstall(
+  client: Pick<IiiClient, 'call'>,
+  signal: AbortSignal,
+  onRunning: (status: ClaudeInstallStatus) => void,
+): Promise<ClaudeInstallStatus | null> {
+  /** Whether `install` answered that it runs. */
+  let running = false
+  /** Whether an event reached this page; none means they cannot. */
+  let seen = false
+  let over = false
+  let silence: ReturnType<typeof setTimeout> | undefined
+  let limit: ReturnType<typeof setTimeout> | undefined
+  let end!: (status: ClaudeInstallStatus | null) => void
+  const ended = new Promise<ClaudeInstallStatus | null>((resolve) => {
+    end = (status) => {
+      over = true
+      resolve(status)
+    }
+  })
+
+  /** `null` when the worker did not answer. */
+  const read = () =>
+    client
+      .call(CLAUDE_INSTALL_STATUS_FN, {}, { timeoutMs: 15_000 })
+      .then(parseClaudeInstallStatus, (error) =>
+        // A worker that is gone took its installer with it.
+        isFunctionNotFound(error) ? IDLE : null,
+      )
+  const onEnded = async (event: ClaudeInstallStatus) => {
+    const status = await read()
+    if (status ? status.state !== 'running' : event.state !== 'idle') {
+      end(status ?? event)
+    }
+  }
+  const onLimit = async () => {
+    const status = await read()
+    end(status && status.state !== 'running' ? status : IDLE)
+  }
+  const onSilence = async () => {
+    const status = await read()
+    if (status && status.state !== 'running') end(status)
+    // No event to wait for, and asking again would be polling. A worker that
+    // did not answer may still tell its observers.
+    else if (status ? !seen : !unsubscribe) end(NOT_LIVE)
+    // Another read may have ended the wait while this one was out.
+    // Counted on this page's clock alone: the worker's may differ.
+    else if (!over) {
+      limit ??= setTimeout(onLimit, CLAUDE_INSTALL_LIMIT_MS + LIMIT_MARGIN_MS)
+    }
+  }
+  const keepWaiting = (status: ClaudeInstallStatus) => {
+    onRunning(status)
+    clearTimeout(silence)
+    silence = setTimeout(onSilence, CLAUDE_INSTALL_SILENCE_MS)
+  }
+
+  // Without live events, the read after the silence still ends the wait.
+  const unsubscribe = await subscribeObserved(
+    CLAUDE_INSTALL_CHANGED_FN,
+    {},
+    (payload) => {
+      seen = true
+      if (!running) return
+      const event = parseClaudeInstallStatus(payload)
+      if (event.state === 'running') keepWaiting(event)
+      else void onEnded(event)
+    },
+    { handler: 'iii::console::onboarding::claude_install' },
+  ).catch(() => undefined)
+  const onAbort = () => end(null)
+  signal.addEventListener('abort', onAbort)
+  try {
+    if (signal.aborted) return null
+    const answer = await Promise.race([
+      client
+        .call(CLAUDE_INSTALL_FN, {}, { timeoutMs: 30_000 })
+        .then(parseClaudeInstallStatus),
+      ended,
+    ])
+    if (answer?.state !== 'running') return answer
+    running = true
+    keepWaiting(answer)
+    return await ended
+  } finally {
+    clearTimeout(silence)
+    clearTimeout(limit)
+    signal.removeEventListener('abort', onAbort)
+    unsubscribe?.()
+  }
+}
+
+/**
  * Install the Claude Code CLI and follow it to its end, adding the worker
  * that installs it when it is not running yet. Resolves to `null` once
  * `signal` aborts: the caller went away, and the install goes on without it.
@@ -129,32 +251,13 @@ export async function installClaude({
     }
     if (signal.aborted) return null
     onProgress({ line: INSTALLING, since: asked })
-    const client = await getIiiClient()
-    let status = parseClaudeInstallStatus(
-      await client.call(CLAUDE_INSTALL_FN, {}, { timeoutMs: 30_000 }),
+    const status = await followInstall(
+      await getIiiClient(),
+      signal,
+      ({ startedAtMs }) =>
+        onProgress({ line: INSTALLING, since: startedAtMs ?? asked }),
     )
-    let misses = 0
-    while (status.state === 'running' && !signal.aborted) {
-      onProgress({ line: INSTALLING, since: status.startedAtMs ?? asked })
-      await new Promise((resolve) =>
-        setTimeout(resolve, CLAUDE_INSTALL_POLL_MS),
-      )
-      if (signal.aborted) return null
-      try {
-        status = parseClaudeInstallStatus(
-          await client.call(
-            CLAUDE_INSTALL_STATUS_FN,
-            {},
-            { timeoutMs: 15_000 },
-          ),
-        )
-        misses = 0
-      } catch {
-        misses += 1
-        if (misses === CLAUDE_INSTALL_MISSES) break
-      }
-    }
-    if (signal.aborted) return null
+    if (!status || signal.aborted) return null
     if (status.state === 'succeeded') {
       return { kind: 'succeeded', path: status.path, version: status.version }
     }

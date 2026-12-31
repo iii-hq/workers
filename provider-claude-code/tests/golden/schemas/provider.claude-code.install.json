@@ -1,5 +1,5 @@
 {
-  "description": "Install the Claude Code CLI on this computer, in the background, and answer at once: Anthropic's own installer (https://claude.ai/install.sh), which puts it at ~/.local/bin/claude with no sudo and no Node.js. A claude that is already there is the answer, and nothing is downloaded. Starting during a run joins it. Poll provider::claude-code::install::status.",
+  "description": "Install the Claude Code CLI on this computer, in the background, and answer at once: Anthropic's own installer (https://claude.ai/install.sh), which puts it at ~/.local/bin/claude with no sudo and no Node.js. A claude that is already there is the answer, and nothing is downloaded. Starting during a run joins it. Observe provider::claude-code::install::on-changed to follow it to its end.",
   "function_id": "provider::claude-code::install",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -42,7 +42,7 @@
         ]
       }
     },
-    "description": "Where an install is. `provider::claude-code::install` and its `::status` both answer this.",
+    "description": "Where an install is. `provider::claude-code::install` and its `::status` answer this, and its `::on-changed` is called with it.",
     "properties": {
       "error": {
         "description": "Why it failed, one sentence for people.",

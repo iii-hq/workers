@@ -12,6 +12,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 #[cfg(unix)]
 use provider_claude_code::cli;
+use provider_claude_code::install::Installer;
 use provider_claude_code::register::{register_install, register_provider};
 
 #[derive(Parser, Debug)]
@@ -214,7 +215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     register_provider(iii.clone()).await?;
-    register_install(&iii);
+    register_install(&iii, Installer::from_env());
     tracing::info!(url = %cli.url, "provider-claude-code registered");
 
     #[cfg(unix)]

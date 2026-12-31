@@ -1,5 +1,5 @@
 //! Installing the Claude Code CLI on this computer, for the person's apps
-//! (`provider::claude-code::install` and its `::status`).
+//! (`provider::claude-code::install`, its `::status` and its `::on-changed`).
 //!
 //! The whole install is Anthropic's own installer, run as its documentation
 //! says to: it needs no Node and no sudo, checks the binary it downloads
@@ -10,12 +10,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use tokio::sync::watch;
 
 const INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// macOS checks a new file the first time it runs, which takes a while.
@@ -24,7 +24,7 @@ const VERSION_LIMIT: Duration = Duration::from_secs(20);
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct InstallRequest {}
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallState {
     /// No install ran since the worker started.
@@ -38,8 +38,8 @@ pub enum InstallState {
     Failed,
 }
 
-/// Where an install is. `provider::claude-code::install` and its `::status` both answer this.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
+/// Where an install is. `provider::claude-code::install` and its `::status` answer this, and its `::on-changed` is called with it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InstallStatus {
     /// `idle` also answers a worker that restarted mid-install.
     pub state: InstallState,
@@ -78,7 +78,7 @@ struct Setup {
 /// The one install of this worker.
 pub struct Installer {
     setup: Setup,
-    status: Arc<Mutex<InstallStatus>>,
+    status: watch::Sender<InstallStatus>,
 }
 
 impl Installer {
@@ -96,31 +96,40 @@ impl Installer {
     }
 
     fn with(setup: Setup) -> Self {
-        let status = Arc::default();
+        let status = watch::Sender::default();
         Self { setup, status }
     }
 
     pub fn status(&self) -> InstallStatus {
-        lock(&self.status).clone()
+        self.status.borrow().clone()
+    }
+
+    /// Wakes at every change of the status, and has the last one: a run that
+    /// ends at once may show only its end.
+    pub fn changes(&self) -> watch::Receiver<InstallStatus> {
+        self.status.subscribe()
     }
 
     /// Starts an install, or joins the one that runs, and answers at once. A
     /// `claude` that is already there is `succeeded` in this same answer. After
     /// a failure it has to start: one that does not is installed again.
     pub async fn start(&self) -> InstallStatus {
-        let failed_before = {
-            let mut status = lock(&self.status);
+        let mut failed_before = false;
+        let starts = self.status.send_if_modified(|status| {
             if status.state == InstallState::Running {
-                return status.clone();
+                return false;
             }
-            let failed_before = status.state == InstallState::Failed;
+            failed_before = status.state == InstallState::Failed;
             *status = InstallStatus {
                 state: InstallState::Running,
                 started_at_ms: Some(crate::now_ms()),
                 ..InstallStatus::default()
             };
-            failed_before
-        };
+            true
+        });
+        if !starts {
+            return self.status();
+        }
         let there = find_claude(&self.setup);
         let (setup, status) = (self.setup.clone(), self.status.clone());
         // Dropped once there is an answer for the caller.
@@ -143,7 +152,7 @@ impl Installer {
                     install(&setup).await
                 }
             };
-            *lock(&status) = match ended {
+            status.send_replace(match ended {
                 Ok((path, version)) => {
                     tracing::info!(path = %path.display(), ?version, "Claude Code is installed");
                     InstallStatus {
@@ -162,15 +171,11 @@ impl Installer {
                         ..InstallStatus::default()
                     }
                 }
-            };
+            });
         });
         let _ = answered.await;
         self.status()
     }
-}
-
-fn lock(status: &Mutex<InstallStatus>) -> MutexGuard<'_, InstallStatus> {
-    status.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `PATH`, then the usual folders: a daemon's `PATH` is short. No relative
@@ -416,7 +421,7 @@ mod on_unix {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(60);
@@ -435,7 +440,7 @@ mod tests {
     }
 
     /// Writes a `claude` that answers `--version`, wherever it runs.
-    const PUT_CLAUDE: &str = "printf '#!/bin/sh\\necho \"9.9.9 (Claude Code)\"\\necho more\\n' > claude && chmod +x claude";
+    pub(crate) const PUT_CLAUDE: &str = "printf '#!/bin/sh\\necho \"9.9.9 (Claude Code)\"\\necho more\\n' > claude && chmod +x claude";
     /// Writes one that does not start.
     const PUT_BROKEN_CLAUDE: &str =
         "printf '#!/bin/sh\\necho no such lib >&2; exit 1\\n' > claude && chmod +x claude";
@@ -443,7 +448,7 @@ mod tests {
     /// A computer whose only programs are `bash` and a `curl` that must never
     /// run, all in the one folder where programs are looked for. `script`, run
     /// there, stands for the download and the installer.
-    fn computer(script: &str, limit: Duration) -> (tempfile::TempDir, Installer) {
+    pub(crate) fn computer(script: &str, limit: Duration) -> (tempfile::TempDir, Installer) {
         let dir = tempfile::tempdir().unwrap();
         sh(
             dir.path(),
@@ -643,6 +648,39 @@ mod tests {
         std::fs::write(dir.path().join("go"), "").unwrap();
         assert_eq!(ended(&installer).await.state, InstallState::Succeeded);
         assert_eq!(runs(&dir), 1);
+    }
+
+    #[tokio::test]
+    async fn every_change_of_the_status_is_told() {
+        async fn told(changes: &mut watch::Receiver<InstallStatus>) -> InstallStatus {
+            let change = tokio::time::timeout(LONG, changes.changed()).await;
+            change.expect("a change is told").unwrap();
+            changes.borrow_and_update().clone()
+        }
+
+        let script = format!("until [ -e go ]; do sleep 0.02; done; {PUT_CLAUDE}");
+        let (dir, installer) = computer(&script, LONG);
+        let mut changes = installer.changes();
+        let started = installer.start().await;
+        assert_eq!(started.state, InstallState::Running);
+        assert_eq!(told(&mut changes).await, started);
+        // Joining the run changes nothing.
+        installer.start().await;
+        assert!(!changes.has_changed().unwrap());
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let found = succeeded(&dir.path().join("claude"));
+        assert_eq!(told(&mut changes).await, found);
+
+        // Already there: the same end, told again.
+        installer.start().await;
+        assert_eq!(told(&mut changes).await, found);
+
+        let (_dir, installer) = computer("exit 1", LONG);
+        let mut changes = installer.changes();
+        installer.start().await;
+        let failed = ended(&installer).await;
+        assert_eq!(failed.state, InstallState::Failed);
+        assert_eq!(told(&mut changes).await, failed);
     }
 
     #[tokio::test]

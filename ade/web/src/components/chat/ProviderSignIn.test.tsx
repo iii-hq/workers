@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CLAUDE_INSTALL_FN,
-  CLAUDE_INSTALL_POLL_MS,
   CLAUDE_INSTALL_STATUS_FN,
 } from '@/lib/onboarding/claude-install'
 import type { ToolScan } from '@/lib/onboarding/plan'
@@ -13,9 +12,21 @@ import type { ToolScan } from '@/lib/onboarding/plan'
 const fake = vi.hoisted(() => ({
   call: vi.fn<(id: string) => Promise<unknown>>(),
   scan: vi.fn<() => Promise<unknown>>(),
+  observers: new Set<(status: unknown) => void>(),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: fake.call }),
+}))
+vi.mock('@/lib/observe-events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/observe-events')>()),
+  subscribeObserved: async (
+    _: string,
+    __: unknown,
+    onEvent: (status: unknown) => void,
+  ) => {
+    fake.observers.add(onEvent)
+    return () => fake.observers.delete(onEvent)
+  },
 }))
 vi.mock('@/lib/onboarding/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/onboarding/api')>()),
@@ -52,9 +63,17 @@ function status(state: string, more: Record<string, unknown> = {}) {
   }
 }
 
-/** What `install` answers, and what each status read answers after it. */
+/** What `install` answers. */
 let start: unknown
-let read: unknown
+/** What a status read answers: the last status the worker told. */
+let told: unknown
+
+/** The worker's event, to whoever follows the install. */
+const tell = (event: unknown) =>
+  act(async () => {
+    told = event
+    for (const observer of fake.observers) observer(event)
+  })
 
 const installs = () =>
   fake.call.mock.calls.filter(([id]) => id === CLAUDE_INSTALL_FN).length
@@ -79,10 +98,6 @@ const button = (text: string) =>
     (entry) => entry.textContent === text,
   )
 const click = (text: string) => act(async () => button(text)?.click())
-const poll = () =>
-  act(async () => {
-    await vi.advanceTimersByTimeAsync(CLAUDE_INSTALL_POLL_MS)
-  })
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -90,17 +105,16 @@ beforeEach(async () => {
   vi.resetModules()
   ;({ ProviderSignIn } = await import('./ProviderSignIn'))
   start = status('running')
-  read = status('running')
+  fake.observers.clear()
   fake.scan.mockReset()
   fake.call.mockReset().mockImplementation(async (id) => {
-    const answer =
-      id === CLAUDE_INSTALL_FN
-        ? start
-        : id === CLAUDE_INSTALL_STATUS_FN
-          ? read
-          : undefined
-    if (answer instanceof Error) throw answer
-    return answer
+    if (id === CLAUDE_INSTALL_STATUS_FN) return told
+    if (id !== CLAUDE_INSTALL_FN) return undefined
+    if (start instanceof Error) throw start
+    // The worker tells its observers of the run it starts, then answers.
+    told = start
+    for (const observer of fake.observers) observer(start)
+    return start
   })
   container = document.createElement('div')
   document.body.append(container)
@@ -133,9 +147,8 @@ describe('ProviderSignIn without the Claude Code CLI', () => {
     expect(container.textContent).toContain('(1m 05s)')
     expect(button('Install Claude Code')).toBeUndefined()
 
-    read = status('succeeded', { path: '/home/me/.local/bin/claude' })
     fake.scan.mockResolvedValue([SIGNED_OUT])
-    await poll()
+    await tell(status('succeeded', { path: '/home/me/.local/bin/claude' }))
     expect(fake.scan).toHaveBeenCalledTimes(2)
     expect(container.textContent).toContain(
       'Claude Code is installed but not signed in',

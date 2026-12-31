@@ -193,7 +193,7 @@ Node.js and no `sudo`:
 
 ```bash
 iii call provider::claude-code::install          # starts or joins the install, answers at once
-iii call provider::claude-code::install::status  # poll until succeeded or failed
+iii call provider::claude-code::install::status  # where it is now, for one read
 ```
 
 ```json
@@ -212,6 +212,12 @@ leaves it at `~/.local/bin/claude`; Claude Code then updates itself. It needs
 Linux or macOS, `HOME` set for the engine, `bash`, and `curl` or `wget`. The
 functions take no input: no caller chooses an address or a version.
 
+To follow an install, observe `provider::claude-code::install::on-changed`
+instead of reading the status in a loop. Only this worker calls it, with that
+same status: when an install starts and when it ends (one that ends at once may
+give only its end). A new observer first receives the current status, `idle`
+when no install ran since the worker started.
+
 - **Already there:** a `claude` on `PATH` or in the usual folders
   (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer, `succeeded` at
   once, and nothing is downloaded. Those are the places the tmux worker looks
@@ -229,8 +235,8 @@ functions take no input: no caller chooses an address or a version.
 - **Who calls them:** the ADE. Its setup starts the install when the person
   chooses Claude Code and this computer has no `claude`, and its Claude Code
   sign-in does when `tmux::accounts::login_start` answers `not_installed`.
-  Agents call neither: the harness refuses an agent's call to them whatever its
-  policy allows, and `code-runner` refuses one from the code it runs.
+  Agents call none of them: the harness refuses an agent's call to them whatever
+  its policy allows, and `code-runner` refuses one from the code it runs.
   `iii-permissions.yaml` declares the same rule.
 
 ## The Chat harness (`claude-code`)

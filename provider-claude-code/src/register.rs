@@ -4,12 +4,12 @@ use crate::accounts::{AccountSource, TmuxAccounts};
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{make_refresh_models, refresh_models, refresh_models_periodically};
 use crate::errors::{invalid_request, invalid_request_from_serde};
-use crate::install::{InstallRequest, Installer};
+use crate::install::{InstallRequest, InstallStatus, Installer};
 use crate::stream_fn::make_stream;
 use crate::surface;
 use crate::{PROVIDER_ID, auth, router_client, state};
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{Call, CallAction, CallRequest, IIIClient, Match, Observer, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
@@ -316,9 +316,10 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 }
 
 /// Installing the Claude Code CLI, from the person's apps.
-pub fn register_install(iii: &IIIClient) {
-    let installer = Arc::new(Installer::from_env());
-    let status = installer.clone();
+pub fn register_install(iii: &IIIClient, installer: Installer) {
+    let installer = Arc::new(installer);
+    let (status, current) = (installer.clone(), installer.clone());
+    let mut changes = installer.changes();
     iii.register_function(
         surface::INSTALL_ID,
         RegisterFunction::new_async(move |_: InstallRequest| {
@@ -337,11 +338,64 @@ pub fn register_install(iii: &IIIClient) {
         .description(surface::INSTALL_STATUS_DESC)
         .metadata(json!({ "internal": true })),
     );
+
+    let client = iii.clone();
+    iii.on_observer_added_for(surface::INSTALL_ON_CHANGED_ID, move |observer: Observer| {
+        let (iii, installer) = (client.clone(), current.clone());
+        async move {
+            // The observer is active only once this hook returned, so a task
+            // waits for that.
+            tokio::spawn(async move {
+                if observer.accepted().await.is_ok() {
+                    let for_observer = json!({ "for_observer": observer.id() });
+                    tell_install(&iii, &installer.status(), for_observer).await;
+                }
+            });
+            Ok(())
+        }
+    });
+    iii.on_observation_match_for(
+        surface::INSTALL_ON_CHANGED_ID,
+        Match::predicate(|observer, call| wants(observer.id(), call)),
+    );
+    iii.register_function(
+        surface::INSTALL_ON_CHANGED_ID,
+        RegisterFunction::new(|status: InstallStatus| Ok::<_, Error>(status))
+            .description(surface::INSTALL_ON_CHANGED_DESC)
+            .private()
+            .metadata(json!({ "internal": true })),
+    );
+    let iii = iii.clone();
+    tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let status = changes.borrow_and_update().clone();
+            tell_install(&iii, &status, Value::Null).await;
+        }
+    });
+}
+
+/// Calls `provider::claude-code::install::on-changed`, for its observers.
+async fn tell_install(iii: &IIIClient, status: &InstallStatus, metadata: Value) {
+    let request = CallRequest::new(surface::INSTALL_ON_CHANGED_ID, json!(status))
+        .metadata(metadata)
+        .action(CallAction::Void);
+    if let Err(error) = iii.call(request).await {
+        tracing::debug!(%error, "provider::claude-code::install::on-changed call failed");
+    }
+}
+
+/// A call whose metadata names an observer (`for_observer`) goes to it alone,
+/// every other call to every observer.
+fn wants(observer_id: &str, call: &Call) -> bool {
+    call.metadata
+        .as_ref()
+        .and_then(|metadata| metadata["for_observer"].as_str())
+        .is_none_or(|id| id == observer_id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::declaration;
+    use super::*;
 
     /// OAuth-only: no credential env var (contrast provider-anthropic, which
     /// sets ANTHROPIC_API_KEY). API keys are rejected in config.rs.
@@ -350,5 +404,107 @@ mod tests {
         assert!(declaration().credential_env_var.is_none());
         assert_eq!(declaration().supports_model_listing, Some(true));
         assert!(declaration().models.is_none());
+    }
+
+    #[test]
+    fn the_status_for_a_new_observer_goes_to_it_alone() {
+        let change = Call::default();
+        assert!(wants("new", &change) && wants("other", &change));
+        let for_new = Call {
+            metadata: Some(json!({ "for_observer": "new" })),
+            ..Call::default()
+        };
+        assert!(wants("new", &for_new) && !wants("other", &for_new));
+    }
+
+    /// The first frame the worker sends that `wanted` takes.
+    #[cfg(unix)]
+    async fn sent(
+        engine: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        what: &str,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Value {
+        use futures::StreamExt;
+
+        let frame = async {
+            loop {
+                let raw = engine.next().await.expect("the worker stays").unwrap();
+                match serde_json::from_str(raw.to_text().unwrap_or_default()) {
+                    Ok(frame) if wanted(&frame) => return frame,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), frame)
+            .await
+            .unwrap_or_else(|_| panic!("the worker did not send {what}"))
+    }
+
+    /// Against a scripted engine: what the worker registers, and each call of
+    /// on-changed it makes.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_observer_is_told_the_status_and_every_observer_each_change() {
+        use futures::SinkExt;
+
+        use crate::install::tests::{PUT_CLAUDE, computer};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+        // It waits for `go`, so that `running` is told before the end is there.
+        let script = format!("until [ -e go ]; do sleep 0.02; done; {PUT_CLAUDE}");
+        let (dir, installer) = computer(&script, Duration::from_secs(60));
+        register_install(&iii, installer);
+
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut engine = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let text = |v: Value| tokio_tungstenite::tungstenite::Message::Text(v.to_string().into());
+        let hello = json!({
+            "type": "workerregistered", "worker_id": "install-test",
+            "features": ["observe.v1", "observe.v2"],
+        });
+        engine.send(text(hello)).await.unwrap();
+
+        let on_changed = surface::INSTALL_ON_CHANGED_ID;
+        let registration = sent(&mut engine, "the registration of on-changed", |frame| {
+            frame["type"] == "registerfunction" && frame["id"] == on_changed
+        })
+        .await;
+        assert_eq!(registration["private"], true, "{registration}");
+
+        let is_call =
+            |frame: &Value| frame["type"] == "invokefunction" && frame["function_id"] == on_changed;
+        let added = json!({
+            "type": "observeradded", "function_id": on_changed, "revision": 1,
+            "observer": { "id": "page", "target": "iii::ade::install-test", "filters": {} },
+        });
+        engine.send(text(added)).await.unwrap();
+        let greeting = sent(&mut engine, "the status to a new observer", is_call).await;
+        assert_eq!(greeting["metadata"], json!({ "for_observer": "page" }));
+        let idle = json!({
+            "state": "idle", "started_at_ms": null, "path": null,
+            "version": null, "error": null, "log": [],
+        });
+        assert_eq!(greeting["data"], idle);
+
+        let install = json!({
+            "type": "invokefunction", "function_id": surface::INSTALL_ID, "data": {},
+        });
+        engine.send(text(install)).await.unwrap();
+        let running = sent(&mut engine, "running to every observer", is_call).await;
+        assert!(running["metadata"].is_null(), "{running}");
+        assert_eq!(running["data"]["state"], "running", "{running}");
+
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let ended = sent(&mut engine, "the end to every observer", is_call).await;
+        assert!(ended["metadata"].is_null(), "{ended}");
+        let succeeded = json!({
+            "state": "succeeded", "started_at_ms": null, "path": dir.path().join("claude"),
+            "version": "9.9.9 (Claude Code)", "error": null, "log": [],
+        });
+        assert_eq!(ended["data"], succeeded);
+
+        iii.shutdown_async().await;
     }
 }

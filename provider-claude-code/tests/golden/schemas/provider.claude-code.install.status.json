@@ -1,5 +1,5 @@
 {
-  "description": "Where provider::claude-code::install is: idle (nothing ran since the worker started), running with when it began, succeeded with the path and version, or failed with one sentence and the installer's last lines.",
+  "description": "Where provider::claude-code::install is: idle (nothing ran since the worker started), running with when it began, succeeded with the path and version, or failed with one sentence and the installer's last lines. For one read: to follow an install, observe provider::claude-code::install::on-changed.",
   "function_id": "provider::claude-code::install::status",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -42,7 +42,7 @@
         ]
       }
     },
-    "description": "Where an install is. `provider::claude-code::install` and its `::status` both answer this.",
+    "description": "Where an install is. `provider::claude-code::install` and its `::status` answer this, and its `::on-changed` is called with it.",
     "properties": {
       "error": {
         "description": "Why it failed, one sentence for people.",

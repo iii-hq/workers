@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CLAUDE_INSTALL_FN,
-  CLAUDE_INSTALL_POLL_MS,
+  CLAUDE_INSTALL_SILENCE_MS,
   CLAUDE_INSTALL_STATUS_FN,
 } from '@/lib/onboarding/claude-install'
 import type { ToolScan } from '@/lib/onboarding/plan'
@@ -16,9 +16,21 @@ const fake = vi.hoisted(() => ({
   call: vi.fn<(id: string) => Promise<unknown>>(),
   add: vi.fn<(workers: readonly string[]) => Promise<unknown>>(),
   installed: new Set<string>(),
+  observers: new Set<(status: unknown) => void>(),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: fake.call }),
+}))
+vi.mock('@/lib/observe-events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/observe-events')>()),
+  subscribeObserved: async (
+    _: string,
+    __: unknown,
+    onEvent: (status: unknown) => void,
+  ) => {
+    fake.observers.add(onEvent)
+    return () => fake.observers.delete(onEvent)
+  },
 }))
 vi.mock('@/lib/onboarding/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/onboarding/api')>()),
@@ -68,9 +80,17 @@ function status(state: string, more: Record<string, unknown> = {}) {
   }
 }
 
-/** What `install` answers, and what each status read answers after it. */
+/** What `install` answers. */
 let start: unknown
-let read: unknown
+/** What a status read answers: the last status the worker told. */
+let told: unknown
+
+/** The worker's event, to whoever follows the install. */
+const tell = (event: unknown) =>
+  act(async () => {
+    told = event
+    for (const observer of fake.observers) observer(event)
+  })
 
 const calls = (id: string) =>
   fake.call.mock.calls.filter(([called]) => called === id).length
@@ -127,11 +147,6 @@ const tick = (title: string) =>
       ?.click(),
   )
 
-const poll = () =>
-  act(async () => {
-    await vi.advanceTimersByTimeAsync(CLAUDE_INSTALL_POLL_MS)
-  })
-
 const button = (text: string) =>
   [...container.querySelectorAll('button')].find(
     (entry) => entry.textContent === text,
@@ -146,16 +161,15 @@ beforeEach(() => {
   refresh.mockClear()
   reread.mockClear()
   start = status('running')
-  read = status('running')
+  fake.observers.clear()
   fake.call.mockReset().mockImplementation(async (id) => {
-    const answer =
-      id === CLAUDE_INSTALL_FN
-        ? start
-        : id === CLAUDE_INSTALL_STATUS_FN
-          ? read
-          : undefined
-    if (answer instanceof Error) throw answer
-    return answer
+    if (id === CLAUDE_INSTALL_STATUS_FN) return told
+    if (id !== CLAUDE_INSTALL_FN) return undefined
+    if (start instanceof Error) throw start
+    // The worker tells its observers of the run it starts, then answers.
+    told = start
+    for (const observer of fake.observers) observer(start)
+    return start
   })
   container = document.createElement('div')
   document.body.append(container)
@@ -215,19 +229,19 @@ describe('ModelsStep installing Claude Code', () => {
     await render([MISSING])
     await tick('Claude Code')
     await render([{ ...MISSING }])
-    await poll()
+    await tell(status('running'))
     await render([{ ...MISSING }])
-    await poll()
+    await tell(status('running'))
     expect(calls(CLAUDE_INSTALL_FN)).toBe(1)
-    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(2)
+    expect(fake.observers.size).toBe(1)
+    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(0)
   })
 
   it('scans again when it is installed, and the row moves on to the sign-in', async () => {
     await render([MISSING])
     await tick('Claude Code')
     expect(reread).not.toHaveBeenCalled()
-    read = status('succeeded', { path: '/home/me/.local/bin/claude' })
-    await poll()
+    await tell(status('succeeded', { path: '/home/me/.local/bin/claude' }))
     expect(reread).toHaveBeenCalledTimes(1)
     // By its path, which a shell may not have; also before the scan answered.
     for (const [tool, path] of [
@@ -298,8 +312,7 @@ describe('ModelsStep installing Claude Code', () => {
 
     // Installed, and still rejected: the scan that follows holds it, so the
     // row asks for a new sign-in and not for the same Connect again.
-    read = status('succeeded', { path: '/home/me/.local/bin/claude' })
-    await poll()
+    await tell(status('succeeded', { path: '/home/me/.local/bin/claude' }))
     expect(reread).toHaveBeenCalledTimes(1)
     expect(refresh).not.toHaveBeenCalled()
     const installed = {
@@ -317,13 +330,14 @@ describe('ModelsStep installing Claude Code', () => {
   it('stops following when it is unticked', async () => {
     await render([MISSING])
     await tick('Claude Code')
-    await poll()
-    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
+    expect(fake.observers.size).toBe(1)
     await tick('Claude Code')
     expect(container.textContent).not.toContain(INSTALLING)
-    await poll()
-    await poll()
-    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(1)
+    expect(fake.observers.size).toBe(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CLAUDE_INSTALL_SILENCE_MS)
+    })
+    expect(calls(CLAUDE_INSTALL_STATUS_FN)).toBe(0)
   })
 
   it('never installs for Codex, an installed Claude Code, or a scan that failed', async () => {
