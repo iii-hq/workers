@@ -32,6 +32,8 @@ let host: {
     | 'addToDraft'
     | 'giveBack'
     | 'warn'
+    | 'describeGoal'
+    | 'changeGoal'
     | 'say']: ReturnType<typeof vi.fn<Host[K]>>
 }
 let current: ReturnType<typeof useChatCommands>
@@ -51,6 +53,8 @@ beforeEach(() => {
     giveBack: vi.fn(async () => {}),
     warn: vi.fn(),
     say: vi.fn(),
+    describeGoal: vi.fn(() => 'Pursuing goal'),
+    changeGoal: vi.fn(async () => {}),
   }
   stops = 0
   root = createRoot(document.createElement('div'))
@@ -74,6 +78,7 @@ async function chat(over: Partial<Host> = {}) {
       hasReply: true,
       modelFixed: null,
       clearFixed: null,
+      goalFixed: null,
       modelIsTheAgents: false,
       stopCount: () => stops,
       ...host,
@@ -396,6 +401,46 @@ describe('a command of a worker', () => {
     expect(host.warn).toHaveBeenLastCalledWith(
       expect.stringContaining('/a:plan, /b:plan'),
     )
+  })
+})
+
+describe('/goal', () => {
+  it('is a message when it says what to reach', async () => {
+    await chat()
+    expect(await run('/goal All tests pass')).toBe(false)
+    expect(await run('/Goal clear the table')).toBe(false)
+    expect(host.changeGoal).not.toHaveBeenCalled()
+  })
+
+  it('shows the goal, and changes it, without a message', async () => {
+    await chat()
+    expect(await run('/goal')).toBe(true)
+    expect(host.say).toHaveBeenCalledWith('Pursuing goal')
+    for (const word of ['pause', 'resume', 'clear']) {
+      expect(await run(`/goal ${word.toUpperCase()} `)).toBe(true)
+      expect(host.changeGoal).toHaveBeenLastCalledWith(word)
+    }
+  })
+
+  // Prevents: an older harness takes "/goal …" for plain words, and nobody
+  // checks anything.
+  it('gives the words back where no goal can be, and with files', async () => {
+    await chat({ goalFixed: 'Needs a newer harness worker.' })
+    const typed = { text: '/goal All tests pass', attachments: [] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith('Needs a newer harness worker.')
+    await chat()
+    expect(await run('/goal Do this', [file()])).toBe(true)
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('takes no files'),
+    )
+  })
+
+  it("leaves another agent's own /goal to that agent", async () => {
+    await chat({ goalFixed: undefined })
+    expect(current.commands.map((c) => c.command)).not.toContain('/goal')
+    expect(await run('/goal pause')).toBe(false)
   })
 })
 

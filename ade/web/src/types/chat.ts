@@ -176,6 +176,9 @@ export interface UserMessage extends BaseMessage {
    * never typed by anyone.
    */
   validation?: boolean
+  /** The turn of the chat's goal (`/goal`) this message starts: written by
+   *  the harness, never typed by anyone. */
+  goalTurn?: { turn: number; maxTurns?: number }
   /**
    * The firing event (or join inputs) `harness::spawn` appended to the task,
    * split off by the entry mapper: rendered as collapsible JSON, not prose.

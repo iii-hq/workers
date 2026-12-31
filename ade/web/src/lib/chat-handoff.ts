@@ -43,7 +43,8 @@ function clip(text: string, max: number): string {
 function line(message: Message): string | null {
   switch (message.role) {
     case 'user': {
-      if (message.notification || message.command) return null
+      if (message.notification || message.command || message.goalTurn)
+        return null
       const files = (message.attachments ?? []).map((a) => a.name)
       const attached =
         files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''

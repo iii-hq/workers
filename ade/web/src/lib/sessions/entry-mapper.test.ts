@@ -781,6 +781,22 @@ describe('entrySegments', () => {
     ).not.toHaveProperty('validation')
   })
 
+  it('tells the turns of a goal from what the person wrote', () => {
+    const next = 'The goal is not met yet: two tests fail.'
+    expect(
+      entrySegments(
+        userItem('e-1', next, { goal: { id: 'g', turn: 2, max_turns: 25 } }),
+      )[0],
+    ).toMatchObject({ goalTurn: { turn: 2, maxTurns: 25 } })
+    // Read back, a message has no origin.
+    expect(
+      entrySegments(userItem('e_goal_0a1f_turn_12', next))[0],
+    ).toMatchObject({ role: 'user', goalTurn: { turn: 12 } })
+    expect(
+      entrySegments(userItem('e-2', 'All tests pass'))[0],
+    ).not.toHaveProperty('goalTurn')
+  })
+
   it('renders durable skill catalog updates as skill-index markers', () => {
     const content = [
       'The available skills have changed. This list supersedes the previous',

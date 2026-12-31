@@ -164,6 +164,7 @@ import {
   sendInOrder,
   useFreshSession,
 } from '@/lib/fresh-session'
+import { changeGoal, describeGoal, type GoalWord, goalOf } from '@/lib/goal'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -333,6 +334,7 @@ import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { FreshSessionBanner } from './FreshSession'
+import { GoalLine } from './GoalLine'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import {
@@ -1566,11 +1568,25 @@ export function ChatView({
     releasing: heldQueue.releasing,
   })
   const queuedStripRef = useRef<ReturnType<typeof queuedStripRows>>([])
+  const goal = useMemo(
+    () => goalOf(conversation.sessionMetadata, conversation.id),
+    [conversation.sessionMetadata, conversation.id],
+  )
   const {
-    rows: serverQueued,
+    rows: queuedRows,
     setRows: setServerQueued,
     drop: dropQueued,
   } = heldQueue
+  // The queue has a goal's message without its `/goal`: here it is as typed.
+  const serverQueued = useMemo(
+    () =>
+      queuedRows.map((row) =>
+        row.id === goal?.messageId
+          ? { ...row, text: `/goal ${row.text}` }
+          : row,
+      ),
+    [queuedRows, goal?.messageId],
+  )
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
   // Messages that wait for the end of the turn. One leaves the queue before an edit of
@@ -2461,9 +2477,23 @@ export function ChatView({
     },
     [claudeAccounts],
   )
+  const changeThisGoal = useCallback(
+    async (word: GoalWord) => {
+      try {
+        const now = await changeGoal(conversation.id, word)
+        // The harness tells the chat of a change, and nothing when it is none.
+        if (!now || now.status !== goal?.status) return
+        const stands = describeGoal(now, streamingIndicator, Date.now())
+        onAppendMessage(conversation.id, makeSystemNotice(stands))
+      } catch (err) {
+        onAppendMessage(conversation.id, makeSystemNotice(errText(err), 'warn'))
+      }
+    },
+    [conversation.id, goal, streamingIndicator, onAppendMessage],
+  )
   const retryFailedTurn = useCallback(async () => {
-    await retryTurn(conversation.id)
-  }, [conversation.id])
+    await retryTurn(conversation.id, goal !== null)
+  }, [conversation.id, goal])
 
   // Switches of model or harness that did not happen. An Enter pressed while
   // one ran was meant for the other model, so it stays in the composer.
@@ -3370,6 +3400,18 @@ export function ChatView({
           ? null
           : 'This session is fresh already.'),
     armFreshSession: armThisChat,
+    goalFixed:
+      clearHarness.id !== DEFAULT_HARNESS_ID
+        ? undefined
+        : side
+          ? "A side chat can't have a goal. Set it in the main chat."
+          : conversation.parentId
+            ? 'This chat belongs to a sub-agent. Set the goal in the chat that started it.'
+            : clearHarness.capabilities.goal
+              ? null
+              : 'Needs a newer harness worker.',
+    describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
+    changeGoal: changeThisGoal,
     showSideChat: (id) => {
       if (onScreenRef.current) openSideChat(id)
       return onScreenRef.current
@@ -6589,6 +6631,13 @@ export function ChatView({
                 <ChecklistDock
                   list={checklists.list}
                   running={streamingIndicator}
+                />
+              ) : null}
+              {goal ? (
+                <GoalLine
+                  goal={goal}
+                  working={streamingIndicator}
+                  onChange={readOnly ? undefined : changeThisGoal}
                 />
               ) : null}
               <QuestionNotice

@@ -119,6 +119,14 @@
   the queue, at its place: reload the page in the middle of it, and the message is there, paused.
   Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
   has to be sent anew, for a file or a mention, goes back to its place.
+- **`/goal` lets the agent go on until something is reached.** `/goal all tests pass` sends that as
+  your message, and after each turn a small model reads whether it is met. If not, the next turn
+  starts by itself, at most 25 times. A line above the composer shows the turn, the time, the checks
+  and what they cost, with Pause, Resume and Clear; Stop ends the goal too. It waits for your answer
+  to a question or a permission, and says why when it pauses. "Try again" after a failed turn lets
+  it go on. The turns it starts are marked "Goal · turn 2 of 25" in the chat, not as your messages.
+  It needs a harness worker with `capabilities.goal` and the `writing` worker; with an older harness
+  the menu says so. Claude Code and other agents keep their own `/goal`.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the

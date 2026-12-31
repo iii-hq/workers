@@ -248,7 +248,7 @@ function modelNotice(
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
   // The notice beside it tells the person the same.
-  if (d.kind === 'fresh-session') return []
+  if (d.kind === 'fresh-session' || d.kind === 'goal') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -959,6 +959,7 @@ export function entrySegments(
             reaction?: unknown
             spawn?: unknown
             validation?: unknown
+            goal?: unknown
             skill_update?: unknown
           }
         | undefined
@@ -1011,6 +1012,7 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
+      const goalTurn = goalTurnOf(item.entry_id, origin?.goal)
       const split = isReaction ? splitReactionTask(text) : { task: text }
       const msg: UserMessage = {
         id: item.entry_id,
@@ -1023,6 +1025,7 @@ export function entrySegments(
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
+        ...(goalTurn ? { goalTurn } : {}),
         ...(split.appendix ? { reactionEvent: split.appendix } : {}),
       }
       return [msg]
@@ -1103,6 +1106,20 @@ export function entrySegments(
       return [msg]
     }
   }
+}
+
+/** The goal's turn a message starts: `{ turn, max_turns }` in its origin, and
+ * at least the turn in its id once it is read back without one. */
+function goalTurnOf(entryId: string, origin: unknown): UserMessage['goalTurn'] {
+  const { turn, max_turns: maxTurns } = (origin ?? {}) as {
+    turn?: unknown
+    max_turns?: unknown
+  }
+  if (typeof turn === 'number' && typeof maxTurns === 'number') {
+    return { turn, maxTurns }
+  }
+  const id = /^e_goal_[0-9a-f]+_turn_(\d+)$/.exec(entryId)
+  return id ? { turn: Number(id[1]) } : undefined
 }
 
 /**

@@ -105,6 +105,11 @@ export function parseCompactCommand(
   return instructions ? { instructions } : {}
 }
 
+/** What a message that sets a goal says to reach, any other as it is. */
+export function withoutGoalCommand(text: string): string {
+  return text.replace(/^\s*\/goal\s+(?=\S)/i, '')
+}
+
 export interface OwnCommand {
   entry: SlashCommand
   /** What was written after it. */

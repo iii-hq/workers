@@ -25,11 +25,12 @@ import type { Conversation, Message } from '@/types/chat'
  * harness gets a plain `/clear` right before it.
  */
 
+const engine = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => null }),
+  getIiiClient: async () => ({ call: engine }),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -84,7 +85,7 @@ function canClear(clear: boolean, stopAndHold = false) {
     harnesses: [
       {
         ...BUILT_IN_HARNESS,
-        capabilities: { ...ALL_HARNESS_CAPABILITIES, clear },
+        capabilities: { ...ALL_HARNESS_CAPABILITIES, clear, goal: true },
       },
     ],
   })
@@ -234,6 +235,7 @@ beforeEach(() => {
   sent = []
 })
 type Clear = NonNullable<ChatBackend['clearSession']>
+type Queue = NonNullable<ChatBackend['queueMessage']>
 /** A backend that notes what it is sent. While the chat works, `/clear` waits. */
 function harness(over: Partial<ChatBackend> = {}) {
   const clearSession = vi.fn<Clear>(async () => {
@@ -939,5 +941,69 @@ describe('in a side chat', () => {
     expect(sent).toEqual([])
     expect(banner()).not.toBeNull()
     expect(host.textContent).toContain('Done.')
+  })
+})
+
+/** A goal, in the same chat: what sets one is a message, the rest is not. */
+describe('/goal', () => {
+  const goal = {
+    session_id: 's-1',
+    objective: 'All tests pass',
+    status: 'active',
+    turn: 2,
+    max_turns: 25,
+    started_at: 1,
+  }
+  const line = () => host.querySelector('[data-goal]')
+
+  it('goes out as it was written when it sets one', async () => {
+    const queueMessage = vi.fn<Queue>(async () => {})
+    await open({ queueMessage }, working)
+    expect(line()).toBeNull()
+    await say('/goal All tests pass')
+    expect(queueMessage.mock.calls.map(([text]) => text)).toEqual([
+      '/goal All tests pass',
+    ])
+  })
+
+  it('is shown above the composer, and paused from there', async () => {
+    const queueMessage = vi.fn<Queue>(async () => {})
+    await open({ queueMessage }, { ...working, sessionMetadata: { goal } })
+    expect(line()?.textContent).toContain('Pursuing goal · turn 2 of 25')
+    engine.mockClear()
+    await press('Pause the goal')
+    expect(engine).toHaveBeenCalledWith(
+      'harness::send',
+      expect.objectContaining({ session_id: 's-1', message: '/goal pause' }),
+    )
+    // Nothing changed, so the harness tells the chat nothing.
+    engine.mockResolvedValueOnce({ goal })
+    await say('/goal resume')
+    expect(lastNotice()).toMatch(/^Pursuing goal, turn 2 .*: All tests pass$/)
+    engine.mockRejectedValueOnce(new Error('the engine is gone'))
+    await say('/goal clear')
+    expect(lastNotice()).toContain('the engine is gone')
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a waiting goal shown, and sent anew after an edit, as a message.
+  it('stands in the queue as it was typed', async () => {
+    const queued = [
+      { id: 'e_goal', text: 'All tests pass', queuedAt: 1, channel: 'direct' },
+    ] as const
+    await open(
+      { queueMessage: async () => {}, listQueued: async () => [...queued] },
+      {
+        ...working,
+        sessionMetadata: { goal: { ...goal, message_id: 'e_goal' } },
+      },
+    )
+    await vi.waitFor(() => expect(strip()).toEqual(['/goal All tests pass']))
+  })
+
+  it('of the chat a fork came from is not shown', async () => {
+    const other = { ...goal, session_id: 'other' }
+    await open({}, { sessionMetadata: { goal: other } })
+    expect(line()).toBeNull()
   })
 })

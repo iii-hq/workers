@@ -94,6 +94,9 @@ it.each([
   ['a skill before', '/skill:cook plums', 'plums', false],
   ['a skill now', 'plums', '/skill:cook plums', false],
   ['a mention now', 'plums', 'plums #file(a.md)', false],
+  // In place the agent would get the command as text.
+  ['a goal before', '/goal ripe plums', 'plums', false],
+  ['a goal now', 'plums', '/goal ripe plums', false],
 ])('saves an edit in place: %s', (_name, content, text, expected) => {
   expect(editsInPlace({ content }, { text, attachments: [] })).toBe(expected)
   expect(editsInPlace({ content }, { text, attachments: [{}] })).toBe(false)

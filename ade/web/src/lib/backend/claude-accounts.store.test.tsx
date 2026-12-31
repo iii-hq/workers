@@ -185,5 +185,10 @@ describe('the accounts store', () => {
       session_id: 's1',
     })
     expect(turnStartedAt('t_9')).toBe(NOW)
+    await retryTurn('s1', true)
+    expect(engine.call).toHaveBeenLastCalledWith(RETRY_FUNCTION_ID, {
+      session_id: 's1',
+      resume_goal: true,
+    })
   })
 })

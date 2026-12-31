@@ -228,7 +228,17 @@ function MessageBody({
       ) : message.spawn ? (
         <SpawnTaskMessage message={message} context={spawnContext} />
       ) : message.validation ? (
-        <ValidationNudgeMessage message={message} />
+        <HarnessPromptMessage
+          message={message}
+          label="Validator · corrective prompt"
+        />
+      ) : message.goalTurn ? (
+        <HarnessPromptMessage
+          message={message}
+          label={`Goal · turn ${message.goalTurn.turn}${
+            message.goalTurn.maxTurns ? ` of ${message.goalTurn.maxTurns}` : ''
+          }`}
+        />
       ) : (
         // Always there, so a mark that comes later mounts nothing again.
         <div className="flex flex-col gap-1">
@@ -495,17 +505,23 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
 }
 
 /**
- * A validation nudge (`validation: true`): the harness re-prompting the turn
- * after the output contract or a `harness::hook::on-post-turn` validator
- * rejected its result. Labeled and left-aligned like the other
+ * The harness prompting the agent again: a validation nudge, after the output
+ * contract or a `harness::hook::on-post-turn` validator rejected the turn's
+ * result, or the next turn of a goal. Labeled and left-aligned like the other
  * machine-authored user entries so it never reads as something the human
  * typed — the loop is visible AS a loop.
  */
-function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
+function HarnessPromptMessage({
+  message,
+  label,
+}: {
+  message: UserMessageType
+  label: string
+}) {
   return (
     <article className="flex flex-col items-start gap-2">
       <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
+        <Prompt symbol="⟳">{label}</Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">

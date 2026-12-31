@@ -5,7 +5,7 @@
 
 import type { QueuedMessagePreview, SentNow } from '@/lib/backend/types'
 import { parseFileMentions } from '@/lib/file-mentions'
-import { isClearCommand } from '@/lib/slash-commands'
+import { isClearCommand, withoutGoalCommand } from '@/lib/slash-commands'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
@@ -16,14 +16,17 @@ export const ATTACHMENTS_ONLY = '(attachments only)'
 /**
  * Whether an edit can be saved into the queued message as it stands. Files,
  * mentions and skills are read into a message while it is sent, so one that
- * has any, before or after the edit, is sent anew.
+ * has any, before or after the edit, is sent anew. So is a `/goal`: only a
+ * send sets one.
  */
 export function editsInPlace(
   draft: Pick<UserMessage, 'content' | 'attachments'>,
   edit: { text: string; attachments: readonly unknown[] },
 ): boolean {
   const plain = (text: string) =>
-    !text.includes('/skill:') && parseFileMentions(text).length === 0
+    !text.includes('/skill:') &&
+    parseFileMentions(text).length === 0 &&
+    withoutGoalCommand(text) === text
   return (
     edit.text.length > 0 &&
     edit.attachments.length === 0 &&
