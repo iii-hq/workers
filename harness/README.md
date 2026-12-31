@@ -1307,11 +1307,16 @@ What the harness keeps is a card, never a value: an ask entry whose
 `gone` when `secrets` does not have it any more). The call's result carries
 the same object in `details.form`, with `details.status: "awaiting_answer"`.
 An app draws the form from `secrets::form::get`, and sends what the person
-typed to `secrets::form::fill`; an app that does not know forms shows a
-question whose only answer is "Not now". In Needs you the item's `kind` is
+typed to `secrets::form::fill`. To an app that does not know forms the entry is
+a question whose only answer is "Not now", in `harness::ask::list`. An app that
+draws questions for calls of `harness::ask` alone, as those released before the
+form do, only says that the conversation needs the person: the call's result
+tells the agent what to answer to a person who sees no form. In Needs you the item's `kind` is
 `form` and its `risk` is `high`. A worker's own card may not carry `form`.
 
-When the form is settled the agent hears it in a message of the conversation:
+A form waits as long as nobody answers it, without a turn. What the person
+writes meanwhile starts one, as always. When the form is settled the agent hears
+it in a message of the conversation:
 
 ```text
 [notification] private form: {"form_id":"…","state":"filled","told":"Secret key is there, and payments accepts it.","for":"payments","ref":"secret://quay","fields":["key"],"checked":true}

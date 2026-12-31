@@ -89,7 +89,9 @@ const NOT_HERE: &str = "A private form can only be asked from a turn of iii's ow
 const WAITING: &str = "The person sees the private form now and your turn ends on it. What they \
      type goes to its worker and stays out of this conversation. A `[notification] private form` \
      message tells you when they answer: `filled` with the `ref` to write wherever that worker \
-     takes the value, `refused`, `not_now` or `lapsed`. Do not ask for the value in text.";
+     takes the value, `refused`, `not_now` or `lapsed`. Nothing comes until then. If they write \
+     that they see no form, their iii app is too old to draw it: ask them to update it. Do not ask \
+     for the value in text.";
 
 /// What the harness remembers of private forms, in memory only.
 #[derive(Default, Clone)]
