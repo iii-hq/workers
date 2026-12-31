@@ -140,7 +140,7 @@ The chosen one is marked by more than its fill:
 
 | Token | Without a style | Read by |
 | --- | --- | --- |
-| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects |
+| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects, a phone sheet's options |
 | `--selected-ink` | unset, every part keeps its own | the same |
 | `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
 | `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
@@ -151,6 +151,13 @@ Not everything follows: the filled tabs and the joined segmented control keep th
 and the tabs' own grey for the others. Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.
+
+### The width of a page
+
+`PageMain` is the whole column with its bars and its scrolling, and sets no width. What a page shows
+in it, a list or a form, gets one in the page's own sheet: `max-width: var(--page-width, 1040px)`.
+The number is the page's own; `--page-width` is unset until somebody wants all pages wider or
+narrower. A board, a split view, a dialog or a line of text doesn't read it.
 
 ### Names of parts
 

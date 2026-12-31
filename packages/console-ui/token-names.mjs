@@ -119,6 +119,7 @@ export const tokenNames = Object.freeze([
   '--spacing-row-xl',
   '--spacing-row-gap',
   '--spacing-group-gap',
+  '--page-width',
   '--spacing-gutter',
   '--spacing-section-x',
   '--spacing-section-y',

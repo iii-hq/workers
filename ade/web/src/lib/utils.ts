@@ -34,7 +34,7 @@ const merge = createCn({
       'font-weight': ['weight-row'],
       'text-color': [
         {
-          'ink-row': ['', 'muted-foreground'],
+          'ink-row': ['', 'ink', 'muted-foreground'],
           'ink-selected': ['foreground', 'sidebar-accent-foreground'],
         },
       ],

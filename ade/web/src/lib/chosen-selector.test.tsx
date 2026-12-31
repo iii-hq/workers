@@ -30,6 +30,7 @@ import {
 import { Chip } from '@/components/ui/Chip'
 import { List, ListItem } from '@/components/ui/List'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
+import { SheetOptionList } from '@/components/ui/SheetNavigation'
 import { Card } from '@/components/ui/Surface'
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/Table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/Tabs'
@@ -137,6 +138,9 @@ const parts: Record<string, ReactElement> = {
         <SelectItem value="no">no</SelectItem>
       </SelectContent>
     </Select>
+  ),
+  'sheet.item': (
+    <SheetOptionList value="yes" onChange={none} options={options} />
   ),
   // A navigation being searched: the arrow keys are on "no".
   'nav.item': (

@@ -232,6 +232,9 @@
   /* The text of everything beside it that can be chosen: rows, entries, tabs
      and segments. What can't be chosen now stays paler. */
   --row-ink: initial;
+  /* How wide the content of a page may get. `initial` leaves every page its
+     own width: its sheet says `max-width: var(--page-width, 1040px)`. */
+  --page-width: initial;
   /* How wide the bar at the start of a chosen row is (lists, trees and
      navigation). */
   --selected-bar: 0px;
