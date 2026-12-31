@@ -14,6 +14,7 @@ import {
   keptReference,
   keptValues,
 } from '@/lib/pasted-keys/store'
+import type { Attachment } from '@/types/chat'
 import { RichComposerFromProps } from './like-classic/props.fixture'
 
 /** Secrets in the rich composer: found with `$`, shown by name, never a value. */
@@ -429,8 +430,8 @@ it('holds a send that goes later by itself, and does not send it after', async (
 })
 
 // Prevents: "This goes out as soon as its files are here", for one that doesn't.
-it('takes back what it said of a send that waited for a file', async () => {
-  let arrive = (_found: null[]) => {}
+it('calls off a send that waited for its file, and what it said of it', async () => {
+  let arrive = (_found: Attachment[]) => {}
   readFiles.mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)))
   await render()
   await type('publish it')
@@ -439,9 +440,13 @@ it('takes back what it said of a send that waited for a file', async () => {
   expect(document.body.textContent).toContain('as soon as its files are here')
   await paste(NPM)
   expect(document.body.textContent).not.toContain('as soon as its files')
-  await act(async () => arrive([null]))
-  expect(onSubmit).not.toHaveBeenCalled()
   await removeKey()
+  const read = { id: 'a', name: 'a.txt', type: 'text/plain', size: 1 }
+  await act(async () => arrive([read]))
+  await settle()
+  expect(onSubmit).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].attachments).toHaveLength(1)
 })
 
 // Prevents: a message that leaves by itself once the key after its Enter is gone.
