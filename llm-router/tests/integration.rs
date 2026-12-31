@@ -2265,6 +2265,126 @@ async fn router_boots_its_interface_against_a_bare_engine() {
     router_iii.shutdown();
 }
 
+/// An engine that finds the router's entry in its YAML file at start, as after
+/// an edit by hand.
+async fn engine_with_stored_entry(entry: Value) -> Option<Engine> {
+    spawn_engine_with_state(|port, dir| {
+        std::fs::create_dir_all(dir.join("config")).expect("config dir");
+        let file = json!({
+            "id": ENTRY_ID,
+            "name": "LLM Router",
+            "description": "Stored.",
+            "metadata": { "ui_form": ENTRY_ID },
+            "value": entry,
+        });
+        // JSON is YAML.
+        std::fs::write(dir.join("config/llm-router.yaml"), file.to_string()).expect("entry file");
+        bare_config(port, dir)
+    })
+    .await
+}
+
+/// Prevents a typo in the settings for texts from taking every chat down.
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_settings_for_texts_stop_the_texts_alone() {
+    let small = json!({ "model": "small", "messages": [] });
+    for (setting, invalid, field) in [
+        ("writing", json!({ "modell": "real::live-1" }), "`modell`"),
+        ("small_models", json!("default"), "small_models must be"),
+    ] {
+        let entry = json!({ "default_provider": "real", setting: invalid });
+        let Some(engine) = engine_with_stored_entry(entry.clone()).await else {
+            return;
+        };
+        let router = register_worker(&engine.url, test_init_options());
+        let refs = register_router(router.clone())
+            .await
+            .unwrap_or_else(|error| panic!("the router starts without {setting}: {error}"));
+        let config = llm_router::config::state::snapshot(&refs.config);
+        assert_eq!(config.settings().default_provider.as_deref(), Some("real"));
+
+        let refused = async |id: &str, payload: Value| {
+            let error = call(&router, id, payload).await.expect_err(id);
+            assert_eq!(error.code(), Some("router/no_model"), "{id}: {error}");
+            assert!(error.to_string().contains(field), "{id}: {error}");
+        };
+        let note = json!({ "kind": "note", "text": "Call the dentist", "instructions": "Brief" });
+        refused("router::title", note.clone()).await;
+        refused("router::draft", note.clone()).await;
+        match setting {
+            "writing" => refused("router::kinds", json!({})).await,
+            _ => refused("router::complete", small.clone()).await,
+        }
+
+        // Before a provider registers, which would close the schema too.
+        let set = async |value: Value| {
+            let entry = json!({ "id": ENTRY_ID, "value": value });
+            call(&router, "configuration::set", entry).await
+        };
+        let error = set(entry).await.expect_err("the schema is strict");
+        assert_eq!(error.code(), Some("SCHEMA_INVALID"), "{error}");
+
+        // A provider's registration registers the schema again, and chats work.
+        let provider = start_live_provider(&engine.url, ProviderOptions::default()).await;
+        let listed = call(&router, "router::provider::list", json!({}))
+            .await
+            .expect("the list answers");
+        assert_eq!(listed["providers"][0]["id"], "real", "{listed}");
+        let completed = call(
+            &router,
+            "router::complete",
+            json!({ "model": "live-1", "messages": [] }),
+        )
+        .await
+        .expect("a chat works");
+        assert_eq!(completed["message"]["content"][0]["text"], "live");
+
+        // An event while the value is still invalid changes nothing.
+        let ack = call(&router, "router::on_config_changed", json!({}))
+            .await
+            .expect("the router stays up");
+        assert_eq!(ack["ok"], false);
+        refused("router::title", note).await;
+
+        // A valid entry counts without a restart.
+        set(json!({ "small_models": ["real::live-1"], "writing": { "style": "Plain" } }))
+            .await
+            .expect("valid settings are saved");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // `router::kinds` reads `writing` alone, and `small` the other one.
+        let recovered = async || {
+            call(&router, "router::kinds", json!({})).await?;
+            call(&router, "router::complete", small.clone()).await
+        };
+        let completed = loop {
+            match recovered().await {
+                Ok(completed) => break completed,
+                Err(error) => assert!(Instant::now() < deadline, "{setting}: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(completed["model"], "live-1", "{setting}: {completed}");
+
+        provider.iii.shutdown();
+        router.shutdown();
+    }
+}
+
+/// Prevents `smal_models` from quietly meaning the built-in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misspelled_setting_at_the_top_level_stops_the_start() {
+    let Some(engine) = engine_with_stored_entry(json!({ "smal_models": [] })).await else {
+        return;
+    };
+    let router = register_worker(&engine.url, test_init_options());
+    let error = register_router(router.clone())
+        .await
+        .err()
+        .expect("the entry is refused");
+    assert_eq!(error.code(), Some("SCHEMA_INVALID"), "{error}");
+    router.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_registry_persist_does_not_poison_provider_retries() {
     // Bundle workers start concurrently. A provider may declare itself after

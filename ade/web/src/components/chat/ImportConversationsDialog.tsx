@@ -90,6 +90,7 @@ import {
 import { expandHome } from '@/lib/project-index'
 import { formatElapsed } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 
 /*
  * Import conversations: one calm column of choices and a quiet preview
@@ -313,10 +314,9 @@ export function callSummary(
   if (mcp) {
     return { kind: 'mcp', verb: mcp[2], detail: mcp[1] }
   }
-  const detail = Object.values(args).find(
-    (value): value is string => typeof value === 'string' && !!value.trim(),
-  )
-  return { kind: 'other', verb: functionId, detail: detail?.trim() ?? '' }
+  const name = Object.keys(args).find((key) => firstString(args, [key])) ?? ''
+  const detail = withoutSecrets(firstString(args, [name]), name)
+  return { kind: 'other', verb: functionId, detail }
 }
 
 const CALL_ICON: Record<CallKind, LucideIcon> = {
@@ -389,7 +389,7 @@ export function previewRows(messages: PreviewMessage[]): PreviewRow[] {
         functionId: call.function_id,
         call: summary.kind,
         verb: summary.verb,
-        detail: summary.detail,
+        detail: withoutSecrets(summary.detail),
         failed: results.get(call.id)?.is_error === true,
       })
     }

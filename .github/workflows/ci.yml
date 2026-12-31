@@ -1483,6 +1483,37 @@ jobs:
       - name: Docs build (every example through buildNativeUi, then next build)
         run: pnpm --filter '@iii-dev/native-ui-docs' build
 
+      - name: Docs static build (what iii.dev serves)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build:static
+
+  # iii.dev/components is part of iii.dev's static site: deploy-website.yml of
+  # iii-hq/iii builds this repository's main and uploads it to the site's
+  # bucket. This asks for that deploy when a push changed the site and the job
+  # above passed (it is skipped with it). The III_CI_APP GitHub App must be
+  # installed on iii-hq/iii with Actions: write.
+  native-ui-docs-publish:
+    name: "native-ui-docs: publish to iii.dev"
+    needs: native-ui-docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint a token that can run iii-hq/iii's workflows
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: iii
+          permission-actions: write
+
+      - name: Deploy iii.dev
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run deploy-website.yml --repo iii-hq/iii --ref main
+
   # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The
   # suite reads every worker UI, provider icons and fixtures shared with Rust

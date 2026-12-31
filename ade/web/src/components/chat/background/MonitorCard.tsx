@@ -11,6 +11,7 @@ import { Button } from '@/components/shadcn/button'
 import { JumpPill } from '@/components/ui/JumpPill'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
+import { withoutSecrets } from '@/lib/without-secrets'
 import { BackgroundStatusDot } from './BackgroundStatusDot'
 import {
   type BackgroundItem,
@@ -90,7 +91,7 @@ export function MonitorCard({
   const clock = useClock(live && now === undefined, skewMs)
   const at = now ?? clock
   const title = itemTitle(item)
-  const source = itemSource(item)
+  const source = withoutSecrets(itemSource(item) ?? '')
   const count = Math.max(item.eventCount ?? 0, events.length)
 
   if (!live) {
