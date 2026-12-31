@@ -1096,6 +1096,8 @@ export function ChatPanel({
                 ? {
                     conversations: listedConversations,
                     pinned: pinnedChats.has(displayedConversation.id),
+                    // A pane of one chat registers no commands.
+                    keys: !pinned,
                     archived,
                     archiveInEngine: archive.available !== false,
                     onTogglePin: undoable.pin,

@@ -340,6 +340,33 @@ it('tells its order while it is there, and leaves it behind', async () => {
   })
 })
 
+it('settles several and opens them again, but none that waits', async () => {
+  const settle = {
+    available: true,
+    settle: vi.fn(),
+    reopen: vi.fn(),
+    isSettled: () => false,
+    again: vi.fn(),
+  }
+  const list = five()
+  list[1] = { ...list[1], needsYou: 'question' }
+  list[2] = { ...list[2], status: 'working', settled: { at: 1 } }
+  await render(list, { settle })
+  await press('c', { shiftKey: true })
+  await click(entry(await menu('a'), 'Settle (1)'))
+  expect(settle.settle).toHaveBeenCalledExactlyOnceWith(
+    ['a'],
+    expect.objectContaining({ order: ['a', 'b', 'c', 'd', 'e'] }),
+  )
+  expect(selected()).toBe('')
+  await press('c', { shiftKey: true })
+  await click(entry(await menu('a'), 'Reopen (1)'))
+  expect(settle.reopen.mock.lastCall?.[0]).toEqual(['c'])
+  await render(five())
+  await press('b', { shiftKey: true })
+  expect(entry(await menu('a'), 'Settle (2)')).toBeUndefined()
+})
+
 describe('deleting several', () => {
   it('hands them over together, and is not there without a way to', async () => {
     const onRemoveSeveral = vi.fn()

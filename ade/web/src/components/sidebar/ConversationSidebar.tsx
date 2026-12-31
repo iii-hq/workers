@@ -1532,6 +1532,15 @@ export function ConversationSidebar({
         canSnooze,
         picked.filter((c) => asleep.has(c.id) && !waitsForApproval.has(c.id)),
       ),
+      // Not one that is pinned or waits for the person: its row says why.
+      settle: when(
+        canSettle,
+        picked.filter((c) => settleOf(c).state === 'open'),
+      ),
+      reopen: when(
+        canSettle,
+        picked.filter((c) => ['settled', 'soon'].includes(settleOf(c).state)),
+      ),
       group: when(canGroup, awake),
       ungroup: when(
         canGroup,
@@ -1564,6 +1573,9 @@ export function ConversationSidebar({
     else if (action === 'ungroup') listGroups.leave(ids, keyboard)
     else if (action === 'wake') snooze?.wake(ids, { keyboard })
     else if (action === 'unread') onMarkUnread?.(ids)
+    else if (action === 'settle')
+      settle?.settle(ids, { order: awakeOrder(), keyboard })
+    else if (action === 'reopen') settle?.reopen(ids, { keyboard })
     else if (action === 'snooze')
       snooze?.snooze(ids, until === undefined ? {} : { until }, {
         order: awakeOrder(),
@@ -1624,6 +1636,8 @@ export function ConversationSidebar({
             unread: chats.unread.length,
             snooze: chats.snooze.length,
             wake: chats.wake.length,
+            settle: chats.settle.length,
+            reopen: chats.reopen.length,
             group: chats.group.length,
             ungroup: chats.ungroup.length,
             archive: chats.archive.length,

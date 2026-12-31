@@ -18,6 +18,8 @@ import type { SnoozeActions } from './use-snooze-actions'
 export interface ChatTitleActions {
   conversations: readonly Conversation[]
   pinned: boolean
+  /** The keys for this chat work in its pane. */
+  keys: boolean
   archived: boolean
   archiveInEngine: boolean
   onTogglePin: (id: string) => void
@@ -37,6 +39,7 @@ export function ChatTitleMenu({
   actions: {
     conversations,
     pinned,
+    keys,
     archived,
     archiveInEngine,
     onTogglePin,
@@ -90,7 +93,7 @@ export function ChatTitleMenu({
       </DropdownMenuTrigger>
       <ChatMenuContent data-row-menu="" align="start">
         <ConversationRowMenu
-          keys={!isChildSession(conversation)}
+          keys={keys && !isChildSession(conversation)}
           onDetails={onDetails}
           pinned={archived ? undefined : pinned}
           onTogglePin={archived ? undefined : () => onTogglePin(id)}
