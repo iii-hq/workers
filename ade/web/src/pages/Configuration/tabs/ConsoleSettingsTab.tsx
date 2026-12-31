@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
 import { ChatPictureRow } from './ChatPictureRow'
+import { ChatListRow } from './ChatListRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -690,6 +691,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ChatListRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"
