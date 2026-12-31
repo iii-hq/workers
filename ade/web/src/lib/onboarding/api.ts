@@ -447,10 +447,12 @@ function operationProgress(operationId: string): ObservedSource {
  * from another directory (`workers-dev` at the repo root, the harness's
  * file under `harness/`) keeps its project, which fails with "no
  * worker-compose.yaml here". This ADE's own file when its worker reports
- * it; else, of the projects in the namespace this ADE is connected to (of all
- * when none is), the one running any of `near` (the workers being removed, or
- * `llm-router` for an add); else the first with a file. `undefined` when the daemon cannot say, in
- * which case compose keeps its default.
+ * it; else, of the projects in the namespace this ADE is connected to (when
+ * none is, of those that name none), the one running any of `near` (the
+ * workers being removed, or `llm-router` for an add); else the first with a
+ * file. `undefined` when the daemon cannot say, in which case compose keeps its
+ * default. Throws when it only has other namespaces' projects: the default may
+ * be one of them.
  */
 async function composeProjectFile(
   near: readonly string[],
@@ -458,16 +460,24 @@ async function composeProjectFile(
   const client = await getIiiClient()
   const own = client.connection?.composeFile
   if (own) return own
+  let list: ComposeList | null
   try {
-    const list = await client.call<ComposeList>(
+    list = await client.call<ComposeList>(
       'compose::list',
       {},
       { timeoutMs: 10_000 },
     )
-    return projectFileFor(list, near, client.connection)
   } catch {
     return undefined
   }
+  const file = projectFileFor(list, near, client.connection)
+  const others = (list?.projects ?? []).filter((project) => project.file)
+  if (!file && others.length > 0) {
+    throw new Error(
+      `Compose has no project loaded in this console's namespace (${client.connection?.namespace ?? 'default'}), only in others: ${others.map((project) => project.namespace).join(', ')}.`,
+    )
+  }
+  return file
 }
 
 interface ComposeList {
@@ -479,7 +489,9 @@ interface ComposeList {
 }
 
 /** The loaded project running any of `near`, else the first with a file. With
- * `own`, those of its namespace (unset: `default`) go first. */
+ * `own`, those of its namespace (unset: `default`) go first, then those that name
+ * none. One that names another namespace is never taken: it is another
+ * project's. */
 export function projectFileFor(
   list: ComposeList | null | undefined,
   near: readonly string[],
@@ -489,7 +501,8 @@ export function projectFileFor(
   const same = own
     ? loaded.filter((one) => one.namespace === (own.namespace ?? 'default'))
     : []
-  const projects = same.length > 0 ? same : loaded
+  const projects =
+    same.length > 0 ? same : loaded.filter((one) => !own || !one.namespace)
   const owner = projects.find((project) =>
     project.containers?.some(
       (entry) =>

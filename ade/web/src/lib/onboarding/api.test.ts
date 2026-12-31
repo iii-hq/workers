@@ -1022,6 +1022,17 @@ describe('runStep add-workers: the compose file', () => {
     )
   })
 
+  it('adds nothing when only other projects are loaded', async () => {
+    connection = { namespace: 'orchard' }
+    call.mockImplementation(
+      answer(() => ({ projects: [{ file: FILE, namespace: 'pantry' }] })),
+    )
+    await expect(runStep(addStep, context)).rejects.toThrow(
+      "no project loaded in this console's namespace (orchard), only in others: pantry.",
+    )
+    expect(call.mock.calls.some(([fn]) => fn === 'compose::add')).toBe(false)
+  })
+
   it('lets compose keep its default when the daemon cannot say', async () => {
     call.mockImplementation(
       answer(() => {
@@ -1074,8 +1085,10 @@ describe('projectFileFor', () => {
     expect(projectFileFor(both, near, { namespace: 'orchard' })).toBe(
       '/orchard.yaml',
     )
-    // None of them says it is this one's: as without a namespace.
-    expect(projectFileFor(both, near, {})).toBe('/pantry.yaml')
+    // All of them are other namespaces' projects: none is taken.
+    expect(projectFileFor(both, near, { namespace: 'cellar' })).toBe(undefined)
+    expect(projectFileFor(both, near, {})).toBe(undefined)
+    // Projects that name none are taken as before.
     expect(projectFileFor(list, near, { namespace: 'orchard' })).toBe(
       '/work/harness/worker-compose.yaml',
     )
@@ -1214,5 +1227,20 @@ describe('runStep remove-workers', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await expect(done).resolves.toEqual({ note: 'judge-laya removed' })
     expect(calls('ade::compose::edit')).toBe(0)
+  })
+
+  it('removes nothing when only other projects are loaded', async () => {
+    // A connection without a namespace is in the engine's default one.
+    connection = {}
+    connected.add('judge-laya')
+    call.mockImplementation(async (fn: string) =>
+      fn === 'compose::list'
+        ? { projects: [{ file: '/pantry.yaml', namespace: 'pantry' }] }
+        : null,
+    )
+    await expect(
+      runStep({ kind: 'remove-workers', workers: ['judge-laya'] }, context),
+    ).rejects.toThrow('(default), only in others: pantry.')
+    expect(calls('compose::remove')).toBe(0)
   })
 })
