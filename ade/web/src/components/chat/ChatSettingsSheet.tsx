@@ -76,7 +76,7 @@ interface ChatSettingsSheetProps {
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
   disabled?: boolean
-  /** Disable only model/reasoning while leaving other chat settings usable. */
+  /** Model and reasoning apart from the other chat settings. Defaults to `disabled`. */
   modelDisabled?: boolean
   onModelChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onMemoryBankChange?: (next: string | null) => void
@@ -171,6 +171,7 @@ export function ChatSettingsSheet({
   running = false,
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
+  const modelOff = modelDisabled ?? disabled
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
@@ -243,7 +244,7 @@ export function ChatSettingsSheet({
                   ) : undefined
                 }
                 icon={<Sparkles className="size-4.5" aria-hidden />}
-                disabled={disabled || modelDisabled || catalogLoading}
+                disabled={modelOff || catalogLoading}
                 onClick={() => navigation.push('model')}
               />
             </SettingsSection>
@@ -341,7 +342,7 @@ export function ChatSettingsSheet({
               onSpeedChange={onSpeedChange}
               onConfigureProvider={openProviderConfiguration}
               onAddProvider={() => navigation.push('add-provider')}
-              disabled={disabled || modelDisabled}
+              disabled={modelOff}
               loading={catalogLoading}
             />
           </SheetPage>
@@ -356,7 +357,7 @@ export function ChatSettingsSheet({
             contentClassName="flex overflow-hidden"
           >
             <AddProviderPanel
-              disabled={disabled || modelDisabled}
+              disabled={modelOff}
               onConfigureProvider={openProviderConfiguration}
             />
           </SheetPage>

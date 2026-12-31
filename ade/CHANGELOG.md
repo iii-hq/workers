@@ -84,6 +84,11 @@
   **Send now**, which sends that one alone, also into the running turn, and leaves the others as
   they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
   Needs a harness with `harness::send_queued`.
+- **What waits runs on the model you picked since.** Pick another model, effort or speed, and the
+  messages that wait for a turn of their own take it too, paused or not; Resume and Send now come after
+  that. While such a message waits, the model can be changed also while the agent works. Each says under
+  it what it runs on ("Opus 5.6 · High"); one that joins the running turn says nothing. Needs a
+  harness with `harness::repick_queued`; with an older one a message keeps the model it was sent with.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

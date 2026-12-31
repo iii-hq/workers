@@ -112,6 +112,8 @@ import type {
   ApprovalStreamEvent,
   CompactResult,
   ContextUsageReport,
+  PickedModel,
+  ResumeOptions,
 } from '@/lib/backend/types'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
@@ -326,6 +328,7 @@ import {
   editsInPlace,
   orderAfterMove,
   queuedStripRows,
+  runsOn,
   sentNowNotice,
 } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -390,6 +393,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { rowOn, useRepickQueued } from './use-repick-queued'
 import { useResume } from './use-resume'
 import { stopPutsTextBack } from './use-stop-landed'
 import { VoiceSetupMic } from './VoiceSetupMic'
@@ -705,15 +709,23 @@ export function ChatView({
      (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
  effort control, not only to the model list). */
   const modelLocked = Boolean(conversation.agentProfile?.model)
+  // What the person picked in this view; what waits in the queue follows it.
+  const [picks, setPicks] = useState(0)
   const handleThinkingLevelChange = useCallback(
-    (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
+    (next: ThinkingLevel) => {
+      onUpdateThinkingLevel(conversation.id, next)
+      setPicks((count) => count + 1)
+    },
     [conversation.id, onUpdateThinkingLevel],
   )
   const speed = conversation.speed ?? DEFAULT_SPEED
   const handleSpeedChange = useMemo(
     () =>
       onUpdateSpeed
-        ? (next: SpeedLevel) => onUpdateSpeed(conversation.id, next)
+        ? (next: SpeedLevel) => {
+            onUpdateSpeed(conversation.id, next)
+            setPicks((count) => count + 1)
+          }
         : undefined,
     [conversation.id, onUpdateSpeed],
   )
@@ -1501,6 +1513,28 @@ export function ChatView({
     [conversationsCtx, putBack, onAppendMessage],
   )
   const stopAndHold = chatCaps.stopAndHold ? backend.stopAndHold : undefined
+  // What lets waiting messages go comes after a pick that is still on its way to them.
+  const repickSettledRef = useRef<() => Promise<void> | null>(() => null)
+  const resumeQueued = useMemo(() => {
+    const { resumeQueued } = backend
+    return (
+      resumeQueued &&
+      (async (id: string) => {
+        await repickSettledRef.current()
+        return resumeQueued(id)
+      })
+    )
+  }, [backend])
+  const resumeTurn = useMemo(() => {
+    const { resumeTurn } = backend
+    return (
+      resumeTurn &&
+      (async (id: string, options: ResumeOptions) => {
+        await repickSettledRef.current()
+        await resumeTurn(id, options)
+      })
+    )
+  }, [backend])
   // Which way the last Stop went: the harness can come and go since.
   const [stopHolds, setStopHolds] = useState(false)
   const heldQueue = useHeldQueue({
@@ -1510,7 +1544,7 @@ export function ChatView({
     holding: stopGoingOut && stopHolds,
     pending: pendingQueueIds,
     readable: !!backend.listQueued && !conversation.draft && !readOnly,
-    resumeQueued: backend.resumeQueued,
+    resumeQueued,
     removeQueued: backend.removeQueued,
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
@@ -1525,6 +1559,14 @@ export function ChatView({
       ? effectiveSpeed(match, speed)
       : undefined
   }, [modelOptions, effectiveModel, speed])
+  const picked = useMemo(
+    () =>
+      // A side chat is locked to its conversation's model.
+      side || !effectiveModel
+        ? {}
+        : { model: effectiveModel, thinkingLevel, speed: sendSpeed },
+    [side, effectiveModel, thinkingLevel, sendSpeed],
+  )
   const resume = useResume({
     conversationId: conversation.id,
     idle:
@@ -1538,15 +1580,8 @@ export function ChatView({
     revision: conversation.updatedAt,
     resumeState: backend.resumeState,
     onResumeChanged: backend.onResumeChanged,
-    resumeTurn: backend.resumeTurn,
-    picked: useMemo(
-      () =>
-        // A side chat is locked to its conversation's model.
-        side || !effectiveModel
-          ? {}
-          : { model: effectiveModel, thinkingLevel, speed: sendSpeed },
-      [side, effectiveModel, thinkingLevel, sendSpeed],
-    ),
+    resumeTurn,
+    picked,
     releasing: heldQueue.releasing,
   })
   const {
@@ -1554,6 +1589,33 @@ export function ChatView({
     setRows: setServerQueued,
     drop: dropQueued,
   } = heldQueue
+  // Only where the harness can change what waits; elsewhere a message keeps what it was
+  // sent with. The model is named for the agent the chat runs in, never for another.
+  const sentHarness = harnessUi ? harnessId : undefined
+  const repickQueued = useMemo(() => {
+    const { repickQueued } = backend
+    if (!repickQueued || !chatCaps.repickQueued || side || readOnly) return
+    return (id: string, picked: PickedModel) =>
+      repickQueued(id, {
+        ...picked,
+        ...(sentHarness ? { harness: sentHarness } : {}),
+      })
+  }, [backend, chatCaps.repickQueued, side, readOnly, sentHarness])
+  const { onItsWay: pickOnItsWay, settled: repickSettled } = useRepickQueued({
+    conversationId: conversation.id,
+    harnessId,
+    picked,
+    picks,
+    rows: serverQueued,
+    setRows: setServerQueued,
+    pending: pendingQueueIds,
+    repickQueued,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+  })
+  repickSettledRef.current = repickSettled
+  const picksForQueued =
+    repickQueued !== undefined && serverQueued.some((row) => row.follows)
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
   // Messages that wait for the end of the turn. One leaves the queue before an edit of
@@ -2071,6 +2133,7 @@ export function ChatView({
       const conversationId = conversation.id
       setSendingNow((current) => new Set(current).add(id))
       let refused: string | null = null
+      await repickSettledRef.current()
       const sent = await sendQueued(conversationId, id).catch((error) => {
         // A chat whose limits the agent can't be held to: the harness says why.
         if (errorCode(error) === 'limits_not_held') refused = errText(error)
@@ -2451,11 +2514,15 @@ export function ChatView({
     disabled:
       executionBlocked ||
       checkingImportedTurn ||
-      streamingIndicator ||
+      (streamingIndicator && !picksForQueued) ||
       modelLocked,
     transcript: conversation.messages,
     revision: conversation.updatedAt,
-    onSwitch: (model) => onUpdateModel(conversation.id, model),
+    running: streamingIndicator,
+    onSwitch: (model) => {
+      onUpdateModel(conversation.id, model)
+      setPicks((count) => count + 1)
+    },
     onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
@@ -3535,6 +3602,9 @@ export function ChatView({
         try {
           const noted = kept.out()
           if (noted) await noted
+          // What is held goes on with it.
+          const picking = repickSettledRef.current()
+          if (picking) await picking
           // A Stop pressed meanwhile did not find it in the queue.
           if (stopped()) {
             // An older harness's Stop would take it for delivered.
@@ -3921,6 +3991,8 @@ export function ChatView({
       try {
         const noted = kept.out()
         if (noted) await noted
+        const picking = repickSettledRef.current()
+        if (picking) await picking
         if (controller.signal.aborted) {
           conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
             keepRow: false,
@@ -5757,6 +5829,13 @@ export function ChatView({
   const joinsTurn = (id: string) =>
     harnessId === DEFAULT_HARNESS_ID &&
     serverQueued.some((row) => row.id === id && row.joins)
+  const modelOf = (id: string) => {
+    const row = serverQueued.find((each) => each.id === id)
+    return runsOn(
+      row && pickOnItsWay ? rowOn(row, pickOnItsWay, harnessId) : row,
+      modelOptions,
+    )
+  }
   const queue =
     !readOnly && visibleQueued.length > 0 ? (
       <QueuedStrip
@@ -5766,6 +5845,7 @@ export function ChatView({
             ?.attachments,
           editing: row.id === browsedQueuedId,
           joins: joinsTurn(row.id),
+          model: modelOf(row.id),
         }))}
         onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
         // No edits while they are being delivered: the person would lose.
@@ -6421,6 +6501,7 @@ export function ChatView({
                   harnessSwitch.pending ||
                   (!importedAwaitingSetup && (modelLocked || sessionHydrating))
                 }
+                picksForQueued={picksForQueued}
                 functionEntries={functionEntries}
                 searchFiles={searchFiles}
                 mentionContext={mentionContext}
