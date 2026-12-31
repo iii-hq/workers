@@ -109,6 +109,8 @@ pub(crate) async fn end_turn(stack: &Stack, turn_id: &str) {
         failure: None,
         undelivered: false,
         account: None,
+        model: None,
+        earlier: None,
     };
     assert!(report(&stack.deps, req).await.unwrap().ok);
 }
@@ -385,7 +387,9 @@ async fn a_key_opens_nothing_between_turns() {
 async fn a_turn_that_is_being_stopped_takes_no_more_calls() {
     let stack = Stack::new().await.with_fake_worker().await;
     chat_with_key(&stack, &digest('a')).await;
-    ext_turn::stop(&stack.deps, &stop_req(None)).await.unwrap();
+    ext_turn::stop(&stack.deps, &stop_req(None), None)
+        .await
+        .unwrap();
     let proven = prove(&stack.deps, &mcp(), Some(&digest('a'))).await;
     assert_eq!(code(proven), "chat_key.no_turn");
 }

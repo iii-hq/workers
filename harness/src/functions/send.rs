@@ -5587,7 +5587,7 @@ mod tests {
                 assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
             }
         }
-        let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true).await;
+        let sent = handle_from_invoke(&fake.deps, request("/compact"), MAIN, true, None).await;
         let error = sent.expect_err("refused");
         assert_eq!(code(&error).as_deref(), Some("compact_not_yours"));
         assert!(fake.calls_to("session::append").is_empty());
