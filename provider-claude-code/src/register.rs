@@ -4,6 +4,7 @@ use crate::accounts::{AccountSource, TmuxAccounts};
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{make_refresh_models, refresh_models, refresh_models_periodically};
 use crate::errors::{invalid_request, invalid_request_from_serde};
+use crate::install::{InstallRequest, Installer};
 use crate::stream_fn::make_stream;
 use crate::surface;
 use crate::{PROVIDER_ID, auth, router_client, state};
@@ -19,6 +20,7 @@ use llm_router::types::router::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -312,6 +314,31 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     ));
     tokio::spawn(refresh_models_periodically(iii, http, accounts));
     Ok(())
+}
+
+/// Installing the Claude Code CLI, from the person's apps. `claude_bin` is the
+/// `claude` the harness runs, when the harness is on.
+pub fn register_install(iii: &IIIClient, claude_bin: Option<PathBuf>) {
+    let installer = Arc::new(Installer::new(claude_bin));
+    let status = installer.clone();
+    iii.register_function(
+        surface::INSTALL_ID,
+        RegisterFunction::new_async(move |_: InstallRequest| {
+            let installer = installer.clone();
+            async move { Ok::<_, Error>(installer.start().await) }
+        })
+        .description(surface::INSTALL_DESC)
+        .metadata(json!({ "internal": true })),
+    );
+    iii.register_function(
+        surface::INSTALL_STATUS_ID,
+        RegisterFunction::new_async(move |_: InstallRequest| {
+            let status = status.status();
+            async move { Ok::<_, Error>(status) }
+        })
+        .description(surface::INSTALL_STATUS_DESC)
+        .metadata(json!({ "internal": true })),
+    );
 }
 
 #[cfg(test)]

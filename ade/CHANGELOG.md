@@ -12,6 +12,11 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Claude Code installs from the ADE.** Ticking Claude Code in setup on a computer where it is
+  neither installed nor signed in installs its CLI, with no terminal and no Node.js, and signing in
+  to a Claude account installs it first when it is missing. Both need a `provider-claude-code` that
+  can install it; with an older one, or when the install fails, the ADE shows the command, now
+  Anthropic's own installer instead of npm.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts

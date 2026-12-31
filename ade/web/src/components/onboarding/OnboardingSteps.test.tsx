@@ -137,7 +137,7 @@ describe('ModelsStep', () => {
     )
     expect(html).toContain('Not installed')
     expect(html).toContain('aria-label="Connect Claude Code"')
-    expect(html).not.toContain('npm install -g @anthropic-ai/claude-code')
+    expect(html).not.toContain('claude.ai/install.sh')
     expect(html).toContain('aria-label="Connect GitHub Copilot"')
     expect(html).not.toContain('GitHub Copilot sign-in')
   })

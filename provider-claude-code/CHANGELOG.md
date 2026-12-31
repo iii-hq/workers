@@ -10,6 +10,12 @@
   in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
   yourself. A call that says another conversation still says that one. A sub-agent's
   conversation and one with limits get it without your defaults.
+- **Claude Code installs from the apps.** `provider::claude-code::install` runs
+  Anthropic's own installer (`https://claude.ai/install.sh`) in the background, with
+  no terminal, no Node.js and no `sudo`, and `provider::claude-code::install::status`
+  says how it is going. A `claude` that is already on the computer is the answer, and
+  nothing is downloaded. The functions take no input, and the harness and `code-runner`
+  refuse an agent's call to either.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.

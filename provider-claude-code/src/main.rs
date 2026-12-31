@@ -12,7 +12,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 #[cfg(unix)]
 use provider_claude_code::cli;
-use provider_claude_code::register::register_provider;
+use provider_claude_code::register::{register_install, register_provider};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -174,6 +174,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(unix)]
     let harness = harness_config(&cli.config, &cli.url);
+    #[cfg(unix)]
+    let claude_bin = harness.as_ref().map(|config| config.claude_bin.clone());
+    #[cfg(not(unix))]
+    let claude_bin = None;
     #[cfg(not(unix))]
     if std::fs::read_to_string(&cli.config).is_ok_and(|c| {
         c.lines()
@@ -214,6 +218,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     register_provider(iii.clone()).await?;
+    register_install(&iii, claude_bin);
     tracing::info!(url = %cli.url, "provider-claude-code registered");
 
     #[cfg(unix)]

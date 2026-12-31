@@ -1,6 +1,6 @@
 import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
@@ -9,6 +9,11 @@ import {
 } from '@/components/RegistrySearch'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
+import {
+  type ClaudeInstallOutcome,
+  type ClaudeInstallProgress,
+  installClaude,
+} from '@/lib/onboarding/claude-install'
 import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
@@ -20,6 +25,7 @@ import {
   type SubscriptionChoice,
 } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
+import { ClaudeInstallLine, ClaudeInstallLog } from './ClaudeInstallLine'
 import { Button, Checkbox } from './controls'
 import { DetectedProviders, detectedProviders } from './DetectedProviders'
 import {
@@ -405,6 +411,7 @@ export function ProviderChooser({
                     key={choice.providerId}
                     choice={choice}
                     selected={draftFor(choice).selected}
+                    ticked={drafts.get(choice.providerId)?.selected === true}
                     disabled={busy}
                     onToggle={(selected) => update(choice, { selected })}
                     scanning={scanning}
@@ -639,9 +646,15 @@ export function connectBlocker({
   }
   if (!nothingToDo) return null
   if (waitingSignIn) {
+    // Installed from its own row, which has no Scan again while it runs.
+    const installsHere =
+      waitingSignIn.kind === 'subscription' &&
+      waitingSignIn.providerId === 'claude-code' &&
+      waitingSignIn.tool?.installed === false
     return {
-      text:
-        waitingSignIn.kind === 'device'
+      text: installsHere
+        ? `Finish setting up ${waitingSignIn.title}`
+        : waitingSignIn.kind === 'device'
           ? `Finish signing in to ${waitingSignIn.title}`
           : `Sign in to ${waitingSignIn.title}, then scan again`,
       target: waitingSignIn.providerId,
@@ -818,13 +831,52 @@ function ProviderTile({
 }
 
 /**
+ * Installs Claude Code while `wanted`, once: it follows the install until it
+ * ends or `wanted` turns false (the worker carries on by itself), and starts
+ * again only from `retry`.
+ */
+function useClaudeInstall(wanted: boolean, onInstalled: () => void) {
+  const [progress, setProgress] = useState<ClaudeInstallProgress | null>(null)
+  const [outcome, setOutcome] = useState<ClaudeInstallOutcome | null>(null)
+  const following = useRef<AbortController | null>(null)
+  const onInstalledRef = useRef(onInstalled)
+  onInstalledRef.current = onInstalled
+
+  const start = useCallback(() => {
+    const abort = new AbortController()
+    following.current = abort
+    setProgress(null)
+    setOutcome(null)
+    void installClaude({ onProgress: setProgress, signal: abort.signal }).then(
+      (ended) => {
+        if (!ended) return
+        setOutcome(ended)
+        if (ended.kind === 'succeeded') onInstalledRef.current()
+      },
+    )
+  }, [])
+
+  useEffect(() => {
+    if (!wanted) return
+    start()
+    return () => following.current?.abort()
+  }, [wanted, start])
+
+  return { progress, outcome, retry: start }
+}
+
+/**
  * A coding agent: what it pays with, and — until it is signed in on this
  * machine — the exact commands that get it there. When the provider turned
  * that sign-in down, and can sign in from here, its sign-in comes first.
+ * Claude Code missing from this machine is installed from here once the
+ * person ticks it; its commands show when that did not work. On a row that
+ * started checked they show at once, beside a button that installs it.
  */
 function SubscriptionRow({
   choice,
   selected,
+  ticked,
   disabled,
   onToggle,
   scanning,
@@ -834,6 +886,8 @@ function SubscriptionRow({
 }: {
   choice: SubscriptionChoice
   selected: boolean
+  /** Checked by the person, not by default. */
+  ticked: boolean
   disabled: boolean
   onToggle: (selected: boolean) => void
   scanning: boolean
@@ -848,6 +902,31 @@ function SubscriptionRow({
   const rejected = signInRejected && !choice.ready
   const needsSetup = !choice.ready && (!choice.usable || rejected)
   const deviceLogin = rejected ? provider.deviceLogin : undefined
+  const claudeCode = provider.toolId === 'claude-code'
+  // Only a scan that answered can say it is missing.
+  const missing =
+    needsSetup && selected && claudeCode && tool?.installed === false
+  // Nothing is downloaded that the person did not ask for.
+  const [asked, setAsked] = useState(false)
+  const installs = missing && (ticked || asked)
+  const install = useClaudeInstall(installs, onScan)
+  const installing = installs && !install.outcome
+  const failure =
+    installs && install.outcome?.kind === 'failed' ? install.outcome : null
+  // Installed a moment ago, before the scan that follows has seen it.
+  const installed =
+    installs && install.outcome?.kind === 'succeeded' ? install.outcome : null
+  const cliInstalled = tool?.installed || installed !== null
+  // By its path: a shell may not have the installer's folder on its PATH.
+  // Not quoted, or the shell would not expand its `~`.
+  const claudePath =
+    tool?.binary_path ??
+    installed?.path ??
+    (cliInstalled ? null : '~/.local/bin/claude')
+  const signIn =
+    claudeCode && claudePath
+      ? claudePath.replaceAll(' ', '\\ ')
+      : provider.signIn
   return (
     <div
       data-setup-target={choice.providerId}
@@ -873,7 +952,7 @@ function SubscriptionRow({
             {choice.title}
           </span>
           <span className="text-pretty font-sans text-body leading-5 text-muted-foreground">
-            {subscriptionLine(choice, rejected)}
+            {subscriptionLine(choice, rejected, installing)}
           </span>
           {tool?.signed_in && tool.credentials_path ? (
             <span className="sr-only">
@@ -898,8 +977,41 @@ function SubscriptionRow({
         </span>
       </div>
       {/* Ticked but not signed in: the commands that get it there. */}
-      {needsSetup && selected ? (
+      {installing ? (
+        <div className="mt-1.5 pl-7">
+          {install.progress ? (
+            <ClaudeInstallLine progress={install.progress} />
+          ) : null}
+        </div>
+      ) : needsSetup && selected ? (
         <div className="mt-1.5 flex flex-col gap-1.5 pl-7">
+          {failure ? (
+            <>
+              <div className="flex items-center gap-3">
+                <p
+                  role="alert"
+                  className="min-w-0 flex-1 text-pretty break-words font-sans text-body leading-5 text-alert"
+                >
+                  {failure.error}
+                </p>
+                <Button variant="outline" size="sm" onClick={install.retry}>
+                  Try again
+                </Button>
+              </div>
+              <ClaudeInstallLog log={failure.log} />
+            </>
+          ) : null}
+          {missing && !installs ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-start"
+              disabled={disabled}
+              onClick={() => setAsked(true)}
+            >
+              Install {choice.title}
+            </Button>
+          ) : null}
           {deviceLogin ? (
             <DeviceSignIn
               provider={deviceLogin}
@@ -909,10 +1021,8 @@ function SubscriptionRow({
             />
           ) : null}
           <Terminal>
-            {!tool?.installed ? (
-              <CommandLine command={provider.install} />
-            ) : null}
-            <CommandLine command={provider.signIn} note={provider.signInNote} />
+            {!cliInstalled ? <CommandLine command={provider.install} /> : null}
+            <CommandLine command={signIn} note={provider.signInNote} />
           </Terminal>
           {/* Flush with the terminal on both edges: the hint starts where
               it starts, and Scan again has a surface whose edge meets its
@@ -921,7 +1031,7 @@ function SubscriptionRow({
             <span className="min-w-0 flex-1 text-pretty font-sans text-body text-muted-foreground">
               {deviceLogin
                 ? 'Or run this in a terminal, then scan again.'
-                : `Run ${tool?.installed ? 'this' : 'these'} in a terminal, then scan again. ${choice.title} connects once it is signed in.`}
+                : `${missing && !installs ? 'Or run' : 'Run'} ${cliInstalled ? 'this' : 'these'} in a terminal, then scan again. ${choice.title} connects once it is signed in.`}
             </span>
             <span className="shrink-0">
               <ScanButton
@@ -940,12 +1050,16 @@ function SubscriptionRow({
 function subscriptionLine(
   choice: SubscriptionChoice,
   rejected: boolean,
+  installing: boolean,
 ): React.ReactNode {
   const { tool, provider } = choice
   if (rejected) {
     return `${choice.title} rejected the sign-in on this machine. Sign in again to use ${provider.plan}.`
   }
   if (choice.ready || choice.usable) return `Uses ${provider.plan}.`
+  if (installing) {
+    return `Not on this machine yet. Sign in once it is installed to use ${provider.plan}.`
+  }
   if (!tool?.installed) {
     return `Not on this machine yet. Install it and sign in to use ${provider.plan}.`
   }

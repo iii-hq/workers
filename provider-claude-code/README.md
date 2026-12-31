@@ -20,7 +20,8 @@ instead — that provider speaks the same API with `ANTHROPIC_API_KEY`.
 The same worker is also a **Chat harness**, `claude-code`: a Chat
 conversation can run in the interactive Claude Code CLI itself, in Claude
 Code's own background sessions (`claude --bg`), instead of iii's agent loop.
-See [The Chat harness](#the-chat-harness-claude-code).
+See [The Chat harness](#the-chat-harness-claude-code). On a computer without
+the CLI, the worker can [install it](#installing-claude-code).
 
 > ⚠️ **Terms-of-service caveat — local/personal dev only.** This drives a
 > personal Claude Pro/Max subscription outside the official Claude Code CLI: it
@@ -183,6 +184,50 @@ log names the reason. A fast request Anthropic serves at standard
 `claude-code stream timing` line (requested and served speed, time to first
 output and to visible text, total time, output tokens, tokens/s), which is
 the quickest way to compare Standard and Fast.
+
+## Installing Claude Code
+
+The Chat harness and the sign-in of an account need the Claude Code CLI on this
+computer. `provider::claude-code::install` puts it there, with no terminal, no
+Node.js and no `sudo`:
+
+```bash
+iii call provider::claude-code::install          # starts or joins the install, answers at once
+iii call provider::claude-code::install::status  # poll until succeeded or failed
+```
+
+```json
+{"state": "succeeded", "started_at_ms": null, "path": "/home/me/.local/bin/claude", "version": "2.1.358 (Claude Code)", "error": null, "log": []}
+```
+
+It runs Anthropic's own installer from `https://claude.ai/install.sh`, the same
+as this in a terminal:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+That downloads the binary for this system, compares it with its checksum and
+leaves it at `~/.local/bin/claude`; Claude Code then updates itself. It needs
+Linux or macOS, `HOME` set for the engine, `bash`, and `curl` or `wget`. The
+functions take no input: no caller chooses an address or a version.
+
+- **Already there:** a `claude` at `harness.claude`, on `PATH` or in the usual
+  folders (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer,
+  `succeeded` at once, and nothing is downloaded. The harness itself runs only
+  the one at `harness.claude` ([Configuration](#configuration)).
+- **`state`:** `idle` (no install ran since the worker started; also a worker
+  that restarted mid-install), `running` since `started_at_ms`, `succeeded` with
+  the `path` and the `version`, or `failed` with one sentence in `error` and the
+  installer's last lines in `log`. A run is stopped after 10 minutes. Calling
+  `install` after a failure starts over, and installs again over a `claude`
+  that does not start.
+- **Who calls them:** the ADE. Its setup starts the install when the person
+  chooses Claude Code and this computer has no `claude`, and its Claude Code
+  sign-in does when `tmux::accounts::login_start` answers `not_installed`.
+  Agents call neither: the harness refuses an agent's call to them whatever its
+  policy allows, and `code-runner` refuses one from the code it runs.
+  `iii-permissions.yaml` declares the same rule.
 
 ## The Chat harness (`claude-code`)
 
@@ -1556,7 +1601,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | catalog shows only the curated fallback models | `GET /v1/models` refused the OAuth bearer (403), or returned nothing | expected — streaming still works, and the live list returns once the endpoint accepts the token |
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |
 | model routes ambiguously | a `claude-code/*` id collided with another provider | keep ids namespaced; or pin `provider: "claude-code"` |
-| the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
+| the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | [install](#installing-claude-code) or update Claude Code, or set `harness.claude` |
 | a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, or set the project's permission prompts to Ask; in a container, run the worker with `IS_SANDBOX=1` |
 | a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
