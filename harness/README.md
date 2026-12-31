@@ -1346,13 +1346,12 @@ without, also after a restart and after another form. A conversation that its
 agent opens (`harness::send` without a session, or the first message of one) is
 the same conversation here: the two are counted and closed together, whether the
 agent sends itself, through a queue or through a worker it calls, and the person
-is told in both. Only a new conversation of the person's starts without it. A
-conversation and its sub-agents read five
-different answers with a key or a password cut out of them, and from then on
-every such answer is held back (`private_value_repeated`); the same words
-again count once. The widgets of a conversation count apart from its agent,
-all of them together. The person is told in the conversation. A new form starts
-this count again, and so does a restart.
+is told in both. Only a new conversation of the person's starts without it. After a
+few different answers with a key or a password cut out of them, every such
+answer is held back as well (`private_value_repeated`); the same words again
+count once. The widgets of a conversation count apart from its agent, all of
+them together. The person is told in the conversation. A new form starts this
+count again, and so does a restart.
 
 All of that is for an agent that comes upon a list. It does not protect a short
 number or a word from one that sets out to find it, and the README of `secrets`

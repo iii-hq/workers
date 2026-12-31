@@ -325,8 +325,8 @@ async fn a_conversation_without_a_form_goes_on_only_while_secrets_is_away() {
 }
 
 /// A list with the value in it is held back, and the same list without it goes
-/// through: that is an answer, and fourteen of them say a number of four
-/// digits. So the first one that is held back closes the conversation to all.
+/// through: that is an answer, and a few of them say the number. So the first
+/// one that is held back closes the conversation to all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_the_first_list_held_back_every_list_is() {
     use crate::side_chat::tests::{Fake, MAIN};
@@ -793,11 +793,12 @@ async fn a_message_nobody_could_check_is_not_taken_in() {
         // Something is stored: another conversation's.
         scrub::filled(&fake.deps, "s_other");
         let send = async |failing: Option<&'static str>| {
-            let mut data = fake.data.lock().unwrap();
-            data.private = Some(KEY);
-            data.scrub_fails = failing;
-            data.calls.clear();
-            drop(data);
+            {
+                let mut data = fake.data.lock().unwrap();
+                data.private = Some(KEY);
+                data.scrub_fails = failing;
+                data.calls.clear();
+            }
             let request = serde_json::from_value(json!({ "session_id": to, "message": message,
                 "idempotency_key": "run-1", "model": "m", "provider": "p" }))
             .unwrap();

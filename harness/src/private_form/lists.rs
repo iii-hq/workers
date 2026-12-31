@@ -1,10 +1,13 @@
 //! Lists of guesses. An agent that has a worker repeat a list reads from what
 //! is cut out of it which guess was right, so a list with a value in it is held
 //! back whole. That is an answer too, while the same list without the value
-//! goes through: half by half, fourteen lists say a number of four digits. So
-//! the first list that is held back closes a conversation to all of them, with
-//! a value or without. Before it they go through as ever: a table of prices is
-//! no list of guesses because somebody has a number for a password.
+//! goes through: half by half, a few lists say the number. So the first list
+//! that is held back closes a conversation to all of them, with a value or
+//! without. Before it they go through as ever: a table of prices is no list of
+//! guesses because somebody has a number for a password.
+//!
+//! This is for an agent that comes upon a list. One that sets out to find a
+//! short number has other ways, and nothing here promises that it does not.
 //!
 //! What a conversation learned it knows for good, so it stays closed: over a
 //! restart of this worker, and when the person fills another form. A

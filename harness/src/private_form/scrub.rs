@@ -162,7 +162,7 @@ impl Held {
                  The call itself ran. Ask for less at a time."
             }
             Self::Guesses => {
-                "This answer was held back: it has ten or more things in it that look like a \
+                "This answer was held back: it has many things in it that look like a \
                  private value, so it could be a list of guesses. In this conversation such a \
                  list is held back whether a private value is in it or not. The call itself ran. \
                  Ask for fewer at a time, and use a value by its `secret://NAME`: you never need \
