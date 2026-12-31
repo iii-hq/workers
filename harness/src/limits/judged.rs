@@ -243,34 +243,79 @@ pub(super) enum By {
 
 /// The calls that `call` makes as a pipe, a batch or a shell command, and at
 /// every depth what it, or a call its payload names, puts in a queue, with those
-/// that they make there.
-pub(super) fn made(call: Called) -> Vec<Made> {
+/// that they make there. `Err`: why `call` is refused, when something queued
+/// calls a function that can't be read.
+pub(super) fn made(call: Called) -> Result<Vec<Made>, String> {
     // `by`: what makes `call`; the agent's own is judged as a step is.
-    fn gather(call: Called, by: Option<By>, depth: usize, found: &mut Vec<Made>) {
-        if depth == DEEPEST {
-            return;
-        }
+    fn gather(
+        call: Called,
+        landing: Option<&str>,
+        by: Option<By>,
+        depth: usize,
+        found: &mut Vec<Made>,
+    ) -> Result<(), String> {
         let by = match (bare(call.function_id), by) {
             (QUEUE, _) | (_, Some(By::Queue)) => Some(By::Queue),
             ("fp::pipe" | "fp::batch", by) => by,
             ("shell::exec" | "shell::exec_bg", Some(_)) if is_plain(call) => Some(By::Command),
             _ => None,
         };
+        // Of the deepest call too: only what it makes is not read any more.
+        if by == Some(By::Queue) && calls_unread(call, landing) {
+            return Err(format!(
+                "which function `{}` would call can't be read, and a queue calls only what can: \
+                 write its name in the message, or make the call from a turn",
+                call.function_id
+            ));
+        }
+        if depth == DEEPEST {
+            return Ok(());
+        }
         for inner in makes(call) {
             let call = Called {
                 function_id: &inner.function_id,
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, by, depth + 1, found);
+            gather(call, inner.landing.as_deref(), by, depth + 1, found)?;
             if let Some(by) = by.filter(|_| !inner.elsewhere) {
                 found.push(Made { inner, by });
             }
         }
+        Ok(())
     }
     let mut found = Vec::new();
-    gather(call, Some(By::Step), 0, &mut found);
-    found
+    gather(call, None, Some(By::Step), 0, &mut found)
+        .map_err(|reason| format!("{} was not called: {reason}.", call.function_id))?;
+    Ok(found)
+}
+
+/// Whether the payload of `call` leaves out which function it calls: an agent
+/// says it, or another step's result, which lands at `landing`.
+fn calls_unread(call: Called, landing: Option<&str>) -> bool {
+    let agent = |inner: &Inside| matches!(inner, Inside::Unread(AN_AGENT));
+    inside(call).iter().any(agent)
+        || landing.is_some_and(|landing| names_a_call(call.function_id, call.payload, landing))
+}
+
+/// Whether what lands at `landing` in `payload` says which function
+/// `function_id` calls.
+fn names_a_call(function_id: &str, payload: &Value, landing: &str) -> bool {
+    let mut parts = landing.splitn(3, '/').skip(1);
+    let field = parts.next().unwrap_or_default();
+    let named: &[&str] = match bare(function_id) {
+        "fp::pipe" => &["through"],
+        "fp::batch" => &["calls"],
+        "cron::schedules::create" | "cron::schedules::update" => &["target"],
+        QUEUE if field == "data" => {
+            let landing = format!("/{}", parts.next().unwrap_or_default());
+            let inner = payload["function_id"].as_str();
+            return inner.is_some_and(|id| names_a_call(id, &payload["data"], &landing));
+        }
+        QUEUE => &["function_id", "namespace"],
+        _ => return false,
+    };
+    field.is_empty() || named.contains(&field)
 }
 
 /// Whether all that `call` makes is read from its payload.

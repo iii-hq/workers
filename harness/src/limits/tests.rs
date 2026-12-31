@@ -1450,6 +1450,134 @@ async fn no_queue_calls_what_only_the_agents_own_turn_calls() {
     }
 }
 
+// Prevents: a call that nobody judged, made by a queue: a chat without this
+// conversation's limits, opened by a schedule of an agent, or a function that
+// another step's result names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_calls_a_function_that_cant_be_read() {
+    const QUEUE: &str = "engine::queue::enqueue";
+    const CREATE: &str = "cron::schedules::create";
+    const UPDATE: &str = "cron::schedules::update";
+    let (fake, mut turn) = limited().await;
+    // `function`, with the result of the step before it at `into`.
+    let after = |function: &str, payload: &Value, into: &str| {
+        let mut last = step(function, payload.clone());
+        last["into"] = json!(into);
+        pipe(&[step(LOOK, json!({})), last])
+    };
+    let message = |function: &str, data: &Value| json!({ "queue": "later", "function_id": function, "data": data });
+    let agent = json!({ "id": "x", "target": { "agent": { "prompt": "x" } } });
+    let plain = json!({ "id": "x", "target": { "function_id": SHIP, "input": {} } });
+    let ship = [step(SHIP, json!({}))];
+    let (piped, batch) = (pipe(&ship), json!({ "calls": ship }));
+    let typed = json!({ "command": format!("iii call {CREATE} --json '{agent}'") });
+
+    let mut unread: Vec<(&str, &str, Value)> = Vec::new();
+    for (unnamed, inner, data) in [
+        (CREATE, CREATE, agent.clone()),
+        (UPDATE, UPDATE, agent.clone()),
+        (CREATE, SHELL, typed),
+        (CREATE, "fp::pipe", after(CREATE, &agent, "/name")),
+        (CREATE, "fp::pipe", after(CREATE, &plain, "/target")),
+        (
+            UPDATE,
+            "fp::pipe",
+            after(UPDATE, &plain, "/target/function_id"),
+        ),
+        (
+            "fp::batch",
+            "fp::pipe",
+            after("fp::batch", &batch, "/calls"),
+        ),
+    ] {
+        let ways = queued_ways(inner, data).into_iter();
+        unread.extend(ways.map(|(queue, args)| (unnamed, queue, args)));
+    }
+    let (to_ship, to_plain) = (message(SHIP, &json!({})), message(CREATE, &plain));
+    for (unnamed, payload, into) in [
+        (QUEUE, &to_ship, "/function_id"),
+        (QUEUE, &to_ship, "/namespace"),
+        (QUEUE, &to_ship, ""),
+        (QUEUE, &message("fp::pipe", &piped), "/data"),
+        (QUEUE, &message("fp::pipe", &piped), "/data/through"),
+        (QUEUE, &message("fp::batch", &batch), "/data/calls"),
+        (QUEUE, &to_plain, "/data/target"),
+        (QUEUE, &message(QUEUE, &to_ship), "/data/function_id"),
+        (QUEUE, &message(QUEUE, &to_plain), "/data/data/target"),
+    ] {
+        unread.push((unnamed, "fp::pipe", after(QUEUE, payload, into)));
+    }
+
+    let mut read = queued_ways(CREATE, plain.clone());
+    read.extend(queued_ways(UPDATE, json!({ "id": "x", "enabled": false })));
+    read.extend(queued_ways("fp::pipe", after(CREATE, &plain, "/name")));
+    // To fetch something and queue it is normal use.
+    for (payload, into) in [
+        (&to_ship, "/data"),
+        (&to_ship, "/data/order"),
+        (&to_plain, "/data/name"),
+        (&message(QUEUE, &to_ship), "/data/data"),
+    ] {
+        read.push(("fp::pipe", after(QUEUE, payload, into)));
+    }
+
+    for functions in [
+        json!({ "allow": ["*"] }),
+        json!({ "allow": ["*"], "ask": [POST] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        let asks = turn.options.functions.as_ref().unwrap().asks();
+        for (unnamed, function, args) in &unread {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            let PreCallOutcome::Deny(reason) = &outcome else {
+                panic!("{functions} {function} {args}: {outcome:?}");
+            };
+            assert!(reason.contains(&format!("`{unnamed}`")), "{args}: {reason}");
+            assert!(reason.contains("can't be read"), "{args}: {reason}");
+        }
+        for (function, args) in &read {
+            let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+            // With `ask` lists, what another step gives is asked about, as before.
+            let passes = runs(&outcome) || (asks && held(&outcome));
+            assert!(passes, "{functions} {function} {args}: {outcome:?}");
+        }
+    }
+}
+
+// The same in a queue inside a queue, as deep as calls are read and one deeper,
+// where nothing passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_queue_in_a_queue_calls_a_function_that_cant_be_read() {
+    const QUEUE: &str = "engine::queue::enqueue";
+    const CREATE: &str = "cron::schedules::create";
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+    let after = |function: &str, payload: Value, into: &str| {
+        let mut last = step(function, payload);
+        last["into"] = json!(into);
+        pipe(&[step(LOOK, json!({})), last])
+    };
+    let agent = json!({ "target": { "agent": { "prompt": "x" } } });
+    let target = after(CREATE, json!({ "id": "x" }), "/target");
+    let name = after(QUEUE, json!({ "queue": "later" }), "/function_id");
+    for (innermost, data, passes) in [
+        (CREATE, agent, 0),
+        ("fp::pipe", target, 0),
+        ("fp::pipe", name, 0),
+        (SHIP, json!({ "id": 1 }), 4),
+    ] {
+        let (mut function, mut args) = (innermost, data);
+        for queues in 1..=5 {
+            args = json!({ "queue": "later", "function_id": function, "data": args });
+            function = QUEUE;
+            let outcome = called(&fake.deps, &turn, QUEUE, args.clone()).await;
+            let expected = [queues <= passes, queues > passes];
+            let is = [runs(&outcome), denied(&outcome)];
+            assert_eq!(is, expected, "{innermost} in {queues}: {outcome:?}");
+        }
+    }
+}
+
 // Prevents: the same, of what approval-gate denies: it is told of the call to
 // the queue alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -338,7 +338,9 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
 /// Refuse a pipe, a batch or a call to a queue that would make a call that the
 /// conversation could not make itself, with limits or without: what its policy
 /// refuses, and what only its own turn calls ([`own_turn_only`]). A queue calls
-/// it later, where approval-gate isn't asked: what that denies isn't queued.
+/// it later, where approval-gate isn't asked: what that denies isn't queued, nor
+/// is a call of a function that can't be read: an agent of a schedule, or what
+/// another step's result names.
 ///
 /// A shell command that is plainly one `iii call` is refused for what the policy
 /// denies, and not for what an allow list only doesn't name. One that can't be
@@ -354,7 +356,7 @@ pub(crate) async fn inner_calls(
     namespace: Option<&str>,
     payload: &Value,
 ) -> Result<(), String> {
-    let made = made(function_id, namespace, payload);
+    let made = made(function_id, namespace, payload)?;
     for Made { inner, by } in &made {
         let how = match by {
             By::Queue => "not from a queue",
@@ -394,7 +396,10 @@ pub(crate) fn inner_calls_refused(
     function_id: &str,
     payload: &Value,
 ) -> Option<String> {
-    refused_inside(policy, &made(function_id, None, payload))
+    match made(function_id, None, payload) {
+        Ok(made) => refused_inside(policy, &made),
+        Err(reason) => Some(reason),
+    }
 }
 
 fn refused_inside(policy: &CompiledPolicy, made: &[Made]) -> Option<String> {
@@ -411,7 +416,7 @@ fn refused_inside(policy: &CompiledPolicy, made: &[Made]) -> Option<String> {
     })
 }
 
-fn made(function_id: &str, namespace: Option<&str>, payload: &Value) -> Vec<Made> {
+fn made(function_id: &str, namespace: Option<&str>, payload: &Value) -> Result<Vec<Made>, String> {
     let namespace = &crate::clients::engine::resolve_namespace(function_id, namespace);
     judged::made(Called {
         function_id,
