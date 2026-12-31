@@ -23,6 +23,7 @@ const MOST_IN_A_SPRINT_CALL: usize = 20;
 type OwnFields = BTreeMap<String, Value>;
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     /// The project's key.
     pub project: String,
@@ -47,6 +48,7 @@ pub struct CreateRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -84,6 +86,7 @@ fn given<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, 
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TransitionRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -100,6 +103,7 @@ pub struct TransitionRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CommentRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -111,6 +115,7 @@ pub struct CommentRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct VisibleTo {
     pub kind: VisibleKind,
     pub name: String,
@@ -124,6 +129,7 @@ pub enum VisibleKind {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CommentUpdateRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -138,6 +144,7 @@ pub struct CommentUpdateRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SprintAddRequest {
     /// The sprint's id.
     pub sprint: u64,

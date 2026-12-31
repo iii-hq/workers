@@ -26,6 +26,7 @@ const COMMENT: usize = 8_000;
 const MOST_JQL: usize = 4_000;
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchRequest {
     /// Jira's query language, e.g. `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`. Jira
     /// refuses one without any condition.
@@ -39,6 +40,7 @@ pub struct SearchRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IssueRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -48,6 +50,7 @@ pub struct IssueRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CommentsRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
@@ -59,6 +62,7 @@ pub struct CommentsRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PeopleRequest {
     /// A part of the name.
     pub query: String,
@@ -68,6 +72,7 @@ pub struct PeopleRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectsRequest {
     /// A part of the name or the key. All without it.
     pub query: Option<String>,
@@ -77,6 +82,7 @@ pub struct ProjectsRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FieldsRequest {
     /// The project's key.
     pub project: String,
@@ -86,6 +92,7 @@ pub struct FieldsRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BoardsRequest {
     /// Only boards of this project, by its key.
     pub project: Option<String>,
@@ -95,6 +102,7 @@ pub struct BoardsRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SprintsRequest {
     /// The board's id.
     pub board: u64,

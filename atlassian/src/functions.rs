@@ -23,6 +23,7 @@ use crate::jira::writes::{
     SprintAddRequest, SprintChanged, TransitionRequest, UpdateRequest,
 };
 use crate::status::{self, Status};
+use crate::text::quoted;
 
 pub mod ids {
     pub const STATUS: &str = "atlassian::status";
@@ -58,6 +59,7 @@ impl Ctx {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Nothing {}
 
 struct About {
@@ -330,27 +332,104 @@ where
     );
 }
 
-/// Never quotes the payload: only a missing field is named.
+/// A field it doesn't know is refused, not dropped: with a misspelled `visible_to` everybody could read the comment.
+/// The error names the field and never quotes a value.
 fn read_request<T: DeserializeOwned>(payload: Value) -> Res<T> {
-    let payload = match payload {
+    let mut payload = match payload {
         Value::Null => json!({}),
         payload => payload,
     };
-    serde_json::from_value(payload).map_err(|error| {
-        let text = error.to_string();
+    if let Some(fields) = payload.as_object_mut() {
+        // The engine adds it to every call.
+        fields.remove("_caller_worker_id");
+    }
+    serde_path_to_error::deserialize(payload).map_err(|error| {
+        let at = error.path().to_string();
+        let text = error.inner().to_string();
+        // serde's own words can quote a value, so only names of fields are taken from them.
         let missing = text
             .strip_prefix("missing field `")
-            .and_then(|rest| rest.split('`').next());
-        Failure::new(
-            codes::INVALID_REQUEST,
-            match missing {
-                Some(field) => format!("missing field `{field}`"),
-                None => "the request does not match the function's schema".to_owned(),
-            },
-        )
+            .and_then(|rest| rest.split_once('`'));
+        // What comes after the name is serde's. The name is the caller's and can hold anything.
+        let unknown = text.strip_prefix("unknown field `").and_then(|rest| {
+            let end = rest
+                .rfind("`, expected ")
+                .or_else(|| rest.rfind("`, there are no fields"))?;
+            Some((&rest[..end], &rest[end + 1..]))
+        });
+        let message = if let Some((field, _)) = missing {
+            match at.as_str() {
+                "." => format!("missing field `{field}`"),
+                at => format!("missing field `{field}` in `{at}`"),
+            }
+        } else if let Some((field, known)) = unknown {
+            format!("unknown field {}{known}", quoted(field))
+        } else {
+            match at.as_str() {
+                "." => "the request does not match the function's schema".to_owned(),
+                at => format!("`{at}` does not match the function's schema"),
+            }
+        };
+        Failure::new(codes::INVALID_REQUEST, message)
     })
 }
 
 fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused<T: DeserializeOwned>(payload: Value) -> String {
+        let failure = read_request::<T>(payload).err().expect("refused");
+        assert_eq!(failure.code, codes::INVALID_REQUEST);
+        failure.message
+    }
+
+    #[test]
+    fn a_misspelled_field_is_refused_by_name() {
+        let comment = |field: &str| json!({ "issue": "WEB-1", "body": "x", field: { "kind": "role", "name": "Developers" } });
+        assert!(read_request::<CommentRequest>(comment("visible_to")).is_ok());
+        let said = refused::<CommentRequest>(comment("visibility"));
+        assert!(
+            said.starts_with("unknown field \"visibility\", expected"),
+            "{said}"
+        );
+        assert!(said.contains("`visible_to`"), "{said}");
+        let inside = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "role", "name": "a", "id": 1 } });
+        assert!(refused::<CommentRequest>(inside).starts_with("unknown field \"id\""));
+        assert!(refused::<Nothing>(json!({ "site": "x" })).starts_with("unknown field \"site\""));
+    }
+
+    #[test]
+    fn what_the_engine_adds_is_no_unknown_field() {
+        let added = json!({ "issue": "WEB-1", "_caller_worker_id": "w" });
+        assert!(read_request::<IssueRequest>(added).is_ok());
+        assert!(read_request::<Nothing>(json!({ "_caller_worker_id": "w" })).is_ok());
+        assert!(read_request::<Nothing>(Value::Null).is_ok());
+    }
+
+    #[test]
+    fn an_error_names_the_field_and_no_value() {
+        assert_eq!(refused::<IssueRequest>(json!({})), "missing field `issue`");
+        let inside = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "role" } });
+        assert_eq!(
+            refused::<CommentRequest>(inside),
+            "missing field `name` in `visible_to`"
+        );
+        let wrong = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "SECRET", "name": "a" } });
+        let said = refused::<CommentRequest>(wrong);
+        assert!(
+            said.contains("`visible_to.kind`") && !said.contains("SECRET"),
+            "{said}"
+        );
+        let said = refused::<IssueRequest>(json!({ "issue": ["SECRET"] }));
+        assert_eq!(said, "`issue` does not match the function's schema");
+        // A name with signs of its own is cut like any other.
+        let long = format!("a`, expected `b\n{}", "x".repeat(500));
+        let said = refused::<IssueRequest>(json!({ "issue": "WEB-1", long: 1 }));
+        assert!(said.len() < 200 && !said.contains('\n'), "{said}");
+    }
 }
