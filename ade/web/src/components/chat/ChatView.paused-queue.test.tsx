@@ -696,6 +696,10 @@ it('an edit that is sent anew goes back to its place', async () => {
   queue = [first, second, third]
   await act(async () => ring())
   await pass()
+  removeQueued.mockImplementationOnce(async () => {
+    queue = [second, third]
+    return true
+  })
   // Gone meanwhile: the next one marks the place.
   moveQueued.mockResolvedValueOnce(false)
   await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))

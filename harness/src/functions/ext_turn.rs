@@ -2340,7 +2340,7 @@ pub async fn report(
     })
 }
 
-/// The agent has read these. One nobody knew that of ([`crate::steered::may_have`]) is in the
+/// The agent has read these. One nobody knew that of ([`crate::steered::offered`]) is in the
 /// chat now, as the agent got it, and does not wait in the queue any more, held or let go. It
 /// cannot be edited meanwhile. The caller holds the session lock.
 async fn confirmed(

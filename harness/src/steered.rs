@@ -216,6 +216,8 @@ pub(crate) fn offered<'a>(
     })
 }
 
+/// Kept as it was given, for when the worker says that the agent has read it ([`given`]): by
+/// then the person can have changed what waits in the queue, or let it go.
 fn given_row(turn_id: &str, entry_id: &str, given: Given) -> Row {
     Row {
         entry_id: entry_id.into(),
@@ -250,26 +252,7 @@ pub(crate) fn refused<'a>(
     })
 }
 
-/// The worker can have the message, and did not say so or the chat could not write it down.
-/// Kept as it was given, for when the worker says that the agent has read it ([`given`]): by
-/// then the person can have changed what waits in the queue, or let it go. Best effort. The
-/// caller holds the session lock.
-pub(crate) fn may_have<'a>(
-    deps: &'a Deps,
-    session_id: &'a str,
-    turn_id: &'a str,
-    entry_id: &'a str,
-    given: Given,
-) -> BoxFuture<'a, ()> {
-    Box::pin(async move {
-        let row = given_row(turn_id, entry_id, given);
-        if let Err(error) = note(deps, session_id, row).await {
-            tracing::warn!(session_id, entry_id, %error, "could not note a message the agent may have");
-        }
-    })
-}
-
-/// The agent has read a message nobody knew that of ([`may_have`]). Fails when that can't be
+/// The agent has read a message nobody knew that of ([`offered`]). Fails when that can't be
 /// written down: the worker says it again then. The caller holds the session lock.
 pub(crate) fn confirmed<'a>(
     deps: &'a Deps,
@@ -291,7 +274,7 @@ pub(crate) fn confirmed<'a>(
     })
 }
 
-/// Those of `entry_ids` that nobody knew the agent had ([`may_have`]).
+/// Those of `entry_ids` that nobody knew the agent had ([`offered`]).
 pub(crate) fn given<'a>(
     deps: &'a Deps,
     session_id: &'a str,
