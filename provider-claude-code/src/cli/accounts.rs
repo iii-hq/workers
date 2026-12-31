@@ -5205,6 +5205,7 @@ esac
             w.with("c1", |s| {
                 s.failure = Some(Failure::Api {
                     message: NOT_LOGGED_IN.into(),
+                    code: SIGN_IN_CODE,
                 })
             });
             // The harness hands it over while tmux is asked where to sign in.
