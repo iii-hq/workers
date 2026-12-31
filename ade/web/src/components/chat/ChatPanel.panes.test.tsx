@@ -686,6 +686,17 @@ describe('a reload', () => {
       expect(shownIn('tab-a:pane-1')).toBe('draft')
     })
 
+    it('starts a draft even when the other pane has a live chat', async () => {
+      await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+      await press('pane-2')
+      await arrive([conversation('chat-b')])
+      expect(globalActive).toBe('chat-b')
+      expect(host.textContent).toContain('What was said')
+      await newChat()
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    })
+
     it('never takes the place of a chat somebody writes in', async () => {
       const late = savedChats
       savedChats = null
@@ -766,8 +777,9 @@ describe('ChatPanel in workspace panes', () => {
     resetChatPanesForTest()
     root = createRoot(host)
 
-    // A list that is empty at first, as on every page that was just loaded.
-    await reload({ 'pane-1': 'chat-c' }, localStorage.getItem('active') ?? '')
+    // Another tab changed the active chat. Only the pane remembers this one.
+    localStorage.setItem('active', 'chat-b')
+    await showPanes(['pane-1'])
     await arrive()
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')

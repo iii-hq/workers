@@ -249,6 +249,7 @@ export function ConversationsProvider({
     loading: api.conversationsLoading,
     failed: Boolean(api.conversationsError),
     conversations: api.conversations,
+    directory: api.directory,
   })
   const savedChats = useSavedChats({
     copy: shownCopy,

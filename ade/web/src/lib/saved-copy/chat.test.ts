@@ -114,6 +114,21 @@ describe('what is kept of a chat', () => {
     expect(performance.now() - from).toBeLessThan(500)
   })
 
+  it('is quick on one line with many different tags', () => {
+    const page = Array.from({ length: 20_000 }, (_, n) => `<item${n}>`).join('')
+    const from = performance.now()
+    expect(typedText(page)).toBe(page)
+    expect(performance.now() - from).toBeLessThan(500)
+  })
+
+  it('uses the last exact closing tag and the first matching block', () => {
+    expect(typedText('See <A>\n</a> and <A:x>\n</A:x>')).toBe(
+      'See <A>\n</a> and …',
+    )
+    expect(typedText('See <a>one</a>\n<b>two\n</b></a>')).toBe('See …')
+    expect(typedText('See\n<a>one</a>\n')).toBe('See\n<a>one</a>')
+  })
+
   it('leaves out a reply that was stopped, failed or never finished', () => {
     const reply = (extra: object) =>
       message({ role: 'assistant', content: 'half a', ...extra })

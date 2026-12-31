@@ -884,7 +884,7 @@ export function ChatPanel({
             }
             onBack={narrow ? handleBack : undefined}
             onClose={onRequestClose}
-            onNewChat={keepStandIn}
+            onNewChat={openNewChat}
           />
         ) : showChat && displayedConversation ? (
           <ChatView

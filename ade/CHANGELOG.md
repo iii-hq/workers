@@ -87,7 +87,8 @@
   Keys and passwords with a known shape are masked in the titles.
   Another project on the same address never shows it; one ADE folder whose engine address leads
   to another engine counts as the same project until that engine answers. Settings › General ›
-  "Last chats while connecting" turns it off and deletes it.
+  "Last chats while connecting" turns it off and deletes it. If the browser cannot save
+  the change, the switch stays on and says so.
 - **The chat you were in is there to read at once after a reload**, marked "saved 5m", until it has
   loaded. The browser keeps the last 30 messages of the last ten chats for up to 7 days: what was
   typed and what was answered, as text, never calls, their results, files or pictures. Keys and

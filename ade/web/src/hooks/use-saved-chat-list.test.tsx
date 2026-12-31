@@ -36,7 +36,13 @@ import { type SavedChatList, useSavedChatList } from './use-saved-chat-list'
 
 type Props = Parameters<typeof useSavedChatList>[0]
 
-type Shown = Omit<Props, 'conversations'> & Partial<Props>
+type Shown = Omit<Props, 'conversations' | 'directory'> & Partial<Props>
+
+const directoryOf = (chats: Conversation[], hasMore = false) => ({
+  ids: new Set(chats.map((chat) => chat.id)),
+  hasMore,
+  excluded: new Set<string>(),
+})
 
 function mount() {
   const result: { current: SavedChatList | null } = { current: null }
@@ -48,7 +54,15 @@ function mount() {
   // The same array every time, as the store hands it out.
   const none: Conversation[] = []
   const show = (props: Shown) =>
-    act(async () => root.render(<Probe conversations={none} {...props} />))
+    act(async () =>
+      root.render(
+        <Probe
+          conversations={none}
+          directory={directoryOf(props.conversations ?? none)}
+          {...props}
+        />,
+      ),
+    )
   return { result, show, unmount: () => act(async () => root.unmount()) }
 }
 
@@ -141,6 +155,44 @@ it('shows nothing that comes after the answer, a reconnect later neither', async
   }
 })
 
+it('hands the chat its copy even when the live list answers first', async () => {
+  const onCopy = vi.fn()
+  const readList = vi.spyOn(copy, 'readList')
+  let give!: (value: SavedCopy) => void
+  current.copy = new Promise<SavedCopy>((resolve) => {
+    give = resolve
+  })
+  const { show, result, unmount } = mount()
+  await show({ ...loading, onCopy })
+  await show({ ...answered, onCopy })
+  await act(async () => give(copy))
+  expect(onCopy).toHaveBeenCalledExactlyOnceWith(copy)
+  expect(readList).not.toHaveBeenCalled()
+  expect(result.current).toBeNull()
+  await unmount()
+})
+
+it('ignores copy answers from a previous connection or after unmount', async () => {
+  const onCopy = vi.fn()
+  let give!: (value: SavedCopy) => void
+  current.copy = new Promise<SavedCopy>((resolve) => {
+    give = resolve
+  })
+  const { show, unmount } = mount()
+  await show({ ...loading, onCopy })
+  current.copy = null
+  await show({ ...loading, onCopy, connectionState: 'reconnecting' })
+  await act(async () => give(copy))
+  expect(onCopy).toHaveBeenCalledExactlyOnceWith(null)
+  current.copy = new Promise<SavedCopy>((resolve) => {
+    give = resolve
+  })
+  await show({ ...loading, onCopy })
+  await unmount()
+  await act(async () => give(copy))
+  expect(onCopy).toHaveBeenCalledTimes(1)
+})
+
 it('takes no missing session-manager for an empty list', async () => {
   await save([chat('a')])
   const { show } = mount()
@@ -149,6 +201,52 @@ it('takes no missing session-manager for an empty list', async () => {
   await show(answered)
   await settle(5_000)
   expect((await copy.readList())?.value).toHaveLength(1)
+})
+
+it('drops retained rows and their text on the next complete answer', async () => {
+  const gone = Array.from({ length: 51 }, (_, n) => chat(`gone-${n}`))
+  const live = [chat('here')]
+  await save([...gone, ...live])
+  await copy.writeChat('gone-50', ['old'], Date.now())
+  const { show, unmount } = mount()
+  await show(loading)
+  await show({
+    ...answered,
+    conversations: [gone[50], ...live],
+    directory: directoryOf(live),
+  })
+  await settle()
+  expect((await copy.readList())?.value.map((row) => row.session_id)).toEqual([
+    'here',
+  ])
+  expect(await copy.readChat('gone-50')).toBeNull()
+  await unmount()
+})
+
+it('waits for older pages before dropping a chat outside the saved 200 rows', async () => {
+  const older = chat('older', { updatedAt: 1 })
+  const gone = chat('gone')
+  const archived = chat('archived')
+  await save([older, gone, archived])
+  for (const { id } of [older, gone, archived]) {
+    await copy.writeChat(id, [id], Date.now())
+  }
+  const first = Array.from({ length: 200 }, (_, n) => chat(`new-${n}`))
+  const { show, unmount } = mount()
+  await show(loading)
+  const partial = directoryOf(first, true)
+  partial.excluded.add('archived')
+  await show({ ...answered, conversations: first, directory: partial })
+  await settle()
+  expect(await copy.readChat('archived')).toBeNull()
+  expect((await copy.readChat('gone'))?.value).toEqual(['gone'])
+  expect((await copy.readChat('older'))?.value).toEqual(['older'])
+  const all = [...first, older]
+  await show({ ...answered, conversations: all, directory: directoryOf(all) })
+  await settle(2_000)
+  expect(await copy.readChat('gone')).toBeNull()
+  expect((await copy.readChat('older'))?.value).toEqual(['older'])
+  await unmount()
 })
 
 it('saves right after the answer, and goes on while a reply streams', async () => {

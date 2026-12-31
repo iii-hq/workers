@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import {
   isSavedCopyInDoubt,
@@ -16,7 +16,10 @@ import {
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
 import type { SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
-import { conversationFromMeta } from './use-conversations'
+import {
+  conversationFromMeta,
+  type SessionDirectory,
+} from './use-conversations'
 
 /** At most this often: a reply that streams changes its chat all the time. */
 const SAVE_EVERY_MS = 2_000
@@ -43,6 +46,7 @@ export function useSavedChatList({
   loading,
   failed,
   conversations,
+  directory,
   onCopy,
 }: {
   /** On an engine with a session-manager. */
@@ -52,6 +56,7 @@ export function useSavedChatList({
   /** The list could not be read: what is on screen is not the engine's list. */
   failed: boolean
   conversations: readonly Conversation[]
+  directory: SessionDirectory
   /** The copy that may be shown, each time the address was asked. */
   onCopy?: (copy: SavedCopy | null) => void
 }): { saved: SavedChatList | null; answered: boolean } {
@@ -72,12 +77,14 @@ export function useSavedChatList({
   }, [enabled])
 
   const waiting = enabled && !answeredOnce
+  // The sidebar can finish waiting while the open chat still needs its copy.
+  const stillWaiting = useEffectEvent(() => waiting)
   useEffect(() => onSavedCopyInDoubt(() => setSaved(null)), [])
   useEffect(() => {
-    if (!waiting) return
     // Turned off, the copy is gone, also from here.
-    if (!on) {
+    if (!enabled || !on) {
       setSaved(null)
+      onCopy?.(null)
       return
     }
     // Every change of the connection may be another project's doing: the copy
@@ -86,11 +93,12 @@ export function useSavedChatList({
     let active = true
     savedCopyToShow()
       .then((copy) => {
-        if (active) onCopy?.(copy)
-        return copy?.readList<SavedListRow>()
+        if (!active) return
+        onCopy?.(copy)
+        if (stillWaiting()) return copy?.readList<SavedListRow>()
       })
       .then((list) => {
-        if (!active) return
+        if (!active || !stillWaiting()) return
         setSaved(
           // It may have come in doubt while this was read.
           list && !isSavedCopyInDoubt()
@@ -108,13 +116,14 @@ export function useSavedChatList({
     return () => {
       active = false
     }
-  }, [waiting, on, connectionState, onCopy])
+  }, [enabled, on, connectionState, onCopy])
 
-  const latest = useRef(conversations)
+  const latest = useRef({ conversations, directory })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSave = useRef({
     at: Number.NEGATIVE_INFINITY,
     rows: '',
+    ids: null as ReadonlySet<string> | null,
     failures: 0,
   })
   useEffect(() => {
@@ -128,7 +137,7 @@ export function useSavedChatList({
   }, [on, connectionState])
   useEffect(() => {
     void connectionState
-    latest.current = conversations
+    latest.current = { conversations, directory }
     if (!on || !answered || timer.current) return
     const since = Date.now() - lastSave.current.at
     const every =
@@ -136,19 +145,30 @@ export function useSavedChatList({
     const wait = since >= 0 ? Math.max(0, every - since) : 0
     timer.current = setTimeout(() => {
       timer.current = null
-      const rows = savedListRows(latest.current)
-      const text = JSON.stringify(rows)
+      const { ids, hasMore, excluded } = latest.current.directory
+      const listed = (id: string) => ids.has(id) && !excluded.has(id)
+      const rows = savedListRows(
+        latest.current.conversations.filter((chat) => listed(chat.id)),
+      )
+      // A last page may change which chats to keep without changing the top 200.
+      const text = JSON.stringify([rows, hasMore, [...excluded]])
       const now = Date.now()
       lastSave.current.at = now
-      if (text === lastSave.current.rows) return
+      if (text === lastSave.current.rows && ids === lastSave.current.ids) return
       // Said before it is stored: rows that change back meanwhile are news.
       lastSave.current.rows = text
-      void writeSavedCopy((copy) => copy.writeList(rows, now)).then((done) => {
-        lastSave.current.failures = done ? 0 : lastSave.current.failures + 1
-        if (!done && lastSave.current.rows === text) lastSave.current.rows = ''
-      })
+      lastSave.current.ids = ids
+      const keepChat = (id: string) =>
+        hasMore ? !excluded.has(id) : listed(id)
+      void writeSavedCopy((copy) => copy.writeList(rows, now, keepChat)).then(
+        (done) => {
+          lastSave.current.failures = done ? 0 : lastSave.current.failures + 1
+          if (!done && lastSave.current.rows === text)
+            lastSave.current.rows = ''
+        },
+      )
     }, wait)
-  }, [on, answered, connectionState, conversations])
+  }, [on, answered, connectionState, conversations, directory])
   useEffect(() => {
     // An answer that is taken back was somebody's who is gone.
     if (answered || !timer.current) return

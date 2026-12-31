@@ -23,7 +23,7 @@ const VALUES = 'values'
 const ENGINE_KEY = 'engine'
 
 export const SAVED_COPY_LIMITS = {
-  /** The list, and each chat, as JSON. */
+  /** The list, and each chat, in bytes of UTF-8 JSON. */
   length: 256 * 1024,
   /** The chats that were on screen last. */
   chats: 10,
@@ -50,7 +50,11 @@ export interface SavedCopy {
   readList<T extends SavedRow>(): Promise<Saved<T[]> | null>
   /** `value` as of `savedAt`; an older one never replaces a newer one. `false`
    *  when the browser could not store it. */
-  writeList(rows: readonly SavedRow[], savedAt: number): Promise<boolean>
+  writeList(
+    rows: readonly SavedRow[],
+    savedAt: number,
+    keepChat?: (id: string) => boolean,
+  ): Promise<boolean>
   /** Current chats and their revisions, without reading their text. */
   chatRevisions(): Promise<ReadonlyMap<string, number | undefined>>
   readChat<T>(sessionId: string): Promise<Saved<T[]> | null>
@@ -183,7 +187,7 @@ export function openSavedCopy(
         if (!record || !value || !current(record)) return null
         return { value, savedAt: record.savedAt }
       }),
-    writeList: (rows, savedAt) =>
+    writeList: (rows, savedAt, keepChat) =>
       run('readwrite', false, async (stores) => {
         await claim(stores)
         const records: IndexRecord[] = await answer(stores.index.getAll())
@@ -195,14 +199,17 @@ export function openSavedCopy(
             stores.index.delete(key)
         }
         const kept = rows.filter((row) => !gone.has(deletedKey(row.session_id)))
-        // What the engine no longer lists was deleted or archived elsewhere.
+        // The saved rows may cover only the first page of the directory.
+        const listed = new Set(kept.map((row) => row.session_id))
         await keepChats(
           stores,
           records,
-          new Set(kept.map((row) => chatKey(row.session_id))),
+          (id) =>
+            !gone.has(deletedKey(id)) &&
+            (keepChat ? keepChat(id) : listed.has(id)),
         )
         // Too long to keep: better none than one that is out of date.
-        if (JSON.stringify(kept).length > SAVED_COPY_LIMITS.length) {
+        if (jsonBytes(kept) > SAVED_COPY_LIMITS.length) {
           stores.values.delete(LIST_KEY)
           stores.index.delete(LIST_KEY)
           return true
@@ -320,12 +327,17 @@ function remembered(records: readonly IndexRecord[]): ReadonlySet<string> {
   )
 }
 
+const encoder = new TextEncoder()
+const jsonBytes = (value: unknown) =>
+  encoder.encode(JSON.stringify(value)).byteLength
+
 /** As many of the last messages as may be kept of one chat. */
 function lastThatFit(messages: readonly unknown[]): unknown[] {
   let length = 2
   let from = messages.length
   while (from > 0) {
-    length += JSON.stringify(messages[from - 1]).length + 1
+    if (from < messages.length) length++ // comma
+    length += jsonBytes(messages[from - 1])
     if (length > SAVED_COPY_LIMITS.length) break
     from--
   }
@@ -339,12 +351,15 @@ function lastThatFit(messages: readonly unknown[]): unknown[] {
 async function keepChats(
   stores: Stores,
   records: readonly IndexRecord[],
-  listed?: ReadonlySet<string>,
+  listed?: (id: string) => boolean,
 ): Promise<void> {
   const chats = records.filter((record) => record.key.startsWith(CHAT))
   const kept = new Set(
     chats
-      .filter((record) => current(record) && (listed?.has(record.key) ?? true))
+      .filter(
+        (record) =>
+          current(record) && (listed?.(record.key.slice(CHAT.length)) ?? true),
+      )
       .sort((a, b) => b.savedAt - a.savedAt)
       .slice(0, SAVED_COPY_LIMITS.chats)
       .map((record) => record.key),

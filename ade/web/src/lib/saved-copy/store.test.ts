@@ -105,6 +105,19 @@ describe('the saved copy', () => {
     expect(await copy.readList()).toBeNull()
   })
 
+  it('counts the UTF-8 bytes of list titles', async () => {
+    const copy = openSavedCopy('garden', memoryIndexedDb().factory)
+    const rows = (letter: string) =>
+      Array.from({ length: 200 }, (_, n) => ({
+        session_id: String(n),
+        title: letter.repeat(900),
+      }))
+    await copy.writeList(rows('a'), NOW - 1)
+    expect((await copy.readList())?.value).toHaveLength(200)
+    await copy.writeList(rows('水'), NOW)
+    expect(await copy.readList()).toBeNull()
+  })
+
   it('remembers the chats that were deleted last, up to the limit', async () => {
     const memory = memoryIndexedDb()
     const copy = openSavedCopy('garden', memory.factory)
@@ -246,6 +259,20 @@ describe('the last chats', () => {
 
     // Not even the last one fits: no older copy in its place.
     await copy.writeChat('a', [said(half + half)], NOW + 0)
+    expect(await copy.readChat('a')).toBeNull()
+  })
+
+  it('keeps the newest messages that fit in UTF-8, including an exact fit', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    const large = '水'.repeat(50_000)
+    await copy.writeChat('a', [said(large), said(large), said('end')], NOW)
+    expect(texts(await copy.readChat('a'))).toEqual([large, 'end'])
+
+    const room = SAVED_COPY_LIMITS.length - JSON.stringify([said('')]).length
+    const exact = 'x'.repeat(room)
+    await copy.writeChat('a', [said(exact)], NOW)
+    expect(texts(await copy.readChat('a'))).toEqual([exact])
+    await copy.writeChat('a', [said('水'.repeat(100_000))], NOW)
     expect(await copy.readChat('a')).toBeNull()
   })
 

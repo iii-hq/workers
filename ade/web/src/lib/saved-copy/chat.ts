@@ -55,6 +55,7 @@ function kept(
 }
 
 const TAG = /<([a-z][\w:-]*)(?=[\s>])/gi
+const CLOSE_OR_NEWLINE = /<\/([a-z][\w:-]*)>|\n/gi
 /** A picture written into the text itself. */
 const DATA_URL = /data:[^\s,)"']*,[^\s)"']+/gi
 
@@ -66,13 +67,17 @@ const DATA_URL = /data:[^\s,)"']*,[^\s)"']+/gi
  * nobody wrote.
  */
 export function typedText(content: string): string {
-  const closes = new Map<string, number>()
+  // An opening tag starts a block if it precedes the last newline before
+  // its last matching close. Keep the original case of each name.
+  const newlineBeforeClose = new Map<string, number>()
+  let newline = -1
+  for (const match of content.matchAll(CLOSE_OR_NEWLINE)) {
+    if (match[1]) newlineBeforeClose.set(match[1], newline)
+    else newline = match.index
+  }
   for (const match of content.matchAll(TAG)) {
     const tag = match[1]
-    if (!closes.has(tag)) closes.set(tag, content.lastIndexOf(`</${tag}>`))
-    const close = closes.get(tag) ?? -1
-    const line = content.indexOf('\n', match.index)
-    const block = close > match.index && line >= 0 && line < close
+    const block = (newlineBeforeClose.get(tag) ?? -1) > match.index
     if (!block && !INJECTED_TAGS.has(tag.toLowerCase())) continue
     const before = content.slice(0, match.index).trimEnd()
     return before && `${before} …`
