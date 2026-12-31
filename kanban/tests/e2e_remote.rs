@@ -1400,12 +1400,12 @@ async fn the_board_knows_whose_agent_wrote() {
     assert!(asked(&ana, "s-clara").await.is_null());
     let about = asked(&ana, "s-1").await;
     assert_eq!(about["params"]["project"]["board"], "team", "{about}");
-    let kept = std::fs::read_to_string(ana.folder.path().join("data/team-sessions.json")).unwrap();
-    assert!(kept.contains("s-1") && !kept.contains("s-clara"), "{kept}");
-    // To read there leaves nothing behind either.
     let read = ana.call("kanban::ticket::get", json!({ "id": "TEAM-1" }));
     run_with_baggage(&[(SESSION_KEY, "s-reads")], read).await;
-    assert!(asked(&ana, "s-reads").await.is_null());
+    let kept = std::fs::read_to_string(ana.folder.path().join("data/team-sessions.json"));
+    let kept: Value = serde_json::from_str(&kept.unwrap()).unwrap();
+    let wrote: Vec<_> = kept.as_object().unwrap().values().collect();
+    assert_eq!(wrote, [&json!(["s-1"])], "only who wrote there");
     // What only says it is that conversation moves nothing of it, on either board.
     let mut said = title("Said");
     said["session_id"] = json!("s-1");
