@@ -30,8 +30,12 @@ pub struct StepsReadOutput {
 
 /// How long an act waits to know where it is, when the page is busy.
 const WHERE: Duration = Duration::from_millis(250);
-/// How long it waits for the name after it is done: no longer than for the page.
-const NAME: Duration = Duration::from_millis(400);
+/// How long its answer waits for the name, once the act is done. A name takes a few
+/// milliseconds; the first in a large page, or one while the page is busy, a tenth
+/// of a second.
+const NAME: Duration = Duration::from_millis(150);
+/// The same where the answer waits for the page to settle: as long as for that.
+const NAME_AS_IT_SETTLES: Duration = Duration::from_millis(400);
 
 /// Most that is asked for to know what a name is made of: an element has one label
 /// or two.
@@ -110,8 +114,9 @@ async fn focused(session: &Session) -> Option<BackendNodeId> {
     node
 }
 
-/// Ask Chromium, once the act is done: the first time in a page takes it a while.
-pub(super) async fn name(session: &Session, pointed: Pointed, act: &Act) {
+/// Ask Chromium, once the act is done. A name that takes longer is not told.
+pub(super) async fn name(session: &Session, pointed: Pointed, act: &Act, settles: bool) {
+    let limit = if settles { NAME_AS_IT_SETTLES } else { NAME };
     let named = async {
         let node = match pointed {
             Pointed::Node(node) => node,
@@ -119,7 +124,7 @@ pub(super) async fn name(session: &Session, pointed: Pointed, act: &Act) {
         };
         name_node(session, node).await
     };
-    if let Ok(Some(element)) = timeout(patient(NAME), named).await {
+    if let Ok(Some(element)) = timeout(patient(limit), named).await {
         act.is_on(element);
     }
 }

@@ -1930,7 +1930,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 /// One `browser::act` action; shared with `browser::run`. Page handles the
 /// action takes are released before it returns. `step`: an agent's, which has
-/// its name by then.
+/// its name by then, or is told without one. That is asked for once the act is
+/// done, and the answer waits for it: a few milliseconds (`steps::NAME`).
 async fn perform(
     session: &Session,
     req: &act::ActInput,
@@ -1952,16 +1953,16 @@ async fn perform(
     let done = perform_in(session, req, &group).await;
     // A picture of the page waits for the act alone, not for what follows.
     drop(acting);
+    let acts = matches!(req.action.as_str(), "click" | "type" | "select" | "press");
+    let settles = acts && done.is_ok();
     let settled = async {
-        match req.action.as_str() {
-            "type" if done.is_ok() => settle(session, true).await,
-            "click" | "select" | "press" if done.is_ok() => settle(session, false).await,
-            _ => {}
+        if settles {
+            settle(session, req.action == "type").await;
         }
     };
     let named = async {
         if let (Some(step), Some(pointed)) = (step, pointed) {
-            steps::name(session, pointed, step).await;
+            steps::name(session, pointed, step, settles).await;
         }
     };
     tokio::join!(settled, named);
@@ -3832,7 +3833,7 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map_err(|error| handler_err(format!("attach upload files failed: {error}")))?;
                 if let Some(step) = step {
                     let input = steps::Pointed::Node(described.node.backend_node_id);
-                    steps::name(&session, input, &step).await;
+                    steps::name(&session, input, &step, false).await;
                 }
                 session.touch();
                 Ok::<_, Error>(upload::UploadOutput {

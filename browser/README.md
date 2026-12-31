@@ -2012,6 +2012,10 @@ in a tab. Nobody passes them: they are made from the act itself.
   a name are told without it: that is what somebody chose or wrote. So is a link
   or a button in an editor, and all that has a field in its label, as the
   checkbox of "Other: ____": what is typed there would be in its name.
+- **When:** a name that the worker doesn't have from a snapshot or from
+  `browser::elements` is asked for once the act is done. The answer to the act
+  waits for it, for a few milliseconds and 150 at most, or 400 where it waits for
+  the page to settle. A name that takes longer is not told.
 - **In a row**, writes are one step ("Wrote in “Email” and “Full name”", then
   "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
   whoever shows it changes the line that is there. After 50 fields the next write
