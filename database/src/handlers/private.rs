@@ -28,15 +28,16 @@ pub const CHECK_ID: &str = "database::checkPrivateConnection";
 pub const ADD_ID: &str = "database::addPrivateConnection";
 
 /// What the form asks for, by field id.
-const FIELDS: &str = "a database's form has the fields `server` (text, `host` or `host:port`), \
-     `database` (text), `user` (text) and `password` (secret), and `driver` (text, `postgres` or \
-     `mysql`) when it is not PostgreSQL";
+const FIELDS: &str = "a database's form has the fields `server` (`host` or `host:port`, after \
+     `mysql://` when it is not PostgreSQL), `database`, `user` and `password`";
 const CHECK_MS: u64 = 15_000;
 
 /// The form as an agent, or Settings, asks for it.
 fn fields() -> Value {
     json!([
-        { "id": "server", "label": "Server", "kind": "text", "hint": "db.example.com or db.example.com:5432" },
+        // The password goes to whatever is typed here, so the form says it.
+        { "id": "server", "label": "Server", "kind": "text", "destination": true,
+          "hint": "db.example.com:5432, or mysql://db.example.com" },
         { "id": "database", "label": "Database", "kind": "text" },
         { "id": "user", "label": "User", "kind": "text" },
         { "id": "password", "label": "Password", "kind": "secret" },
@@ -104,15 +105,18 @@ fn entry(fields: &Map<String, Value>) -> Result<Value, CheckResp> {
             None,
         ));
     }
-    let driver = match text("driver").to_ascii_lowercase().as_str() {
-        "" | "postgres" | "postgresql" => "postgres",
-        "mysql" | "mariadb" => "mysql",
-        _ => {
-            return Err(CheckResp::refused(
-                "Write postgres or mysql.",
-                Some("driver"),
-            ));
-        }
+    let (driver, server) = match server.split_once("://") {
+        None => ("postgres", server.as_str()),
+        Some((driver, server)) => match driver.to_ascii_lowercase().as_str() {
+            "postgres" | "postgresql" => ("postgres", server),
+            "mysql" | "mariadb" => ("mysql", server),
+            _ => {
+                return Err(CheckResp::refused(
+                    "A server starts with postgres:// or mysql://.",
+                    Some("server"),
+                ));
+            }
+        },
     };
     let no_server = || CheckResp::refused("Write a server, or a server:port.", Some("server"));
     // The url crate reads `host`, `host:port` and `[::1]:port` alike.
@@ -272,10 +276,10 @@ pub fn register(iii: &Arc<IIIClient>, state: &AppState) {
         })
         .description(
             "Add a database a person described in a private form, whose password stays in the \
-             vault. First ask with secrets::form::ask, for `database`, with the fields `server` \
-             (text, host or host:port), `database` (text), `user` (text), `password` (secret) \
-             and, for MySQL, `driver` (text, suggested mysql); suggest what you know. The form \
-             tries the connection. Then pass its `ref` and a `name`, which is the `db` of \
+             vault. First ask with secrets::form::ask, for `database`: it has its own fields, \
+             `server` (host or host:port, after mysql:// for MySQL), `database`, `user` and \
+             `password`, and you can suggest the first three in `fields`, as { id, suggested }. \
+             The form tries the connection. Then pass its `ref` and a `name`, which is the `db` of \
              database::query.",
         )
         .metadata(iii_private_values::reads())
@@ -304,7 +308,7 @@ mod tests {
         );
         assert_eq!(
             entry(&typed(
-                json!({ "server": " db.acme.example:3307 ", "driver": "MySQL" })
+                json!({ "server": " MySQL://db.acme.example:3307 " })
             ))
             .unwrap(),
             json!({ "driver": "mysql", "host": "db.acme.example", "port": 3307, "user": "leo",
@@ -326,16 +330,33 @@ mod tests {
             "db.acme.example?host=evil.example",
             "db acme",
             "db.acme.example:port",
+            "oracle://db.acme.example",
+            "mysql://leo:pass@db.acme.example",
+            "mysql://",
         ] {
             let refused = entry(&typed(json!({ "server": server }))).unwrap_err();
             let field = (!server.is_empty()).then_some("server");
             assert_eq!(refused.field.as_deref(), field, "{server}");
         }
-        let refused = entry(&typed(json!({ "driver": "oracle" }))).unwrap_err();
-        assert_eq!(refused.field.as_deref(), Some("driver"));
         let mut without = typed(json!({}));
         without.remove("password");
         assert!(entry(&without).is_err());
+    }
+
+    /// Whoever runs the server in the form is given the password, so the form
+    /// has to name it: an agent can suggest one of its own.
+    #[test]
+    fn the_form_says_where_the_password_goes() {
+        let fields = fields();
+        let destination: Vec<&str> = fields
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["destination"] == true)
+            .filter_map(|field| field["id"].as_str())
+            .collect();
+        assert_eq!(destination, ["server"]);
+        assert_eq!(entry(&typed(json!({}))).unwrap()["host"], "db.acme.example");
     }
 
     #[test]

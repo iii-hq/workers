@@ -50,20 +50,16 @@ file — so never answer "saved as t3_status.sql" after calling it.
 ### A database the person has and this worker does not
 
 Never ask for its password in the conversation. Ask with a private form, for
-this worker, with the fields it reads; suggest what you know, and the person
-corrects it:
+this worker. It asks for its own fields, `server`, `database`, `user` and
+`password`; suggest what you know of the first three. The form marks that as
+yours, says which server the password goes to, and the person corrects it:
 
 ```json
 { "title": "Connect the shop's database", "why": "to read the orders", "for": "database", "name": "shop-db",
-  "fields": [
-    { "id": "server", "label": "Server", "kind": "text", "hint": "host or host:port", "suggested": "db.acme.example" },
-    { "id": "database", "label": "Database", "kind": "text", "suggested": "shop" },
-    { "id": "user", "label": "User", "kind": "text" },
-    { "id": "password", "label": "Password", "kind": "secret" } ] }
+  "fields": [ { "id": "server", "suggested": "db.acme.example" }, { "id": "database", "suggested": "shop" } ] }
 ```
 
-That is `secrets::form::ask`. For MySQL add
-`{ "id": "driver", "label": "Kind", "kind": "text", "suggested": "mysql" }`. The form tries
+That is `secrets::form::ask`. A MySQL server is `mysql://db.acme.example`. The form tries
 the connection before it keeps anything. When it is filled, call
 `database::addPrivateConnection { ref: "secret://shop-db", name: "shop" }` and
 use `db: "shop"`.
