@@ -359,16 +359,59 @@ const LETTER: &str = "<!doctype html><title>Mail</title>\
     <div id=host></div><script>host.attachShadow({ mode: 'open' }).innerHTML =\
       '<div contenteditable><a href=\"#w\">Dear Ana</a></div>'</script>";
 
-/// Prevents: whoever watches reads a letter by the links in it, or what was typed
-/// in a field beside a checkbox.
-#[tokio::test]
-async fn nothing_has_for_a_name_what_somebody_wrote() {
-    let Some(shop) = shop_at(&serve_html(LETTER)).await else {
-        eprintln!("skipping: `iii` or Chromium not available");
-        return;
-    };
+/// The same by each other way that a name is made. All without "Ana" is the page's.
+const WAYS: &str = "<!doctype html><title>Mail</title><style>body{margin:0}\
+      body>*{display:inline-block;vertical-align:top;margin:2px;min-width:90px;height:26px;padding:0}\
+      [hidden]{display:none}h1{font:inherit;margin:0}</style>\
+    <div contenteditable>To <span contenteditable=false><b id=whom>Ana</b></span></div>\
+    <div contenteditable>To <span contenteditable=false id=whose>Ana</span></div>\
+    <div contenteditable>To <label contenteditable=false for=box>Ana</label></div>\
+    <div contenteditable hidden><b contenteditable=false id=draft>Ana</b></div>\
+    <p id=drafts hidden>Ask <b contenteditable>Ana</b></p><b id=mine>Mine</b>\
+    <button id=labelled aria-labelledby='mine whom'>Go</button>\
+    <button id=by_element>Go</button>\
+    <button id=by_draft aria-labelledby=draft>Go</button>\
+    <button id=by_drafts aria-labelledby=drafts>Go</button>\
+    <button id=icon><i role=img aria-labelledby=whom></i> Go</button>\
+    <label for=tick><i role=img aria-labelledby=whom></i> Tick</label><input type=checkbox id=tick>\
+    <input type=checkbox id=box>\
+    <button id=owner aria-owns=whose>Own</button>\
+    <div contenteditable><b contenteditable=false><a id=moved href='#a'>Ana</a></b></div><div role=list aria-owns=moved></div>\
+    <x-open id=opened><a id=slotted href='#b'>Ana</a></x-open>\
+    <x-closed id=shut><b contenteditable=false><a id=hidden_slot href='#c'>Ana</a></b></x-closed>\
+    <div role=tab id=inside>Sheet <x-closed id=inner></x-closed></div>\
+    <div role=tab id=drawn>Sheet <span id=canvas>Ana</span></div>\
+    <div role=tab id=scripted>Sheet <b role=textbox>Ana</b></div>\
+    <div role=tab id=slider>Sheet <b role=slider aria-valuetext=Ana></b></div>\
+    <div role=textbox contenteditable aria-labelledby=head id=letter><h1 id=head>Ana</h1></div>\
+    <button id=chosen aria-haspopup=listbox>Ana</button>\
+    <fieldset><legend contenteditable>Ana</legend>.</fieldset>\
+    <button id=described aria-describedby=whom></button>\
+    <button id=tip title=Tip></button>\
+    <button id=mug><img alt=Mug width=20 height=15></button>\
+    <input id=street placeholder=Street value=Ana>\
+    <button id=twice aria-labelledby='mine twice' aria-describedby=whom>Now</button>\
+    <button id=both aria-owns=also>Save</button><b id=also>all</b>\
+    <x-button id=buy>Buy</x-button>\
+    <script>const root = (e, mode, html) => e.attachShadow({ mode }).innerHTML = html;\
+      root(opened, 'open', '<div contenteditable><b contenteditable=false><slot></slot></b></div>');\
+      root(shut, 'closed', '<div contenteditable><slot></slot></div>');\
+      root(inner, 'closed', '<b contenteditable>Ana</b>');\
+      root(buy, 'open', '<button><slot></slot></button>');\
+      by_element.ariaLabelledByElements = [whom]; canvas.editContext = new EditContext()</script>";
+
+/// Points at all there is, by its place, by `browser::elements` and by a snapshot.
+/// Nothing that somebody wrote is told, and these are told so. `listed` and `in_tree`:
+/// the names of what is no field that each of the two brings.
+async fn points_at_all(
+    page: &'static str,
+    by_place: &[(&str, &str)],
+    listed: &[&str],
+    in_tree: &[&str],
+) -> Option<()> {
+    let shop = shop_at(&serve_html(page)).await?;
     let agent = Agent(&shop, "s_1");
-    let points_at = async |at: Value| {
+    let points_at = async |at: Value, what: &str| {
         // Not all that has a ref can be acted on.
         let hover = agent.try_on(&shop.id, "browser::act", at).await;
         let step = &steps(&shop).await[0];
@@ -377,11 +420,58 @@ async fn nothing_has_for_a_name_what_somebody_wrote() {
             (&json!("hover"), &json!(hover.is_ok()))
         );
         let text = step["text"].as_str().unwrap().to_string();
-        assert!(!text.contains("Ana"), "{text}");
+        assert!(!text.contains("Ana"), "{text}: {what}");
         text
     };
-    let page = agent.calls("browser::snapshot", json!({})).await;
-    for (id, says) in [
+    let snapshot = agent.calls("browser::snapshot", json!({})).await;
+    for (id, says) in by_place {
+        let at = format!("(r => [r.x + 5, r.y + 8])({id}.getBoundingClientRect())");
+        let at = shop
+            .person("browser::evaluate", json!({ "expression": at }))
+            .await;
+        let (x, y) = (&at["value"][0], &at["value"][1]);
+        let text = points_at(json!({ "action": "hover", "x": x, "y": y }), id).await;
+        assert_eq!(text, format!("Pointed at {says}"), "{id}");
+    }
+
+    let named = |names: &[&str]| -> Vec<String> {
+        let names = names.iter();
+        names.map(|name| format!("Pointed at “{name}”")).collect()
+    };
+    let table = agent.calls("browser::elements", json!({})).await;
+    assert!(!table.to_string().contains("written"), "{table}");
+    let mut said = Vec::new();
+    for element in table["elements"].as_array().unwrap() {
+        let hover = json!({ "action": "hover", "ref": element["ref"] });
+        let text = points_at(hover, &element.to_string()).await;
+        let is_field = ["textbox", "combobox"].contains(&element["role"].as_str().unwrap());
+        if text.contains('“') && !is_field {
+            said.push(text);
+        }
+    }
+    assert_eq!(said, named(listed));
+
+    let mut said = Vec::new();
+    for line in snapshot["tree"].as_str().unwrap().lines() {
+        let Some((line, r)) = line.split_once(" [ref=") else {
+            continue;
+        };
+        let hover = json!({ "action": "hover", "ref": r.trim_end_matches(']') });
+        let text = points_at(hover, line).await;
+        let role = line.split_whitespace().nth(1).unwrap();
+        if text.contains('“') && ["checkbox", "button", "tab", "link"].contains(&role) {
+            said.push(text);
+        }
+    }
+    assert_eq!(said, named(in_tree));
+    Some(())
+}
+
+/// Prevents: whoever watches reads a letter by the links in it, or what was typed
+/// in a field beside a checkbox.
+#[tokio::test]
+async fn nothing_has_for_a_name_what_somebody_wrote() {
+    let by_place = [
         ("link", "a field"),
         ("button", "a field"),
         ("summary", "a field"),
@@ -406,51 +496,54 @@ async fn nothing_has_for_a_name_what_somebody_wrote() {
         ("frame", "a field"),
         ("design", "a field"),
         ("host", "a field"),
-    ] {
-        let at = format!("(r => [r.x + 5, r.y + 8])({id}.getBoundingClientRect())");
-        let at = shop
-            .person("browser::evaluate", json!({ "expression": at }))
-            .await;
-        let (x, y) = (&at["value"][0], &at["value"][1]);
-        let hover = json!({ "action": "hover", "x": x, "y": y });
-        assert_eq!(points_at(hover).await, format!("Pointed at {says}"), "{id}");
-    }
-
-    let listed = agent.calls("browser::elements", json!({})).await;
-    assert!(!listed.to_string().contains("written"), "{listed}");
-    let mut said = Vec::new();
-    for element in listed["elements"].as_array().unwrap() {
-        let on = points_at(json!({ "action": "hover", "ref": element["ref"] })).await;
-        let label = element["label"].as_str().unwrap();
-        let is_field = ["textbox", "combobox"].contains(&element["role"].as_str().unwrap());
-        if !label.contains("Ana") && !is_field {
-            said.push(on);
-        }
-    }
-    let want = [
-        "“File:”",
-        "“Other”",
-        "“Else”",
-        "“News”",
-        "“Send”",
-        "“Ask”",
-        "“Help”",
     ];
-    assert_eq!(said, want.map(|name| format!("Pointed at {name}")));
+    let listed = ["News", "Send", "Help"];
+    // The first two are links in the field with that name.
+    let in_tree = ["Message", "Message", "News", "Send", "Help"];
+    if points_at_all(LETTER, &by_place, &listed, &in_tree)
+        .await
+        .is_none()
+    {
+        eprintln!("skipping: `iii` or Chromium not available");
+    }
+}
 
-    let tree = page["tree"].as_str().unwrap();
-    for line in tree.lines() {
-        let Some((line, r)) = line.split_once(" [ref=") else {
-            continue;
-        };
-        let hover = json!({ "action": "hover", "ref": r.trim_end_matches(']') });
-        let is_it = line.contains("checkbox") || line.contains("button");
-        let text = points_at(hover).await;
-        for name in ["News", "Send", "Help"] {
-            if is_it && line.contains(&format!("{name}\"")) {
-                assert_eq!(text, format!("Pointed at “{name}”"));
-            }
-        }
+#[tokio::test]
+async fn no_other_way_to_a_name_brings_what_somebody_wrote() {
+    let by_place = [
+        ("labelled", "a button"),
+        ("by_element", "a button"),
+        ("by_draft", "a button"),
+        ("by_drafts", "a button"),
+        ("icon", "a button"),
+        ("tick", "a checkbox"),
+        ("box", "a checkbox"),
+        ("owner", "a button"),
+        ("moved", "a link"),
+        ("slotted", "a field"),
+        ("hidden_slot", "a field"),
+        ("inside", "a button"),
+        ("drawn", "a button"),
+        ("scripted", "a button"),
+        ("slider", "a button"),
+        ("letter", "a field"),
+        ("chosen", "a button"),
+        ("described", "a button"),
+        ("tip", "“Tip”"),
+        ("mug", "“Mug”"),
+        ("street", "“Street”"),
+        ("twice", "“Mine Now”"),
+        ("both", "“Save all”"),
+        ("buy", "“Buy”"),
+    ];
+    // The script doesn't read a closed shadow root, an element twice, or `aria-owns`.
+    let listed = ["Sheet", "Tip", "Mug", "Mine", "Save"];
+    let in_tree = ["Tip", "Mug", "Mine Now", "Save all", "Buy"];
+    if points_at_all(WAYS, &by_place, &listed, &in_tree)
+        .await
+        .is_none()
+    {
+        eprintln!("skipping: `iii` or Chromium not available");
     }
 }
 

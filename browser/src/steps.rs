@@ -152,9 +152,10 @@ pub fn is_for_use(role: &str) -> bool {
     Sort::of(role).is_some()
 }
 
-/// Whether what is in an element with this role is what somebody wrote or chose.
+/// Whether an element with this role is written or chosen in: its name is elsewhere,
+/// and what is in it is no name of anything.
 pub fn is_a_field(role: &str) -> bool {
-    Sort::of(role) == Some(Sort::Field)
+    Sort::of(role) == Some(Sort::Field) || role == "slider"
 }
 
 /// The element that a step is on, as a person knows it.
@@ -187,6 +188,10 @@ impl Element {
     /// One that nobody named.
     pub fn unknown() -> Self {
         Self::of("", "")
+    }
+
+    pub fn has_a_name(&self) -> bool {
+        self.name.is_some()
     }
 
     /// As it is told when its name is not to be said.

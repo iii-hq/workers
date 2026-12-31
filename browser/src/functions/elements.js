@@ -6,8 +6,9 @@
 // different element. A new document's registry numbers from `first`, above
 // every id the session handed out before, so a ref read on an earlier page
 // never resolves on a later one. Worker overlays (`iii-*` ids) are never
-// listed. Called with `first`; returns `next` for the session to remember.
-((first) => {
+// listed. Called with `first` and `written.js`; returns `next` for the session to
+// remember.
+((first, isWritten) => {
   if (!document.body) return null;
   const R = (window.__iiiElements ||= { ids: new WeakMap(), nodes: new Map(), next: first });
   const identity = (e) => {
@@ -24,17 +25,9 @@
   const hidden = (e) =>
     !!e.closest('[aria-hidden="true"],[inert],[id^="iii-"]') ||
     !e.checkVisibility({ checkVisibilityCSS: true });
-  // What somebody wrote: all that is in an editor, also what can't be edited
-  // there, and an SVG link, which doesn't say that it can.
-  const inEditor = (e) => {
-    for (; e; e = e.parentElement) if (e.isContentEditable) return true;
-    return false;
-  };
-  let written = false;
   const name = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
-    written ||= !!e.isContentEditable;
     const referenced = (e.getAttribute('aria-labelledby') || '')
       .split(/\s+/)
       .map((id) => name(document.getElementById(id), seen))
@@ -100,9 +93,13 @@
       omitted++;
       continue;
     }
-    written = inEditor(e);
     const el = { ref: 'n' + identity(e), role: rname, label: cap(name(e) || rname, 120), operations: [] };
-    if (written) el.written = true;
+    // On an engine that can't tell, it may be.
+    try {
+      if (isWritten(e, false)) el.written = true;
+    } catch {
+      el.written = true;
+    }
     for (const key of ['checked', 'selected', 'expanded']) {
       const value = e.getAttribute('aria-' + key);
       if (value !== null) el[key] = value;

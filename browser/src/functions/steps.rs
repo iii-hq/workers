@@ -5,14 +5,16 @@ use std::time::Duration;
 use chromiumoxide::cdp::browser_protocol::accessibility::{
     AxNode, GetPartialAxTreeParams, QueryAxTreeParams,
 };
-use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
-use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
+use chromiumoxide::cdp::browser_protocol::dom::{BackendNodeId, ResolveNodeParams};
+use chromiumoxide::cdp::js_protocol::runtime::{
+    CallArgument, CallFunctionOnParams, EvaluateParams,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use super::act::{self, ActInput};
-use super::{node_of_object, object_group, ref_backend_id, release_group};
+use super::{elements, node_of_object, object_group, ref_backend_id, release_group};
 use crate::session::{Session, node_at, patient, steps::Act};
 use crate::snapshot;
 use crate::steps::{Doing, Element, Step};
@@ -134,17 +136,49 @@ pub(super) async fn name_node(session: &Session, node: BackendNodeId) -> Option<
         .backend_node_id(node)
         .fetch_relatives(true);
     let nodes = session.page.execute(tree.build()).await.ok()?.result.nodes;
-    let left_out = snapshot::left_out_of_first(&nodes);
-    let besides = match left_out.len() > PARTS {
-        true => None,
-        false => all_in(session, left_out).await,
+    let element = snapshot::acted_on_first(&nodes, &[])?;
+    if !element.has_a_name() {
+        return Some(element);
+    }
+    let Some(named) = snapshot::named_first(&nodes) else {
+        return Some(element.unnamed());
     };
-    let element = snapshot::acted_on_first(&nodes, besides.as_deref().unwrap_or_default())?;
-    // What somebody wrote may be in the name, and nobody can tell.
-    Some(match besides {
-        Some(_) => element,
-        None => element.unnamed(),
-    })
+    // The tree tells of closed shadow roots, the page of all that the tree leaves
+    // out. What somebody wrote may be in the name also when nobody can tell.
+    let besides = async {
+        if named.left_out.len() > PARTS {
+            return None;
+        }
+        let besides = all_in(session, named.left_out).await?;
+        snapshot::acted_on_first(&nodes, &besides)
+    };
+    let written = is_written(session, named.on, named.is_field);
+    let (besides, written) = tokio::join!(besides, written);
+    let is_clear = written == Some(false);
+    Some(besides.filter(|_| is_clear).unwrap_or(element.unnamed()))
+}
+
+/// Whether the page finds what somebody wrote in what the name of this is made of.
+async fn is_written(session: &Session, on: BackendNodeId, is_field: bool) -> Option<bool> {
+    let group = object_group();
+    let written = async {
+        let on = ResolveNodeParams::builder()
+            .backend_node_id(on)
+            .object_group(group.as_str());
+        let on = session.page.execute(on.build()).await.ok()?;
+        let written = CallFunctionOnParams::builder()
+            .function_declaration(elements::is_written_fn())
+            .object_id(on.result.object.object_id.clone()?)
+            .argument(CallArgument::builder().value(is_field).build())
+            .return_by_value(true)
+            .build()
+            .ok()?;
+        let written = session.page.execute(written).await.ok()?;
+        written.result.result.value.as_ref()?.as_bool()
+    }
+    .await;
+    release_group(session, &group).await;
+    written
 }
 
 /// The accessibility tree of each of these.

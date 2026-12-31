@@ -2011,7 +2011,9 @@ in a tab. Nobody passes them: they are made from the act itself.
   field". An option, a radio button and an editor that has only its own text for
   a name are told without it: that is what somebody chose or wrote. So is a link
   or a button in an editor, and all that has a field in its label, as the
-  checkbox of "Other: ____": what is typed there would be in its name.
+  checkbox of "Other: ____": what is typed there would be in its name. The same
+  goes for a label that is itself in an editor, out of sight or not, and for a
+  button that opens a list and shows what was chosen in it.
 - **When:** a name that the worker doesn't have from a snapshot or from
   `browser::elements` is asked for once the act is done. The answer to the act
   waits for it, for a few milliseconds and 150 at most, or 400 where it waits for
