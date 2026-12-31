@@ -993,10 +993,10 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         id: "canary-worker".into(),
     };
     from_worker.quiet().await;
-    let read = json!(from_worker.messages().await).to_string();
+    let heard = json!(from_worker.messages().await).to_string();
     assert!(
-        read.contains("Paid with [private], says payments."),
-        "{read}"
+        heard.contains("Paid with [private], says payments."),
+        "{heard}"
     );
 
     // 1d. The worker goes while a form waits, and something else takes its
@@ -1342,11 +1342,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
             json!({ "connection": theirs }),
         )
         .await;
-        let tried = match tried {
-            Ok(value) => value.to_string(),
-            Err(error) => error.to_string(),
-        };
-        assert!(tried.contains("another server"), "{tried}");
+        assert_eq!(tried.unwrap()["ok"], false, "tried at {elsewhere}");
         assert_eq!(*reached.lock().unwrap(), 0, "something went to {elsewhere}");
         password = Some(right.to_owned());
     }
@@ -1436,7 +1432,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     let listed = call(
         &app,
         "engine::traces::list",
-        json!({ "limit": 1_000, "include_internal": true }),
+        json!({ "limit": 10_000, "include_internal": true }),
     )
     .await
     .unwrap();
