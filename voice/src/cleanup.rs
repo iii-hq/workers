@@ -249,11 +249,12 @@ impl Leave {
     }
 
     /// The model that may tidy, and nobody else in its place.
-    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
+    async fn model(&self, iii: &IIIClient, chosen: &Pinned) -> Result<Asked, String> {
+        let pinned = chosen.model.as_str();
         let as_it_was = async || {
             Ok(Asked {
                 model: resolve_model(iii, pinned).await?,
-                provider: None,
+                provider: chosen.provider.clone(),
                 local_only: false,
             })
         };
@@ -666,19 +667,31 @@ pub fn extract_text(reply: &str) -> String {
 const KINDS: &str = "router::kinds";
 /// It answers within 3 s, also when the engine doesn't name it the functions.
 const KINDS_TIMEOUT_MS: u64 = 4_000;
-const UNSAID: &str = "llm-router's settings may name a model for texts, and nobody can say which now; \
-                      the text went to no other one. Look at `writing.model` there, update \
-                      llm-router, or choose a model for the clean-up itself";
+pub(crate) const UNSAID: &str = "a model may be chosen for all texts, and llm-router can't say which now; the \
+                                 text goes to no other one. Look at `writing.model` in its settings, \
+                                 update llm-router, or choose a model for the clean-up itself";
+
+/// A model somebody chose; empty when nobody did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pinned {
+    pub model: String,
+    /// Its provider where that is known, for the router to ask no other one.
+    provider: Option<String>,
+}
 
 /// The model that was chosen to tidy: Voice's own setting, else the one chosen
 /// for all texts in llm-router's; empty when neither is. The one that writes
 /// there without a choice does not count: nobody chose it to get dictations.
 /// An error when one may be chosen and nobody can tell which: the text goes to
 /// no other in its place.
-pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, String> {
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
     let own = cfg.stt.cleanup.model.trim();
     if !own.is_empty() {
-        return Ok(own.to_string());
+        // `::` may be a part of a model's own name here: the router looks.
+        return Ok(Pinned {
+            model: own.to_string(),
+            provider: None,
+        });
     }
     let asked = iii
         .call(CallRequest {
@@ -692,8 +705,12 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, Strin
         Ok(reply) => {
             let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
             match reply["model_chosen"].as_bool() {
-                _ if !model.is_empty() => Ok(model.to_string()),
-                Some(false) => Ok(String::new()),
+                // Always `provider::model`.
+                _ if !model.is_empty() => Ok(Pinned {
+                    model: model.to_string(),
+                    provider: model.split_once("::").map(|(id, _)| id.to_string()),
+                }),
+                Some(false) => Ok(Pinned::default()),
                 // It can't tell which, or is one that does not say whether.
                 _ => Err(UNSAID.into()),
             }
@@ -704,7 +721,7 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<String, Strin
         Err(e) if router::is_not_found(&e) => {
             match crate::configuration::has_entry(iii, "writing").await? {
                 true => Err(UNSAID.into()),
-                false => Ok(String::new()),
+                false => Ok(Pinned::default()),
             }
         }
         // Late, or its settings can't be read: one may be chosen.

@@ -153,6 +153,10 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
 
     kinds(json!("demo::small"), true);
     assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+    // With its provider beside it: the router gives a model of one it doesn't
+    // know to its default provider, and nobody chose that.
+    let asked = bus.asked("router::complete").pop().unwrap();
+    assert_eq!(asked["provider"], "demo");
     let own = tidied_by(&bus, &iii, "demo::own").await;
     assert_eq!(own.unwrap(), "demo::own");
 
@@ -172,6 +176,19 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");
     }
+
+    // It may take 3 s to say it, and a clean-up with less time than that ends
+    // with the text as it was heard, not with another model.
+    kinds(json!("demo::small"), true);
+    bus.slows("router::kinds", std::time::Duration::from_millis(2_500));
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+    let mut hasty = cfg("");
+    hasty.stt.cleanup.timeout_ms = 500;
+    let asked = bus.asked("router::complete").len();
+    let said = "so the order leaves at eight";
+    let late = polish(&iii, &hasty, said, &[], &Leave::default()).await;
+    assert!(late.unwrap_err().contains("timed out"));
+    assert_eq!(bus.asked("router::complete").len(), asked);
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list

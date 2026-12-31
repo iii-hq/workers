@@ -465,7 +465,7 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model. Empty takes the one chosen for texts in LLM Router, else the provider's default."
+                  description="provider::model. Empty takes the one chosen for texts in LLM Router, else the provider's default. If LLM Router can't say, the text stays as you said it."
                   renderControl={(c) => (
                     <Input
                       id={c.id}

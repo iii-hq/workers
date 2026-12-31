@@ -339,8 +339,11 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
             problem: None,
         };
     }
-    let pinned = match crate::cleanup::chosen(&state.iii, cfg).await {
-        Ok(pinned) => pinned,
+    // The page waits for this: no longer than for the providers below.
+    let asked = crate::cleanup::chosen(&state.iii, cfg);
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), asked).await;
+    let pinned = match asked.unwrap_or_else(|_| Err(crate::cleanup::UNSAID.into())) {
+        Ok(pinned) => pinned.model,
         Err(problem) => {
             return CleanupReport {
                 enabled: true,
