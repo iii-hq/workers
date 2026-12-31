@@ -28,6 +28,7 @@ import {
   insertChips,
   isBlank,
   keepingSelection,
+  leaveChip,
   loadDraft,
   openWithChips,
   removeChips,
@@ -205,9 +206,11 @@ export function DraftEditor(props: DraftEditorProps) {
           return handleComposerKey(instance, view, event, latest.current.keys)
         },
         handleTextInput: wrapSelection,
-        handlePaste: (_view, event) => {
+        handlePaste: (view, event) => {
           const instance = editorRef.current
           if (!instance || !event.clipboardData) return false
+          // Before anything looks at what stands beside the caret.
+          leaveChip(view)
           if (latest.current.onPaste(event)) return true
           const text = pastedText(event.clipboardData)
           if (!text) return false

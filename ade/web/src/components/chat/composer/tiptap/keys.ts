@@ -39,6 +39,8 @@ export interface ComposerKeyHandlers {
 
 /** The new line the caret's block expects. */
 function newLine(editor: Editor, view: EditorView): boolean {
+  // Splitting a list item would take the selected chip away.
+  leaveChip(view)
   const { state } = view
   const dispatch = (tr: typeof state.tr) => view.dispatch(tr.scrollIntoView())
   if (selectionInOneCodeBlock(state)) {
