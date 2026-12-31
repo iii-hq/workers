@@ -51,11 +51,13 @@ import {
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
+  createReplacedCopies,
   type DraftAttachmentChange,
-  draftAttachmentIds,
   draftFromMeta,
+  hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
+  releaseStoredAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { inNameOrder } from '@/lib/attachments/names'
 import { uploadAttachments } from '@/lib/attachments/store'
@@ -2611,6 +2613,7 @@ export function useConversations(
       chain so an older save can never land after (and clobber) a newer one
       — the case that matters is the post-send CLEAR racing a stale save. */
   const draftSaveChainRef = useRef(new Map<string, Promise<void>>())
+  const replacedCopiesRef = useRef(createReplacedCopies())
 
   const patchConversation = useCallback(
     (id: string, patch: (c: Conversation) => Conversation) => {
@@ -4298,6 +4301,7 @@ export function useConversations(
         revisionsRef.current.delete(deletedId)
         draftTextsRef.current.delete(deletedId)
         draftAttachmentsRef.current.delete(deletedId)
+        replacedCopiesRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
@@ -4879,7 +4883,13 @@ export function useConversations(
         draftTextsRef.current.get(id) ??
         conversationsRef.current.find((c) => c.id === id)?.draftText ??
         ''
-      const attachmentIds = patch.attachmentIds ?? carried?.attachmentIds
+      let attachmentIds = patch.attachmentIds ?? carried?.attachmentIds
+      // The list's own save may have failed: the draft would go on naming a
+      // picture that has given way.
+      if (!attachmentIds && replacedCopiesRef.current.has(id)) {
+        const live = draftAttachmentsRef.current.get(id) ?? []
+        attachmentIds = replacedCopiesRef.current.named(id, live)
+      }
       pendingDraftRef.current = {
         id,
         text,
@@ -4914,6 +4924,27 @@ export function useConversations(
     if (live !== undefined) return live || undefined
     return conversationsRef.current.find((c) => c.id === id)?.draftText
   }, [])
+
+  /** The replaced copies go once the saved draft no longer names them. A save
+      that failed keeps them for the next one. */
+  const releaseReplacedCopies = useCallback(
+    async (id: string) => {
+      const free = () =>
+        replacedCopiesRef.current.free(
+          id,
+          draftAttachmentsRef.current.get(id) ?? [],
+        )
+      if (free().length === 0) return
+      flushDraft()
+      await draftSaveChainRef.current.get(id)
+      const saved = lastSavedDraftRef.current.get(id)?.attachmentIds
+      if (!saved) return
+      const copies = free().filter((copy) => !saved.includes(copy))
+      replacedCopiesRef.current.forget(id, copies)
+      await releaseStoredAttachments(id, copies)
+    },
+    [flushDraft],
+  )
 
   /** Store every chip in the list that has bytes but no server id yet, one
       at a time and behind any upload already running for the session, then
@@ -4981,15 +5012,18 @@ export function useConversations(
             patchConversation(id, (c) => ({ ...c, draftAttachments: patched }))
           }
           const live = draftAttachmentsRef.current.get(id)
-          if (live)
-            queueDraftSave(id, { attachmentIds: draftAttachmentIds(live) })
+          if (!live) return
+          queueDraftSave(id, {
+            attachmentIds: replacedCopiesRef.current.named(id, live),
+          })
+          await releaseReplacedCopies(id)
         })
         .finally(() => {
           if (chain.get(id) === tail) chain.delete(id)
         })
       chain.set(id, tail)
     },
-    [patchConversation, queueDraftSave],
+    [patchConversation, queueDraftSave, releaseReplacedCopies],
   )
 
   const setDraftAttachments = useCallback(
@@ -5015,14 +5049,27 @@ export function useConversations(
       if (!conv || conv.draft) return
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
-      void releaseRemovedDraftAttachments(id, previous, next, change.reason)
-      if (next.some((a) => a.file && !a.attachmentId)) {
+      if (change.reason === 'replace') {
+        replacedCopiesRef.current.replace(id, previous, next)
+      } else {
+        void releaseRemovedDraftAttachments(id, previous, next, change.reason)
+      }
+      if (hasUnstoredDraftAttachments(next)) {
         storeDraftAttachments(id)
         return
       }
-      queueDraftSave(id, { attachmentIds: draftAttachmentIds(next) })
+      queueDraftSave(id, {
+        attachmentIds: replacedCopiesRef.current.named(id, next),
+      })
+      void releaseReplacedCopies(id)
     },
-    [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
+    [
+      serverEnabled,
+      patchConversation,
+      storeDraftAttachments,
+      queueDraftSave,
+      releaseReplacedCopies,
+    ],
   )
 
   const getDraftAttachments = useCallback(

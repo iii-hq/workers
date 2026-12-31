@@ -7,8 +7,9 @@ const read = (path: string) =>
 
 /**
  * Third-party drawings are in the bundle, so their notice goes with it:
- * `NOTICE.txt`, `ade/NOTICE` and the Apache License it names. The ADE worker
- * embeds it with the rest of `dist/` and serves it at `/NOTICE.txt`.
+ * `NOTICE.txt`, `ade/NOTICE`, the Apache License it names and the drawing
+ * package's own notice. The ADE worker embeds it with the rest of `dist/` and
+ * serves it at `/NOTICE.txt`.
  */
 export function notice(): Plugin {
   return {
@@ -18,7 +19,9 @@ export function notice(): Plugin {
       this.emitFile({
         type: 'asset',
         fileName: 'NOTICE.txt',
-        source: `${read('../NOTICE')}\n${read('../../LICENSE')}`,
+        source: ['../NOTICE', '../../LICENSE', '../../packages/draw/NOTICE']
+          .map(read)
+          .join('\n'),
       })
     },
   }

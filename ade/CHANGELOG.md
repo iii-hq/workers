@@ -129,6 +129,11 @@
 - **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
   "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
   the chat.
+- **Draw on a picture before you send it.** The pencil on an attached picture opens it large, to
+  draw lines, arrows, boxes and short texts on it. Closing it paints them on, and the painted
+  picture takes the attached one's place: the agent gets that one, not the original. Opened again
+  before sending, every mark can still be moved or taken away, until the page is reloaded. A
+  painted JPEG no longer holds its place and camera.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

@@ -21,7 +21,7 @@ fn main() {
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "web",
         assets: &["dist/index.html", "dist/NOTICE.txt"],
-        packages: &["packages/traces-ui", "packages/console-ui"],
+        packages: &["packages/traces-ui", "packages/console-ui", "packages/draw"],
         // `web/src/lib/logos` imports these workers' logos.
         extra: &[
             // `web/notice.ts` puts them into the bundle.

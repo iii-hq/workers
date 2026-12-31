@@ -11,6 +11,8 @@ import type { Attachment } from '@/types/chat'
  */
 export interface ComposerAttachmentsValue {
   byId: ReadonlyMap<string, Attachment>
+  /** Open the picture `id` to draw on it. */
+  drawOn?: (id: string) => void
 }
 
 export const ComposerAttachmentsContext =

@@ -1,0 +1,346 @@
+/*
+ * Drawing on a picture. The classes carry their own prefix, so one sheet does
+ * in a worker's page (`allowUnscopedSelectors: ['.iii-draw']`) and in the
+ * console. Colours and corners are the console's tokens. Every page that draws
+ * loads its own copy: a class name is never reused with another meaning.
+ */
+
+.iii-draw {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-panel);
+}
+.iii-draw-refused {
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--color-ink);
+  text-align: center;
+}
+.iii-draw-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  outline: none;
+  cursor: crosshair;
+}
+.iii-draw-stage:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--color-rule-focus);
+}
+
+/* the toolbar; a narrow pane gives it more rows */
+.iii-draw-bar,
+.iii-draw-bar > :last-child {
+  flex-wrap: wrap;
+}
+.iii-draw-bar {
+  height: auto;
+  min-height: 36px;
+  padding-block: 2px;
+}
+.iii-draw-tools {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.iii-draw-hint {
+  flex: 1 1 8rem;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--color-ink-faint);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iii-draw-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.iii-draw-swatches {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.iii-draw-swatch {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.iii-draw-swatch::before {
+  content: "";
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--swatch);
+}
+.iii-draw-swatch[aria-pressed="true"]::before {
+  border-color: var(--color-ink);
+}
+.iii-draw-swatch:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+
+/* the picture under the marks, as large as its box lets it be */
+.iii-draw-layer {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* a finger draws; there is nothing to scroll in a picture */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.iii-draw-picture {
+  --draw-width: min(100cqw, calc(100cqh * var(--draw-ratio)));
+  position: relative;
+  /* the order below is the picture's own */
+  isolation: isolate;
+  flex-shrink: 0;
+  width: var(--draw-width);
+  aspect-ratio: var(--draw-ratio);
+}
+.iii-draw-picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: fill;
+  pointer-events: none;
+}
+.iii-draw-shapes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* a line without a width of its own is as wide on every screen */
+.iii-draw-shapes :is(path, rect, line):not([stroke-width], [stroke-width] *) {
+  vector-effect: non-scaling-stroke;
+}
+/* white on any picture, in both themes, as it is painted */
+.iii-draw-words {
+  stroke: white;
+  paint-order: stroke;
+  white-space: pre;
+}
+
+/* what of a mark takes the pointer: its number, or a text's words */
+.iii-draw-number,
+.iii-draw-body {
+  position: absolute;
+  z-index: 3;
+  padding: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.iii-draw-number {
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 2px solid var(--mark-color, var(--color-accent-fg));
+  border-radius: 50%;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-raised);
+}
+.iii-draw-body {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+}
+.iii-draw-number.is-open,
+.iii-draw-number:focus-visible,
+.iii-draw-body:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+/* round a mark without a number, and only when it is selected (solid) or has
+   the keys (dashed): a dark and a light line, one of which shows on any picture */
+.iii-draw-body[aria-pressed] {
+  box-sizing: content-box;
+  margin: -6px;
+  padding: 6px;
+}
+.iii-draw-body[aria-pressed]:focus-visible {
+  outline: 2px dashed var(--color-ink);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--color-panel);
+}
+.iii-draw-body[aria-pressed="true"],
+.iii-draw-body[aria-pressed="true"]:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--color-panel);
+}
+.iii-draw-body.is-through {
+  pointer-events: none;
+}
+.iii-draw-grips {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+/* a mark's own lines: wide enough to hit, and on or near a line that line is
+   meant, whichever was drawn later; a text's words lie between */
+.iii-draw-grips.is-far {
+  z-index: 1;
+  stroke-width: 16px;
+}
+.iii-draw-grips.is-near {
+  z-index: 2;
+  stroke-width: 10px;
+}
+.iii-draw-grips.is-on {
+  z-index: 4;
+  stroke-width: 5px;
+}
+.iii-draw-grip {
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+  touch-action: none;
+  cursor: grab;
+}
+/* a fingertip's worth of room */
+@media (pointer: coarse) {
+  .iii-draw-number::after,
+  .iii-draw-body::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
+  .iii-draw-grips.is-far {
+    stroke-width: 36px;
+  }
+  .iii-draw-grips.is-near {
+    stroke-width: 18px;
+  }
+  .iii-draw-grips.is-on {
+    stroke-width: 7px;
+  }
+  .iii-draw-swatches {
+    gap: 0;
+  }
+  .iii-draw-swatch {
+    width: 32px;
+    height: 44px;
+  }
+}
+
+/* a text while it is written, as large as it will stand there */
+.iii-draw-field {
+  position: absolute;
+  z-index: 6;
+  top: var(--text-y);
+  left: min(var(--text-x), calc(100% - 6em));
+  box-sizing: content-box;
+  max-width: calc(100% - var(--text-x));
+  min-width: 5em;
+  height: 1.2em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--color-panel-raised) 80%, transparent);
+  /* a phone zooms into a field with smaller letters */
+  font-size: max(16px, calc(var(--text-size) * var(--draw-width)));
+  line-height: 1.2;
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* a mark's note, beside it */
+.iii-draw-note {
+  position: absolute;
+  z-index: 6;
+  top: clamp(28px, var(--mark-y), calc(100% - 28px));
+  transform: translateY(-50%);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 6px;
+  width: 264px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.iii-draw-note[data-side="right"] {
+  left: calc(var(--mark-x) + 22px);
+}
+.iii-draw-note[data-side="left"] {
+  right: calc(100% - var(--mark-x) + 22px);
+}
+/* no room beside the mark: under it, or over it near the bottom */
+@container (max-width: 600px) {
+  .iii-draw-note[data-side] {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: 320px;
+    top: auto;
+    bottom: calc(100% - var(--mark-y) + 22px);
+    transform: none;
+  }
+  .iii-draw-note[data-side][data-under] {
+    top: calc(var(--mark-y) + 22px);
+    bottom: auto;
+  }
+}
+.iii-draw-label {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
