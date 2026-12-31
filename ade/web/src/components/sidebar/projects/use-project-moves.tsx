@@ -214,7 +214,9 @@ export function useProjectMoves({
         onClose={() => setAsked({ ...asked, open: false })}
         projects={projects.filter((project) => !archived(project.id))}
         from={projectOf(target, projects)}
-        canChangeFolder={!!openChat && canChangeProjectFolder(target, harnesses)}
+        canChangeFolder={
+          !!openChat && canChangeProjectFolder(target, harnesses)
+        }
         onMove={(to, withFolder) =>
           moves.move(asked.chat, to, undefined, withFolder)
         }
