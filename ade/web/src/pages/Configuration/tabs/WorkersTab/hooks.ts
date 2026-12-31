@@ -144,16 +144,23 @@ export function useReadForSave(): (id: string) => Promise<JsonValue> {
     async (id) => {
       const queryKey = configurationKeys.rawValue(id)
       const reads = () => qc.getQueryState(queryKey)?.dataUpdateCount
-      const dropped = qc.isFetching({ queryKey, exact: true }) > 0
-      await qc.cancelQueries({ queryKey, exact: true })
+      let dropped = false
       try {
         for (let attempt = 1; ; attempt++) {
+          dropped ||= qc.isFetching({ queryKey, exact: true }) > 0
+          await qc.cancelQueries({ queryKey, exact: true })
           const before = reads()
           const value = await getConfiguration(id, { raw: true })
+          if (reads() === before) {
+            qc.setQueryData(queryKey, value)
+            return value
+          }
           // A read that began later answered first, so this one may be older.
-          if (reads() !== before && attempt < MAX_SAVE_ATTEMPTS) continue
-          qc.setQueryData(queryKey, value)
-          return value
+          if (attempt >= MAX_SAVE_ATTEMPTS) {
+            throw Object.assign(new Error('the value keeps changing'), {
+              code: 'VALUE_CHANGED',
+            })
+          }
         }
       } catch (error) {
         if (dropped) void qc.invalidateQueries({ queryKey, exact: true })

@@ -110,6 +110,8 @@ describe('describeSetting', () => {
     expect(describeSetting(args, ['args'], null)).toBe(
       '["--port","3111","--api-key","Hidden","--quiet"]',
     )
+    const off = ['--no-auth', '--port', '3111']
+    expect(describeSetting(off, ['args'], null)).toBe(JSON.stringify(off))
   })
 
   it('goes by the name where the schema says nothing', () => {
@@ -152,6 +154,9 @@ describe('describeSetting', () => {
       '{"password":"x1"}',
       'Bearer x1',
       'serve --api-key x1',
+      'serve --verbose --api-key x1',
+      'docker run --env PASSWORD=x1 shop',
+      'helm install --set password=x1',
       'https://example.com/?accesstoken=x1',
       'https://example.com/?auth[token]=x1',
       'https://example.com/?api%5Fkey=x1',
@@ -169,6 +174,8 @@ describe('describeSetting', () => {
       'https://example.com/?page=2&max_tokens=5',
       'serve --port 3111 --max-tokens 5',
       '127.0.0.1:3111',
+      'http://auth:3000',
+      'https://auth.example.com:8443/realms',
     ]) {
       expect(describeSetting(value, ['url'], null)).toBe(value)
     }

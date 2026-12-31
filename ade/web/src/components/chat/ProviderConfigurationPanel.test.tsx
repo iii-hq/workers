@@ -719,17 +719,23 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     await clickButton('save')
     await flush()
     expect(button('save changes').disabled).toBe(true)
+    const leave = () =>
+      act(
+        () =>
+          void address().dispatchEvent(
+            new FocusEvent('focusout', { bubbles: true }),
+          ),
+      )
+    // Passed on the way, also with another window in front for a moment.
+    act(() => address().focus())
     changeInput(address(), 'https://theirs.example')
+    leave()
     changeInput(address(), 'https://theirs.example.org')
     expect(button('save changes').disabled).toBe(true)
 
     changeInput(address(), 'https://theirs.example')
-    act(
-      () =>
-        void address().dispatchEvent(
-          new FocusEvent('focusout', { bubbles: true }),
-        ),
-    )
+    act(() => address().blur())
+    leave()
     changeInput(address(), 'https://third.example')
     expect(button('save changes').disabled).toBe(false)
   })

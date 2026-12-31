@@ -19,7 +19,9 @@ const TOKENS = /(^|_)(access|refresh|api|auth|bearer)_tokens$|^tokens$/i
 const SECRET_TEXT =
   /:\/\/[^/\s]*@|(\b|_)(sig|signature)=|\bbearer\s+\S|-----BEGIN/i
 /** The names in `?access_token=…&page=2`, `password: …` or `--api-key …`. */
-const NAMED_VALUE = /([\w.[\]-]{1,64})["']?\s*[=:]|(--[\w-]{1,64})\s+\S/g
+const NAMED_VALUE = /([\w.[\]-]{1,64})["']?\s*[=:]|(--[\w-]{1,64})\s+(?=\S)/g
+/** The machine in an address: `http://auth:3000` names no secret. */
+const HOST = /:\/\/[\w.-]+/g
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -45,17 +47,19 @@ function isSecretText(value: string): boolean {
   return [value, decoded(value)].some(
     (text) =>
       SECRET_TEXT.test(text) ||
-      [...text.matchAll(NAMED_VALUE)].some(([, name, flag]) =>
-        isSecretName(name ?? flag),
+      [...text.replace(HOST, '://').matchAll(NAMED_VALUE)].some(
+        ([, name, flag]) => isSecretName(name ?? flag),
       ),
   )
 }
 
+function isFlag(item: JsonValue | undefined): item is string {
+  return typeof item === 'string' && /^--[\w-]+$/.test(item)
+}
+
 /** `--api-key` in a list of arguments: the next one is the key. */
 function isSecretFlag(item: JsonValue | undefined): boolean {
-  return (
-    typeof item === 'string' && /^--?[\w-]+$/.test(item) && isSecretName(item)
-  )
+  return isFlag(item) && isSecretName(item)
 }
 
 /** The schema and every branch it may take, however deep, refs resolved. */
@@ -137,7 +141,7 @@ function withoutSecrets(
   if (typeof value === 'string') return isSecretText(value) ? HIDDEN : value
   if (Array.isArray(value)) {
     return value.map((item, index) =>
-      isSecretFlag(value[index - 1])
+      isSecretFlag(value[index - 1]) && !isFlag(item)
         ? HIDDEN
         : withoutSecrets(item, childSchemas(nodes, index, root), root),
     )

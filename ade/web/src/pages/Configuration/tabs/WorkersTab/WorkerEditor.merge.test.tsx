@@ -331,6 +331,22 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
   })
 
+  it('gives up, and says so, when every read of Save is overtaken', async () => {
+    edit({ limit: 5 })
+    let times = 0
+    const overtake = async () => {
+      if (++times > 3) return
+      await readAgainNow()
+      engine.beforeRead = overtake
+    }
+    engine.beforeRead = overtake
+    await press('Save changes')
+    await settle()
+    expect(engine.writes).toEqual([])
+    expect(container.textContent).toContain('somebody else keeps changing')
+    expect(form.value).toMatchObject({ limit: 5 })
+  })
+
   it('does not take another window in front for leaving the field', async () => {
     edit({ limit: 5 })
     engine.value = { ...engine.value, limit: 9 }
