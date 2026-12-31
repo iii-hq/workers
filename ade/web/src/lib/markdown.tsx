@@ -78,6 +78,11 @@ import {
   type StorageLink,
   storageLinkLabel,
 } from '@/lib/storage-link'
+import {
+  type BlockRange,
+  createStreamingMarkdown,
+  type ParsedMarkdown,
+} from '@/lib/streaming-markdown'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -1140,7 +1145,8 @@ const parsed = new Map<string, ReactElement>()
  * Parse once per text. Opening a long chat parsed every reply, and every
  * later update to the chat (a streamed token, a status change) parsed them
  * all again; the element tree for a given text never changes, so it is kept
- * and shared. A reply still streaming changes every token and is not kept.
+ * and shared. A reply still streaming changes every token and is not kept:
+ * `createStreamingMarkdown` reads that one.
  * `more` reads something else in it, such as a service's own references; its
  * `key` keeps the same words apart.
  */
@@ -1179,8 +1185,38 @@ export function markdownTree(
 
 interface MarkdownNode {
   type: string
-  position?: { start: { offset?: number }; end: { offset?: number } }
   children?: MarkdownNode[]
+  position?: { start: { offset?: number }; end: { offset?: number } }
+}
+
+/** `markdownTree` in pieces, with what `createStreamingMarkdown` asks for. */
+export function parseMarkdownBlocks(source: string): ParsedMarkdown {
+  const blocks: BlockRange[] = []
+  let hasDefinition = false
+  const visit = (node: MarkdownNode) => {
+    if (node.type === 'definition' || node.type === 'footnoteDefinition') {
+      hasDefinition = true
+    }
+    node.children?.forEach(visit)
+  }
+  const readBlocks = () => (tree: MarkdownNode) => {
+    for (const { position } of tree.children ?? []) {
+      const start = position?.start.offset
+      const end = position?.end.offset
+      if (start !== undefined && end !== undefined) blocks.push({ start, end })
+    }
+    visit(tree)
+  }
+  const tree = renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins: [...remarkPlugins, readBlocks],
+    rehypePlugins,
+    components,
+  }) as ReactElement<{ children?: ReactNode }>
+  const { children } = tree.props
+  const nodes = Array.isArray(children) ? children : children ? [children] : []
+  return { nodes, blocks, hasDefinition }
 }
 
 /**
@@ -1241,9 +1277,14 @@ export const Markdown = memo(function Markdown({
   className,
   streaming = false,
 }: MarkdownProps) {
+  const [readStream] = useState(() =>
+    createStreamingMarkdown(parseMarkdownBlocks),
+  )
+  // Both hold the same keyed blocks, so a reply that finishes keeps the
+  // elements it was written into.
   const tree = useMemo(
-    () => markdownTree(children, !streaming),
-    [children, streaming],
+    () => (streaming ? readStream(children) : markdownTree(children, true)),
+    [children, streaming, readStream],
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>

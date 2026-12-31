@@ -57,7 +57,10 @@ import {
   type EditorCache,
   EditorPane,
 } from '../../../../ide/ui/src/page/EditorPane'
-import { htmlPreviewLimits } from '../../../../ide/ui/src/page/rich-preview'
+import {
+  htmlPreviewLimits,
+  quietPage,
+} from '../../../../ide/ui/src/page/rich-preview'
 
 let container: HTMLDivElement
 let root: Root
@@ -438,6 +441,36 @@ describe('explorer Open preview', () => {
     ).not.toBeNull()
   })
 
+  it.each(['site/index.html', 'page.htm'])(
+    'gives the frame of %s the prepared document, from the menu and the button',
+    async (path) => {
+      const content = '<link rel="stylesheet" href="style.css"><h1>Hello</h1>'
+      call.mockResolvedValue({ content, is_utf8: true })
+      const expectPrepared = () => {
+        const frame = container.querySelector('iframe')
+        expect(frame?.getAttribute('sandbox')).toBe('')
+        expect(frame?.getAttribute('srcdoc')).toBe(quietPage(content))
+        expect(frame?.getAttribute('srcdoc')).not.toContain('<link')
+      }
+      await act(async () =>
+        root.render(<PreviewPage path={path} request={{ path, seq: 1 }} />),
+      )
+      expectPrepared()
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[aria-label="Show source"]')
+          ?.click(),
+      )
+      expect(container.querySelector('iframe')).toBeNull()
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[aria-label="Show preview"]')
+          ?.click(),
+      )
+      expectPrepared()
+    },
+  )
+
   it('leaves a file with no rendered view as source', async () => {
     call.mockResolvedValue({ content: 'const a = 1', is_utf8: true })
     await act(async () =>
@@ -450,32 +483,137 @@ describe('explorer Open preview', () => {
   })
 })
 
-describe('htmlPreviewLimits', () => {
-  it('is null for markup that renders whole', () => {
-    expect(
-      htmlPreviewLimits('<h1>Hi</h1><style>h1{color:red}</style>'),
-    ).toBeNull()
-    expect(
-      htmlPreviewLimits(
-        '<link rel="stylesheet" href="https://cdn.example/a.css"><img src="data:image/png;base64,AA">',
-      ),
-    ).toBeNull()
-    // Links the page navigates to are not resources it needs.
-    expect(htmlPreviewLimits('<a href="./about.html">About</a>')).toBeNull()
+describe('quietPage', () => {
+  const parse = (contents: string) =>
+    new DOMParser().parseFromString(quietPage(contents), 'text/html')
+
+  /** Every element's name, those inside a template included. */
+  const names = (within: ParentNode): string[] =>
+    [...within.querySelectorAll('*')].flatMap((el) => [
+      el.localName,
+      ...(el instanceof HTMLTemplateElement ? names(el.content) : []),
+    ])
+
+  it('puts its policy before anything of the file', () => {
+    const file =
+      '<!DOCTYPE html><html><head><title>Hi</title></head><body>x</body></html>'
+    expect(quietPage(file)).toBe(
+      `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">${file}`,
+    )
+    const [prefetch, policy] = parse(file).head.children
+    expect(prefetch?.getAttribute('http-equiv')).toBe('x-dns-prefetch-control')
+    expect(policy?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
   })
 
-  it('names scripts, local files, or both', () => {
-    expect(htmlPreviewLimits('<script>1</script>')).toContain(
-      "scripts don't run",
+  it.each([
+    '<link rel="stylesheet" href="a.css">',
+    '<LINK REL="stylesheet" HREF="a.css">',
+    '<link\trel="stylesheet" href="a.css">',
+    '<link\nrel="stylesheet" href="a.css">',
+    '<link\r\nrel="stylesheet" href="a.css">',
+    '<link\frel="stylesheet" href="a.css">',
+    '<link/rel="stylesheet" href="a.css"/>',
+    '<link>',
+    '<<link rel="stylesheet" href="a.css">',
+    '<noscript><link rel="stylesheet" href="a.css"></noscript>',
+    '<svg><foreignObject><link rel="stylesheet" href="a.css"></foreignObject></svg>',
+    '<div><template shadowrootmode="open"><link rel="stylesheet" href="a.css"></template></div>',
+    '<iframe src="a.html"></iframe>',
+    '<IFrame/src="a.html"/>',
+    '<iframe srcdoc="<link rel=stylesheet href=a.css>"></iframe>',
+    '<iframe><link rel="stylesheet" href="a.css"></iframe>',
+    '<frameset cols="50%,50%"><frame src="a.html"><FRAME src="b.html"></frameset>',
+  ])('leaves no link or frame of %j', (contents) => {
+    const left = names(parse(contents))
+    expect(left).not.toContain('link')
+    expect(left).not.toContain('iframe')
+    expect(left).not.toContain('frame')
+  })
+
+  it("keeps a file's head when the file starts with a byte order mark", () => {
+    const page = parse(
+      '\uFEFF<!doctype html><html><head><title>Hi</title><style>h1{margin:0}</style></head><body><h1>Hi</h1></body></html>',
     )
+    expect(page.head.querySelector('style')).not.toBeNull()
+    expect(page.body.textContent).toBe('Hi')
+  })
+
+  it("does not draw what an embedded page's tags hold", () => {
+    const page = parse(
+      '<h1>Hi</h1><IFrame src="a.html">Loading <b>this</b><style>p{color:red}</style></iframe ><p>After</p>',
+    )
+    expect(page.querySelector('b, style')).toBeNull()
+    expect(page.querySelector('body > p')?.textContent).toBe('After')
+  })
+
+  it('leaves names that only start the same', () => {
+    const file =
+      '<linkage>a</linkage><link-list>b</link-list><framed>c</framed>'
+    expect(quietPage(file).endsWith(file)).toBe(true)
+  })
+
+  it("keeps the page's own structure", () => {
+    const page = parse(
+      '<!doctype html><html lang="pt"><head><meta charset="utf-8"><link rel="stylesheet" href="a.css"><meta name="color-scheme" content="dark"><style>main{color:red}</style></head><body class="home"><main>Hi</main></body></html>',
+    )
+    expect(page.compatMode).toBe('CSS1Compat')
+    expect(page.documentElement.lang).toBe('pt')
+    expect(page.head.querySelector('style')).not.toBeNull()
+    expect(page.head.querySelector('meta[name="color-scheme"]')).not.toBeNull()
+    expect(page.body.className).toBe('home')
+    expect([...page.body.children].map((el) => el.localName)).toEqual(['main'])
+  })
+})
+
+describe('htmlPreviewLimits', () => {
+  it.each([
+    '<h1>Hi</h1><style>h1{color:red}</style>',
+    '<p style="color:red">Hi</p>',
+    '<img src="data:image/png;base64,AA"><img srcset="data:image/png;base64,AA 2x">',
+    '<style>@font-face{font-family:a;src:url("data:font/woff2;base64,AA")} p{background:url(data:image/png;base64,AA)}</style>',
+    // Links the page navigates to are not resources it needs.
+    '<a href="./about.html">About</a><a href="https://example.com">Site</a>',
+    // These draw nothing on the page.
+    '<link rel="canonical" href="https://example.com/"><link rel="preconnect" href="https://example.com"><link rel="icon" href="icon.png">',
+    '<svg><use href="#shape"/></svg><p style="fill:url(#paint)">Hi</p>',
+    '<img src="">',
+  ])('is null for markup that renders whole: %s', (contents) => {
+    expect(htmlPreviewLimits(contents)).toBeNull()
+  })
+
+  it.each([
+    '<link rel="stylesheet" href="style.css">',
+    '<link href="https://cdn.example/a.css" rel="stylesheet">',
+    "<img src='/logo.png'>",
+    '<img src="https://example.com/logo.png">',
+    '<img srcset="logo.png 1x, logo@2x.png 2x">',
+    '<table background=paper.png>',
+    '<video src="film.mp4"></video>',
+    '<video poster="film.png"></video>',
+    '<audio controls><source src="data:audio/mpeg;base64,AA"></audio>',
+    '<style>p{background:url(paper.png)}</style>',
+    '<p style="background:url(\'//example.com/paper.png\')">Hi</p>',
+    '<style>@import "base.css";</style>',
+    '<style>@import url(https://cdn.example/base.css);</style>',
+    '<svg><image href="photo.png"/></svg>',
+    '<svg><use xlink:href="icons.svg#star"/></svg>',
+    '<iframe src="https://example.com"></iframe>',
+    '<iframe srcdoc="Hi"></iframe>',
+    '<object data="film.swf"></object>',
+  ])('says that what %s links to is not shown', (contents) => {
+    expect(htmlPreviewLimits(contents)).toBe(
+      "Static preview: linked files, like stylesheets and images, don't load, nor do video, audio or embedded pages.",
+    )
+  })
+
+  it('names scripts, alone or with linked files', () => {
     expect(
-      htmlPreviewLimits('<link rel="stylesheet" href="style.css">'),
-    ).toContain('linked local files')
-    expect(htmlPreviewLimits("<img src='/logo.png'>")).toContain(
-      'linked local files',
+      htmlPreviewLimits('<script>new URL("a", document.baseURI)</script>'),
+    ).toBe(
+      "Static preview: scripts don't run, so anything they draw is missing.",
     )
-    expect(htmlPreviewLimits('<script src="./app.js"></script>')).toContain(
-      "scripts don't run and linked local files don't load",
+    expect(htmlPreviewLimits('<script src="./app.js"></script>')).toBe(
+      "Static preview: scripts don't run and linked files don't load, so parts of the page may be missing.",
     )
   })
 })

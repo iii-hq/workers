@@ -2,6 +2,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ChevronRight,
   Download,
+  Loader2,
   MessageSquareText,
   Plus,
   Search,
@@ -39,7 +40,6 @@ import {
   ARCHIVED_GROUP_KEY,
   type ConversationGrouping,
   capProjectRoots,
-  countConversations,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
@@ -109,6 +109,8 @@ interface ConversationSidebarProps {
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
+  /** Add the next page of older chats; absent once every chat is listed. */
+  onLoadMore?: () => Promise<void>
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
   /**
@@ -267,6 +269,7 @@ export function ConversationSidebar({
   onImport,
   onCreateInProject,
   onSelect,
+  onLoadMore,
   onRename,
   onRemove,
   chatProjects,
@@ -661,9 +664,7 @@ export function ConversationSidebar({
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.chatProject
-                  ? group.roots.length
-                  : countConversations(group.roots),
+                : group.roots.length,
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? []
@@ -1280,10 +1281,54 @@ export function ConversationSidebar({
               : items.map(renderItem)}
           </div>
         )}
+        {/* Below the empty state too: the chats a filter keeps may all be
+            older than the listed ones. */}
+        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
+    </div>
+  )
+}
+
+/** The end of the list while older chats are left: adds the next page. */
+function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const load = async () => {
+    setState('loading')
+    try {
+      await onLoadMore()
+      setState('idle')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <div className="pt-1 pb-2">
+      {state === 'failed' ? (
+        <p
+          role="alert"
+          className="px-2.5 py-1 text-center font-inter text-sm text-ink-faint"
+        >
+          Unable to load more chats. Try again.
+        </p>
+      ) : null}
+      <Button
+        variant="quiet"
+        className="w-full"
+        disabled={state === 'loading'}
+        focusableWhenDisabled
+        onClick={() => void load()}
+      >
+        {state === 'loading' ? (
+          <Loader2
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden
+          />
+        ) : null}
+        Load more
+      </Button>
     </div>
   )
 }
