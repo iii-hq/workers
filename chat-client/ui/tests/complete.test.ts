@@ -61,7 +61,13 @@ describe('what is offered', () => {
     expect(offered('@ra')).toEqual(['@bia'])
     expect(offered('@joa')).toEqual(['@joao'])
     expect(offered('@joã')).toEqual(['@joao'])
-    expect(choicesFor(around, '@jo', 3)[0].hint).toBe('@joao, not in this channel')
+    expect(choicesFor(around, '@jo', 3)[0].hint).toBe('Not in this channel')
+    expect(choicesFor(around, '@bi', 3)[0].hint).toBe('In this conversation')
+    const twins = [...people, person('bia2', 'Bia Ramos')]
+    expect(choicesFor({ ...around, people: twins }, '@bi', 3).map((c) => c.hint)).toEqual([
+      '@bia, in this conversation',
+      '@bia2, not in this channel',
+    ])
   })
 
   it('says how many get a notice', () => {
@@ -90,7 +96,7 @@ describe('what is offered', () => {
     expect(first).toMatchObject({ insert: ':ship_day: ', label: ':ship_day:', hint: 'Team' })
     expect(rest.map((c) => c.emoji)).toContain('🚀')
     expect(offered(':s')).toEqual([])
-    expect(offered(':a').length).toBeLessThanOrEqual(8)
+    expect(offered(':a').length).toBeLessThanOrEqual(6)
   })
 })
 

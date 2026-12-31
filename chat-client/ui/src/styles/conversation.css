@@ -109,7 +109,7 @@
   justify-content: flex-end;
   min-height: 100%;
   /* As wide as the ADE's own chat, in the middle. */
-  padding: 18px max(0px, (100% - 760px) / 2) 10px;
+  padding: 18px max(0px, (100% - 820px) / 2) 10px;
 }
 [data-iii-ui="chat-client"] .tc-side .tc-list__inner {
   justify-content: flex-start;
@@ -145,8 +145,9 @@
   font-size: var(--text-xs);
   font-weight: var(--font-weight-medium);
 }
-[data-iii-ui="chat-client"] .tc-day::before,
-[data-iii-ui="chat-client"] .tc-day::after,
+[data-iii-ui="chat-client"] .tc-day {
+  justify-content: center;
+}
 [data-iii-ui="chat-client"] .tc-new-line::before {
   flex: 1;
   height: 1px;

@@ -63,8 +63,8 @@ export function lookOf(text: string, names: Names): Look[] | null {
     if (fence) {
       const end = closeOf(lines, i, fence[1])
       out.push({ text: line, as: ['mark'] })
-      if (end > i + 1) out.push({ text: `\n${lines.slice(i + 1, end).join('\n')}`, as: ['code'] })
-      if (end < lines.length) out.push({ text: `\n${lines[end]}`, as: ['mark'] })
+      for (const code of lines.slice(i + 1, end)) out.push({ text: '\n', as: [] }, { text: code, as: ['code'] })
+      if (end < lines.length) out.push({ text: '\n', as: [] }, { text: lines[end], as: ['mark'] })
       i = end
       continue
     }
