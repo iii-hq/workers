@@ -347,6 +347,30 @@ describe('what a message may ask', () => {
     expect(live.violations.join()).toMatch(/RemoteScreen \d+ is in the message "a": it is in none/)
   })
 
+  it('has the files of the message somebody touched, and not those of the one beside it', async () => {
+    const poster = 'data:image/png;base64,iVBORw0KGgo='
+    const view = `() => {
+      const [{ key }] = useMessage().items()
+      return <Column>
+        <Button testTag={'press-' + key} title="Press" onPress={() => {}} />
+        <Video testTag={'video-' + key} src={{ fn: 'demo::cover' }} label="It" poster="${poster}" />
+      </Column>
+    }`
+    const bundle = await built(
+      `[defineMessage({ id: 'a', of: ['demo::put'], params: (c) => c.input, text: () => 'x', view: ${view} })]`,
+      'Button, Column, useMessage, Video',
+    )
+    const h = await createTestHost({
+      bundle,
+      calls: { 'demo::cover': () => ({ data: 'AA==', size: 1, mime: 'video/mp4' }) },
+    })
+    await h.mountMessage('a', [put('one')])
+    await h.mountMessage('a', [put('two')])
+    await h.press('press-one')
+    await expect(h.readFile('video-one')).resolves.toMatchObject({ size: 1 })
+    await expect(h.readFile('video-two')).rejects.toThrow(/any other waits for a touch/)
+  })
+
   it('opens no address of its own long after the touch, nor in an app that knows of none', async () => {
     const late = await host()
     await late.mountMessage('file', [put('a.png')])
