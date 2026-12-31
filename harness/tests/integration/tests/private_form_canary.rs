@@ -1290,14 +1290,8 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
 
     // How often each conversation had something cut out of a worker's words:
     // the harness holds them back after a few with a key.
-    for id in model
-        .script
-        .lock()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect::<Vec<_>>()
-    {
+    let ids: Vec<String> = model.script.lock().unwrap().keys().cloned().collect();
+    for id in ids {
         let read = json!({ "session_id": id, "limit": 500 });
         let read = call(&app, "session::messages", read)
             .await
