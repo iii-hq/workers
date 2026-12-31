@@ -38,7 +38,9 @@ caller's own, a call that forgot which one it meant would stop or delete that.
 - **At most 64 functions of a worker**, and 256 in all, are filled.
 - **It is no proof.** The agent could always write the field itself, and can
   still write another conversation's. Trust it as you trust the rest of the
-  payload. When a call has the harness's mark, take that one.
+  payload, also when `III_CALL_DEFAULTS` filled it in: that is still said by the
+  caller, not known. When a call has the harness's mark, take that one, and if
+  you keep the conversation, keep which of the two it was.
 - **A function has to work without it.** The functions are read when the agent
   starts. A worker that comes later is covered from the next start on. When the
   engine doesn't list its functions within a second, the agent starts without
