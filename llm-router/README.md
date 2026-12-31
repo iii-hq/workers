@@ -74,7 +74,7 @@ same caller-supplied `request_id`.
 | `router::abort` | Cancel an in-flight turn by `request_id`. |
 | `router::title` | A title for any text, by a small model: `{kind, text, scope?, previous_title?}` → `{title, model, usage?}`, one line of at most 60 characters, never empty. See [Titles and drafts](#titles-and-drafts). |
 | `router::draft` | A draft of a short text, by a small model, in the person's style: `{kind, text, scope?, instructions?, previous?, change?}` → `{text, model, usage?}`. |
-| `router::kinds` | The kinds of text `router::draft` knows: `{}` → `{kinds[{id, label, worker, running, settings}], refused[{id, function, worker, problem}], complete}`. |
+| `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
 | `router::route` | Read-only routing preview: `{model, provider?}` → `{provider, candidates}`, same rules and error codes as `router::chat`. Pin the result as the explicit `provider` on the chat call when you need the provider before streaming. |
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
@@ -385,9 +385,9 @@ word: `router::kinds` names such a declaration under `refused` with what is
 wrong. Unless another function brings the kind, a draft of it fails with
 `router/unknown_kind` and the same reason, also with `instructions`.
 
-The router lists the functions at most every 15 seconds, and sooner when a
-draft needs a kind it doesn't know yet, so nothing has to be registered again
-when either side restarts. When two functions bring the same kind, the one
+For a draft, the router lists the functions at most every 15 seconds, and
+sooner when it needs a kind it doesn't know yet. `router::kinds` lists them on
+every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one
 whose id sorts first counts. `title` and `chat` are built in and can't be
 replaced. A declaration that loses is under `refused` too, with what holds its
 id.
@@ -397,6 +397,31 @@ While a kind's worker is stopped, `router::kinds` lists the kind with
 `instructions`; its settings still count. When the engine doesn't answer,
 `complete` is `false`: the list is the last one it gave, and a draft of a kind
 that isn't in it fails with `router/no_model`, also with `instructions`.
+
+### Where a text goes
+
+`router::kinds` also says which models get a text, so that a page can tell a
+person before they send one:
+
+- **`asks`** of a kind names every model that may get a text of it, as
+  `provider::model` and in the order they are asked. The settings of the kind
+  and of the `scope` you send count, and the next model gets the text only when
+  the one before can't write. It is empty when nothing can write now, and `null`
+  when that can't be told now. A page that says where a text goes names all of
+  them.
+- **`chosen_model`** is the model the person chose for all texts, always as
+  `provider::model`. For a shorter name such as `gpt-6-luna` it is the first
+  provider that has it and can write now, the one that is asked first too. It is
+  `null` when none is chosen, and when a shorter name can't be told now.
+- **`model_chosen`** keeps those two apart: `true` whenever a model is saved for
+  all texts. A worker that sends texts to the chosen model sends them to nobody
+  while `model_chosen` is `true` and `chosen_model` is `null`, or while
+  `model_chosen` is missing (an older router).
+- **`automatic_model`** is the model that writes now while none is chosen, or
+  `null`.
+- **`defaults`** of a kind is what its worker says about it: `instructions`,
+  `template` and `max_chars`. It is `null` while the worker is stopped.
+  `settings` is what the person saved.
 
 ### Which model writes
 

@@ -81,12 +81,27 @@ pub fn make_kinds<R: Router + 'static>(
     config: ConfigCell,
 ) -> impl Fn(KindsRequest) -> BoxFuture<'static, Result<KindsResponse, Error>> + Send + Sync + 'static
 {
-    move |_: KindsRequest| {
-        let (router, kinds, config) = (router.clone(), kinds.clone(), config.clone());
+    move |request: KindsRequest| {
+        let (router, kinds, config) = (router.clone(), kinds.clone(), snapshot(&config));
         Box::pin(async move {
-            let listed = kinds.running(&*router, None).await;
-            let config = snapshot(&config);
-            Ok(kinds::list(listed, valid(&config.settings().writing)?))
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            // The kinds count without it; which models it names can't be told.
+            let small = settings.small_models.as_deref().ok();
+            let named = async {
+                let models = ask::named_models(&*router, writing, small.unwrap_or_default()).await;
+                match small {
+                    Some(_) => models,
+                    None => ask::Named {
+                        lists: None,
+                        ..models
+                    },
+                }
+            };
+            let (listed, models) = tokio::join!(kinds.shown(&*router), named);
+            let scope = request.scope.unwrap_or_default();
+            let small = small.unwrap_or_default();
+            Ok(kinds::list(listed, writing, small, &scope, models))
         })
     }
 }
@@ -127,6 +142,28 @@ mod tests {
             }
             assert!(router.asked().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn the_kinds_count_without_an_order_that_was_never_valid() {
+        let config = new_config_cell(json!({
+            "small_models": "default",
+            "writing": { "model": "claude::claude-haiku-5-5" },
+        }));
+        let list = make_kinds(Arc::new(Fake::new([])), Arc::default(), config);
+        let listed = list(KindsRequest { scope: None }).await.unwrap();
+        assert_eq!(
+            listed.chosen_model.as_deref(),
+            Some("claude::claude-haiku-5-5")
+        );
+        assert_eq!(listed.automatic_model, None);
+        // Who comes after the chosen one can't be told.
+        assert!(
+            listed
+                .kinds
+                .iter()
+                .all(|kind| kind.running && kind.asks.is_none())
+        );
     }
 
     #[tokio::test]

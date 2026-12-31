@@ -77,9 +77,11 @@ pub const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit me
 
 pub const KINDS_ID: &str = "router::kinds";
 pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those of the running \
-     workers, and those that only have saved settings (running: false). refused names the \
-     writing_kind declarations that don't count, and why. complete: false means that the engine \
-     didn't answer and the list may be old.";
+     workers, and those that only have saved settings (running: false). asks names every model that \
+     may get a text of a kind in scope, in order. Also names the model the person chose \
+     (model_chosen: true and chosen_model: null means that it can't be told now which), and the one \
+     that writes while none is chosen. refused names the writing_kind declarations that don't \
+     count, and why. complete: false means that the engine didn't answer and the list may be old.";
 
 pub const EMBED_ID: &str = "router::embed";
 pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider \

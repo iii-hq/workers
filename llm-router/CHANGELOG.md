@@ -12,6 +12,10 @@
   the model, the style and the rules, per kind and per scope. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **`router::kinds` says where a text goes.** `asks` names every model that may
+  get a text of a kind in the `scope` you send, in order, `chosen_model` and
+  `model_chosen` the person's own choice, and `automatic_model` the one that
+  writes without a choice. `defaults` is what the kind's worker brings.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in
