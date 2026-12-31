@@ -157,7 +157,9 @@ there too.
 `PageMain` is the whole column with its bars and its scrolling, and sets no width. What a page shows
 in it, a list or a form, gets one in the page's own sheet: `max-width: var(--page-width, 1040px)`.
 The number is the page's own; `--page-width` is unset until somebody wants all pages wider or
-narrower. A board, a split view, a dialog or a line of text doesn't read it.
+narrower. A board, a split view, a dialog or a line of text doesn't read it. A page
+whose text is meant to be read may leave its number as it is, without the token, if long lines make
+it worse: that's the page's decision.
 
 ### Names of parts
 
