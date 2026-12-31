@@ -77,6 +77,8 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 }
 
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
+const STASH_WAITS_FOR_FILES =
+  'This can be stashed as soon as the pasted files are here.'
 
 /** A send that waits: what was written then. */
 interface HeldSend {
@@ -479,6 +481,8 @@ export function useDraftState(
       } else if (sends) {
         setNotice(null)
         submitRef.current()
+      } else if (arriving.current === 0) {
+        setNotice((now) => (now === STASH_WAITS_FOR_FILES ? null : now))
       }
     },
     [editorRef, setWaiting],
@@ -801,7 +805,8 @@ export function useDraftState(
     if (arriving.current > 0) {
       // Whoever puts it aside doesn't want it sent any more.
       waitsForFiles.current = null
-      setNotice('This can be stashed as soon as the pasted files are here.')
+      if (waiting.current?.own) setWaiting(null)
+      setNotice(STASH_WAITS_FOR_FILES)
       return
     }
     const inner = editorRef.current?.editor()
