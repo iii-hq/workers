@@ -5,40 +5,50 @@ import type { TranscriptItem } from '@/lib/sessions/types'
 export interface DraftContent {
   text: string
   files: readonly string[]
+  /** Of a sent message: spaces the send may have added, each in front of a
+   *  file (`writeMarks`). `at` counts in the trimmed text. */
+  added?: readonly { at: number; file: string }[]
 }
 
-const isLetter = (char: string | undefined) =>
+export const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
-/**
- * Where `words` end in a `text` that begins with them, else -1. Spaces don't
- * count: a send can put one between a word and a file's chip (`writeMarks`).
- */
-function endOf(words: string, text: string): number {
-  let at = 0
-  for (const char of words.replace(/\s/g, '')) {
-    while (/\s/.test(text[at] ?? '')) at += 1
-    if (!text.startsWith(char, at)) return -1
-    at += char.length
+/** Where `words` can end in `text` when they begin at `start`. At `added` it
+ *  may have a character that they don't. */
+function endsOf(
+  words: string,
+  text: string,
+  start: number,
+  added: ReadonlySet<number>,
+): ReadonlySet<number> {
+  let ends = new Set([start])
+  for (let n = 0; n < words.length && ends.size > 0; n++) {
+    const next = new Set<number>()
+    for (const at of ends) {
+      if (text[at] === words[n]) next.add(at + 1)
+      if (added.has(at) && text[at + 1] === words[n]) next.add(at + 2)
+    }
+    ends = next
   }
-  return at
+  return ends
 }
 
-const backwards = (text: string) => [...text].reverse().join('')
-
-/**
- * What `text` has besides `words`, which begin or end it: written on, or under
- * a quote. Null when it does not have them there as whole words.
- */
-export function textBesides(text: string, words: string): string | null {
-  const behind = (all: string, part: string) => {
-    const end = endOf(part, all)
-    return end === -1 || isLetter(all[end]) ? null : all.slice(end)
-  }
-  const after = behind(text, words)
-  if (after !== null) return after.trim()
-  const before = behind(backwards(text), backwards(words))
-  return before === null ? null : backwards(before).trim()
+/** `text` is `words`, or they begin or end it: written on, or under a quote. */
+function hasWords(
+  text: string,
+  words: string,
+  added: ReadonlySet<number>,
+): boolean {
+  for (const end of endsOf(words, text, 0, added))
+    if (!isLetter(text[end])) return true
+  const last = text.length - words.length
+  for (let start = Math.max(0, last - added.size); start <= last; start++)
+    if (
+      !isLetter(text[start - 1]) &&
+      endsOf(words, text, start, added).has(text.length)
+    )
+      return true
+  return false
 }
 
 /** Nothing of `draft` is lost without it: each part is in one of `others`. */
@@ -47,23 +57,32 @@ export function isDraftIn(
   ...others: readonly DraftContent[]
 ): boolean {
   const words = draft.text.trim()
+  // Only beside a file of the draft's own: any other space is the person's.
+  const own = ({ added = [] }: DraftContent) =>
+    new Set(
+      added.flatMap(({ at, file }) => (draft.files.includes(file) ? at : [])),
+    )
   return (
     (words === '' ||
-      others.some((other) => textBesides(other.text.trim(), words) !== null)) &&
+      others.some((other) => hasWords(other.text.trim(), words, own(other)))) &&
     draft.files.every((id) => others.some((other) => other.files.includes(id)))
   )
 }
 
 /** The person's messages among these entries. */
 export function sentMessages(items: readonly TranscriptItem[]): DraftContent[] {
-  return transcriptToMessages([...items]).flatMap((message) =>
-    message.role === 'user'
-      ? {
-          text: message.content,
-          files: (message.attachments ?? []).flatMap(
-            (a) => a.attachmentId ?? [],
-          ),
-        }
-      : [],
-  )
+  return transcriptToMessages([...items]).flatMap((message) => {
+    if (message.role !== 'user') return []
+    const { content, attachments = [] } = message
+    const lead = content.length - content.trimStart().length
+    return {
+      text: content,
+      files: attachments.flatMap((a) => a.attachmentId ?? []),
+      added: attachments.flatMap(({ offset, attachmentId: file }) =>
+        file && offset !== undefined && content[offset - 1] === ' '
+          ? { at: offset - 1 - lead, file }
+          : [],
+      ),
+    }
+  })
 }
