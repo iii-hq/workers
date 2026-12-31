@@ -34,26 +34,32 @@ import {
 import { QUICK } from '../../../ui/src/emoji'
 import type { Conversation, Reaction as Given, Message } from '../api'
 import { act, call, silent } from '../api'
+import { Question, ThingCard, VoiceLine } from '../carried'
 import { askDays, dayOf, past } from '../days'
 import { EmojiSheet } from '../emoji-sheet'
+import { useHand } from '../hand'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
 import { named, showPerson } from '../names'
-import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, THREAD, Tile } from '../parts'
+import { Bot, CARD, cardWidth, Face, FILE, hasHeads, isWide, QUESTION, THREAD, Tile } from '../parts'
+import { answerTo } from '../question'
 import { ofMessage, useRemind } from '../remind'
 import {
   type Attached,
-  isPicture,
+  filesOf,
   type Card as LinkCard,
   type Row as MessageRow,
   type Passed,
   pagesOf,
   type Reaction,
   rows,
+  type Shown,
   withEnd,
 } from '../rows'
 import { me, people } from '../state'
 import type { Talk } from '../talk'
+import { openThing } from '../things'
+import { Player } from '../voice'
 import { emoji } from '../writing'
 import { openFile, pickFile } from './files'
 
@@ -129,12 +135,12 @@ export function Messages(props: {
   /** The files beside the picture that is drawn, in the places of the row. */
   const attached = (row: MessageRow, at: number) => {
     const m = find(row)
-    const rest = m?.files.filter((f) => f !== m.files.find(isPicture))
-    if (m && rest?.[at]) void openFile(m, rest[at])
+    const f = m && filesOf(m).others[at]
+    if (m && f) void openFile(m, f)
   }
   const picture = (row: MessageRow) => {
     const m = find(row)
-    const f = m?.files.find(isPicture)
+    const f = m && filesOf(m).picture
     if (m && f) void openFile(m, f)
   }
   const files = (row: MessageRow) => {
@@ -182,6 +188,13 @@ export function Messages(props: {
     const f = find(row)?.forward
     if (f?.can_open && !f.deleted) void openTo({ message: f.message })
   }
+  const answer = async (row: MessageRow, at: number) => {
+    const m = find(row)
+    if (m && props.writable) await answerTo(m, at)
+  }
+  /** The voice message that is listened to. */
+  const [heard, setHeard] = createSignal<Message | null>(null)
+  const play = (row: MessageRow) => setHeard(find(row) ?? null)
   /** The reaction whose people are shown. */
   const [given, setGiven] = createSignal<Given | null>(null)
   /** The message whose menu is open. */
@@ -195,6 +208,8 @@ export function Messages(props: {
       thread: props.thread,
       reply: () => thread(row),
       edit: () => props.onEdit(m),
+      agent: () => hand.agent(m),
+      ticket: () => hand.ticket(m, props.writable ? (props.thread ? (m.thread ?? m.id) : m.conversation) : null),
       remind: () => remind(ofMessage(m), `${m.person.display_name}: ${named(wordsOf(m)) || (m.files[0]?.name ?? '')}`),
     }
     // With a mouse the menu opens at the message; on a phone it comes from below.
@@ -233,7 +248,17 @@ export function Messages(props: {
     choosing = false
   }
   const { remind, sheet } = useRemind()
+  const hand = useHand()
 
+  const Thing = (p: { of: Bound<Shown>; at: number }) => (
+    <ThingCard
+      of={p.of}
+      at={p.at}
+      width={width(CARD)}
+      onPress={(row) => openThing(find(row)?.things[p.at])}
+      onLongPress={menu}
+    />
+  )
   const File = (p: { of: Bound<Attached>; at: number }) => (
     <Card
       testTag={`file-${p.at}`}
@@ -392,6 +417,18 @@ export function Messages(props: {
       <File of={p.row.file1} at={1} />
       <File of={p.row.file2} at={2} />
       <Button visible={p.row.hasMoreFiles} small kind="ghost" icon="paperclip" text={p.row.moreFiles} onPress={files} />
+      <VoiceLine of={p.row.voice} width={width(CARD)} onPlay={play} onLongPress={menu} />
+      <Question
+        of={p.row.asked}
+        width={width(QUESTION)}
+        onAnswer={(row, at) => void answer(row, at)}
+        onLongPress={menu}
+      />
+      <Thing of={p.row.thing0} at={0} />
+      <Thing of={p.row.thing1} at={1} />
+      <Thing of={p.row.thing2} at={2} />
+      <Thing of={p.row.thing3} at={3} />
+      <Thing of={p.row.thing4} at={4} />
       <Page of={p.row.card0} at={0} />
       <Page of={p.row.card1} at={1} />
       <Page of={p.row.card2} at={2} />
@@ -633,7 +670,9 @@ export function Messages(props: {
           </For>
         </Column>
       </Sheet>
+      <Player of={heard()} onDismiss={() => setHeard(null)} />
       {sheet()}
+      {hand.sheets()}
     </Show>
   )
 }

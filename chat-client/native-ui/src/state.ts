@@ -8,6 +8,7 @@ import { setPainted } from './face'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
 import { tellReminders } from './reminded'
+import { forgetAdded } from './things'
 import { drafts, forgetWriting, readWriting } from './writing'
 
 export const [status, setStatus] = createSignal<Status | null>(null)
@@ -72,6 +73,7 @@ function stand(next: Status) {
       setDue(0)
       forgetWriting()
       forgetFiles()
+      forgetAdded()
     }
     setStatus(next)
     setProblem(null)

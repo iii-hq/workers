@@ -81,8 +81,14 @@ export const Tile = (props: { icon: Prop<IconName>; size?: number }) => (
  * An agent or a program: two eyes in a square of the ink, which the app has as the sign of a pause on its main button. As
  * a person's face, it leads to whose it is.
  */
-export const Bot = <T,>(props: { onPress: (item: T) => void }) => (
-  <Button small kind="primary" icon="pause" a11yLabel="Whose it is" onPress={props.onPress as () => void} />
+export const Bot = <T,>(props: { onPress?: (item: T) => void }) => (
+  <Button
+    small
+    kind="primary"
+    icon="pause"
+    a11yLabel={props.onPress ? 'Whose it is' : 'An agent'}
+    onPress={props.onPress as () => void}
+  />
 )
 
 /** How many wait for the person, for a row to carry: the digits as a picture, and what they are for who hears them. */
@@ -125,6 +131,7 @@ export const hasHeads = () => isWide() && (iii.env.platform === 'macos' || iii.e
 const COLUMN = 760
 export const CARD = 400
 export const FILE = 340
+export const QUESTION = 560
 /** The list beside an open conversation, with its line. */
 const list = () => (hasHeads() ? 321 : 361)
 /** The thread beside the conversation, with its line, and the least that is left to read the conversation in. */

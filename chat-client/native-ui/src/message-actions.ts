@@ -6,6 +6,7 @@ import { pickFile } from './pages/files'
 import { forwardMessage } from './pages/forward'
 import { quoteIn } from './quote'
 import { outside, status } from './state'
+import { hasTickets } from './things'
 
 /** The message, and what an entry can use. */
 export interface OnMessage {
@@ -18,10 +19,14 @@ export interface OnMessage {
   edit(): void
   /** Opens the usual moments to choose from. */
   remind(): void
+  /** Chooses an agent for it. */
+  agent(): void
+  /** Looks its title over. */
+  ticket(): void
 }
 
 /** In the order they are listed, with a line between them, as in the ADE. */
-const GROUPS = ['waiting', 'answer', 'keep', 'change'] as const
+const GROUPS = ['waiting', 'answer', 'keep', 'hand', 'change'] as const
 
 export interface MessageAction {
   id: string
@@ -157,11 +162,27 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
       }),
   },
   {
+    id: 'agent',
+    label: 'Give it to an agent',
+    icon: 'bot',
+    group: 'hand',
+    when: () => !outside() && !!status()?.can.agents,
+    run: (on) => on.agent(),
+  },
+  {
+    id: 'ticket',
+    label: 'Make a ticket of it',
+    icon: 'kanban',
+    group: 'hand',
+    when: () => !outside() && hasTickets(),
+    run: (on) => on.ticket(),
+  },
+  {
     id: 'edit',
     label: 'Edit',
     icon: 'pencil',
     group: 'change',
-    when: (on) => on.message.mine && on.writable && (on.message.text !== '' || !!on.message.forward),
+    when: (on) => on.message.mine && on.writable && (on.message.said !== '' || !!on.message.forward),
     run: (on) => on.edit(),
   },
   {

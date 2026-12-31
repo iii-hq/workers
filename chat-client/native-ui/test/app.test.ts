@@ -564,7 +564,7 @@ describe('what a message carries', () => {
   const atOld = async () => {
     const w = world()
     w.messages = Array.from({ length: 300 }, (_, i) => message(`m${i + 1}`, i + 1, `n ${i + 1}`))
-    w.messages[299].text = linkOf('m20')
+    w.messages[299] = message('m300', 300, linkOf('m20'))
     w.links = { m20: { message: 'm20' } }
     w.scrolled = true
     const opened = await general(w)
