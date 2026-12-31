@@ -65,10 +65,24 @@
       "width"
     ],
     "properties": {
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "height": {
         "type": "integer",
         "format": "uint32",
         "minimum": 0.0
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "mobile": {
         "description": "The emulation now in force: true for a phone, false for the desktop browser.",
@@ -80,6 +94,13 @@
       },
       "ok": {
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "width": {
         "description": "The clamped size actually applied.",

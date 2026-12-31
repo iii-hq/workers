@@ -130,6 +130,8 @@ pub struct Core {
     pub asks: Vec<Ask>,
     /// This person's machines that said they go, for one that stays to take out.
     pub left: Vec<String>,
+    /// While this machine waits to be let in and reads the open channels: how many private conversations wait with it.
+    pub locked: Option<u32>,
     secrets: Vec<(String, u32, SealKeys)>,
     rings: HashMap<String, Ring>,
 }
@@ -163,6 +165,7 @@ impl Core {
             refused: BTreeSet::new(),
             asks: Vec::new(),
             left: Vec::new(),
+            locked: None,
             secrets: Vec::new(),
             rings: HashMap::new(),
         };
@@ -421,6 +424,7 @@ impl Core {
             });
             left.collect()
         };
+        self.locked = full.locked;
         self.version = Some(version);
         Ok(())
     }

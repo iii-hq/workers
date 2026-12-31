@@ -203,6 +203,7 @@ describe('a file link in a chat', () => {
           <ChatFileNavigation chatId="home" workingDir="/repo" enabled>
             <Markdown>{'[one](~/n/a.md:12)'}</Markdown>
           </ChatFileNavigation>
+          <ExtPage pageId="ide" paneId="beside" />
           <FileWindowHost />
         </TooltipProvider>,
       ),

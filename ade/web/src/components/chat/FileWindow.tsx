@@ -154,9 +154,7 @@ export function FileWindowHost() {
       >
         {shown ? (
           <div className="-m-4 flex min-h-0 flex-1 flex-col">
-            <DialogTitle className="sr-only">
-              {nameOnScreen(shown)}
-            </DialogTitle>
+            <DialogTitle className="sr-only">{nameOnScreen(shown)}</DialogTitle>
             <div className="flex h-11 shrink-0 items-center justify-end pr-11">
               <Button
                 type="button"

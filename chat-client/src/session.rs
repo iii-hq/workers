@@ -10,6 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
 
 use iii_chat_protocol::api::{
     APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
@@ -112,6 +113,8 @@ const READY: &str = "ready";
 
 /// A request to come in ends after an hour; it is made again before that.
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
+/// How long a machine that waits reads the open channels before it shows its code: mostly they are there at once.
+const LOOK_FIRST: Duration = Duration::from_secs(2);
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -210,7 +213,7 @@ impl Session {
         })
     }
 
-    fn need_ready(&self) -> Res<()> {
+    pub fn need_ready(&self) -> Res<()> {
         if self.stage() == Stage::Ready {
             Ok(())
         } else {
@@ -232,6 +235,10 @@ impl Session {
         };
         let answer: PersonGetAnswer = match self.ask(PERSON_GET, get).await {
             Err(error) if error.code == "MACHINE_REFUSED" => {
+                if self.stage() != Stage::Refused {
+                    // What it read of the open channels while it waited.
+                    self.core().store.wipe(None)?;
+                }
                 self.set_stage(Stage::Refused);
                 return Ok(Stage::Refused);
             }
@@ -267,6 +274,19 @@ impl Session {
                 if now_ms() - asked > ASK_AGAIN_MS {
                     self.ask_to_come_in().await?;
                 }
+                let mut look = std::pin::pin!(self.look_in());
+                let looked = match tokio::time::timeout(LOOK_FIRST, look.as_mut()).await {
+                    Ok(looked) => looked,
+                    // There is much to read. The person can let this machine in meanwhile.
+                    Err(_) => {
+                        self.set_stage(stage);
+                        look.await
+                    }
+                };
+                if looked.is_err() {
+                    self.set_stage(stage);
+                }
+                looked?;
             }
             Stage::Removed => self.core().store.wipe(None)?,
             Stage::Ready => {
@@ -293,10 +313,27 @@ impl Session {
             return Err(ChatError::invalid("nothing was started over"));
         }
         {
-            let core = self.core();
+            let mut core = self.core();
             core.store.wipe(Some(&core.me))?;
+            core.version = None;
         }
         self.enter().await.map(drop)
+    }
+
+    /// Reads the open channels while this machine waits to be let in. Not on a server from before it let them, nor once
+    /// this machine was taken out.
+    async fn look_in(&self) -> Res<()> {
+        let _line = self.line.lock().await;
+        match self.pull().await {
+            Err(error) if error.code == "MACHINE_NOT_IN_USE" => Ok(()),
+            other => other,
+        }
+    }
+
+    /// While this machine waits to be let in and reads the open channels: how many private conversations wait with it.
+    pub fn locked(&self) -> Option<u32> {
+        let waits = self.stage() == Stage::NewMachine;
+        waits.then(|| self.core().locked).flatten()
     }
 
     fn machine(&self) -> Machine {
@@ -387,10 +424,10 @@ impl Session {
         Ok(())
     }
 
-    /// When this machine came in: what was said before is no news to it.
+    /// When this machine came in: what was said before is no news to it, and nothing is before it is in.
     pub fn since(&self) -> i64 {
         let since = self.core().store.get(READY).ok().flatten();
-        since.and_then(|at| at.parse().ok()).unwrap_or(0)
+        since.and_then(|at| at.parse().ok()).unwrap_or(i64::MAX)
     }
 
     /// Lets this new machine in with the recovery code.
@@ -661,12 +698,15 @@ impl Session {
 
     async fn pull(&self) -> Res<()> {
         let mut lists = false;
+        let inside = self.stage() == Stage::Ready;
         // A message may come from a machine added a moment ago: then the state is read once more.
         for round in 0..3 {
             let get = {
                 let core = self.core();
+                // Let in a moment ago, it may know this version by a look from outside, which had no keys.
+                let looked = inside && core.locked.is_some();
                 StateGet {
-                    known: core.version.filter(|_| round == 0),
+                    known: core.version.filter(|_| round == 0 && !looked),
                     keys_after: core.keys_after,
                 }
             };
@@ -676,9 +716,12 @@ impl Session {
                 let reads = full.reads.clone();
                 let threads = full.threads.clone();
                 let muted = full.muted.clone();
+                if core.locked != full.locked {
+                    self.note(Note::Status);
+                }
                 core.take_state(state.version, full)?;
                 let id = core.keys.id();
-                if core.own()?.active(&id).is_none() {
+                if inside && core.own()?.active(&id).is_none() {
                     return Err(ChatError::new(
                         "MACHINE_NOT_IN_USE",
                         "This machine is not in the chat.",
@@ -698,7 +741,9 @@ impl Session {
                 }
                 let changed = core.retry_waiting()?;
                 drop(core);
-                self.tell_of_machines()?;
+                if inside {
+                    self.tell_of_machines()?;
+                }
                 lists = true;
                 for (conversation, ids) in changed {
                     self.note(Note::Messages { conversation, ids });
@@ -1353,6 +1398,10 @@ impl Session {
     }
 
     pub async fn tell_read_marks(&self) -> Res<()> {
+        // Those of a machine that waits to be let in go out once it is in.
+        if self.stage() != Stage::Ready {
+            return Ok(());
+        }
         self.tell_reads().await
     }
 
