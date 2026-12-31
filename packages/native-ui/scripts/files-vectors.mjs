@@ -14,6 +14,7 @@ import {
   mimeOf,
   nameOf,
   pieceLength,
+  piecesIn,
   valuesOf,
 } from '../src/testing/person-files.mjs'
 
@@ -26,7 +27,8 @@ const AT = '2026-12-30T14:05:09'
 const NOW = '2026-12-30 at 14.05.09'
 const a = (n) => 'a'.repeat(n)
 
-/** [name, what the system calls it (null: nothing), its type, what the script is told, what the system ends the type in, when]. */
+/** [name, what the system calls it (null: nothing), its type, what the script is told, what the system ends the type in, when,
+ * the names of those chosen before it]. */
 const NAMES = [
   ['as it is', 'report.pdf', 'application/pdf', 'report.pdf'],
   ['spaces and signs', 'My report (final) 2,5 & more.pdf', 'application/pdf', 'My report (final) 2,5 & more.pdf'],
@@ -64,6 +66,27 @@ const NAMES = [
   ['only spaces, of other kinds', '\u00a0\u3000', 'image/png', `Photo ${NOW}.png`, 'png'],
   ['one dot', '.', 'text/plain', `File ${NOW}.txt`, 'txt'],
   ['two dots', 'a/..', 'application/pdf', `File ${NOW}.pdf`, 'pdf'],
+  ['no name, after another', null, 'image/jpeg', `Photo ${NOW} (2).jpg`, 'jpg', AT, [`Photo ${NOW}.jpg`]],
+  [
+    'no name, after two others',
+    null,
+    'image/jpeg',
+    `Photo ${NOW} (3).jpg`,
+    'jpg',
+    AT,
+    [`Photo ${NOW}.jpg`, `Photo ${NOW} (2).jpg`],
+  ],
+  ['no name, after one of another type', null, 'image/jpeg', `Photo ${NOW}.jpg`, 'jpg', AT, [`Photo ${NOW}.png`]],
+  [
+    'no name and no ending, after another',
+    null,
+    'application/octet-stream',
+    `File ${NOW} (2)`,
+    null,
+    AT,
+    [`File ${NOW}`],
+  ],
+  ['a name that another has stays', 'a.jpg', 'image/jpeg', 'a.jpg', undefined, undefined, ['a.jpg']],
   ['255 characters', `${a(250)}.jpeg`, 'image/jpeg', `${a(250)}.jpeg`],
   ['256 characters', `${a(251)}.jpeg`, 'image/jpeg', `${a(250)}.jpeg`],
   ['long, the ending kept', `${a(300)}.pdf`, 'application/pdf', `${a(251)}.pdf`],
@@ -301,7 +324,7 @@ const PICKS = [
 const PHOTO = { name: 'beach.jpg', mime: 'image/jpeg', size: 2_000_000, width: 4032, height: 3024 }
 const NOTE = { name: 'notes.txt', mime: 'text/plain', size: 5 }
 const FIRST = { offset: 0, data: 'aGVsbG8=' }
-/** [name, the file, its piece, args, what the function gets]. */
+/** [name, the file, its piece, args, what the function gets; null: invalid]. */
 const FILLS = [
   [
     'each, typed',
@@ -388,6 +411,8 @@ const FILLS = [
     { name: '$data', data: 'aGVsbG8=', also: ['$data'] },
   ],
   ['nothing to put in', PHOTO, FIRST, {}, {}],
+  ['the piece twice', NOTE, FIRST, { data: '$data', again: '$data' }, null],
+  ['the piece twice, deep in lists', NOTE, FIRST, { a: [[{ b: '$data' }], 1], c: { d: ['$data'] } }, null],
 ]
 
 /** [name, size, offset, how many pieces go from there, the first and the last: [where it begins, how long it is]]; null: invalid. */
@@ -468,9 +493,9 @@ function same(list, name, found, said) {
 }
 
 export function filesVectors({ said, unique }) {
-  const names = unique(NAMES).map(([name, given, mime, told, ending, at = AT]) => {
-    same('names', name, nameOf(given, mime, at, ending), told)
-    return { name, given, mime, ...(ending !== undefined && { at, ending }), told }
+  const names = unique(NAMES).map(([name, given, mime, told, ending, at = AT, before]) => {
+    same('names', name, nameOf(given, mime, at, ending, before), told)
+    return { name, given, mime, ...(ending !== undefined && { at, ending }), ...(before && { before }), told }
   })
   const types = unique(TYPES).map(([name, given, ending, mime]) => {
     same('types', name, mimeOf(given, ending), mime)
@@ -497,6 +522,8 @@ export function filesVectors({ said, unique }) {
     return { name, ...said({ ...asked, kept }), chosen, ...(taken ? { files: taken, refused } : { quota: true }) }
   })
   const fills = unique(FILLS).map(([name, file, piece, args, gets]) => {
+    same('fills', name, piecesIn(args) > 1, gets === null)
+    if (gets === null) return { name, file, ...piece, args, invalid: true }
     same('fills', name, fill(args, valuesOf(file, piece.offset, piece.data)), gets)
     return { name, file, ...piece, args, gets }
   })

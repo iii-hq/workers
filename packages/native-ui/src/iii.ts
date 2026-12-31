@@ -330,8 +330,8 @@ export interface FileTarget {
   fn: string
   /**
    * Its input. A string equal to one of these, at any depth, becomes the
-   * value: `$data` the piece (base64 of at most 768 KiB), `$offset` where it
-   * begins, `$more` true when pieces follow and `$last` true in the last one,
+   * value: `$data` the piece (base64 of at most 768 KiB; once, or it is
+   * `invalid`), `$offset` where it begins, `$more` true when pieces follow and `$last` true in the last one,
    * `$name`, `$mime`, `$size`, and a picture's `$width` and `$height` (a file
    * without them drops the key): `{ upload, data: '$data', offset: '$offset', more: '$more' }`.
    */

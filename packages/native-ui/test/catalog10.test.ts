@@ -558,6 +558,7 @@ describe('filesSend, for a script that asks by itself', () => {
       [{ id: 1, offset: 0 }, /^invalid/],
       [{ id: 1, offset: 0, to: { args: {} } }, /^invalid/],
       [{ id: 1, offset: 0, to: { fn: 'demo::add', args: [] } }, /^invalid/],
+      [{ id: 1, offset: 0, to: { fn: 'demo::add', args: { a: '$data', b: ['$data'] } } }, /^invalid/],
       [{ id: 1, offset: 0, to: { fn: 'iii::kv::set', args: {} } }, /^forbidden/],
       [{ id: 7, offset: 0, to }, /^invalid/],
       [{ id: 1, offset: 5, to }, /^invalid/],

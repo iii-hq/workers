@@ -1490,11 +1490,13 @@ const send = (file: PickedFile) =>
 - **`refused`** says of each file that was chosen and can't be taken why:
   `too_many`, `type`, `too_big` or `unreadable` (a folder too). Tell the person.
 - **In `args`**, a string equal to one of these becomes its value, typed, at any
-  depth: `$data` (the piece, base64 of at most 768 KiB), `$offset` (where it
-  begins), `$more` (pieces follow), `$last`, `$name`, `$mime`, `$size`, and a
-  picture's `$width` and `$height`, which drop their key for another file.
-- **`sendTo`** goes on by itself after `connection_lost`, `timeout` or
-  `not_connected`: 1, 2 and 4 s later, three times in a row at most. Then it
+  depth: `$data` (the piece, base64 of at most 768 KiB; once, or `sendTo` is
+  `invalid`), `$offset` (where it begins), `$more` (pieces follow), `$last`,
+  `$name`, `$mime`, `$size`, and a picture's `$width` and `$height`, which drop
+  their key for another file.
+- **`sendTo`** waits up to 15 s for a connection that is away, and goes on by
+  itself after `connection_lost`, `timeout` or `not_connected`: 1, 2 and 4 s
+  later, three times in a row at most. Then it
   rejects with why, and the next `sendTo` goes on from the last piece known to
   be there, so "Try again" is the same call. Any other error, the function's own
   too, comes at once. It goes on when the person leaves the page. After it ended
@@ -1504,7 +1506,9 @@ const send = (file: PickedFile) =>
 - **`drop()`** each file you won't send, also while it is being sent (`sendTo`
   is then `cancelled`): the app keeps them until then.
 - An iPhone's HEIC photo comes as a JPEG; what is taken from Files is never
-  changed. A photo without a name gets one: `Photo 2026-12-30 at 14.05.09.jpg`.
+  changed. A photo without a name gets one: `Photo 2026-12-30 at 14.05.09.jpg`,
+  the next one of the same moment `… (2).jpg`. Names from the device may repeat:
+  don't keep files by name.
 - A name is a stranger's text for whoever reads it later: draw it in a `Text`,
   and never build a path or a command of it.
 

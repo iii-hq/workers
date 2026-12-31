@@ -191,7 +191,9 @@
  *     calls the file (null: nothing); told, what the script is told. at and
  *     ending are there when no name is left: when it was chosen, in the
  *     device's own time, and what the system has as the ending of mime
- *     (null: nothing). What nobody sees is written \uXXXX.
+ *     (null: nothing). before: the names told of the files of the same pick
+ *     chosen before it, none when it is missing. What nobody sees is written
+ *     \uXXXX.
  *   types: [{name, said, ending, mime}]: said, the system's word for the
  *     file; ending, the type it has for the name's ending; null: none. mime:
  *     what the script is told.
@@ -210,9 +212,9 @@
  *     of those that are taken; refused: as the answer has it. quota true:
  *     the pick fails with quota and keeps none of them.
  *   fills: [{name, file: {name, mime, size, width?, height?}, offset, data,
- *     args, gets}]: the piece of file at offset, whose base64 is data (short
- *     here, whatever the piece's length); args of filesSend's to, and the
- *     input the function gets.
+ *     args, gets?, invalid?}]: the piece of file at offset, whose base64 is
+ *     data (short here, whatever the piece's length); args of filesSend's to,
+ *     and the input the function gets, or invalid true: filesSend answers so.
  *   pieces: [{name, size, offset, valid, count?, first?, last?}]: the pieces
  *     of a file of size bytes from offset to its end, all in one go: how
  *     many, and the first and the last, [where it begins, how long it is].
