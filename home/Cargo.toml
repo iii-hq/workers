@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-home"
-version = "0.2.1"
+version = "0.2.3"
 edition = "2024"
 description = "Home worker for iii - keeps the views and widgets of the iii app's Home on the engine, the same on every device and open to agents"
 license = "Apache-2.0"
