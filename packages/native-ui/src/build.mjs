@@ -24,6 +24,7 @@
  *
  * What only some apps use of the `iii` object, the person's files
  * (`iii.files`), is in the bundle only when the app has the words for it.
+ * `dropFiles: true` is for one that has them for something else.
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -267,23 +268,37 @@ function withoutIconNames(source) {
   return rest
 }
 
-/**
- * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
- * somewhere, in the app or in a package it uses, so a bundle without both can do without that part; one that has them
- * for something else keeps it, and so does one that doesn't build here: the build itself says why.
- */
-async function mayPickFiles(options) {
+/** The app and the packages it uses as one text, without the SDK; null when it doesn't build: the build itself says why. */
+async function ownCode(options) {
   try {
     const { outputFiles } = await esbuild.build({
       ...options,
       ...{ plugins: [], external: [...SDK, 'solid-js'], jsx: 'preserve' },
       ...{ write: false, minify: false, legalComments: 'none', logLevel: 'silent' },
     })
-    return outputFiles.some(({ text }) => /\bfiles\b/.test(text) && /\bpick\b/.test(text))
+    return outputFiles.map(({ text }) => text).join('\n')
   } catch {
-    return true
+    return null
   }
 }
+
+/**
+ * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
+ * somewhere, so a bundle without both can do without that part; one that has them for something else keeps it, unless
+ * it says so (`dropFiles`).
+ */
+const mayPickFiles = (code) => code === null || (/\bfiles\b/.test(code) && /\bpick\b/.test(code))
+
+/** `.name`, `?.name`, `['name']`, as far as the name. */
+const INTO = String.raw`(?:\s*\??\.\s*|\s*(?:\?\.\s*)?\[\s*["'\x60])`
+/** What is written to ask for them, and for nothing else: `iii.files`, `{ files } = iii`, `files.pick`. */
+const PICKS_FILES = new RegExp(
+  [
+    String.raw`\biii${INTO}files\b`,
+    String.raw`\bfiles\b[^;={}]*\}\s*=\s*iii\b`,
+    String.raw`\bfiles(?:["'\x60]\s*\])?${INTO}pick\b`,
+  ].join('|'),
+)
 
 /** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. */
 function withoutFiles(source) {
@@ -305,6 +320,7 @@ export function nativeUiPlugin({
   checkIcons = false,
   context = () => true,
   dropUnusedFiles = false,
+  dropFiles = false,
 } = {}) {
   return {
     name: 'iii-native-ui',
@@ -334,11 +350,18 @@ export function nativeUiPlugin({
           return { contents: withoutIconNames(await readFile(args.path, 'utf8')), loader: 'ts' }
         })
       }
-      if (dropUnusedFiles) {
+      if (dropUnusedFiles || dropFiles) {
         let used = true
         // Each time, as the app may begin to ask for them while it is watched.
         build.onStart(async () => {
-          used = await mayPickFiles(build.initialOptions)
+          const code = await ownCode(build.initialOptions)
+          used = !dropFiles && mayPickFiles(code)
+          if (!dropFiles || !PICKS_FILES.test(code ?? '')) return null
+          return {
+            errors: [
+              { text: 'dropFiles: this app asks for the person’s files (iii.files). Build it without dropFiles' },
+            ],
+          }
         })
         build.onLoad({ filter: /[\\/]iii\.ts$/ }, async (args) => {
           if (used || args.path !== join(src, 'iii.ts')) return null
@@ -488,7 +511,7 @@ export function messagesFileOf(outfile) {
  * the tags of what only shows something; `shortChildren` writes children in
  * fewer bytes; `dropUnusedTypes` leaves out the tables of the components
  * that aren't in it; `shareStrings` writes a string that is there many
- * times once. Resolves with
+ * times once; `dropFiles` leaves `iii.files` out. Resolves with
  * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile,
  * messages, messagesFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
@@ -509,6 +532,7 @@ export async function buildNativeUi({
   shortChildren = false,
   dropUnusedTypes = false,
   shareStrings = false,
+  dropFiles = false,
   watch = false,
   log = console,
 }) {
@@ -532,6 +556,7 @@ export async function buildNativeUi({
     dropTestTags,
     shortChildren,
     dropUnusedTypes,
+    dropFiles,
     context: () => context,
   })
   /** Whether that is why it failed: what is built from then on has it. */

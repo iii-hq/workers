@@ -2112,8 +2112,8 @@ Options: `entry`, `outfile`, `ns` (required; it must match
 `^[a-z0-9][a-z0-9_-]{0,63}$`, exported as `NS_PATTERN`), `minify` (default
 `true`), `smoke` (default `true`), `failBytes` (the size the build fails
 above; default `limits.bundleFailBytes`), `dropTestTags`, `shortChildren`,
-`dropUnusedTypes` and `shareStrings` (default `false`), `watch` (default
-`false`), `log` (default `console`).
+`dropUnusedTypes`, `shareStrings` and `dropFiles` (default `false`), `watch`
+(default `false`), `log` (default `console`).
 esbuild bundles to one IIFE (ES2020, platform neutral, `browser` and
 `production` conditions); `.tsx`/`.jsx` go through `babel-preset-solid`
 in universal mode against `@iii-dev/native-ui/renderer` and
@@ -2157,7 +2157,10 @@ namespace before the host's `init`. Then:
   build can't see that: don't use the option with it. By itself, with no
   option, the build leaves the code of `iii.files` (0.9 KiB) out of an app that
   has not both words, `files` and `pick`, in its code or in a package it uses.
-  One that puts those names together as it runs would find no `iii.files`;
+  One that puts those names together as it runs would find no `iii.files`.
+  An app that has both words for something else says so with
+  `dropFiles: true`, and the build fails if it has `iii.files` or
+  `files.pick` in it all the same;
 - **smoke run** in the test harness: the bundle evaluates without a DOM,
   sends `ready` with a `root` page within the load budget, and mounts
   `root` without an error;
