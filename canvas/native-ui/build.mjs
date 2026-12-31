@@ -9,6 +9,8 @@ const result = await buildNativeUi({
   entry: 'src/app.tsx',
   outfile: 'dist/native.js',
   ns: 'canvas',
+  // The catalogue's tables of the pieces no page here draws stay out: each new catalogue adds to them.
+  dropUnusedTypes: true,
   failBytes: own.nativeUi.failBytes,
   watch: process.argv.includes('--watch'),
 })
