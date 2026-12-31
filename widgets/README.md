@@ -139,7 +139,7 @@ Of agents:
 
 | Function | Request | Response |
 |---|---|---|
-| `widgets::guide` | `{ of?: string[] }` | `{ guide }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list) |
+| `widgets::guide` | `{ of?: string[] }` | `{ text }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list). A name that the SDK doesn't have is said beside the others |
 | `widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, version, title, can, warnings? }`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
 | `widgets::read` | `{ widget_id, version?, session_id? }` | The widget with its `source`, the version that is (`of_version`), and `trouble`: what went wrong on the person's screen |
 | `widgets::list` | `{ session_id? }` | `{ widgets }`, newest first, without sources. An agent gets those of its conversation |

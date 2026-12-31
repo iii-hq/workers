@@ -59,16 +59,23 @@ pub static TEXT: LazyLock<String> = LazyLock::new(|| {
     text
 });
 
-/// The parts of the SDK that `names` are.
+/// The parts of the SDK that `names` are. A name that is none of them is said to be, beside the
+/// others: an agent that guessed one wrong still gets the rest. Refused when all of them are wrong.
 pub fn of(names: &[String]) -> Res<String> {
     if names.len() > NAMES {
         return Err(bad(format!("`of` takes at most {NAMES} names at a time")));
     }
-    let parts = names.iter().map(|name| one(name));
-    Ok(parts.collect::<Res<Vec<_>>>()?.join("\n\n"))
+    let parts: Vec<_> = names.iter().map(|name| one(name)).collect();
+    let known = parts.iter().any(Result::is_ok);
+    let parts: Vec<_> = (parts.into_iter())
+        .map(|part| part.unwrap_or_else(|wrong| wrong))
+        .collect();
+    let said = parts.join("\n\n");
+    if known { Ok(said) } else { Err(bad(said)) }
 }
 
-fn one(name: &str) -> Res<String> {
+/// What `name` is, or that it is nothing.
+fn one(name: &str) -> Result<String, String> {
     match name {
         "components" => return Ok(components()),
         "icons" => return Ok(format!("Icons:\n{}", sorted(TABLE.icons.iter()))),
@@ -93,10 +100,10 @@ fn one(name: &str) -> Res<String> {
     let near = closest(name, known.map(String::as_str));
     let near = near.map(|near| format!(" Did you mean {near:?}?"));
     let name: String = name.chars().take(60).collect();
-    Err(bad(format!(
+    Err(format!(
         "the SDK of widgets has no {name:?}.{} \"components\" lists them",
         near.unwrap_or_default()
-    )))
+    ))
 }
 
 fn sorted<'a>(names: impl Iterator<Item = &'a String>) -> String {
@@ -221,7 +228,7 @@ mod tests {
 
     #[test]
     fn it_says_every_name_it_is_asked_for() {
-        let ask = |name: &str| one(name).map_err(|refusal| refusal.message);
+        let ask = one;
         let stat = ask("Stat").unwrap();
         assert!(stat.contains("- hue?: 'none' | 'blue'"), "{stat}");
         assert!(!stat.contains("testTag"), "{stat}");
@@ -244,6 +251,19 @@ mod tests {
         for name in TABLE.values.iter().chain(&TABLE.types) {
             assert!(ask(name).is_ok(), "{name}");
         }
-        assert!(of(&vec!["Row".to_string(); NAMES + 1]).is_err());
+        let all = |names: &[&str]| of(&names.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert!(all(&["Row"; NAMES + 1]).is_err());
+        // One wrong name doesn't cost the others; nothing but wrong names is a refusal.
+        let some = all(&["Toggle", "Switch"]).unwrap();
+        assert!(
+            some.contains("has no \"Toggle\"") && some.contains("- onChange?:"),
+            "{some}"
+        );
+        assert!(
+            all(&["Toggle", "Knob"])
+                .unwrap_err()
+                .message
+                .contains("\"Knob\"")
+        );
     }
 }
