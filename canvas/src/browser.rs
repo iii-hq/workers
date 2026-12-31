@@ -21,7 +21,7 @@ const ASK_MS: u64 = 10_000;
 /// What an agent hears where there is no Chromium. The browser worker's own
 /// words tell it to install one, and here the app brings it, or the person.
 const NO_BROWSER: &str = "chromium_missing: there is no browser for the pictures yet. Go on without them: don't \
-install one and don't ask the person to. Their canvas says that it is on its way, or has the button that brings it";
+install one and don't ask the person to. Their canvas says that it is on its way, or how it gets there";
 
 /// What a page can do wrong. It is the page's fault, and no other fails for it.
 const OF_THE_PAGE: [&str; 6] = [

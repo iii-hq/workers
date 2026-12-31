@@ -341,8 +341,9 @@ async function askPictures(payload: JsonObject): Promise<void> {
     if (said.state === 'ready' && before?.state === 'installing') setFollowed((n) => n + 1)
   } catch (e) {
     if (payload.install) setPictures({ state: 'missing', progress: null, why: why(e) })
-    // One look that fails says nothing of what is on its way: the next one is as near. The first says that there is none.
-    else setPictures({ ...(before ?? { state: 'missing', progress: null, why: null }) })
+    // One look that fails says nothing of what is known by now, from another one too: the next one is as near. While
+    // nothing is, it says that there is none.
+    else setPictures((now) => ({ ...(now ?? { state: 'missing', progress: null, why: null }) }))
   }
 }
 
