@@ -298,22 +298,41 @@ fn call_pair(
     [turn, result]
 }
 
-fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>) -> Result<bool> {
+/// What a Claude Code row follows.
+enum Link {
+    Start,
+    Parent(String),
+    /// A compaction, and the row that was the last before it.
+    Compacted(String),
+}
+
+/// What of a history file is not in the rows it gave.
+#[derive(Default)]
+struct Unread {
+    /// Its last line is still being written.
+    unfinished: bool,
+    /// Lines that are no row: a write that was cut. The agents read past them too.
+    broken: usize,
+}
+
+fn records(mut reader: impl BufRead, mut visit: impl FnMut(Value) -> Result<()>) -> Result<Unread> {
     let mut line = Vec::new();
-    let mut index = 0;
+    let mut unread = Unread::default();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(false);
+            return Ok(unread);
         }
-        index += 1;
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         match serde_json::from_slice(&line) {
             Ok(row) => visit(row)?,
-            Err(_) if !line.ends_with(b"\n") => return Ok(true),
-            Err(error) => return Err(error).context(format!("Invalid history at line {index}")),
+            Err(_) if line.ends_with(b"\n") => unread.broken += 1,
+            Err(_) => {
+                unread.unfinished = true;
+                return Ok(unread);
+            }
         }
     }
 }
@@ -324,7 +343,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
     let mut launch_cwd = None;
     let mut folders = Vec::new();
     let mut title = None;
-    let incomplete = match source {
+    let unread = match source {
         Source::Codex => {
             let mut has_meta = false;
             let mut settings_cwd = None;
@@ -334,7 +353,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             // `update_plan` is not a completed item: the source records a call row, then its
             // output row. Hold the call until the output arrives so the pair lands together.
             let mut plan_calls: HashMap<String, (ExternalCall, i64)> = HashMap::new();
-            let incomplete = records(reader, |row| {
+            let unread = records(reader, |row| {
                 let payload = &row["payload"];
                 match text(&row, "type") {
                     Some("session_meta") => {
@@ -474,14 +493,17 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                 messages.iter().any(ExternalMessage::is_turn),
                 "No supported Codex messages found; completed item events are required"
             );
-            incomplete
+            unread
         }
         Source::ClaudeCode => {
             // Keep the parent graph with each row's text and tool activity; never reasoning.
             let mut nodes = HashMap::new();
+            // The rows' ids in the file's order, and where each is.
+            let mut order: Vec<String> = Vec::new();
+            let mut places: HashMap<String, usize> = HashMap::new();
             let mut leaf = None;
             let mut custom_title = None;
-            let incomplete = records(reader, |row| {
+            let unread = records(reader, |row| {
                 if row["isSidechain"] == true {
                     return Ok(());
                 }
@@ -570,10 +592,17 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                         }
                         Ok(out)
                     })();
-                    nodes.insert(
-                        entry_id.to_owned(),
-                        (text(&row, "parentUuid").map(str::to_owned), projected),
-                    );
+                    places.insert(entry_id.to_owned(), order.len());
+                    order.push(entry_id.to_owned());
+                    let link = match text(&row, "parentUuid") {
+                        Some(parent) => Link::Parent(parent.to_owned()),
+                        // A compaction starts over with no parent, and names the row it came after.
+                        None => match text(&row, "logicalParentUuid") {
+                            Some(after) => Link::Compacted(after.to_owned()),
+                            None => Link::Start,
+                        },
+                    };
+                    nodes.insert(entry_id.to_owned(), (link, projected));
                 }
                 Ok(())
             })?;
@@ -584,13 +613,27 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     visited.insert(entry_id.clone()),
                     "The history contains a parent cycle"
                 );
-                let (parent, projected) = nodes
+                let (link, projected) = nodes
                     .remove(&entry_id)
                     .context("The history has a missing parent message")?;
+                let place = places[&entry_id];
+                let row_before = || Some(order[place.checked_sub(1)?].clone());
                 // The walk is leaf-first; reversing each row's own messages here keeps
                 // them in order once the whole list is reversed below.
                 messages.extend(projected?.into_iter().rev());
-                leaf = parent;
+                leaf = match link {
+                    Link::Start => None,
+                    // The parent is one of the lines that could not be read.
+                    Link::Parent(parent) if unread.broken > 0 && !places.contains_key(&parent) => {
+                        row_before()
+                    }
+                    Link::Parent(parent) => Some(parent),
+                    // The copy of a compacted session can name a row it has further on, or none.
+                    Link::Compacted(after) => match places.get(&after) {
+                        Some(found) if *found < place => Some(after),
+                        _ => row_before(),
+                    },
+                };
             }
             messages.reverse();
             // A parallel batch is filed one assistant row per call, so a call's result can sit
@@ -643,15 +686,21 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                 messages.iter().any(ExternalMessage::is_turn),
                 "No supported Claude Code messages found"
             );
-            incomplete
+            unread
         }
     };
     // What the import leaves behind (reasoning, attachments, subagents) is the
     // same for every history, so the dialog says it once; warnings are for
     // problems with this one.
     let mut warnings = Vec::new();
-    if incomplete {
+    if unread.unfinished {
         warnings.push("The last record is still being written and was omitted. Wait for the source to finish before importing its complete history.".into());
+    }
+    if unread.broken > 0 {
+        warnings.push(match unread.broken {
+            1 => "1 line of this history could not be read and was left out.".into(),
+            n => format!("{n} lines of this history could not be read and were left out."),
+        });
     }
     let first = messages.first().context("The history has no messages")?;
     let last = messages.last().context("The history has no messages")?;
@@ -1353,8 +1402,90 @@ mod tests {
         let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.warnings.len(), 1);
-        bytes.push(b'\n');
-        assert!(parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).is_err());
+    }
+
+    // Prevents: a history refused, and missing from the list, for one line cut in the middle of a
+    // write that the agent itself reads past.
+    #[test]
+    fn a_broken_line_is_left_out_and_said() {
+        let mut bytes = jsonl(vec![
+            claude("u1", None, "user", json!("hello")),
+            claude("a1", Some("u1"), "assistant", json!("hi")),
+        ]);
+        bytes.extend_from_slice(b"{\"type\":\"user\",\"uuid\":\"u2\",\"mess\n\n");
+        // Its parent is the line that was cut.
+        bytes.extend(jsonl(vec![claude(
+            "a2",
+            Some("u2"),
+            "assistant",
+            json!("done"),
+        )]));
+        let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
+        assert_eq!(texts(&result), ["hello", "hi", "done"]);
+        assert_eq!(
+            result.warnings,
+            ["1 line of this history could not be read and was left out."]
+        );
+        // With every line there, a parent that is not is still refused.
+        let lost = jsonl(vec![claude("a2", Some("u2"), "assistant", json!("done"))]);
+        assert!(parse(Source::ClaudeCode, ID, lost.as_slice(), 0).is_err());
+    }
+
+    fn texts(transcript: &Transcript) -> Vec<&str> {
+        let messages = transcript.messages.iter();
+        messages.map(|message| message.text.as_str()).collect()
+    }
+
+    fn compaction(id: &str, after: &str) -> [Value; 2] {
+        let mut summary = claude(
+            &format!("{id}-summary"),
+            Some(id),
+            "user",
+            json!("This session is being continued from a previous conversation."),
+        );
+        summary["isCompactSummary"] = json!(true);
+        let boundary = json!({
+            "type": "system", "subtype": "compact_boundary", "uuid": id, "parentUuid": null,
+            "logicalParentUuid": after, "timestamp": "2026-09-15T12:00:00Z",
+        });
+        [boundary, summary]
+    }
+
+    // Prevents: a compacted session read only from its last compaction on, and one compacted at
+    // its very end refused as having no messages.
+    #[test]
+    fn a_compaction_does_not_cut_the_history() {
+        let mut rows = vec![
+            claude("u1", None, "user", json!("hello")),
+            claude("a1", Some("u1"), "assistant", json!("hi")),
+        ];
+        rows.extend(compaction("c1", "a1"));
+        let read = |rows: &[Value]| {
+            let bytes = jsonl(rows.to_vec());
+            parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap()
+        };
+        assert_eq!(texts(&read(&rows)), ["hello", "hi"]);
+        rows.push(claude("u2", Some("c1-summary"), "user", json!("go on")));
+        rows.extend(compaction("c2", "u2"));
+        rows.push(claude("a2", Some("c2-summary"), "assistant", json!("done")));
+        let result = read(&rows);
+        assert_eq!(texts(&result), ["hello", "hi", "go on", "done"]);
+        assert_eq!(result.conversation.message_count, 4);
+        assert!(result.warnings.is_empty());
+    }
+
+    // Prevents: the copy of a compacted session refused: it begins with the compaction, which
+    // names a message that the copy has after it, or not at all.
+    #[test]
+    fn a_compaction_leads_only_to_what_came_before_it() {
+        for after in ["a1", "gone"] {
+            let mut rows = compaction("c1", after).to_vec();
+            rows.push(claude("u1", Some("c1-summary"), "user", json!("go on")));
+            rows.push(claude("a1", Some("u1"), "assistant", json!("done")));
+            let bytes = jsonl(rows);
+            let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
+            assert_eq!(texts(&result), ["go on", "done"], "{after}");
+        }
     }
 
     #[test]
