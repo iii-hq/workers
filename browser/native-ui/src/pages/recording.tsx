@@ -58,6 +58,8 @@ export function RecordingPage(props: { params: JsonObject }) {
   const [steps, setSteps] = createSignal<readonly Step[]>([])
   const [gone, setGone] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
+  /** Why there is nothing of it, though it was stopped here. */
+  const [lost, setLost] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal<'save' | 'share' | 'delete' | null>(null)
   let here = true
   onCleanup(() => {
@@ -71,7 +73,9 @@ export function RecordingPage(props: { params: JsonObject }) {
     try {
       const read = await browser.recording(id)
       if (ask !== asked || !here) return
-      setError(null)
+      // The list leaves out what can't be read: that it isn't there says nothing.
+      setError(read.recording ? null : "The worker answered with something this screen doesn't know")
+      if (!read.recording) return
       setStill(read.poster)
       setRec(read.recording)
     } catch (err) {
@@ -166,6 +170,13 @@ export function RecordingPage(props: { params: JsonObject }) {
     if (!deleted && here) await load()
   }
 
+  const stop = async (r: Recording) => {
+    const why = await stopRecording(r.tab, () => here)
+    if (!why || !here) return
+    setLost(why)
+    setGone(true)
+  }
+
   const talk = (r: Recording) => madeIn(r) ?? talkOf(r.tab)
 
   return (
@@ -191,8 +202,8 @@ export function RecordingPage(props: { params: JsonObject }) {
           <EmptyState
             testTag="recording-gone"
             icon="film"
-            title="This recording is gone"
-            description="It was deleted, or its time here was over."
+            title={lost() ? "This recording wasn't saved" : 'This recording is gone'}
+            description={lost() ?? 'It was deleted, or its time here was over.'}
           />
         }
       >
@@ -217,7 +228,10 @@ export function RecordingPage(props: { params: JsonObject }) {
               <Show when={rec()} fallback={error() ? null : <Spinner testTag="recording-loading" padding={24} />}>
                 {(r: () => Recording) => (
                   <>
-                    <Show when={r().state !== 'recording'} fallback={<Making rec={r()} />}>
+                    <Show
+                      when={r().state !== 'recording'}
+                      fallback={<Making rec={r()} onStop={() => void stop(r())} />}
+                    >
                       <Player rec={r()} still={still()} moments={moments()} />
                     </Show>
                     <Column gap={2}>
@@ -318,7 +332,7 @@ export function untilOf(r: Recording): string {
 }
 
 /** It is being made: how long it has been, and its end. */
-function Making(props: { rec: Recording }) {
+function Making(props: { rec: Recording; onStop: () => void }) {
   const film = () => filmOf(props.rec.tab)
   return (
     <StatusPanel
@@ -335,7 +349,7 @@ function Making(props: { rec: Recording }) {
             small
             enabled={iii.env.online}
             loading={film()?.busy !== undefined}
-            onPress={() => void stopRecording(props.rec.tab, true)}
+            onPress={props.onStop}
           >
             Stop
           </Button>
@@ -357,7 +371,7 @@ function Player(props: { rec: Recording; still?: string; moments: { at: number; 
   const not = () => {
     if (r().missing) return 'This video is gone: its file was moved, replaced or deleted.'
     if (r().state === 'unfinished')
-      return 'There is no video yet: it broke off. The worker tries to finish it when it starts again.'
+      return 'There is no video yet: it broke off. The worker tries again when a recording is added or deleted, and when it starts.'
     if (r().bytes > PLAY_MOST) return `Too large to play here.${r().kept ? '' : ' Save it to Storage.'}`
     return since(6) ? null : "This iii app doesn't play videos."
   }

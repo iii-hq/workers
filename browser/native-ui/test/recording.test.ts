@@ -35,6 +35,19 @@ async function record(host: TestHost) {
   await host.press('more-record')
 }
 
+const FULL = 'ffmpeg: No space left on device'
+
+/** Stop answers with ffmpeg's words, and `left` is what there is of the recording: null, nothing. */
+function breaksOff(fake: FakeBrowser, left: Record<string, unknown> | null) {
+  fake.overrides['browser::recording::stop'] = () => {
+    const [r] = fake.recordings
+    if (left) Object.assign(r, { duration_ms: 3000, note: FULL, ...left })
+    else fake.recordings = []
+    void fake.tell(r.recording_id, left ? 'finished' : 'failed')
+    return Promise.reject(new HostError('invocation_failed', `${FULL}. What was recorded, 3.0 s, is not lost`))
+  }
+}
+
 /** The page of recording r1, from the list of all. */
 async function seen({ of, tab, ...options }: Options & { of?: Record<string, unknown> } = {}) {
   const fake = new FakeBrowser([{ ...LAMP, ...tab }])
@@ -193,6 +206,25 @@ describe('while a page is recorded', () => {
     expect(calls(host, 'stop')).toEqual([])
     meanwhile = () => {}
     await host.press('recorder-stop')
+    expect(calls(host, 'stop')).toHaveLength(1)
+  })
+
+  it('is asked about once, however often Stop is pressed', async () => {
+    const answers: ((yes: boolean) => void)[] = []
+    const confirm = () => new Promise<boolean>((resolve) => answers.push(resolve))
+    const { host } = await opened({ recordings: [running({ started_by: { kind: 'agent' } })], ui: { confirm } })
+    void host.press('recorder-stop')
+    void host.press('recorder-stop')
+    await host.settle()
+    expect(host.dialogs).toHaveLength(1)
+    answers[0](false)
+    await host.settle()
+    // A no is for that question only.
+    void host.press('recorder-stop')
+    await host.settle()
+    expect(host.dialogs).toHaveLength(2)
+    answers[1](true)
+    await host.settle()
     expect(calls(host, 'stop')).toHaveLength(1)
   })
 
@@ -529,7 +561,19 @@ describe('a recording that doesn’t come to be', () => {
     await record(host)
     expect(exists(host, 'record-error')).toBe(false)
     expect(exists(host, 'recorder-stop')).toBe(true)
-    expect(host.toasts.at(-1)?.text).toBe("The engine didn't answer in time")
+    // The line says that it is recorded: that the answer is late would say that it isn't.
+    expect(host.toasts).toEqual([])
+  })
+
+  it('somebody else was first, and the worker says so', async () => {
+    const { host, fake } = await opened()
+    fake.overrides['browser::recording::start'] = (p) => {
+      fake.recordings = [film({ recording_id: 'r9', session_id: p.session_id, state: 'recording' })]
+      return Promise.reject(new HostError('invocation_failed', 'This tab is already being recorded'))
+    }
+    await record(host)
+    expect(exists(host, 'recorder-stop')).toBe(true)
+    expect(host.toasts.at(-1)?.text).toBe('This tab is already being recorded')
   })
 
   it('one that broke off is shown with what there is of it, or said to be lost', async () => {
@@ -555,6 +599,86 @@ describe('a recording that doesn’t come to be', () => {
       "The recording wasn't saved",
       'The disk is full',
     ])
+    // Its line is in sight: no notice says the same.
+    expect(host.toasts).toEqual([])
+  })
+
+  it.each(['recovered', 'unfinished'])('one that isn’t whole is never told of as ready: %s', async (state) => {
+    const tabs = [{ session_id: 's2', url: 'https://paylane.example/docs', title: 'Docs' }]
+    const ui = { toast: () => true }
+    const { host, fake } = await opened({ tabs, env: { windowClass: 'wide' }, ui })
+    await record(host)
+    breaksOff(fake, { state })
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await openTab(host, 's2')
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(host.toasts).toMatchObject([{ text: `The recording isn't whole: ${FULL}`, action: 'See it', kind: 'error' }])
+    expect(props(host, 'recording-note').detail).toBe(FULL)
+    expect(exists(host, 'recording-video')).toBe(state === 'recovered')
+  })
+
+  it('nor where a notice has no button, nor when it ended by itself', async () => {
+    const { host, fake } = await opened({ catalog: 2, ui: choose('Record') })
+    await host.press('tab-menu')
+    Object.assign(fake.recordings[0], {
+      state: 'unfinished',
+      note: '[out#0/mp4 @ 0x1951e7c0] No space left on device.\nExiting',
+    })
+    await fake.tell('rec-1', 'finished')
+    expect(host.toasts).toMatchObject([
+      {
+        text: `The recording of Desk lamp, brass isn't whole: No space left on device. Exiting. It is in Recordings`,
+        kind: 'error',
+      },
+    ])
+  })
+
+  it('in its own page the page says it, and a notice once the person left', async () => {
+    const of = running({ started_by: { kind: 'person' } })
+    const { host, fake } = await seen({ of })
+    breaksOff(fake, { state: 'unfinished' })
+    await host.press('recording-stop')
+    expect(props(host, 'recording-note')).toMatchObject({ headline: "It isn't whole", detail: FULL })
+    expect(words(host, 'recording-not')).toMatch(/^There is no video yet/)
+    expect(host.toasts).toEqual([])
+
+    const left = await seen({ of, ui: { toast: () => false } })
+    breaksOff(left.fake, { state: 'unfinished' })
+    left.fake.hold('browser::recording::stop')
+    await left.host.press('recording-stop')
+    await left.host.back()
+    await left.fake.release('browser::recording::stop')
+    await left.host.settle()
+    expect(exists(left.host, 'recording')).toBe(false)
+    expect(left.host.toasts).toMatchObject([{ text: `The recording isn't whole: ${FULL}`, action: 'See it' }])
+  })
+
+  it('one of which nothing is left says why in its own page', async () => {
+    const { host, fake } = await seen({ of: running({ started_by: { kind: 'person' } }) })
+    breaksOff(fake, null)
+    await host.press('recording-stop')
+    expect(props(host, 'recording-gone')).toMatchObject({
+      title: "This recording wasn't saved",
+      description: expect.stringMatching(`^${FULL}`),
+    })
+    expect(host.toasts).toEqual([])
+  })
+
+  it('and in a notice where the person is elsewhere by then', async () => {
+    const tabs = [{ session_id: 's2', url: 'https://paylane.example/docs', title: 'Docs' }]
+    const { host, fake } = await opened({ tabs, env: { windowClass: 'wide' } })
+    await record(host)
+    breaksOff(fake, null)
+    fake.hold('browser::recording::stop')
+    await host.press('recorder-stop')
+    await openTab(host, 's2')
+    await fake.release('browser::recording::stop')
+    await host.settle()
+    expect(host.toasts).toHaveLength(1)
+    expect(host.toasts[0]).toMatchObject({ kind: 'error' })
+    expect(host.toasts[0].text).toMatch(`The recording of Desk lamp, brass wasn't saved: ${FULL}`)
   })
 })
 
@@ -714,7 +838,7 @@ describe('a recording', () => {
     await host.press('recording-show')
     const { session, text } = host.chats.at(-1) as unknown as { session: string; text: string }
     expect(session).toBe('c1')
-    expect(text).toContain('`Desk lamp, brass` (https://shop.acme.example/lamp): 0:12, 780 × 1688.')
+    expect(text).toContain('`Desk lamp, brass` (`https://shop.acme.example/lamp`): 0:12, 780 × 1688.')
     expect(text).toContain('- 0:07 `Wrote in “Email”`')
     expect(text).toContain('`r1`: `browser::recording::get`')
     expect(text).not.toContain('iii://')
@@ -1076,6 +1200,19 @@ describe('a recording', () => {
       confirm: 'Take it off',
       message: expect.stringContaining('Its file stays where it is'),
     })
+  })
+
+  it('in a state that this screen doesn’t know says so, and can be read again', async () => {
+    const { host, fake } = await seen()
+    await host.back()
+    fake.overrides['browser::recording::get'] = () => ({ recording: { ...fake.recordings[0], state: 'melted' } })
+    await host.itemPress('recordings-list', 'r1')
+    expect(exists(host, 'recording-loading')).toBe(false)
+    expect(props(host, 'recording-error').detail).toBe("The worker answered with something this screen doesn't know")
+    delete fake.overrides['browser::recording::get']
+    await host.press('recording-retry')
+    expect(exists(host, 'recording-error')).toBe(false)
+    expect(exists(host, 'recording-video')).toBe(true)
   })
 
   it('that is read twice is as the later reading says', async () => {

@@ -4,10 +4,10 @@
  * what is known here is the worker's list, read again on every change of one.
  */
 
-import { batch, createSignal, createStore, iii, reconcile, unwrap } from '@iii-dev/native-ui'
+import { batch, createSignal, createStore, IiiError, iii, reconcile, unwrap } from '@iii-dev/native-ui'
 import { isBlank, tabTitle } from './address'
 import { browser, EVENT, listen, type Recording } from './api'
-import { readable } from './format'
+import { oneLine, readable, short } from './format'
 import { draft, type OpenTab, selected, since } from './state'
 
 /** What didn't work of a recording, until it is put aside. */
@@ -154,14 +154,24 @@ function apply(list: Recording[]): void {
 /** One of the person's ended without them: its tab was closed, went to sleep, or somebody stopped it. */
 function ended(was: Recording, now: Recording | undefined): void {
   if (!iii.env.visible) return
+  const why = brokenOf(now)
   if (!now) iii.ui.toast(`The recording of ${nameOf(was)} ended, and nothing of it was kept`, 'error')
+  else if (why) offer(`The recording of ${nameOf(was)} isn't whole: ${why}`, was.id, 'error')
   else offer(`The recording of ${nameOf(was)} ended`, was.id)
 }
 
-function offer(text: string, id: string): void {
-  if (!since(3)) iii.ui.toast(`${text}. It is in Recordings`)
+/** Why it is no whole video, in the worker's words, which are ffmpeg's; null: it is one. */
+const brokenOf = (now: Recording | undefined): string | null =>
+  now?.state === 'recovered' || now?.state === 'unfinished' ? inShort(now.note ?? 'it broke off') : null
+
+/** Words of the worker's, for a notice: its page has all of them, and where in ffmpeg's memory each was said. */
+const inShort = (words: string): string =>
+  short(oneLine(words).replace(/\[[^[\]]* @ 0x[0-9a-f]+\] /g, ''), 200).replace(/\.$/, '')
+
+function offer(text: string, id: string, kind: 'info' | 'error' = 'info'): void {
+  if (!since(3)) iii.ui.toast(`${text}. It is in Recordings`, kind)
   else
-    iii.ui.toast(text, { action: 'See it' }).then(
+    iii.ui.toast(text, { action: 'See it', kind }).then(
       (see) => see && show(id),
       () => {},
     )
@@ -193,9 +203,10 @@ export async function record(tab: OpenTab): Promise<void> {
     await readRecordings()
   } catch (err) {
     await readRecordings()
-    // Somebody was first, or it began and the answer got lost.
-    if (unwrap(films)[tab.id]?.rec) iii.ui.toast(readable(err), 'error')
-    else {
+    // Somebody was first; or it began and only the answer is late, which its line says better.
+    if (unwrap(films)[tab.id]?.rec) {
+      if (!(err instanceof IiiError && err.code === 'timeout')) iii.ui.toast(readable(err), 'error')
+    } else {
       const able = await browser.doctor().then(
         (d) => d?.recording_available !== false,
         () => true,
@@ -207,49 +218,77 @@ export async function record(tab: OpenTab): Promise<void> {
   }
 }
 
-/** Stops the recording of tab `id`, and shows it unless `quiet`: where it is seen already. */
-export async function stopRecording(id: string, quiet = false): Promise<void> {
-  const film = unwrap(films)[id]
-  const rec = film?.rec
-  if (!rec || film.busy) return
-  if (!isYours(rec)) {
+/** The recordings whose stop the person is asked about. */
+const asked = new Set<string>()
+
+/** Whether somebody else's recording of tab `id` is to be stopped, as the person says. */
+async function maybeStop(id: string, rec: Recording): Promise<boolean> {
+  if (asked.has(rec.id)) return false
+  asked.add(rec.id)
+  try {
     const who = whoOf(rec)
     const ok = await iii.ui.confirm({
       title: 'Stop this recording?',
       message: `It was begun ${who ? `by ${who}` : 'elsewhere'}. What there is of it is kept.`,
       confirm: 'Stop it',
     })
-    if (!ok) return
-    // It may have ended while that was asked, and another begun.
+    if (!ok) return false
     await readRecordings()
-    if (unwrap(films)[id]?.rec?.id !== rec.id || unwrap(films)[id]?.busy) return
+    // It may have ended while that was asked, and another begun.
+    const now = unwrap(films)[id]
+    return now?.rec?.id === rec.id && !now.busy
+  } finally {
+    asked.delete(rec.id)
   }
+}
+
+/**
+ * Stops the recording of tab `id`, and shows it; not from its own page, which
+ * says whether it `isSeen` still. One that isn't whole is told in the worker's
+ * words. Its page gets them from here where nothing of it was kept.
+ */
+export async function stopRecording(id: string, isSeen?: () => boolean): Promise<string | null> {
+  const film = unwrap(films)[id]
+  const rec = film?.rec
+  if (!rec || film.busy) return null
+  if (!isYours(rec) && !(await maybeStop(id, rec))) return null
   change(id, { busy: 'stopping' })
   stopping.add(rec.id)
   const here = selected()
   try {
-    await browser.stopRecording(id)
-    await readRecordings()
-    if (!quiet) done(rec, here)
-  } catch (err) {
+    const failed = await browser.stopRecording(id).then(() => null, readable)
     await readRecordings()
     const now = recordings()?.find((r) => r.id === rec.id)
-    // Cut short, it is there all the same, and says why.
-    if (now && now.state !== 'recording') quiet || done(rec, here)
-    else if (now) iii.ui.toast(readable(err), 'error')
-    else change(id, { fault: { of: 'stop', detail: readable(err) } })
+    if (failed === null || (now && now.state !== 'recording')) {
+      const why = brokenOf(now)
+      if (!isSeen) done(rec.id, here, why)
+      else if (why && !isSeen()) offerBroken(rec.id, why)
+    } else if (now) iii.ui.toast(failed, 'error')
+    else {
+      change(id, { fault: { of: 'stop', detail: failed } })
+      if (isSeen?.()) return failed
+      // The line that says so is the tab's.
+      if (iii.env.visible && (selected() !== id || draft()))
+        iii.ui.toast(`The recording of ${nameOf(rec)} wasn't saved: ${inShort(failed)}`, 'error')
+    }
+    return null
   } finally {
     stopping.delete(rec.id)
     change(id, { busy: undefined })
   }
 }
 
-/** It is there to be seen: where the person still is, else when they say so. */
-function done(rec: Recording, here: string | null): void {
+/** It is there to be seen, and its page says why it isn't whole: where the person still is, else when they say so. */
+function done(id: string, here: string | null, why: string | null): void {
   if (!iii.env.visible) return
   // A new tab's screen over it is somewhere else: they are writing there.
-  if (selected() === here && !draft()) void show(rec.id)
-  else offer('The recording is ready', rec.id)
+  if (selected() === here && !draft()) void show(id)
+  else if (why) offerBroken(id, why)
+  else offer('The recording is ready', id)
+}
+
+function offerBroken(id: string, why: string): void {
+  if (iii.env.visible) offer(`The recording isn't whole: ${why}`, id, 'error')
 }
 
 export const dismissFault = (tab: string): void => change(tab, { fault: undefined })

@@ -66,8 +66,9 @@ the Browser app, on a phone, a tablet or the desktop:
   *Stop* opens the video, with the agent's steps or what was pressed marked on it.
   From there it is shown to a conversation (as text: what it is, and how an agent
   gets to its file), put in Storage, shared or downloaded (up to 6 MB), or deleted.
-  The screen says until when the worker keeps it. All of them are one step from
-  the tabs, those of one tab from its three dots.
+  The screen says until when the worker keeps it, and, of one that isn't whole,
+  why, in ffmpeg's words. All of them are one step from the tabs, those of one
+  tab from its three dots.
 - **What went wrong** on the page, each thing once and in words, with the request
   or the stack behind a tap, and a button that takes it to the Chat to be fixed.
   All of it is one step further: the **console and network** cards, which follow
