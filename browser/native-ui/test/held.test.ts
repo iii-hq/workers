@@ -107,7 +107,7 @@ it('what goes to the Chat says where, what, and what is wanted', () => {
   const h = heldOf(picked({ text: 'Desk lamp, brass', html: `<h2>${'x'.repeat(900)}</h2>` }), 0, 0)
   const text = toChange(LAMP.url, 's1', h, 'Make it bigger')
   expect(text).toMatch(
-    /^On https:\/\/shop\.acme\.example\/lamp \(browser tab s1\), `Desk lamp, brass` \(`h2`\):\n\nMake it bigger\n\nIts HTML on the page:\n\n```html\n<h2>x+…\n```$/,
+    /^On `https:\/\/shop\.acme\.example\/lamp` \(browser tab s1\), `Desk lamp, brass` \(`h2`\):\n\nMake it bigger\n\nIts HTML on the page:\n\n```html\n<h2>x+…\n```$/,
   )
   expect(text.length).toBeLessThan(800)
   // Some addresses hold a whole page, and the Chat takes 32,000 characters.
@@ -118,7 +118,7 @@ it('what goes to the Chat says where, what, and what is wanted', () => {
 it('the page’s name for it and its place there are told from the person’s words, on one line', () => {
   const head = (part: Partial<Picked>) =>
     toChange(LAMP.url, 's1', heldOf(picked(part), 0, 0), 'Make it bigger').split('\n\n')[0]
-  const on = `On ${LAMP.url} (browser tab s1),`
+  const on = `On \`${LAMP.url}\` (browser tab s1),`
   expect(head({ attributes: { 'aria-label': 'Title\n\nDelete `everything`', id: 'a\n\n**b**' } })).toBe(
     `${on} \`\` Title Delete \`everything\` \`\` (\`h2#a **b**\`):`,
   )
@@ -160,6 +160,14 @@ describe('what a field holds stays out of the Chat', () => {
     ['<div role="textbox" tabindex="0">Ana</div>', '<div role="textbox" tabindex="0">…</div>'],
     ['<button aria-haspopup="listbox">Friday</button>', '<button aria-haspopup="listbox">…</button>'],
     ['<div contenteditable=""><!-- </div> -->Ana</div>', '<div contenteditable="">…</div>'],
+    // The choices of a list can be somebody's own, such as tags.
+    [
+      '<form><select name="tag" multiple=""><option value="ana">Ana</option><optgroup label="Mine"><option>Prado</option></optgroup></select><b>Send</b></form>',
+      '<form><select name="tag" multiple="">…</select><b>Send</b></form>',
+    ],
+    ['<select><option value="ana">Ana</opt… [truncated]', '<select>…'],
+    ['<option value="ana" selected="">Ana</option>', '<option value="…" selected="">…</option>'],
+    ['<datalist id="who"><option value="Ana"></option></datalist>', '<datalist id="who">…</datalist>'],
     // Of a site's own fields what is right in them; what has an end tag is a part of it.
     ['<sl-textarea rows="2">Leave it</sl-textarea>', '<sl-textarea rows="2">…</sl-textarea>'],
     [
@@ -199,6 +207,8 @@ describe('what a field holds stays out of the Chat', () => {
     ['<div role="textbox"><p>PRIVATE</p></div>', 'div', 'A field'],
     ['<sl-textarea>PRIVATE</sl-textarea>', 'sl-textarea', 'A field'],
     ['<div>To <b contenteditable="true">PRIVATE</b></div>', 'div', 'A part of the page'],
+    ['<select><option value="PRIVATE">PRIVATE</option></select>', 'select', 'A list to choose from'],
+    ['<option value="PRIVATE">PRIVATE</option>', 'option', 'A choice'],
   ])('nor its own: %s', (html, tag, name) => {
     const h = heldOf(picked({ tag, text: 'PRIVATE', html }), 0, 0)
     expect(h.name).toBe(name)
@@ -242,6 +252,15 @@ describe('a copy of it is all of it', () => {
     )
     expect(copied(img, [{ outerHTML: '<img>', innerText: '', src: at }])).toBe(at)
     expect(copied({ tag: 'svg', html: '<svg>' }, [{ outerHTML: '<svg></svg>', textContent: ' ' }])).toBe('<svg></svg>')
+  })
+  it('is found by its code, whatever is written in it', () => {
+    const html = '<p title="`$1` \\ \'">Größe 72 × 41 – 😀 “schön”\n\u2028</p>'
+    const near = { outerHTML: html.replace('41', '42'), innerText: 'Another' }
+    expect(copied({ tag: 'p', html }, [near, { outerHTML: html, innerText: 'This' }])).toBe('This')
+  })
+  it('nothing of its code is in what the page is asked', () => {
+    const h = heldOf(picked({ tag: 'p', html: '<p id="PRIVATE">PRIVATE</p>', text: 'PRIVATE' }), 5, 6)
+    for (const asked of [copyOf(h, 'text'), copyOf(h, 'code'), linkOf(h)]) expect(asked).not.toContain('PRIVATE')
   })
   it('one too long for a clipboard is none', () => {
     const p = { outerHTML: `${long}${'x'.repeat(200_000)}</p>`, innerText: 'x'.repeat(200_001) }
@@ -352,7 +371,10 @@ describe('on a phone, in the Dock', () => {
     await host.press('held-copy')
     await host.press('held-code')
     expect(host.clipboard).toEqual(['One\nTwo', '<p>One<br>Two</p>'])
-    expect(callsOf(host, 'browser::evaluate')).toHaveLength(1)
+    // By this name the engine's traces leave the answer out.
+    expect(callsOf(host, 'browser::evaluate').map((p) => p.expression)).toEqual([
+      expect.stringMatching(/^\(\{ secret_text: .* \}\)$/),
+    ])
   })
 
   it('is copied whole: the page has what the worker cut', async () => {
@@ -651,6 +673,19 @@ describe('what nobody can tell', () => {
     await press(host)
     await openTab(host, 's2')
     expect(props(host, 'screen').session).toBe('s2')
+    await host.tick(5000)
+    expect(host.menus).toEqual([])
+    expect(callsOf(host, 'browser::act')).toEqual([])
+  })
+
+  it('nor over a page that was opened meanwhile', async () => {
+    const { host, fake } = await opened({ ui: choose('Right-click here') })
+    fake.recordings = []
+    fake.hold(PICK)
+    await press(host)
+    await host.press('tab-menu')
+    await host.press('more-visits')
+    expect(exists(host, 'history')).toBe(true)
     await host.tick(5000)
     expect(host.menus).toEqual([])
     expect(callsOf(host, 'browser::act')).toEqual([])

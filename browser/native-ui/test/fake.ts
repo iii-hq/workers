@@ -33,6 +33,27 @@ export interface Held {
   payload: Payload
 }
 
+/** A recording as the worker lists it, a whole one unless said. */
+export const film = (r: Payload): Payload => ({
+  state: 'ready',
+  format: 'mp4',
+  path: `/r/${r.recording_id}.mp4`,
+  in_worker: true,
+  width: 780,
+  height: 1688,
+  title: 'Desk lamp, brass',
+  url: 'https://shop.acme.example/lamp',
+  started_ms: 0,
+  duration_ms: r.state === 'recording' ? 0 : 12_400,
+  frames: 372,
+  size_bytes: r.state === 'recording' ? 0 : 1_400_000,
+  has_poster: true,
+  ...r,
+})
+
+/** A part of a video as the worker gives it, 768 KiB at the most, in characters of base64. */
+const CHUNK = ((768 * 1024) / 3) * 4
+
 export class FakeBrowser {
   tabs: FakeTab[]
   next = 1
@@ -45,6 +66,14 @@ export class FakeBrowser {
   /** What went wrong, by tab, the latest first; and what is behind a row, by its id. */
   wrong: Record<string, Payload[]> = {}
   details: Record<number, Payload> = {}
+  /** Every recording, the newest first, each with its `moments` if any; the still of each is the same. */
+  recordings: Payload[] = []
+  /** Whether the machine has what makes a video. */
+  ffmpeg = true
+  /** The bytes of every video, in base64: as many as the `size_bytes` of one that is read, or it is another file. */
+  video = 'AAAA'
+  /** As much of it as one call reads, in base64. */
+  chunk = CHUNK
   /** What is wherever a page is held. */
   part: Payload | null = null
   /** Where the link there goes; empty: it is none. */
@@ -106,6 +135,14 @@ export class FakeBrowser {
       'wrong::detail',
       'pick::resolve',
       'evaluate',
+      'recording::start',
+      'recording::stop',
+      'recording::list',
+      'recording::get',
+      'recording::read',
+      'recording::keep',
+      'recording::delete',
+      'doctor',
       'chromium::status',
       'chromium::install',
     ]
@@ -224,8 +261,55 @@ export class FakeBrowser {
         return { ok: true }
       }
       case 'browser::evaluate':
-        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: this.link }
-        return { ok: true, value: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] }
+        if (!p.expression.startsWith('({ secret_text: ')) return { ok: true, value: null }
+        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: { secret_text: this.link } }
+        return { ok: true, value: { secret_text: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] } }
+      case 'browser::recording::start': {
+        if (!this.ffmpeg) throw new HostError('invocation_failed', 'ffmpeg was not found on this machine')
+        const id = `rec-${this.next++}`
+        const by = p.requested_by
+        this.recordings.unshift(
+          film({ recording_id: id, session_id: p.session_id, state: 'recording', requested_by: by }),
+        )
+        void this.tell(id, 'started')
+        return { ok: true, recording_id: id, path: `/r/${id}.mp4`, format: 'mp4', width: 780, height: 1688 }
+      }
+      case 'browser::recording::stop': {
+        const running = this.recordings.find((r) => r.session_id === p.session_id && r.state === 'recording')
+        if (!running) return { ok: false, duration_ms: 0, frames: 0 }
+        Object.assign(running, { state: 'ready', duration_ms: 12_400, size_bytes: 1_400_000, ended_ms: 12_400 })
+        void this.tell(running.recording_id, 'finished')
+        return { ok: true, duration_ms: 12_400, frames: 372, recording: running }
+      }
+      case 'browser::recording::list':
+        return { recordings: this.recordings.map(({ moments, ...r }) => r), total_bytes: 0 }
+      case 'browser::recording::get': {
+        // What was done in it is beside it, where the worker says so at all.
+        const { moments, ...recording } = this.recorded(p.recording_id)
+        return { recording, poster: 'data:image/jpeg;base64,AAAA', ...(moments && { moments }) }
+      }
+      case 'browser::recording::read': {
+        this.recorded(p.recording_id)
+        const at = ((p.offset ?? 0) / 3) * 4
+        const size = (this.video.length / 4) * 3 - (this.video.match(/=*$/)?.[0].length ?? 0)
+        const data = this.video.slice(at, at + Math.min(this.chunk, CHUNK))
+        return { data, size, mime: 'video/mp4' }
+      }
+      case 'browser::recording::keep': {
+        const kept = { bucket: p.bucket ?? 'studio', key: `recordings/${p.recording_id}.mp4`, kept_ms: 5 }
+        const uri = `iii://storage/${kept.bucket}/${kept.key}`
+        this.recorded(p.recording_id).kept = { ...kept, uri }
+        void this.tell(p.recording_id, 'kept')
+        return { ok: true, ...kept, uri, size_bytes: 1 }
+      }
+      case 'browser::recording::delete': {
+        const { in_worker } = this.recorded(p.recording_id)
+        this.recordings = this.recordings.filter((r) => r.recording_id !== p.recording_id)
+        void this.tell(p.recording_id, 'deleted')
+        return { ok: true, video_deleted: in_worker }
+      }
+      case 'browser::doctor':
+        return { recording_available: this.ffmpeg, issues: [] }
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,
@@ -244,6 +328,19 @@ export class FakeBrowser {
       default:
         throw new HostError('function_not_found', `Function ${fn} not found`)
     }
+  }
+
+  private recorded(id: string): Payload {
+    const r = this.recordings.find((one) => one.recording_id === id)
+    if (!r) throw new HostError('invocation_failed', `no recording '${id}'; browser::recording::list names them`)
+    return r
+  }
+
+  /** Says that recording `id` changed, to whoever observes that. */
+  tell(id: string, change: string): Promise<number> {
+    const session_id = this.recordings.find((r) => r.recording_id === id)?.session_id ?? ''
+    const p = { recording_id: id, session_id, change, timestamp: 1 }
+    return this.host ? this.host.emitObserved('browser::on-recording-changed', p) : Promise.resolve(0)
   }
 
   private read(all: Payload[], p: Payload, keep: (e: Payload) => boolean) {
@@ -426,6 +523,9 @@ const IN_SHEET: Record<string, readonly string[]> = {
   Reload: ['more-reload'],
   'Find in page': ['more-find'],
   Picture: ['more-picture'],
+  Record: ['more-record'],
+  'Stop recording': ['more-record'],
+  Recordings: ['more-recordings'],
   'What went wrong': ['more-wrong'],
   Console: ['more-wrong', 'all-console'],
   Network: ['more-wrong', 'all-network'],
