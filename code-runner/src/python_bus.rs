@@ -39,17 +39,19 @@ impl GuestBridge for IIIBridge {
         let iii = self.iii.clone();
         Box::pin(async move {
             crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
-            iii.call(CallRequest {
-                function_id: fn_id,
-                payload,
-                action: None,
-                timeout_ms: Some(timeout_ms),
-            })
-            .await
-            // The guest sees the engine's own message. It is already the
-            // caller-facing text a bus error carries, and reshaping it here
-            // would only make a tenant's error less like every other worker's.
-            .map_err(|e| e.to_string())
+            let answer = iii
+                .call(CallRequest {
+                    function_id: fn_id.clone(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(timeout_ms),
+                })
+                .await
+                // The guest sees the engine's own message. It is already the
+                // caller-facing text a bus error carries, and reshaping it here
+                // would only make a tenant's error less like every other worker's.
+                .map_err(|e| e.to_string())?;
+            Ok(crate::agent_dispatch::without_person_only(&fn_id, answer))
         })
     }
 }

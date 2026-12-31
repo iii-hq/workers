@@ -293,14 +293,16 @@ impl Engine for IIIEngine {
         Box::pin(async move {
             crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
-            iii.call(CallRequest {
-                function_id: fn_id,
-                payload,
-                action,
-                timeout_ms: Some(timeout_ms),
-            })
-            .await
-            .map_err(|e| e.to_string())
+            let answer = iii
+                .call(CallRequest {
+                    function_id: fn_id.clone(),
+                    payload,
+                    action,
+                    timeout_ms: Some(timeout_ms),
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(crate::agent_dispatch::without_person_only(&fn_id, answer))
         })
     }
 

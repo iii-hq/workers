@@ -398,6 +398,13 @@ async fn fire(
         ));
     };
 
+    if crate::clients::session::is_person_only(&event) {
+        return Ok(DeliverResult::stopped(
+            "person-only",
+            "only the person sees this entry of the conversation",
+        ));
+    }
+
     let store = deps.bindings().await;
     let binding = match store.get(&meta.binding).await {
         Ok(Some(b)) => b,
@@ -1555,6 +1562,18 @@ mod tests {
             let result = result.unwrap();
             assert_eq!(result.delivered, !limited, "{result:?}");
             assert_eq!(result.gate.as_deref(), limited.then_some("own-call"));
+
+            // Prevents: a message that waits for the person handed to the
+            // agent that would get it, which observes its own chat.
+            let mut kept = binding(added, false);
+            kept.id = format!("b_added_{limited}");
+            fake.deps.bindings().await.reserve(&kept).await.unwrap();
+            let shown = json!({ "session_id": "s_other", "origin": { "person_only": true } });
+            let mut observed = envelope_of(&kept.id, shown);
+            observed["function_id"] = json!(added);
+            let sidecar = Some(json!({ "__binding": kept.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar).await;
+            assert_eq!(result.unwrap().gate.as_deref(), Some("person-only"));
         }
     }
 

@@ -4,6 +4,7 @@
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::functions::harnesses::III;
+use crate::skip_permissions::SkipPermissionsSource;
 
 /// session-manager's archive mark (`metadata.archived_at`).
 const ARCHIVED_AT: &str = "archived_at";
@@ -158,10 +159,15 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat, unread: bool) -> Opti
             return Some(unread);
         }
     };
-    match running.and_then(|r| r.skip_permissions) {
-        Some(skip) => Some(skip.on),
-        None => Some(crate::skip_permissions::resolve(deps, id, None).await.on),
+    if let Some(skip) = running.and_then(|r| r.skip_permissions) {
+        return Some(skip.on);
     }
+    let next = crate::skip_permissions::resolve(deps, id, None).await;
+    // Its next turn reads it again, and may get another answer.
+    Some(match next.source {
+        SkipPermissionsSource::Unresolved => unread,
+        _ => next.on,
+    })
 }
 
 #[cfg(test)]
@@ -191,10 +197,21 @@ mod tests {
             let known = runs_without_asking(&stack.deps, &chat, true).await;
             assert_eq!(known, Some(on));
         }
+        let asked = async || {
+            let from = runs_without_asking(&stack.deps, &chat, false).await;
+            let to = runs_without_asking(&stack.deps, &chat, true).await;
+            asks(&chat, &chat, from, to)
+        };
+        cfg.claude_code.skip_permissions = false;
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        assert_eq!(asked().await, None);
+        // Its project, then its turn.
+        stack.data.lock().unwrap().fail_session_get = true;
+        assert_eq!(asked().await, Some(Ask::RunsWithoutAsking));
+        stack.data.lock().unwrap().fail_session_get = false;
+        assert_eq!(asked().await, None);
         stack.data.lock().unwrap().fail_scope = Some(crate::functions::ext_turn::SCOPE);
-        let from = runs_without_asking(&stack.deps, &chat, false).await;
-        let to = runs_without_asking(&stack.deps, &chat, true).await;
-        assert_eq!(asks(&chat, &chat, from, to), Some(Ask::RunsWithoutAsking));
+        assert_eq!(asked().await, Some(Ask::RunsWithoutAsking));
     }
 
     fn chat(metadata: serde_json::Value) -> Chat {

@@ -290,6 +290,13 @@ async fn a_message_an_iii_chat_must_not_read_yet_arrives_once_when_allowed() {
     assert_eq!(turn().await, before);
     let read = stack.deps.session().await.messages("s", true).await;
     assert!(!format!("{:?}", read.unwrap()).contains("moved"));
+    // Nor by a call of its own.
+    let shown = json!(stack.data.lock().unwrap().messages["s"]).to_string();
+    assert!(shown.contains("moved"), "{shown}");
+    let args = json!({ "session_id": "s" });
+    let read = invoke(&stack, &agent, "s", "session::messages", args).await;
+    assert!(!format!("{read:?}").contains("moved"), "{read:?}");
+    assert!(read.details["messages"].is_array());
 
     let waiting = held::pair(&stack.deps, "other", "s").await.unwrap();
     let card = crate::ask_store::all(&stack.deps).await.unwrap().remove(0);

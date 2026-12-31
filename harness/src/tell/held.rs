@@ -77,6 +77,12 @@ fn lock(key: &str) -> String {
     format!("harness-tell:{key}")
 }
 
+/// The lock [`hold`] takes for two chats.
+#[cfg(test)]
+pub async fn hold_lock(deps: &Deps, one: &str, other: &str) -> impl Drop {
+    deps.locks.guard(&lock(&key(one, other))).await
+}
+
 pub async fn pair(deps: &Deps, one: &str, other: &str) -> Result<Pair, HarnessError> {
     read(deps, &key(one, other)).await
 }
@@ -153,10 +159,9 @@ pub(super) async fn hold(
         && let Err(error) = ask(deps, to, &question_id, request, card).await
     {
         // Nobody says yes to a message they can't read.
+        withdraw(deps, &to.session_id, &question_id).await;
         pair.waiting.retain(|w| w.question_id != question_id);
         write(deps, &key, &pair).await?;
-        drop(guard);
-        withdraw(deps, &to.session_id, &question_id).await;
         return Err(error);
     }
     let detail = "The person is asked in that chat. The message goes when they say yes; you hear if they decline.";
@@ -304,25 +309,25 @@ fn card(message: &Message, why: Ask) -> (AskRequest, CardObjects) {
 /// The pair's lock is never held while a chat's is waited for: an agent that
 /// writes to another may hold its own chat's already.
 pub async fn answered(deps: &Deps, entry: &Entry) -> Result<bool, HarnessError> {
-    let chosen = entry
-        .answers
-        .as_ref()
-        .and_then(|answers| answers.first())
-        .and_then(|answer| answer.choice.as_deref());
     let Some(from) = sender_of(entry) else {
         return Ok(false);
     };
     let key = key(from, &entry.session_id);
     // One answer at a time for these two: their cards can be open both ways.
-    let _answer = deps
-        .locks
-        .guard(&format!("harness-tell-answer:{key}"))
-        .await;
-    if chosen == Some(DELIVER) {
+    let _answer = deps.locks.guard(&answer_lock(&key)).await;
+    if chosen(entry) == Some(DELIVER) {
         allow(deps, entry, &key).await
     } else {
         decline(deps, entry, from, &key).await
     }
+}
+
+fn answer_lock(key: &str) -> String {
+    format!("harness-tell-answer:{key}")
+}
+
+fn chosen(entry: &Entry) -> Option<&str> {
+    entry.answers.as_ref()?.first()?.choice.as_deref()
 }
 
 async fn allow(deps: &Deps, entry: &Entry, key: &str) -> Result<bool, HarnessError> {
@@ -330,6 +335,10 @@ async fn allow(deps: &Deps, entry: &Entry, key: &str) -> Result<bool, HarnessErr
     let waiting = {
         let _guard = deps.locks.guard(&lock(key)).await;
         let mut pair = read(deps, key).await?;
+        if pair.chats.is_empty() {
+            // One of them was deleted.
+            return Ok(false);
+        }
         // Carried out before a restart: nothing is left to deliver.
         if pair.allowed && pair.waiting.is_empty() {
             return Ok(true);
@@ -340,30 +349,39 @@ async fn allow(deps: &Deps, entry: &Entry, key: &str) -> Result<bool, HarnessErr
         pair.waiting
     };
     let mut delivered = false;
-    let mut failed = Vec::new();
+    // The question of the other chat: open, it has its answer with this one.
+    let (mut open, mut declined) = (None, None);
     for w in &waiting {
-        let question = Some(w.question_id.as_str());
-        match super::deliver(deps, &w.to, &w.message, "person", question).await {
-            Ok(_) => delivered |= w.question_id == entry.question_id,
-            Err(error) => {
-                tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
-                failed.push(w);
+        let asked = w.question_id.as_str();
+        if asked != entry.question_id {
+            match crate::ask_store::find(deps, &w.to, asked).await? {
+                Some(card) if card.is_open() => open = Some(w),
+                Some(card) if chosen(&card) == Some(DELIVER) => {}
+                // Its own no is carried out after this.
+                Some(card) if card.state == AskState::Answering => {
+                    declined = Some(asked);
+                    continue;
+                }
+                _ => continue,
             }
         }
-    }
-    for w in failed {
-        let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
-                    Send it again if it still matters.";
-        notify(deps, &w.message, text).await;
+        match super::deliver(deps, &w.to, &w.message, "person", Some(asked)).await {
+            Ok(_) => delivered |= asked == entry.question_id,
+            Err(error) => {
+                tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
+                let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
+                            Send it again if it still matters.";
+                notify(deps, &w.message, text).await?;
+            }
+        }
     }
     {
         let _guard = deps.locks.guard(&lock(key)).await;
         let mut pair = read(deps, key).await?;
-        pair.waiting.clear();
+        pair.waiting.retain(|w| declined == Some(&w.question_id));
         write(deps, key, &pair).await?;
     }
-    let other = waiting.iter().find(|w| w.question_id != entry.question_id);
-    if let Some(other) = other {
+    if let Some(other) = open {
         withdraw(deps, &other.to, &other.question_id).await;
     }
     Ok(delivered)
@@ -384,11 +402,13 @@ async fn decline(deps: &Deps, entry: &Entry, from: &str, key: &str) -> Result<bo
          another way.",
         title.as_deref().unwrap_or("another conversation")
     );
-    let told = notify(deps, &first.message, &text).await;
+    let told = notify(deps, &first.message, &text).await?;
     // What came behind it meanwhile shares the answer.
     let _guard = deps.locks.guard(&lock(key)).await;
     let mut pair = read(deps, key).await?;
     pair.waiting.retain(|w| w.question_id != entry.question_id);
+    // The last answer counts: it may come after a yes to the other chat.
+    pair.allowed = false;
     pair.declined.retain(|no| no.from != from);
     // The turn that hears it is the one that may not insist.
     pair.declined.extend(told.map(|turn_id| Declined {
@@ -403,30 +423,32 @@ fn sender_of(entry: &Entry) -> Option<&str> {
     entry.card.held_message.as_ref()?.get("sender")?["session_id"].as_str()
 }
 
-/// Tell the chat that wrote what became of it; the turn that reads it.
-async fn notify(deps: &Deps, message: &Message, text: &str) -> Option<String> {
-    let to = message.sender.session_id()?;
+/// Tell the chat that wrote what became of it; the turn that reads it. None:
+/// that chat is gone.
+async fn notify(
+    deps: &Deps,
+    message: &Message,
+    text: &str,
+) -> Result<Option<String>, HarnessError> {
+    let Some(to) = message.sender.session_id() else {
+        return Ok(None);
+    };
     let entry_id = format!("e_{}_told", message.id);
-    if super::has(deps, to, &entry_id).await.unwrap_or(false) {
-        return None;
-    }
-    let sent = Box::pin(crate::functions::send::inject_from(
-        deps,
-        to,
-        AgentMessage::user_text(format!("[notification] {text}")),
-        Some(&entry_id),
-        Marks {
-            origin: Some(&json!({ "notification": true })),
-            at_once: true,
-            ..Marks::default()
-        },
-    ))
-    .await;
-    match sent {
-        Ok(sent) => Some(sent.turn_id),
+    let origin = json!({ "notification": true });
+    let marks = Marks {
+        origin: Some(&origin),
+        at_once: true,
+        ..Marks::default()
+    };
+    let text = AgentMessage::user_text(format!("[notification] {text}"));
+    match super::inject_once(deps, to, text, &entry_id, marks).await {
+        Ok(sent) => Ok(Some(sent.turn_id)),
         Err(error) => {
             tracing::warn!(session_id = to, %error, "a chat was not told what became of its message");
-            None
+            match deps.session().await.summary(to).await? {
+                Some(chat) if Chat::of(&chat).closed.is_none() => Err(error),
+                _ => Ok(None),
+            }
         }
     }
 }
@@ -461,7 +483,7 @@ pub fn keep_from_agents(function_id: &str, answer: &mut Value) {
             items.retain(|item| !is_person_only(item));
         }
         if is_person_only(&answer["entry"]) {
-            answer["entry"] = Value::Null;
+            *answer = Value::Null;
         }
     }
 }
@@ -482,20 +504,20 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             continue;
         }
         let key = key(one, other);
-        let waiting = {
-            let _guard = deps.locks.guard(&lock(&key)).await;
-            let pair = read(deps, &key).await?;
-            state_delete(&deps.iii, SCOPE, &key, timeout).await?;
-            pair.waiting
-        };
-        for w in waiting {
-            if w.to == session_id {
-                let text = "The chat you wrote to was deleted before the person answered: your message was not delivered.";
-                notify(deps, &w.message, text).await;
-            } else {
+        let _answer = deps.locks.guard(&answer_lock(&key)).await;
+        for w in read(deps, &key).await?.waiting {
+            if w.to != session_id {
                 withdraw(deps, &w.to, &w.question_id).await;
+                continue;
+            }
+            let text = "The chat you wrote to was deleted before the person answered: your message was not delivered.";
+            if let Err(error) = notify(deps, &w.message, text).await {
+                tracing::warn!(session_id, %error, "a deleted chat's messages: their sender was not told");
             }
         }
+        // Last, so that a restart tells them again.
+        let _guard = deps.locks.guard(&lock(&key)).await;
+        state_delete(&deps.iii, SCOPE, &key, timeout).await?;
     }
     Ok(())
 }

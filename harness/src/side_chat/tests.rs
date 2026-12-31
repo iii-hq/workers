@@ -658,9 +658,10 @@ async fn open_does_not_fork_at_what_only_the_person_sees() {
     let fake = Fake::with_conversation().await;
     let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
         "origin": { "person_only": true } });
-    let mut data = fake.data.lock().unwrap();
-    data.entries.get_mut(MAIN).unwrap().push(card);
-    drop(data);
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
     fake.open().await;
     assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
 }

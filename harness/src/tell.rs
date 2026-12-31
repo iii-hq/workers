@@ -18,7 +18,8 @@ use crate::calling_chat::{self, Sender};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, Marks};
-use crate::functions::harnesses::III;
+use crate::functions::harnesses::{III, wanted_harness};
+use crate::functions::send::{self, StartOutcome};
 use crate::types::message::AgentMessage;
 use chat::Chat;
 
@@ -316,19 +317,40 @@ async fn route(
     held::hold(deps, from, to, message, why).await
 }
 
-/// Whether the chat `to` has the entry already, or waits to read it: the
-/// answer that sends it is carried out again after a restart.
-pub(crate) async fn has(deps: &Deps, to: &str, entry_id: &str) -> Result<bool, HarnessError> {
-    if deps.session().await.entry(to, entry_id).await?.is_some() {
-        return Ok(true);
+/// [`inject_from`](send::inject_from), once for one entry id: an answer is
+/// carried out again after an error or a restart. A chat of another harness
+/// tells its repeats itself, by the turns it launched: its transcript does not
+/// say whether the agent got the entry.
+async fn inject_once(
+    deps: &Deps,
+    to: &str,
+    message: AgentMessage,
+    entry_id: &str,
+    marks: Marks<'_>,
+) -> Result<StartOutcome, HarnessError> {
+    let session = deps.session().await;
+    let stored = session.stored(to).await?;
+    if wanted_harness(None, Some(to), stored.as_ref())? == III {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        // The queue first: what leaves it is in the transcript by then.
+        let queue = crate::state::list_queued(&deps.iii, to, timeout).await?;
+        let queued = queue.iter().any(|row| row.entry_id == entry_id);
+        if queued || session.entry(to, entry_id).await?.is_some() {
+            let turn = crate::state::get_turn(&deps.iii, to, timeout).await?;
+            return Ok(StartOutcome {
+                session_id: to.to_string(),
+                turn_id: turn.map(|turn| turn.turn_id).unwrap_or_default(),
+                merged: false,
+                queued,
+                deduplicated: true,
+                reasoning: None,
+            });
+        }
     }
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let queued = crate::state::list_queued(&deps.iii, to, timeout).await?;
-    Ok(queued.iter().any(|row| row.entry_id == entry_id))
+    Box::pin(send::inject_from(deps, to, message, Some(entry_id), marks)).await
 }
 
-/// Give `message` to the chat `to`. One the person let through (`question_id`)
-/// arrives once, however often its answer is carried out.
+/// Give `message` to the chat `to`: once, however often it is tried.
 pub(crate) async fn deliver(
     deps: &Deps,
     to: &str,
@@ -347,26 +369,17 @@ pub(crate) async fn deliver(
         peer["question_id"] = json!(question_id);
     }
     let entry_id = format!("e_{}", message.id);
-    if question_id.is_some() && has(deps, to, &entry_id).await? {
-        return Ok(State::Started);
-    }
     let origin = json!({ "notification": true, "peer_message": peer });
     let text = format!(
         "[notification] Message from {}\n\n{}",
         message.name, message.text
     );
-    let sent = Box::pin(crate::functions::send::inject_from(
-        deps,
-        to,
-        AgentMessage::user_text(text),
-        Some(&entry_id),
-        Marks {
-            origin: Some(&origin),
-            sender: Some(&message.sender),
-            at_once: true,
-        },
-    ))
-    .await?;
+    let marks = Marks {
+        origin: Some(&origin),
+        sender: Some(&message.sender),
+        at_once: true,
+    };
+    let sent = inject_once(deps, to, AgentMessage::user_text(text), &entry_id, marks).await?;
     tracing::info!(from = message.sender.session_id(), to, message_id = %message.id, how, "a message went to another chat");
     // A turn of iii's reads what waits at its next step; one of another
     // harness that did not take it reads it when it ends.

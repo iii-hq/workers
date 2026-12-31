@@ -1227,13 +1227,20 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     if !before.is_open() {
         return Err(before.already_answered());
     }
+    // Another chat's message: its sender has to hear the no, so it is carried
+    // out as an answer is.
+    let held = before.deliver_to.as_deref() == Some(crate::tell::held::DELIVER_TO);
     let next = Entry {
-        state: AskState::Dismissed,
+        state: if held {
+            AskState::Answering
+        } else {
+            AskState::Dismissed
+        },
         answers: None,
         answer_text: None,
         by: Some(req.by),
         outcome: Some(Outcome::Dismissed),
-        settled_at: Some(AgentMessage::now_ms()),
+        settled_at: (!held).then(AgentMessage::now_ms),
         ..before.clone()
     };
     if !cas(deps, Some(&before), &next).await? {
@@ -1243,15 +1250,14 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
+    if held {
+        crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+        return deliver(deps, next).await;
+    }
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
-    }
-    if next.deliver_to.as_deref() == Some(crate::tell::held::DELIVER_TO)
-        && let Err(error) = Box::pin(crate::tell::held::answered(deps, &next)).await
-    {
-        tracing::warn!(session_id = %req.session_id, %error, "a message was dismissed; its sender was not told");
     }
     Ok(next)
 }

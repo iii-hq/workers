@@ -239,6 +239,22 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// A `session::*` read without the entries only the person sees
+/// (`origin.person_only`): a message that waits for their answer, which no
+/// agent reads before they give it. The harness does the same for a direct call.
+pub fn without_person_only(function_id: &str, mut answer: Value) -> Value {
+    let person_only = |entry: &Value| entry["origin"]["person_only"] == true;
+    if function_id.starts_with("session::") {
+        if person_only(&answer["entry"]) {
+            return Value::Null;
+        }
+        if let Some(entries) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+            entries.retain(|entry| !person_only(entry));
+        }
+    }
+    answer
+}
+
 fn operator_only(function_id: &str) -> String {
     format!("operator-only function `{function_id}` is not available through code-runner")
 }
