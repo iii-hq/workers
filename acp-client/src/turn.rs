@@ -33,8 +33,7 @@ use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     Conversation, LastMessage, Live, Phase, RunTimings, Saves, SessionRow, TurnEvent, TurnRequest,
-    TurnSender,
-    clear_turn, lock, save_row, stop_idle,
+    TurnSender, clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
