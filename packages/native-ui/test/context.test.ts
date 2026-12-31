@@ -86,6 +86,28 @@ describe('the declaration', () => {
     }
   })
 
+  it('is one of three at most, which the build says', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-context-'))
+    const log = { info() {}, warn() {}, error() {} }
+    try {
+      const entry = join(dir, 'app.tsx')
+      const build = (many: number) => {
+        const one = `defineWidget({ ${ONE}, ${CONTEXT} } as never)`
+        const widgets = Array.from({ length: many }, (_, n) => `w${n}: ${one}`).join(', ')
+        writeFileSync(
+          entry,
+          `import { defineApp, defineWidget, Page } from '@iii-dev/native-ui'
+           defineApp({ pages: { root: () => <Page title="x" /> }, widgets: { ${widgets} } })`,
+        )
+        return buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo', log })
+      }
+      expect((await build(3)).widgets).toHaveLength(3)
+      await expect(build(4)).rejects.toThrow('at most 3 widgets for the Context, got 4: w0, w1, w2, w3')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('is written beside the bundle, whose smoke run mounts it where it stands', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'native-ui-context-'))
     const log = { info() {}, warn() {}, error() {} }

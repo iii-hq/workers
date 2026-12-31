@@ -1731,7 +1731,8 @@ defineApp({ pages: { root: Root }, widgets: { order } })
     quiet: true,               // optional: nothing new. Only the line shows, after the worker's name:
                                // "Shop has nothing new since 14:02", so write "has nothing new since 14:02"
     pip: { done: 13, all: 22, text: '13 of 22 packed' },  // optional: the squares in the header of the
-                               // conversation while the Context is closed, for the first widget that has one
+                               // conversation while the Context is closed, for the first widget that has one;
+                               // `text` has the room of `line`
   }
   ```
 
@@ -1751,6 +1752,9 @@ defineApp({ pages: { root: Root }, widgets: { order } })
 - **Its size** is the pane's width, 280 to 480 dp (`w.box().w`), and its body's
   height up to `limits.maxContextHeight` (420). Nothing in it scrolls or is
   typed in, and another height is taken at most once a second.
+- **Three of a worker at most** (`limits.maxContextWidgets`); the build refuses a
+  fourth. Until the person opens or folds them, only the first with something to
+  tell stands open, and the others are their one line.
 - **`places: ['context']` alone** has no `sizes`, `size` or `params`: those are
   the Dashboard's. An iii app of an older catalogue leaves such a widget out.
   With both places write `sizes` as ever: `useWidget()` has `place`, and

@@ -394,6 +394,12 @@ export async function checkBundle(source, { ns, smoke = true, failBytes, checkIc
       const errors = host.errors.filter((e) => e.fatal)
       if (errors.length) throw new Error(`mounting "root" failed: ${errors[0].message}`)
       if (!host.roots.get(1)) throw new Error('mounting "root" rendered nothing')
+      const beside = (ready.widgets ?? []).filter((w) => w.context).map((w) => w.id)
+      if (beside.length > catalog.limits.maxContextWidgets) {
+        throw new Error(
+          `at most ${catalog.limits.maxContextWidgets} widgets for the Context, got ${beside.length}: ${beside.join(', ')}`,
+        )
+      }
       // Each widget at its default size and parameters, in a cell of a phone's size.
       for (const w of ready.widgets ?? []) {
         if (checkIcons && !knownIcons.has(w.icon)) {

@@ -81,6 +81,7 @@ export const maxMessagesPerApp = 24
 export const maxMessageFunctions = 32
 export const maxMessageCalls = 200
 export const maxMessageHeight = 480
+export const maxContextWidgets = 3
 export const maxContextHeight = 420
 export const maxContextLineChars = 120
 export const maxContextBytes = 32768
