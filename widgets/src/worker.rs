@@ -1,6 +1,6 @@
 //! What the worker is made of, and what more than one of its functions does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -117,10 +117,14 @@ impl Worker {
         self.apps().remove(observer);
     }
 
+    /// An app that draws what is written now is on the engine.
+    pub fn is_seen(&self) -> bool {
+        self.apps().values().any(|draws| *draws >= TABLE.catalog)
+    }
+
     /// What an agent is told when nobody sees what it wrote.
     fn unseen(&self) -> Option<String> {
-        let seen = self.apps().values().any(|draws| *draws >= TABLE.catalog);
-        (!seen).then(|| {
+        (!self.is_seen()).then(|| {
             "no iii app that draws widgets is connected to this engine now. Whoever reads the conversation gets \
 the `text` of the widget until one is: say in your answer what they need to know."
                 .to_string()
@@ -379,6 +383,19 @@ the `text` of the widget until one is: say in your answer what they need to know
             .shelf(move |shelf| Ok(shelf.forget(&session_id)))
             .await?;
         self.went(&gone);
+        Ok(())
+    }
+
+    /// The widgets of the conversations that session-manager doesn't have go. It
+    /// refuses while that one can't say, and what it said until then was done.
+    pub async fn forget_the_gone(&self) -> Res<()> {
+        let all = self.shelf(|shelf| Ok(shelf.list(None))).await?;
+        let of: BTreeSet<_> = all.into_iter().map(|widget| widget.session_id).collect();
+        for session_id in of {
+            if self.others.talk(&session_id).await?.is_none() {
+                self.forget(session_id).await?;
+            }
+        }
         Ok(())
     }
 

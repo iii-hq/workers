@@ -8,7 +8,7 @@ use std::time::Duration;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use iii_widgets::compiler::child::Compiler;
 use iii_widgets::error::codes;
-use iii_widgets::worker::Writing;
+use iii_widgets::worker::{Worker, Writing};
 use iii_widgets::{boot, feed};
 use serde_json::{Value, json};
 use support::mini::{Mini, observed};
@@ -151,6 +151,30 @@ async fn an_archived_conversation_hears_nothing_more() {
     assert_eq!(drawn.passed_on().await, [json!("before")]);
 }
 
+/// Session-manager says it as it happens, and not one event more goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_archived_a_moment_ago_hears_nothing_more() {
+    const ARCHIVED: &str = "widgets-conversation-archived";
+    let drawn = drawn(json!({})).await;
+    drawn.happens(json!("before"));
+    assert_eq!(drawn.passed_on().await, [json!("before")]);
+    // Another one was: this one goes on.
+    let told = || observed(ARCHIVED, "session::on-meta-updated", json!({}), Value::Null);
+    drawn.mini.deliver(ON_EVENT, ARCHIVED, told());
+    drawn.happens(json!("meanwhile"));
+    assert_eq!(
+        drawn.passed_on().await,
+        [json!("before"), json!("meanwhile")]
+    );
+    drawn.bench.fake.talk(false, true);
+    drawn.mini.deliver(ON_EVENT, ARCHIVED, told());
+    for n in 0..20 {
+        drawn.happens(json!(n));
+    }
+    assert_eq!(drawn.refused().await, "archived");
+    assert_eq!(drawn.passed_on().await.len(), 2);
+}
+
 /// Written when it was still so.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_so_no_longer_is_not_observed() {
@@ -213,6 +237,43 @@ async fn what_does_something_as_it_is_observed_is_in_no_widget() {
     written.unwrap_or_else(|refusal| panic!("{refusal}"));
 }
 
+/// The whole worker on an engine of its own, over the folder of `bench`.
+async fn booted(bench: &Bench) -> (Mini, Arc<IIIClient>, Arc<Worker>) {
+    let mini = Mini::start().await;
+    let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
+    let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
+    let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
+    let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
+    (mini, iii, worker)
+}
+
+/// It is an app that draws widgets, by its own word, or a worker. An agent would
+/// learn the ids of the widgets of every conversation, and by saying `draws` keep
+/// the others from hearing that nobody sees what they write.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_told_of_no_widget_and_is_no_app() {
+    const CHANGES: &str = "widgets::on-change";
+    let bench = bench();
+    let (mini, _iii, worker) = booted(&bench).await;
+    let is_it = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == CHANGES;
+    mini.wait(CHANGES, is_it).await;
+    for (target, code) in [
+        ("harness::observer::deliver", json!("not_allowed")),
+        ("harness::outside::on-event", json!("not_allowed")),
+        ("iii-app-7::on-widgets", Value::Null),
+    ] {
+        mini.say(
+            json!({ "type": "observeradded", "function_id": CHANGES, "namespace": "default",
+            "revision": 2, "observer": { "id": target, "args": { "draws": 99 }, "filters": {},
+                "target": target, "capture": ["output"] } }),
+        );
+        let is_ack = |frame: &Value| frame["type"] == "observerack" && frame["id"] == target;
+        let ack = mini.wait("an answer", is_ack).await;
+        assert_eq!(ack["error"]["code"], code, "{target}");
+        assert_eq!(worker.is_seen(), code.is_null(), "{target}");
+    }
+}
+
 /// Anybody may observe a function of their own with this one as the target.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_session_manager_says_that_a_conversation_is_gone() {
@@ -223,11 +284,7 @@ async fn only_session_manager_says_that_a_conversation_is_gone() {
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .widget
         .id;
-    let mini = Mini::start().await;
-    let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
-    let compiler = Compiler::new(env!("CARGO_BIN_EXE_widgets").into());
-    let worker = boot::start(&iii, bench.folder().join("widgets"), compiler);
-    let worker = worker.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let (mini, _iii, worker) = booted(&bench).await;
     let is_hears = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == HEARS;
     mini.wait(HEARS, is_hears).await;
     let there = || async {

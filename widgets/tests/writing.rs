@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::collections::HashMap;
+
 use iii_widgets::error::{Refusal, codes};
 use iii_widgets::others::Decision;
 use iii_widgets::worker::{Can, Does, Writing};
@@ -225,6 +227,45 @@ async fn the_rules_of_the_conversation_are_heard_while_it_is_written() {
     assert_eq!(refused.code, codes::OFFLINE);
     // A drawing needs none of it.
     assert!(bench.worker.write(writing(&[])).await.is_ok());
+}
+
+/// Whoever was off as a conversation was deleted hears of it from nobody.
+#[tokio::test]
+async fn the_widgets_of_a_conversation_that_is_gone_are_found_later() {
+    let bench = bench();
+    let [gone, kept] = [
+        bench.worker.write(writing(&[])),
+        bench.worker.write(writing(&[])),
+    ];
+    let gone = gone.await.ok().unwrap().widget.id;
+    let kept = kept.await.ok().unwrap().widget.id;
+    let id = kept.clone();
+    let keeps = bench
+        .worker
+        .shelf(move |shelf| shelf.keep(&id, "home/work/1", true));
+    keeps.await.unwrap();
+    let there = async |id: &String| {
+        let id = id.clone();
+        bench
+            .worker
+            .shelf(move |shelf| shelf.get(&id))
+            .await
+            .is_ok()
+    };
+    // Nobody can say, so nothing goes.
+    bench.fake.say(|said| said.talks = None);
+    let unknown = bench.worker.forget_the_gone().await;
+    assert_eq!(unknown.unwrap_err().code, codes::OFFLINE);
+    assert!(there(&gone).await);
+    bench.fake.talk(false, true);
+    bench.worker.forget_the_gone().await.unwrap();
+    assert!(there(&gone).await, "an archived one may be back");
+    bench.fake.say(|said| said.talks = Some(HashMap::new()));
+    let mut changes = bench.worker.changes();
+    bench.worker.forget_the_gone().await.unwrap();
+    assert!(!there(&gone).await && there(&kept).await);
+    let told = changes.try_recv().unwrap();
+    assert!(told.removed && told.widget_id == gone, "{told:?}");
 }
 
 #[tokio::test]

@@ -224,7 +224,9 @@ holds its script, from the outside in:
    It also observes in the widget's place (`harness::outside::feed`), by the rules
    of the agent's own `harness::observe`: every call an agent makes, in any
    conversation, comes from the harness, and only there is it known whose each was.
-   While events come it asks the rules again, every 3 seconds at most.
+   While events come it asks the rules again: before the next one goes out when the
+   harness heard that they changed, and at the latest after 3 seconds. A conversation
+   that is archived hears nothing more from then on in the same way.
 
 **The compiler is no wall.** It reads the names in the source and says what is
 wrong, for the author. A name put together as the widget runs, it can't read;
@@ -376,7 +378,7 @@ puts `pass` in `args` and nothing else, and observes it on the engine with
 is. Refusals are the codes above, with `too_often` for a ninth observer. A refusal
 may also come later, to an observer that was taken: it ends in `error` with
 `not_allowed` when the rules were made tighter, `archived` or `no_conversation`,
-within a few seconds of the next event. That one is over: don't observe again by
+with the next event. That one is over: don't observe again by
 yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
@@ -389,7 +391,8 @@ yourself, and keep what is drawn.
 ### When it changes, fails or is kept
 
 - One observer of `widgets::on-change` for the app, with args `{ draws }`, for as
-  long as it is connected. A change of a widget that is on the screen: open it
+  long as it is connected. Its target is a function of the app: what the harness
+  observes for an agent is refused, for this tells of every conversation's widgets. A change of a widget that is on the screen: open it
   again. Keep the last picture until the new one draws.
 - `reportError`, fatal or not, and a script that breaks a limit: call
   `widgets::report { widget_id, version, error }`. After a fatal one, which is

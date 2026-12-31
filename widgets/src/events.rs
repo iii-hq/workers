@@ -45,11 +45,20 @@ pub struct Watching {
     pub draws: Option<u32>,
 }
 
+/// The harness observes for an agent, and for what an agent wrote. Neither has
+/// anything to do with the widgets of other conversations, whose ids are told here.
+const FOR_AN_AGENT: &str = "harness::";
+
 /// The apps there are, so that an agent knows whether anybody sees a widget.
 struct Apps(Arc<Worker>);
 
 impl AddedHook for Apps {
     async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
+        if observer.target().starts_with(FOR_AN_AGENT) {
+            let why =
+                "This tells an app of the widgets of every conversation. widgets::list has yours.";
+            return Err(ObserveRejection::new("not_allowed", why));
+        }
         let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();
         if let Some(draws) = watching.draws {
             self.0.app_came(observer.id(), draws);

@@ -12,6 +12,7 @@
 //! one observer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,11 @@ const APART: Duration = Duration::from_millis(50);
 /// How long a harness that doesn't answer holds the app's answer back, and that of
 /// every other observer that comes meanwhile. A no that comes later ends it.
 const SOON: Duration = Duration::from_secs(2);
-/// How long a conversation that is there and not archived counts as that.
+/// Our observer of what session-manager says of a conversation that was archived.
+const ARCHIVED: &str = "widgets-conversation-archived";
+const ON_META: &str = "session::on-meta-updated";
+/// How long a conversation that is there and not archived counts as that, while
+/// nobody says that one was archived.
 const KNOWN: Duration = Duration::from_secs(3);
 
 const FEED_ABOUT: About = About {
@@ -109,11 +114,12 @@ pub fn specs() -> [Spec; 2] {
     ]
 }
 
-/// The conversation of a widget, and when it was last known to be there and not
-/// archived.
+/// The conversation of a widget, when it was last known to be there and not
+/// archived, and how many had been archived by then.
 struct Talk {
     session_id: String,
     known: Instant,
+    archived: u64,
 }
 
 struct Feed {
@@ -129,6 +135,9 @@ pub struct Feeds {
     iii: Arc<IIIClient>,
     worker: Arc<Worker>,
     open: Arc<Mutex<HashMap<String, Feed>>>,
+    /// Counts the conversations that were archived. One takes those it started
+    /// with it, so each is a reason to look at all of them again.
+    archived: Arc<AtomicU64>,
 }
 
 /// Registers `widget::feed`, its hooks first: they see every observer.
@@ -137,6 +146,7 @@ pub fn register(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Feeds {
         iii: iii.clone(),
         worker: worker.clone(),
         open: Arc::default(),
+        archived: Arc::default(),
     };
     let [feed, on_event] = specs();
     let taking = feeds.clone();
@@ -187,6 +197,16 @@ impl Feeds {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// What was archived is heard of as it happens. It waits by itself for a
+    /// session-manager that isn't here yet.
+    pub fn hears_of_archives(&self) {
+        let source = Source::function(ON_META)
+            .filters(json!({ "input.metadata.archived_at": { "$exists": true } }))
+            .capture([]);
+        let options = ObserverOptions::default().id(ARCHIVED);
+        self.iii.observe_with(source, ON_EVENT, options);
+    }
+
     /// The widget, when it may observe what `args` names.
     async fn allowed(&self, args: &FeedArgs) -> Result<Widget, ObserveRejection> {
         let away = |refusal: crate::error::Refusal| no(codes::GATE_AWAY, refusal.message);
@@ -220,7 +240,7 @@ impl Feeds {
     }
 
     async fn begin(&self, observer: &Observer, args: FeedArgs) -> Result<(), ObserveRejection> {
-        let known = Instant::now();
+        let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
         let widget = self.allowed(&args).await?;
         // The engine asks again after it was away.
         self.end(observer.id()).await;
@@ -251,6 +271,7 @@ impl Feeds {
         let talk = Talk {
             session_id: widget.session_id,
             known,
+            archived,
         };
         tokio::spawn(self.clone().pass_on(observer.clone(), talk, waiting));
         let feed = Feed {
@@ -306,6 +327,10 @@ impl Feeds {
         if activation.is_none_or(|activation| activation.observer_id != observed.observer_id) {
             return false;
         }
+        if observed.observer_id == ARCHIVED {
+            self.archived.fetch_add(1, Ordering::SeqCst);
+            return true;
+        }
         let Some(observer) = observed.observer_id.strip_prefix(OURS) else {
             return false;
         };
@@ -322,13 +347,14 @@ impl Feeds {
 
     /// The events of one observer, in their order and not too close together.
     async fn pass_on(self, observer: Observer, mut talk: Talk, mut events: mpsc::Receiver<Value>) {
-        while let Some(event) = events.recv().await {
-            if talk.known.elapsed() >= KNOWN {
-                let asked = Instant::now();
+        'events: while let Some(event) = events.recv().await {
+            let mut old = talk.known.elapsed() >= KNOWN;
+            while old || talk.archived != self.archived.load(Ordering::SeqCst) {
+                let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
                 match not_put_away(self.worker.others().as_ref(), &talk.session_id).await {
-                    Ok(()) => talk.known = asked,
+                    Ok(()) => (talk.known, talk.archived, old) = (known, archived, false),
                     // It may be back for the next one.
-                    Err(refused) if refused.code == codes::GATE_AWAY => continue,
+                    Err(refused) if refused.code == codes::GATE_AWAY => continue 'events,
                     Err(refused) => {
                         observer.reject(refused.code, refused.why);
                         return;

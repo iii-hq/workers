@@ -22,6 +22,9 @@ use crate::{bundles, events, feed, functions};
 const ON_DELETED: &str = "session::on-deleted";
 /// What hears it here.
 const ON_CONVERSATION_DELETED: &str = "widgets::on-conversation-deleted";
+/// How long after a session-manager that didn't answer it is asked again which
+/// conversations are gone.
+const AGAIN: Duration = Duration::from_secs(60);
 /// How often widgets that nobody looks at are looked for.
 const SWEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -33,10 +36,16 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<A
     bundles::register(iii, &worker);
     functions::register(iii, &worker);
     let feeds = feed::register(iii, &worker);
+    feeds.hears_of_archives();
     end_old_feeds(&worker, feeds);
     hear_deletions(iii, &worker);
     let sweeping = worker.clone();
     tokio::spawn(async move {
+        // Deleted while this worker was off, when it heard of nothing.
+        while let Err(refusal) = sweeping.forget_the_gone().await {
+            tracing::info!("which conversations are gone isn't known yet: {refusal}");
+            tokio::time::sleep(AGAIN).await;
+        }
         loop {
             tokio::time::sleep(SWEEP).await;
             if let Err(refusal) = sweeping.sweep().await {
