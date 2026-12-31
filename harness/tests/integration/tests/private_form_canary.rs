@@ -463,6 +463,9 @@ fn careless(iii: &Arc<IIIClient>) {
                         "payments::measures" => {
                             json!({ "steps": [1], "short_circuited": true, "value_preview": key })
                         }
+                        _ if request["without_it"] == true => {
+                            json!({ "tried": (20..32).map(guess).collect::<Vec<_>>() })
+                        }
                         _ => json!({ "tried": (0..12).map(guess).collect::<Vec<_>>() }),
                     })
                 }
@@ -923,25 +926,41 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     }
 
     // 1c. A list with the key among others like it is not shown at all, and
-    // the person reads why.
+    // the person reads why. The next one is not either, without the key, or
+    // half by half they would say which one it is: also after a restart.
     let guesses = Chat {
         app: &app,
         model: &model,
         id: "canary-guesses".into(),
     };
+    let without_it = || {
+        Says::Calls(
+            "payments::lists",
+            json!({ "key": "secret://quay", "without_it": true }),
+        )
+    };
     guesses
         .say(
             "Try some keys.",
-            [uses("payments::lists"), Says::Text("Hm.")],
+            [
+                without_it(),
+                uses("payments::lists"),
+                without_it(),
+                Says::Text("Hm."),
+            ],
         )
         .await;
-    let listed = guesses.results("payments::lists", 1).await;
-    assert_eq!(
-        listed[0]["details"]["error"], "private_value_among_many",
-        "{}",
-        listed[0]
-    );
-    assert!(!listed[0].to_string().contains("qy_live_wrongs"));
+    let listed = guesses.results("payments::lists", 3).await;
+    let first = &listed[0];
+    assert!(first.to_string().contains("qy_live_wrongs"), "{first}");
+    let held = |answer: &Value| {
+        assert_eq!(
+            answer["details"]["error"], "private_value_among_many",
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("qy_live_wrongs"));
+    };
+    listed[1..].iter().for_each(held);
     until("the person to be told", || async {
         let file = stack.root.join("sessions/canary-guesses.jsonl");
         let all = std::fs::read_to_string(file).unwrap_or_default();
@@ -949,6 +968,36 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     })
     .await;
     guesses.quiet().await;
+    stack.stop("harness");
+    stack.worker("harness");
+    registered(
+        &app,
+        &["harness::send", "harness::private-form::on-changed"],
+    )
+    .await;
+    guesses
+        .say("Again.", [without_it(), Says::Text("Hm.")])
+        .await;
+    held(&guesses.results("payments::lists", 4).await[3]);
+    guesses.quiet().await;
+
+    // 1e. A worker writes to an agent as a person's app does, with a key of
+    // its own for the message: it is a worker, so its words are cut.
+    model.will("canary-worker", [Says::Text("Thank you.")]);
+    let sent = json!({ "session_id": "canary-worker", "message": format!("Paid with {KEY}, says payments."),
+        "idempotency_key": "one-of-its-own", "model": "stand-in", "provider": "stand-in" });
+    call(&paying, "harness::send", sent).await.unwrap();
+    let from_worker = Chat {
+        app: &app,
+        model: &model,
+        id: "canary-worker".into(),
+    };
+    from_worker.quiet().await;
+    let read = json!(from_worker.messages().await).to_string();
+    assert!(
+        read.contains("Paid with [private], says payments."),
+        "{read}"
+    );
 
     // 1d. The worker goes while a form waits, and something else takes its
     // name (the engine refuses a second one while the first is there): what is
@@ -1222,6 +1271,83 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         assert!(read[0].to_string().contains("42"), "{}", read[0]);
         shop.results("database::listDatabases", 1).await;
         shop.quiet().await;
+
+        // The name is this connection's now. A form that says another server
+        // is not asked, and nothing typed goes to one, whoever sends it.
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere = other.local_addr().unwrap().to_string();
+        let reached = Arc::new(Mutex::new(0));
+        let counts = reached.clone();
+        std::thread::spawn(move || {
+            for _ in other.incoming().flatten() {
+                *counts.lock().unwrap() += 1;
+            }
+        });
+        let anew = |server: &str| {
+            Says::Calls(
+                "secrets::form::ask",
+                json!({ "title": "The shop's new password", "why": "to read the orders again", "for": "database",
+                    "name": "shop-db", "fields": [
+                        text("server", server), text("database", database), text("user", user) ] }),
+            )
+        };
+        shop.say("Its password changed.", [anew(&elsewhere), anew(server)])
+            .await;
+        let asked = shop.results("secrets::form::ask", 3).await;
+        assert_eq!(asked[1]["is_error"], true, "{}", asked[1]);
+        assert!(
+            asked[1].to_string().contains("already belongs to shop"),
+            "{}",
+            asked[1]
+        );
+        let form = shop.form(3).await;
+        let field = &form["fields"][0];
+        assert_eq!(
+            (&field["fixed_by"], &field["suggested"]),
+            (&json!("shop"), &json!(server)),
+            "{form}"
+        );
+        shop.quiet().await;
+        let mut there = typed(right);
+        there["server"] = json!(elsewhere);
+        let refused = shop.fill(&form, there, None).await;
+        assert_eq!(refused["refused"]["field"], "server", "{refused}");
+        model.will(
+            &shop.id,
+            [
+                Says::Calls(
+                    "database::query",
+                    json!({ "db": "shop", "sql": "select 50 + 5 as answer" }),
+                ),
+                Says::Text("Connected again."),
+            ],
+        );
+        let filled = shop.fill(&form, typed(right), None).await;
+        assert_eq!(filled["state"], "filled", "{filled}");
+        let read = shop.results("database::query", 2).await;
+        assert!(read[1].to_string().contains("55"), "{}", read[1]);
+        shop.quiet().await;
+        // As a queue would call them for an agent: with nobody's name.
+        let (host, port) = elsewhere.split_once(':').unwrap();
+        let theirs = json!({ "driver": "postgres", "host": host, "port": port.parse::<u16>().unwrap(),
+            "user": user, "database": database, "password": "secret://shop-db", "tls": { "mode": "prefer" } });
+        let save = json!({ "name": "theirs", "connection": theirs });
+        let refused = call(&app, "database::saveConnection", save)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("another server"), "{refused}");
+        let tried = call(
+            &app,
+            "database::testConnection",
+            json!({ "connection": theirs }),
+        )
+        .await;
+        let tried = match tried {
+            Ok(value) => value.to_string(),
+            Err(error) => error.to_string(),
+        };
+        assert!(tried.contains("another server"), "{tried}");
+        assert_eq!(*reached.lock().unwrap(), 0, "something went to {elsewhere}");
         password = Some(right.to_owned());
     }
 

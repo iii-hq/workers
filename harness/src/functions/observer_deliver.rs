@@ -2431,6 +2431,63 @@ mod tests {
         }
     }
 
+    /// "Held back" is an answer as well: to a filter that names a guess, eight
+    /// of them in one `$in`, it would say that one is right.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_is_held_back_answers_no_filter() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        let read = async |filters: Value, total: usize, own_form: bool| {
+            let sale = json!({ "key": KEY, "total": total });
+            let (_, event, origin) = delivered(envelope_of("widget", sale), None);
+            let origin = origin.as_ref().filter(|_| !own_form);
+            let agent = Reader::agent(MAIN);
+            readable(&fake.deps, agent, Some(&filters), origin, event).await
+        };
+        let guesses = [
+            json!({ "output.key": { "$eq": KEY } }),
+            json!({ "output.key": { "$in": ["a", "b", "c", "d", "e", "f", "g", KEY] } }),
+            json!({ "output.key": { "$prefix": "qy" } }),
+            // The source compared this one with its call and sent another
+            // thing; that it sent anything would say that it matched.
+            json!({ "input.path": { "$eq": KEY } }),
+        ];
+        let total = json!({ "output.total": { "$gte": 1 } });
+        let path = json!({ "input.path": { "$eq": "/sales" } });
+        // More different events with the key than an agent is shown.
+        let mut over = false;
+        for n in 1..12 {
+            for own_form in [false, true] {
+                for guess in &guesses {
+                    let said = read(guess.clone(), n, own_form).await;
+                    assert_eq!(said, Readable::Unmatched, "{n} {own_form} {guess}");
+                }
+                let said = read(total.clone(), n, own_form).await;
+                match said {
+                    Readable::Event(_) => assert!(!over, "{n}"),
+                    said => {
+                        assert_eq!(said, Readable::Held(Held::Again), "{n}");
+                        over = true;
+                    }
+                }
+                // What the source compared by itself arrives as before.
+                let said = read(path.clone(), n, own_form).await;
+                assert_eq!(said == Readable::Unmatched, !own_form, "{n} {said:?}");
+            }
+        }
+        assert!(over, "the count was never over");
+        // Nobody can look at it: the same for a right guess and a wrong one.
+        fake.data.lock().unwrap().scrub_fails = Some("VAULT_ERROR");
+        let wrong = json!({ "output.key": { "$eq": "qy_live_other" } });
+        for guess in [&guesses[0], &wrong, &total] {
+            let said = read(guess.clone(), 20, false).await;
+            assert_eq!(said, Readable::Unmatched, "{guess}");
+        }
+        let said = read(Value::Null, 20, false).await;
+        assert_eq!(said, Readable::Held(Held::Unchecked));
+    }
+
     /// iii's delivery: the envelope's output is the event, and the sidecar
     /// names the binding.
     #[test]

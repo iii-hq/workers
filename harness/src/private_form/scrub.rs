@@ -256,21 +256,27 @@ pub(super) async fn probe(deps: &Deps) {
         return;
     }
     match call(deps, SCRUB_ID, json!({ "value": null })).await {
-        Ok(answer) => learn(deps, &answer),
+        Ok(answer) => _ = learn(deps, &answer),
         Err(Failed::Absent) => MAY_HOLD.store(false, Ordering::Relaxed),
         Err(_) => {}
     }
 }
 
-fn learn(deps: &Deps, answer: &Value) {
-    let known = match answer["any"] == json!(false) {
-        true => Known::None { at: Instant::now() },
-        false => Known::Some,
+/// What `secrets` said of whether anything is stored. `false`: it said
+/// nothing of it, so that was no answer of its.
+fn learn(deps: &Deps, answer: &Value) -> bool {
+    let Some(any) = answer["any"].as_bool() else {
+        return false;
+    };
+    let known = match any {
+        true => Known::Some,
+        false => Known::None { at: Instant::now() },
     };
     deps.private_forms.with(|inner| {
         inner.know(known);
         inner.silent_until = None;
     });
+    true
 }
 
 /// Whether a person filled a form in this conversation, or in the one its
@@ -381,11 +387,8 @@ async fn unanswered(deps: &Deps, session_id: &str, silent: bool) -> Option<Held>
         false => {
             let within = THERE_IN.as_millis() as u64;
             match call_within(deps, SCRUB_ID, json!({ "value": null }), within).await {
-                Ok(answer) => {
-                    learn(deps, &answer);
-                    true
-                }
-                Err(_) => {
+                Ok(answer) if learn(deps, &answer) => true,
+                _ => {
                     let until = Instant::now() + SILENT_FOR;
                     deps.private_forms
                         .with(|inner| inner.silent_until = Some(until));
