@@ -86,7 +86,8 @@
   with a `sender` opens with one line in the model's request that says so and
   names the chat. The transcript and pre-generate hooks do not get it. Other
   harnesses' workers get it in the message they are handed, except before a
-  command or skill.
+  command or skill. A side chat of that chat hears the
+  same: such a message is `another chat`'s there, not the person's.
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
