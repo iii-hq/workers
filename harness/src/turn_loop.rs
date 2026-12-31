@@ -4935,6 +4935,10 @@ async fn finalize_failed(
     crate::limits::withdraw_cards(deps, record).await;
     record.status = TurnStatus::Failed;
     record.failure = Some(stored_failure(record, failure));
+    let presentation = failure_presentation(public_message, failure);
+    let summary = presentation.summary;
+    // Before the wait is decided too: by it a limit that was known is told from a refusal.
+    record.result_error = Some(summary.clone());
     record.updated_at = AgentMessage::now_ms();
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
@@ -4944,13 +4948,10 @@ async fn finalize_failed(
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
-    let presentation = failure_presentation(public_message, failure);
-    let summary = presentation.summary;
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
     record.exchange_finished = terminal;
     record.continues = drained_message;
-    record.result_error = Some(summary.clone());
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
