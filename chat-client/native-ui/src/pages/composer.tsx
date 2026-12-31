@@ -46,6 +46,9 @@ import { conversation, conversations, people, setOpen, status } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
+/** The buttons under the words: five and the one that sends fit a small phone, each wide enough for a thumb. */
+const TOOL = 42
+
 /** What a chip says: the field is narrow, so only what tells one from another. */
 const chip = (c: Choice) => {
   if (c.person) return `@${c.label}`
@@ -466,21 +469,23 @@ export function Composer(props: {
           value={text()}
           onChange={(typed) => change(goesOn(text(), typed))}
         />
-        <Row gap={4} align="center">
+        <Row align="center">
           <Show when={!props.editing}>
             <IconButton
               testTag="attach"
               visible={canAttach()}
               icon="plus"
               label="Photos and files"
+              size={TOOL}
               onPress={() => void attach(key, props.conversation.id)}
             />
-            <IconButton testTag="mention" icon="at-sign" label="Mention somebody" onPress={mention} />
-            <IconButton testTag="add-emoji" icon="heart" label="Emoji" onPress={() => setSheet('emoji')} />
+            <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
+            <IconButton testTag="add-emoji" icon="heart" label="Emoji" size={TOOL} onPress={() => setSheet('emoji')} />
             <IconButton
               testTag="format"
               icon="type"
               label="Formatting"
+              size={TOOL}
               active={formatting()}
               onPress={() => setFormatting((on) => !on)}
             />
@@ -488,6 +493,7 @@ export function Composer(props: {
               testTag="wait"
               icon="calendar-clock"
               label="Send later"
+              size={TOOL}
               enabled={mayWait()}
               onPress={() => setSheet('later')}
             />
@@ -496,6 +502,8 @@ export function Composer(props: {
           <Button
             testTag={props.thread ? 'send-reply' : 'send'}
             small
+            width={44}
+            height={36}
             a11yLabel={props.editing ? 'Save' : 'Send'}
             icon={props.editing ? 'check' : 'arrow-up'}
             kind={ready() ? 'primary' : 'outline'}
