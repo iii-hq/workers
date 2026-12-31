@@ -360,7 +360,11 @@ describe('each entry leads to its choice and back', () => {
   it('a phone lists them too, with what has a button on a desktop', async () => {
     const names = () => rows().map((entry) => entry.textContent)
     // iii's mode counts beside the agent's own, so both are there.
-    const chat = { ...everything, agentOptions: planning }
+    const both = {
+      ...planning,
+      view: { ...planning.view, asks: false, autoAllow: 'chat' },
+    }
+    const chat = { ...everything, agentOptions: both }
     await render(chat)
     expect(labels()).toContain('approval mode')
     expect(labels()).toContainEqual(expect.stringMatching(/^Agent mode: Plan/))

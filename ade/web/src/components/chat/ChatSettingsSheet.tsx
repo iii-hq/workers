@@ -570,8 +570,7 @@ export function ChatSettingsSheet({
                   <SheetMenuRow
                     key={provider.id}
                     label={
-                      formatProviderLabel(provider.id) ??
-                      provider.display_name
+                      formatProviderLabel(provider.id) ?? provider.display_name
                     }
                     value={provider.configured === false ? 'Not set up' : ''}
                     icon={
@@ -597,8 +596,7 @@ export function ChatSettingsSheet({
       {page === 'provider-config' && configurationProvider ? (
         <SheetPage
           title={
-            formatProviderLabel(configurationProvider) ??
-            configurationProvider
+            formatProviderLabel(configurationProvider) ?? configurationProvider
           }
           description="Credentials and provider-specific settings."
           onBack={() =>
