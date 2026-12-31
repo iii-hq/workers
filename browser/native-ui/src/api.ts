@@ -91,6 +91,7 @@ export const WIRE = {
   resize: {
     fn: 'browser::resize',
     args: {
+      by: 'person',
       session_id: '$session',
       width: '$w',
       height: '$h',
@@ -107,28 +108,29 @@ export const WIRE = {
     edit: {
       fn: 'browser::field::edit',
       // By this name the engine's traces keep nothing of what is written.
-      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
     },
     step: {
       fn: 'browser::field::step',
-      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
     },
   },
   ask: {
     events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
-    read: { fn: 'browser::ask::get', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { by: 'person', session_id: '$session' } },
     answer: {
       fn: 'browser::ask::answer',
-      args: { session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
     },
     file: {
       fn: 'browser::ask::file',
-      args: { session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_file: '$file' },
     },
   },
   input: {
     fn: 'browser::act',
     tap: {
+      by: 'person',
       session_id: '$session',
       action: 'click',
       x: '$x',
@@ -138,6 +140,7 @@ export const WIRE = {
       ghost_cursor: false,
     },
     scroll: {
+      by: 'person',
       session_id: '$session',
       action: 'scroll',
       x: '$x',
@@ -146,8 +149,8 @@ export const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
-    key: { session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
+    type: { by: 'person', session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { by: 'person', session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 } as const satisfies JsonObject
 
@@ -340,11 +343,14 @@ const LOAD_TIMEOUT = 45_000
  * timeout on its own too: the UI state behind a call (the list's read, New
  * tab, the history buttons, the loading bar) must recover even when the
  * host does not enforce it. A late answer is dropped.
+ *
+ * `by`: agents call the same functions, and are kept out of a page that a
+ * person took for themselves.
  */
 function call<T>(fn: string, payload: JsonObject, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), timeoutMs)
-    iii.call<T>(`browser::${fn}`, payload, { timeoutMs }).then(
+    iii.call<T>(`browser::${fn}`, { ...payload, by: 'person' }, { timeoutMs }).then(
       (value) => {
         clearTimeout(timer)
         resolve(value)
