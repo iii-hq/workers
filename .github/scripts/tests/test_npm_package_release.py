@@ -110,6 +110,12 @@ class TestDecide:
         assert self.plan(pending={"0.4.1"}).version == "0.5.0"
         assert self.plan(pending={"0.5.0"}, bump="major", same_as_latest=None).version == "0.5.1"
 
+    def test_a_hand_picked_version_that_waits_in_staging_fails(self):
+        with pytest.raises(ValueError, match="staging area"):
+            self.plan(current="0.4.1", pending={"0.4.1"}, same_as_latest=None)
+        with pytest.raises(ValueError, match="staging area"):
+            self.plan(current="0.1.0", latest=None, published=set(), pending={"0.1.0"}, same_as_latest=None)
+
     def test_hand_bump_ahead_of_the_registry_is_kept(self):
         plan = self.plan(current="1.0.0", same_as_latest=None)
         assert (plan.action, plan.version) == ("publish", "1.0.0")

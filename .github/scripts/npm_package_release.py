@@ -258,6 +258,11 @@ def decide(
         if version in published:
             raise ValueError(f"{version} is already on the registry")
         return Plan("publish", version, sync, f"{bump} bump asked for, from {base}")
+    if current in pending and (latest is None or parse_version(current) > parse_version(latest)):
+        raise ValueError(
+            f"package.json {current} waits in npm's staging area, and npm refuses to publish it: "
+            "approve or reject that stage, or pick another version"
+        )
     if latest is None:
         return Plan("publish", current, sync, "first publication")
     if parse_version(current) > parse_version(latest):

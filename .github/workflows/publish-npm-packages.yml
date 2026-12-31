@@ -137,6 +137,7 @@ jobs:
             # that is staged.
             echo "::warning::npm stage list $name failed; assuming nothing is staged"
             echo '[]' > "$staged"
+            echo "STAGES_UNKNOWN=true" >> "$GITHUB_ENV"
           fi
           echo "STAGED_JSON=$staged" >> "$GITHUB_ENV"
 
@@ -192,6 +193,9 @@ jobs:
           fi
           if ! npm publish "$tarball" --access public --provenance </dev/null; then
             echo "::error::npm refused $NAME@$VERSION. If it asked for 2FA or a stage, the package does not trust this workflow yet: see the top of publish-npm-packages.yml"
+            if [ "${STAGES_UNKNOWN:-}" = true ]; then
+              echo "::error::The staged versions could not be listed: $VERSION may be one of them, and npm refuses to publish it"
+            fi
             exit 1
           fi
           # The next run compares with the registry's latest: leave it no stale one.
