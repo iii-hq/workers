@@ -28,6 +28,7 @@ export function PanelTabs<T extends string>({
 }
 
 export function Panel({
+  icon,
   title,
   about,
   actions,
@@ -36,6 +37,8 @@ export function Panel({
   onClose,
   children,
 }: {
+  /** Before the title, of what stands in the place of a conversation. */
+  icon?: ReactNode
   title: string
   /** After the title, fainter: where it is about. */
   about?: ReactNode
@@ -58,6 +61,7 @@ export function Panel({
           </IconButton>
         ) : null}
         <span className="tc-bar__title">
+          {icon}
           <strong>{title}</strong>
           {about ? <span className="tc-bar__topic">{about}</span> : null}
         </span>

@@ -13,7 +13,7 @@ it('threads are listed with what is new in them, on a machine that is not in onl
   expect(threads?.count(state([thread(2), thread(1), thread(4, true)]))).toBe(3)
 })
 
-it('over the list: unread conversations and drafts while there are some, and what waits in Activity and Later', () => {
+it('over the list: unread conversations, drafts while there are some, and what waits in Activity and Later', () => {
   const c = (unread: number, more: Partial<Conversation> = {}) => ({ member: true, muted: false, unread, ...more })
   const state = (conversations: unknown[], more: Partial<State> = {}) =>
     ({
@@ -27,7 +27,7 @@ it('over the list: unread conversations and drafts while there are some, and wha
       ...more,
     }) as unknown as State
   const shown = (s: State) => VIEWS.filter((view) => view.when(s)).map((view) => `${view.id} ${view.count(s)}`)
-  expect(shown(state([c(0), c(4, { muted: true })]))).toEqual(['threads 0', 'activity 0', 'later 0'])
+  expect(shown(state([c(0), c(4, { muted: true })]))).toEqual(['unreads 0', 'threads 0', 'activity 0', 'later 0'])
   expect(shown(state([c(3), c(1), c(2, { member: false })], { activity: 7, due: 1 }))).toEqual([
     'unreads 2',
     'threads 0',
