@@ -518,7 +518,7 @@ function genCatalog(catalog) {
     if (used.has(type)) out.push(`const ${typeName(type)} = ${q(type)}`)
   }
   out.push('')
-  out.push('/** Props every type has (tags 1–9). */')
+  out.push('/** Props every type has (tags 1–15). */')
   out.push('export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {')
   for (const p of catalog.commonProps) out.push(`  ${p.name}: ${propSpec(p)},`)
   out.push('}\n')

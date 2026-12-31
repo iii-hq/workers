@@ -65,6 +65,7 @@ defineApp({
       <Page title="Files" titleEnd={<Segmented options={['Latest', 'Folders']} testTag="ways" />}>
         <Mosaic
           testTag="wall"
+          filesTo={`iii://${iii.app.ns}/in/`}
           source={files}
           wide={RULE}
           narrow={PHONE}
@@ -94,6 +95,13 @@ defineApp({
         <Column height={120}>
           <FileFace name="palette.json" file={{ fn: 'demo::read', payload: { key: 'palette.json' } }} testTag="alone" />
         </Column>
+        <Button
+          testTag="bring"
+          visible={iii.env.sendsFiles}
+          onPress={() => void iii.openUrl(`iii://${iii.app.ns}/in/?upload=files`)}
+        >
+          Bring a file
+        </Button>
         <Button testTag="new" onPress={() => files.splice(0, 0, item('harbour.png', 9_100))}>
           One more
         </Button>

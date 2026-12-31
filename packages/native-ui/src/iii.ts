@@ -54,6 +54,14 @@ export interface Env {
   width: number
   height: number
   /**
+   * The app sends files of the person's itself to an address of this
+   * worker's: `filesTo` on a node takes what is dropped there, and
+   * `iii.openUrl` of such an address with `?upload=files` or `?upload=folder`
+   * lets them choose. A computer's; false on a phone and on an iii app older
+   * than catalogue 11, where a button for it isn't shown.
+   */
+  sendsFiles: boolean
+  /**
    * The hinge, for a page laid out on both sides of it; null when the device
    * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
    * app does not send it, and it stays null.
@@ -342,7 +350,8 @@ export interface Iii {
    * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
    * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
    * app shows such a thing, without asking; false where it has no place for it. From a widget or a message only the
-   * second, within 5 s of a touch on it.
+   * second, within 5 s of a touch on it. With `iii.env.sendsFiles`, a folder's address with `?upload=files` or
+   * `?upload=folder` lets the person choose what the app then sends there.
    */
   openUrl(url: string): Promise<boolean>
   /**
@@ -408,6 +417,7 @@ const ENV_DEFAULTS: Env = {
   width: 0,
   height: 0,
   hinge: null,
+  sendsFiles: false,
   catalog: 1,
 }
 type EnvKey = keyof Env

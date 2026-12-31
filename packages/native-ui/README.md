@@ -185,7 +185,7 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   means the default. Every component takes the common props `visible`,
   `testTag`, `a11yLabel`, `weight`, `width`, `height` (-1 = fill),
   `padding` (a number, `[v, h]` or `[top, end, bottom, start]`),
-  `alignSelf`, and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
+  `alignSelf`, `filesTo` (catalogue 11), and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
   and the target of `iii.ui.focus`).
 - **Events** are `on<Event>` props (`onPress`, `onLongPress`, `onChange`,
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
@@ -1602,6 +1602,19 @@ defineApp({ messages: [report], pages: { root: Root } })
   `alignSelf="start"` it is as wide as its words.
 - **`Page.titleEnd`** is a place right after the title, for what chooses between two ways to see the page. The title
   stays the page's own, for a screen reader, the tab and the way back.
+- **`filesTo`**, on any node, is where files dropped on it go: an address of the worker's own that the app itself can
+  send files to. Today that is a folder of Storage's (`iii://storage/<bucket>/<folder>/`), a bucket, or `iii://storage/`,
+  where the app asks which bucket. The app outlines the place, says where the files go, asks what has to be asked, sends
+  them and goes on when the page closes. The script hears nothing of it: it says where a place leads when it draws it.
+
+  ```tsx
+  const to = `iii://storage/${bucket}/${folder}`
+  <List filesTo={to} … templates={[(row) => <ListRow title={row.name} filesTo={row.to} />]} />
+  <Button visible={iii.env.sendsFiles} onPress={() => iii.openUrl(`${to}?upload=files`)}>Bring a file</Button>
+  ```
+
+  `iii.env.sendsFiles` is true where the app can do that, which is on a computer. `?upload=files` and `?upload=folder`
+  let the person choose instead of dropping.
 
 ### Home widgets (catalogue 4)
 
@@ -1785,7 +1798,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 11: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |

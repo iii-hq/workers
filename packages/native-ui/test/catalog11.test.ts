@@ -123,6 +123,20 @@ describe('where the pieces go', () => {
   })
 })
 
+describe('files of the person’s', () => {
+  it('go where a node says, and the script hears nothing of it', async () => {
+    const h = await wall({ env: { sendsFiles: true } })
+    expect(h.prop('wall', 'filesTo')).toMatch(/^iii:\/\/[a-z-]+\/in\/$/)
+    expect(catalog.commonProps.at(-1)).toMatchObject({ tag: 10, name: 'filesTo', type: 'string', default: null })
+    expect(catalog.reservedCommonPropTags).not.toContain(10)
+    expect(h.prop('bring', 'visible')).not.toBe(false)
+  })
+
+  it('are no app’s to send unless it says so', async () => {
+    expect((await wall()).prop('bring', 'visible')).toBe(false)
+  })
+})
+
 describe('a FileFace', () => {
   it('says nothing for bytes that are only half a palette', () => {
     expect(faceOf('a.json', null, '["#111111","#222222","#333333"]', { end: false })).toHaveProperty('code')

@@ -535,6 +535,7 @@ export const ENV_KEYS = [
   'width',
   'height',
   'hinge',
+  'sendsFiles',
 ] as const
 
 export const ROOT_PAGE = 'root'
@@ -581,7 +582,7 @@ const T_VALUE = 'value'
 const T_TEXTWRITE = 'textWrite'
 const T_ENUM = 'enum'
 
-/** Props every type has (tags 1–9). */
+/** Props every type has (tags 1–15). */
 export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {
   visible: [1, T_BOOL, true],
   events: [2, T_INT, 0],
@@ -592,6 +593,7 @@ export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {
   height: [7, T_DP],
   padding: [8, T_PADDING, 0],
   alignSelf: [9, T_ENUM, null, 'crossAlign'],
+  filesTo: [10, T_STRING],
 }
 
 export const TYPES = {
