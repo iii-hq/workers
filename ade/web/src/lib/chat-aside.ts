@@ -2,6 +2,7 @@ import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
+import { markedReply } from '@/lib/marked-reply'
 import { findMentions } from '@/lib/mentions/token'
 import {
   type CheckBucket,
@@ -17,6 +18,7 @@ import type {
   FunctionCallMessage,
   Message,
 } from '@/types/chat'
+import type { SelectionActionProps } from '@/types/injectable-ui'
 
 /**
  * Data behind the chat's side panel: which sessions are side chats, the
@@ -424,12 +426,17 @@ export function hideSideChats<T extends Conversation>(
  * The text selected inside one transcript row under `root`, as a side chat
  * quote with where it sits on screen; null for no selection, a selection
  * spanning rows, or one outside the transcript (the composer, a dialog).
+ * `reply` is there when all of it lies in one finished text of the agent.
  */
 export function selectionQuote(
   root: HTMLElement | null,
   messages: readonly Message[],
   agentName?: string,
-): { quote: SideChatQuote; rect: DOMRect } | null {
+): {
+  quote: SideChatQuote
+  rect: DOMRect
+  reply?: SelectionActionProps
+} | null {
   const selection = root?.ownerDocument.getSelection()
   if (!root || !selection || selection.isCollapsed || !selection.rangeCount) {
     return null
@@ -457,6 +464,7 @@ export function selectionQuote(
         source?.role === 'assistant' ? source.agent || agentName : undefined,
     },
     rect: range.getBoundingClientRect(),
+    reply: markedReply(range, messages),
   }
 }
 

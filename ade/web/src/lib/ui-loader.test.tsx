@@ -8,6 +8,7 @@ import type {
   ConfigFormProps,
   ConsoleApi,
   DecisionChatHandle,
+  SelectionActionProps,
   SetupFn,
   UiAssetRef,
   UiAssetsEvent,
@@ -35,6 +36,7 @@ import {
   getExtObserverActivityRenderers,
   getExtPage,
   getExtProviderConfigForm,
+  getExtSelectionActions,
   getUiAssetsStatus,
   getWorkerPagesOff,
   setUiAssetsStatus,
@@ -590,6 +592,61 @@ describe('host.chat.registerMessageBlockRenderer', () => {
 
     harness.stop()
     expect(getExtMessageBlockRenderers().size).toBe(0)
+  })
+})
+
+describe('host.chat.registerSelectionAction', () => {
+  it('scopes the icon, logs what run throws, and leaves with its script', async () => {
+    const boom = new Error('boom')
+    const late = new Error('late')
+    const run = vi.fn()
+    const props = { text: 'Hello' } as SelectionActionProps
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(host: Parameters<SetupFn>[0]) {
+          const add = (id: string, action: () => void | Promise<void>) =>
+            host.chat.registerSelectionAction?.({
+              id,
+              label: id,
+              icon: <i>{id}</i>,
+              run: action,
+            })
+          add('a-throws', () => {
+            throw boom
+          })
+          add('b-rejects', () => Promise.reject(late))
+          add('c-runs', run)
+          add('d-removed', run)?.()
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getExtSelectionActions()).toHaveLength(3))
+    const [throws, rejects, runs] = getExtSelectionActions()
+    expect(runs).toMatchObject({
+      id: 'c-runs',
+      scope: 'voice',
+      path: 'voice/page.js',
+    })
+    expect(renderToStaticMarkup(<>{runs.icon}</>)).toMatch(
+      /data-iii-ui="voice".*<i>c-runs<\/i>/,
+    )
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await throws.run(props)
+    await rejects.run(props)
+    expect(error.mock.calls).toEqual([
+      [expect.stringContaining('a-throws of voice/page.js'), boom],
+      [expect.stringContaining('b-rejects of voice/page.js'), late],
+    ])
+    await runs.run(props)
+    expect(run).toHaveBeenCalledExactlyOnceWith(props)
+
+    harness.stop()
+    expect(getExtSelectionActions()).toEqual([])
   })
 })
 

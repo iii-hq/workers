@@ -83,6 +83,9 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A worker can put an entry into the bar over marked text.** `host.chat.registerSelectionAction`
+  adds an icon after "Copy" and "Ask in side chat" when the mark lies inside one finished reply,
+  and gets the reply, its text and the marked range, such as for reading it aloud from there.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

@@ -636,6 +636,11 @@ function expectSameNames(
 }
 
 describe('@iii-dev/console-ui surface', () => {
+  it('mirrors the entries of the selection bar', () => {
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['registerSelectionAction']
+    >().toEqualTypeOf<Host['chat']['registerSelectionAction']>()
+  })
   it('mirrors the decision chat request, handle and optional capabilities', () => {
     expectTypeOf<ConsoleUi.DecisionChatRequest>().toEqualTypeOf<DecisionChatRequest>()
     expectTypeOf<ConsoleUi.DecisionChatHandle>().toEqualTypeOf<DecisionChatHandle>()

@@ -738,6 +738,56 @@ export interface TranscriptRendererRegistration {
 }
 
 /**
+ * What a selection action's `run` gets: the finished text of a reply the mark
+ * lies wholly in, and the mark. A turn that wrote something, called functions
+ * and wrote again has several texts; `text` and `element()` are always that
+ * one text, whole, never the turn. The marked words are `range.toString()`.
+ */
+export interface SelectionActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. It can
+   *  change when the chat is read again: find a text again by `messageId` and
+   *  `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown: all of it, not only what is marked. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   */
+  element(): HTMLElement | null
+  /**
+   * A copy of the marked range, inside `element()` as it was drawn then. Once
+   * the reply is drawn anew it no longer points at the words on the page, so
+   * read what you need from it in `run`.
+   */
+  range: Range
+}
+
+/**
+ * An entry in the small bar over text marked in a reply, after "Copy" and "Ask
+ * in side chat". It shows for a mark inside one finished text of the agent,
+ * nowhere else. The bar draws it as an icon button with `label` as its tooltip
+ * and its name for a screen reader; entries stand in the order of their ids.
+ * Pressing it closes the bar, clears the selection and calls `run`. The same
+ * `id` from the same script: last registration wins. Two scripts with the same
+ * `id` have an entry each.
+ */
+export interface SelectionActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Names the action: "Read aloud from here". */
+  label: string
+  /** One 16 px icon (an `@iii-workers/icons` element). */
+  icon: React.ReactNode
+  run(props: SelectionActionProps): void | Promise<void>
+}
+
+/**
  * A floating surface the console renders above the workspace whatever page
  * or tab is showing — a live thumbnail, a recording indicator. The
  * component positions itself (`position: fixed`) and opts back into
@@ -969,6 +1019,8 @@ export interface Host {
     registerContextSection?(section: ContextSectionRegistration): () => void
     /** Optional on consoles that predate message blocks in the chat. */
     registerMessageBlockRenderer?(renderer: MessageBlockRendererRegistration): () => void
+    /** Optional on consoles that predate workers' entries in the selection bar. */
+    registerSelectionAction?(action: SelectionActionRegistration): () => void
     /** Optional on consoles that predate the composer toolbar slot. */
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */

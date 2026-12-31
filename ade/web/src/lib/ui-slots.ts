@@ -20,6 +20,7 @@ import type {
   OverlayRegistration,
   PageRegistration,
   ProviderConfigFormProps,
+  SelectionActionRegistration,
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
 } from '@/types/injectable-ui'
@@ -131,6 +132,12 @@ export interface RegisteredMentionRenderer extends MentionRendererRegistration {
   path: string
 }
 
+/** `icon` and `run` come wrapped by the loader: neither can throw. */
+export interface RegisteredSelectionAction extends SelectionActionRegistration {
+  scope: string
+  path: string
+}
+
 interface Store<T> {
   subscribe(listener: () => void): () => void
   get(): readonly T[]
@@ -208,6 +215,7 @@ const composerControlsStore = createStore<RegisteredComposerControl>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
 const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
+const selectionActionsStore = createStore<RegisteredSelectionAction>()
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
 const workerPagesOffStore = createValueStore(false)
 
@@ -377,6 +385,13 @@ export function registerExtMessageBlockRenderer(
     )
   }
   return messageBlockRenderersStore.add(entry)
+}
+
+/** Duplicate id from one script: last registration wins; two scripts share it. */
+export function registerExtSelectionAction(
+  entry: RegisteredSelectionAction,
+): () => void {
+  return selectionActionsStore.add(entry)
 }
 
 export function getExtPages(): readonly RegisteredPage[] {
@@ -717,6 +732,34 @@ export function useExtComposerActions(): readonly RegisteredComposerAction[] {
     () => EMPTY,
   )
   return useMemo(() => dedupeComposerActions(actions), [actions])
+}
+
+function orderSelectionActions(
+  actions: readonly RegisteredSelectionAction[],
+): readonly RegisteredSelectionAction[] {
+  const byScript = new Map<string, RegisteredSelectionAction>()
+  for (const action of actions) {
+    byScript.set(`${action.path} ${action.id}`, action)
+  }
+  // The path decides between equal ids, so a reloaded script keeps its place.
+  return [...byScript.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.path.localeCompare(b.path),
+  )
+}
+
+/** Workers' entries of the selection bar, ordered by id. */
+export function getExtSelectionActions(): readonly RegisteredSelectionAction[] {
+  return orderSelectionActions(selectionActionsStore.get())
+}
+
+/** Workers' entries of the selection bar, ordered by id. */
+export function useExtSelectionActions(): readonly RegisteredSelectionAction[] {
+  const actions = useSyncExternalStore(
+    selectionActionsStore.subscribe,
+    selectionActionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => orderSelectionActions(actions), [actions])
 }
 
 /** The injected form override for one configuration id (last wins). */

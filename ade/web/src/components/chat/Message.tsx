@@ -905,7 +905,7 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
+        <div className="chat-prose min-w-0 pr-1" data-reply-prose={message.id}>
           {message.content ? (
             <StreamingMarkdown
               content={message.content}
