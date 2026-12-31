@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::chat::Status;
+use crate::saved::LaterView;
 use crate::view::{MessageView, PersonRef};
 
 pub const ON_EVENT: &str = "chat-client::on-event";
@@ -33,8 +34,8 @@ pub enum ChatEvent {
     /// A machine asks to read this person's chat (`waiting`), or reads it from now on, let in from elsewhere.
     Machine { name: String, waiting: bool },
     /// What this person keeps for themselves is another under these keys: what is starred, saved or begun. Without keys:
-    /// under many of them. The lists change with `star:`, `section:`, `level:` and `draft:`; read only that of the
-    /// conversations again.
+    /// under many of them. The lists change with `star:`, `section:`, `level:` and `draft:`, and their counts with
+    /// `remind:`, `activity_seen` and `prefs`; read only that of the conversations again.
     Personal { keys: Vec<String> },
     /// Somebody is writing.
     Typing {
@@ -49,13 +50,15 @@ pub enum ChatEvent {
         title: String,
         message: Box<MessageView>,
     },
+    /// The time of a reminder has come. It stands in Later until the person is done with it.
+    Reminded { item: Box<LaterView> },
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 struct EventArgs {
-    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `personal`, `typing`, `arrived`. Left out: every one.
+    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `personal`, `typing`, `arrived`, `reminded`. Left out: every one.
     #[serde(default)]
     types: Option<Vec<String>>,
 }
@@ -76,7 +79,7 @@ pub fn register(iii: &IIIClient) {
     iii.register_function(
         ON_EVENT,
         RegisterFunction::new(Ok::<Value, Error>)
-            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, personal, typing, arrived. The event is in `input`.")
+            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, personal, typing, arrived, reminded. The event is in `input`.")
             .request_format(format.clone())
             .response_format(format)
             .args_format::<EventArgs>()

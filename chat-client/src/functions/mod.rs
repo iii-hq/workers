@@ -10,6 +10,7 @@ mod conversation;
 mod file;
 mod machine;
 mod message;
+mod own;
 mod person;
 mod search;
 mod team;
@@ -242,6 +243,7 @@ pub fn register(chat: &Arc<Chat>) {
     message::register(chat);
     file::register(chat);
     search::register(chat);
+    own::register(chat);
     when::register(chat);
 }
 

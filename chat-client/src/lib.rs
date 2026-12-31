@@ -5,6 +5,8 @@
 //! - [`entries`]: how what comes from a conversation is read; [`unknown`]: what a newer version wrote; [`again`]: what an
 //!   older version left out.
 //! - [`personal`]: what a person keeps for themselves, on all of their machines.
+//! - [`saved`]: what of that they come back to; [`remind`]: when it is time.
+//! - [`search`]: what was said and sent, by what a person types ([`query`]).
 //! - [`session`]: one team's chat: comes in, keeps up, sends.
 //! - [`link`]: the connection to the engine the chat is on.
 //! - [`vault`]: this machine's keys, in the `secrets` worker.
@@ -30,6 +32,8 @@ pub mod native_ui;
 pub mod people;
 pub mod personal;
 pub mod query;
+pub mod remind;
+pub mod saved;
 pub mod search;
 pub mod session;
 pub mod store;

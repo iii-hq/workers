@@ -75,7 +75,11 @@ impl Clock {
     }
 
     pub fn today(&self) -> NaiveDate {
-        self.there(self.now).date_naive()
+        self.day_of(self.now)
+    }
+
+    pub fn day_of(&self, at: i64) -> NaiveDate {
+        self.there(at).date_naive()
     }
 
     /// The moment a clock on the wall shows this. Shown twice, when it is set back: the first. Never shown, when it is
