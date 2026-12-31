@@ -183,6 +183,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   seen ask, for each one installed from the public list that isn't known by its
   program, and for omp, which asks before only some of what it does. The
   README's table of agents says it for each.
+- **pi installed from the public list asks like the pi found on the computer.** Its
+  adapter comes from npm and starts through a script, so the worker goes by the
+  package the installer wrote down.
 - **An `iii call` from an agent's shell says whose conversation it is for.** Some
   functions take the caller's own conversation and say so in their metadata
   (`caller_session_field`), such as `kanban`'s writes: the agent no longer has

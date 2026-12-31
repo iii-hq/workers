@@ -94,7 +94,14 @@ pub(crate) fn asks(table: &[Builtin], entry: &AgentEntry) -> Option<Asks> {
         Some(_) => Some(Asks::Unchecked),
         None => None,
     };
-    table.iter().find(same).map(|row| row.asks).or(unknown)
+    let package = entry.installed.as_ref().and_then(|i| i.package.as_deref());
+    let came_as = |row: &&Builtin| {
+        let adapter = row.fallback.map(|fallback| package_name(fallback.package));
+        adapter.is_some() && adapter == package
+    };
+    let row = table.iter().find(same);
+    let row = row.or_else(|| table.iter().find(came_as));
+    row.map(|row| row.asks).or(unknown)
 }
 
 /// Tells of each built-in the person turned on that is not there, and why.

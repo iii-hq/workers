@@ -147,6 +147,12 @@ impl Version {
         self.program.npm.as_ref().map_or("", |npm| &npm.package)
     }
 
+    /// The name of the package it came as from npm.
+    fn package(&self) -> Option<&str> {
+        let (name, _) = self.library().rsplit_once('@')?;
+        Some(name)
+    }
+
     /// Whether it can start: a library is of use only to the agent of iii's
     /// `own` that needs this version of it.
     pub(super) fn can_start(&self, id: &str, own: &'static [Own]) -> bool {
@@ -184,6 +190,7 @@ impl Version {
                 folder,
                 seal: self.seal.clone(),
                 adapter,
+                package: self.package().map(str::to_string),
             }),
             protocol: 1,
         })

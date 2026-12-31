@@ -75,8 +75,9 @@ struct Publisher {
     sends: Mutex<Option<Vec<u8>>>,
     /// Its downloads begin and don't end.
     hangs: AtomicBool,
-    /// The agent comes from npm instead.
+    /// The agent comes from npm instead, as this package.
     npm: AtomicBool,
+    package: Mutex<&'static str>,
 }
 
 #[async_trait::async_trait]
@@ -88,7 +89,8 @@ impl Fetch for Publisher {
         }
         let (version, body) = self.now.lock().unwrap().clone();
         if self.npm.load(Ordering::SeqCst) {
-            let npx = json!({"package": format!("made-up@{version}")});
+            let package = *self.package.lock().unwrap();
+            let npx = json!({"package": format!("{package}@{version}")});
             let agent = json!({"id": "made-up", "name": "Made Up", "version": version,
                 "distribution": {"npx": npx}});
             return Ok(json!({"agents": [agent]}).to_string().into_bytes());
@@ -170,6 +172,7 @@ impl Desk {
                 pause: Mutex::default(),
                 hangs: AtomicBool::new(false),
                 npm: AtomicBool::new(false),
+                package: Mutex::new("made-up"),
             }),
             agent,
             data: tempfile::tempdir().unwrap(),
@@ -194,8 +197,9 @@ impl Desk {
     fn comes_from_npm(&self) {
         self.publisher.npm.store(true, Ordering::SeqCst);
         let at = self.npm.path().display();
+        let package = *self.publisher.package.lock().unwrap();
         let script = format!(
-            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\ncp '{at}/needed.json' node_modules/needed/package.json ;;\nesac\n"
+            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/{package} node_modules/needed &&\ncp '{at}/agent' node_modules/{package}/agent &&\necho '{{}}' > node_modules/{package}/package.json &&\ncp '{at}/needed.json' node_modules/needed/package.json ;;\nesac\n"
         );
         std::fs::write(self.npm.path().join("npm"), script).unwrap();
         std::fs::write(
@@ -229,17 +233,18 @@ impl Desk {
     fn npm_has(&self, needs: &str) {
         let sum = format!("sha512-{}==", "A".repeat(86));
         let package = |name: &str, version: &str| {
-            json!({"version": version, "integrity": sum, "bin": {"made-up": "agent"},
+            json!({"version": version, "integrity": sum, "bin": {"agent": "agent"},
                 "resolved": format!("https://registry.npmjs.org/{name}/-/{name}-{version}.tgz")})
         };
         let version = self.publisher.now.lock().unwrap().0.clone();
-        let mut agent = package("made-up", &version);
+        let own = *self.publisher.package.lock().unwrap();
+        let mut agent = package(own, &version);
         agent["dependencies"] = json!({"needed": "^1.0.0"});
         let mut needed = package("needed", needs);
         needed["hasInstallScript"] = json!(true);
         let lock = json!({"lockfileVersion": 3, "packages": {
-            "": {"dependencies": {"made-up": version}},
-            "node_modules/made-up": agent,
+            "": {"dependencies": {own: version}},
+            format!("node_modules/{own}"): agent,
             "node_modules/needed": needed}});
         std::fs::write(self.npm.path().join("lock"), lock.to_string()).unwrap();
     }
@@ -804,6 +809,28 @@ async fn a_chat_with_an_installed_agent_says_once_that_it_was_not_checked() {
         .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].to_string().contains("hasn't been checked"));
+}
+
+// Prevents: a pi installed from the public list that asks nobody in a chat on
+// Manual, for its adapter starts through a script of another name.
+#[tokio::test]
+async fn pi_installed_from_npm_asks_like_the_one_found() {
+    let desk = Desk::new();
+    *desk.publisher.package.lock().unwrap() = "pi-acp";
+    desk.comes_from_npm();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    for (mode, one) in [("manual", "t1"), ("full", "t2")] {
+        let mode = json!({"settings": {"mode": mode}, "source": "stored"});
+        desk.host.answer("approval::get-settings", mode);
+        turn(&desk, one).await;
+    }
+    let envs = desk.agent.envs().into_iter();
+    let chats = envs.filter(|env| env["III_SESSION_ID"] == "s1");
+    let asks: Vec<bool> = chats.map(|env| env["III_PI_ASKS"].is_string()).collect();
+    assert_eq!(asks, [true, false]);
 }
 
 /// Where it shows first is a chat, and the settings know it from then on.

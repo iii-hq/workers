@@ -16,6 +16,9 @@ pub(crate) struct Installed {
     pub(crate) seal: Seal,
     /// iii's own program for a library, which isn't among the files.
     pub(crate) adapter: Option<Adapter>,
+    /// The package it came as from npm, without its version: what the
+    /// installer wrote down, which neither the agent nor a project can choose.
+    pub(crate) package: Option<String>,
 }
 
 /// Leave to start an agent's program. A `SpawnSpec` asks for one, and only
@@ -120,6 +123,7 @@ mod tests {
             folder: folder.clone(),
             seal,
             adapter: None,
+            package: None,
         }));
         assert!(Checked::without_key(&entry).await.is_ok());
 

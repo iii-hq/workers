@@ -231,6 +231,13 @@ impl Habits {
         if installed.is_some_and(|installed| installed.adapter.is_some()) {
             return &OWN;
         }
+        // Started through its script, whose file has any name. A fork, or a
+        // package with a name like it, is another program.
+        match installed.and_then(|installed| installed.package.as_deref()) {
+            Some("pi-acp") => return &PI,
+            Some("@opencode/cli") => return &OPENCODE,
+            _ => {}
+        }
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
         // `npx`, or Node itself, runs the adapter named in its arguments.
@@ -587,6 +594,33 @@ mod tests {
 
     fn text(value: &str) -> OptionValue {
         OptionValue::Text(value.into())
+    }
+
+    // Prevents: pi or OpenCode from npm, started through a script of any name,
+    // that asks nobody in a chat on Manual; and another package taken for one.
+    #[test]
+    fn an_agent_from_npm_is_known_by_the_package_the_installer_wrote_down() {
+        let raw = serde_json::json!({"agents": {"k": {"command": "/a/pi-acp/dist/index.js"}}});
+        let settings = crate::config::parse(&crate::config::RawConfig::from_value(&raw));
+        let dir = tempfile::tempdir().unwrap();
+        let seal = crate::registry::seal::Seal::of(dir.path()).unwrap();
+        let of = |package: Option<&str>| {
+            let mut entry = settings.agents["k"].clone();
+            entry.installed = Some(crate::checked::Installed {
+                folder: dir.path().to_path_buf(),
+                seal: seal.clone(),
+                adapter: None,
+                package: package.map(str::to_string),
+            });
+            Habits::of(&entry)
+        };
+        assert_eq!(of(Some("pi-acp")), &PI);
+        assert_eq!(of(Some("@opencode/cli")), &OPENCODE);
+        // The folder it lies in says nothing.
+        let others = ["@somebody/pi-acp", "pi-acp-plus", "opencode", "made-up"];
+        for other in others.map(Some).into_iter().chain([None]) {
+            assert_eq!(of(other), &NONE, "{other:?}");
+        }
     }
 
     fn habits(command: &str) -> &'static Habits {

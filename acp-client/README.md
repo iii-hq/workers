@@ -188,7 +188,7 @@ The agent CLIs the worker knows:
 
 - **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model. Codex was run with adapter 2.13.0, not yet with the 2.18.0 the worker brings.
 - **Partly:** it acts on some things without asking; see [omp](#omp).
-- **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. It does for an agent [installed from the public list](#installing-one) as well, unless its program's file has the name of one the table says Yes to. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
+- **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. It does for an agent [installed from the public list](#installing-one) as well, unless its program's file has the name of one the table says Yes to, or it came from npm as that one's own package, as pi's adapter does. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
 - **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`. If it can't be, because its command isn't found, another agent of yours runs it or `auto_detect` is off, `issues` in the same list says so.
 
 | Key | Name | Command | Source | Asks first |
