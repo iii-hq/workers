@@ -1,0 +1,100 @@
+/** How Activity, Later and the files of a conversation say what they show. The same words in both pages. */
+
+import type { ActivityItem, Conversation, LaterItem, Message, PersonRef } from './api'
+import { plain } from './plain'
+
+export const firstName = (name: string) => name.split(' ')[0] || name
+
+type Named = Pick<PersonRef, 'name' | 'display_name'>
+
+/** The people it names as the conversation shows them: "@Ana Souza" for `@ana`. */
+const named = (text: string, people: readonly Named[]) =>
+  text.replace(/(?<![\p{L}\p{N}@_.-])@([\p{L}\p{N}_.-]+)/gu, (all, written: string) => {
+    const name = written.replace(/[.-]+$/u, '')
+    const person = people.find((p) => p.name.toLowerCase() === name.toLowerCase())
+    return person ? `@${person.display_name}${written.slice(name.length)}` : all
+  })
+
+/** What a message says in one line, or else what it carries. */
+export const wordsOf = (m: Pick<Message, 'text' | 'files'>, people: readonly Named[] = []) =>
+  named(plain(m.text), people) || m.files.map((f) => f.name).join(', ')
+
+/** "#launch", or "direct message" as a place in a row. */
+export const place = (kind: Conversation['kind'] | null, title: string | null) =>
+  kind === 'direct' ? 'direct message' : `#${title ?? ''}`
+
+const inPlace = (it: ActivityItem) => (it.conversation_kind === 'direct' ? 'in a direct message' : `in #${it.title}`)
+
+/** After the first one's name: "and Caio", "and 3 others". */
+function beside(people: readonly PersonRef[]): string {
+  if (people.length < 2) return ''
+  return people.length === 2 ? `and ${firstName(people[1].display_name)} ` : `and ${people.length - 1} others `
+}
+
+/** After the name of who did it: "named you in #launch". */
+export function did(it: ActivityItem): string {
+  switch (it.kind) {
+    case 'mention':
+      return `named you ${inPlace(it)}`
+    case 'everyone':
+      return `named everyone ${inPlace(it)}`
+    case 'answer':
+      return `answered in ${it.own_thread ? 'your' : 'a'} thread ${inPlace(it)}`
+    case 'keyword':
+      return `wrote your word “${it.word}” ${inPlace(it)}`
+    case 'reaction':
+      return `${beside(it.people)}reacted ${it.emoji.join(' ')} ${inPlace(it)}`
+  }
+}
+
+/** What a row of Later says of its message when it can not be read. */
+export const GONE = {
+  deleted: 'This message was deleted',
+  left: 'You can not read this message any more',
+} as const
+
+/** The words of a row of Later. */
+export const laterWords = (it: LaterItem, people: readonly Named[] = []) =>
+  it.gone ? GONE[it.gone] : it.message ? wordsOf(it.message, people) : (it.text ?? '')
+
+/** Where it is from: "#launch", "direct message", "to yourself". */
+export const laterPlace = (it: LaterItem) =>
+  it.message || it.gone ? (it.title === null ? '' : place(it.kind, it.title)) : 'to yourself'
+
+/** What brings a row of Later back that was taken out, as calls of the worker. */
+export function bringBack(it: LaterItem): { name: string; payload: Record<string, unknown> }[] {
+  const { id, saved, reminder, text, conversation, done } = it
+  const calls: { name: string; payload: Record<string, unknown> }[] = []
+  if (saved !== null) calls.push({ name: 'saved::set', payload: { message: id, on: true, at: saved } })
+  if (reminder !== null) {
+    const of = text === null ? { message: id } : { id, text, ...(conversation ? { conversation } : {}) }
+    calls.push({ name: 'reminder::add', payload: { ...of, at: reminder, back: true } })
+  }
+  if (done) calls.push({ name: 'reminder::done', payload: { id, done: true } })
+  return calls
+}
+
+/**
+ * The rows of a list that was read again, with the ones that were done with since it is open in the places they had:
+ * they show how to undo it.
+ */
+export function inPlaceOf<T extends { id: string }>(
+  before: readonly T[],
+  now: readonly T[],
+  kept: ReadonlySet<string>,
+) {
+  const rows = now.filter((it) => !kept.has(it.id))
+  before.forEach((it, i) => {
+    if (!kept.has(it.id)) return
+    const above = before
+      .slice(0, i)
+      .reverse()
+      .find((other) => rows.some((row) => row.id === other.id))
+    rows.splice(above ? rows.findIndex((row) => row.id === above.id) + 1 : 0, 0, it)
+  })
+  return rows
+}
+
+/** Whether times are said with AM and PM. `clock`: '12h', '24h', or 'system' for who chose nothing. */
+export const twelve = (clock: string | undefined, system: boolean): boolean =>
+  clock === '12h' || (clock !== '24h' && system)

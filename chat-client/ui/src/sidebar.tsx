@@ -26,15 +26,15 @@ import {
   VolumeX,
   X,
 } from '@iii-workers/icons'
-import { type KeyboardEvent, type ReactNode, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Conversation, lockedWords } from './api'
 import { Avatar } from './bits'
 import { hasDraft, useDrafts } from './drafts'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { listed } from './order'
-import { useScreen } from './screen'
-import { Results } from './search'
+import { type Side, useScreen } from './screen'
+import { type Find, keepSearch, Search as Searching } from './search'
 import { VIEWS, type View } from './views'
 
 /** With more teammates than this, only the people already talked to are listed. */
@@ -46,6 +46,7 @@ export function Row({
   label,
   strong,
   badge,
+  count,
   dim,
   draft,
   trailing,
@@ -56,6 +57,8 @@ export function Row({
   label: string
   strong?: boolean
   badge?: number
+  /** How many there are, which calls nobody. */
+  count?: number
   dim?: boolean
   draft?: boolean
   trailing?: ReactNode
@@ -74,11 +77,12 @@ export function Row({
     >
       <span className={uiClasses.treeItemIcon}>{glyph}</span>
       <span className={uiClasses.treeItemLabel}>{label}</span>
-      {draft || trailing || badge ? (
+      {draft || trailing || badge || count ? (
         <span className={uiClasses.treeItemTrailing}>
           {draft ? <PenLine aria-hidden size={16} /> : null}
           {trailing}
           {badge ? <Badge variant="accent">{badge > 99 ? '99+' : badge}</Badge> : null}
+          {count ? <Badge>{count > 99 ? '99+' : count}</Badge> : null}
         </span>
       ) : null}
     </button>
@@ -111,7 +115,7 @@ export function Section({
 }
 
 /** What there is across the conversations, above them. */
-function Views() {
+function Views({ wide }: { wide: Side['is'] | null }) {
   const { model, narrow } = useScreen()
   const shown = useChat(model, (s) =>
     VIEWS.filter((view) => view.when(s))
@@ -122,23 +126,25 @@ function Views() {
   return views.length > 0 ? (
     <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
       {views.map((view) => (
-        <ViewRow key={view.id} view={view} />
+        <ViewRow key={view.id} selected={view.side.is === wide} view={view} />
       ))}
     </div>
   ) : null
 }
 
-function ViewRow({ view: { label, icon: Icon, side, count } }: { view: View }) {
+function ViewRow({ view, selected }: { view: View; selected: boolean }) {
+  const { label, icon: Icon, side, count, plain } = view
   const { model, show } = useScreen()
   const news = useChat(model, count)
   return (
     <Row
-      badge={news || undefined}
+      badge={plain ? undefined : news}
+      count={plain ? news : undefined}
       glyph={<Icon size={16} />}
       label={label}
       onOpen={() => show(side)}
-      selected={false}
-      strong={news > 0}
+      selected={selected}
+      strong={!plain && news > 0}
     />
   )
 }
@@ -157,14 +163,19 @@ function Ask({ icon, children, onOpen }: { icon: ReactNode; children: ReactNode;
 }
 
 export function Sidebar({
+  find,
   selected,
+  wide,
   side,
   searching,
   onSearch,
   onNewChannel,
   onNewDirect,
 }: {
+  find: Find
   selected: string | null
+  /** The view that has the conversation's place. */
+  wide: Side['is'] | null
   side: 'left' | 'right'
   /** Another number asks for the search field, also of a list that was put away. */
   searching: number
@@ -180,7 +191,23 @@ export function Sidebar({
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
-  const [query, setQuery] = useState('')
+  const { query, open: finding, change, close } = find
+  const nav = useRef<HTMLDivElement>(null)
+  // Nothing is typed, and the person goes on elsewhere: the list is back.
+  const idle = finding && query.trim() === ''
+  useEffect(() => {
+    if (!idle) return
+    const leave = (e: Event) => {
+      const to = e.target as Element
+      if (!nav.current?.closest('.tc-nav')?.contains(to) && !to.closest?.('.tc-choose-pop')) close()
+    }
+    document.addEventListener('pointerdown', leave)
+    document.addEventListener('focusin', leave)
+    return () => {
+      document.removeEventListener('pointerdown', leave)
+      document.removeEventListener('focusin', leave)
+    }
+  }, [idle, close])
   const [browsing, setBrowsing] = useState(false)
   const { channels, others, archived, directs } = listed(conversations, selected)
   const talkedTo = new Set(directs.filter((c) => c.people.length === 2).flatMap((c) => c.people.map((p) => p.name)))
@@ -221,10 +248,12 @@ export function Sidebar({
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.tc-nav__list :is(.tc-row, .tc-hit)')]
+    if (e.nativeEvent.isComposing) return
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.tc-nav__list :is(.tc-row, .tc-hit, .tc-person)')]
     if (rows.length === 0 || (e.key === 'Enter' && !query.trim())) return
     e.preventDefault()
     if (e.key === 'Enter') {
+      keepSearch(query)
       rows[0].click()
       return
     }
@@ -252,15 +281,19 @@ export function Sidebar({
       defaultWidth={264}
       expandRequest={searching}
       header={
-        <div className="tc-nav__search">
+        <div className="tc-nav__search" ref={nav}>
           <SearchField
             aria-label="Search messages, channels and people"
             data-chat-search=""
-            onChange={setQuery}
+            onChange={(query) => change({ query, open: true })}
+            onFocus={() => change({ open: true })}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' && query) {
-                e.stopPropagation()
-                setQuery('')
+              if (e.key !== 'Escape' || !finding) return
+              e.stopPropagation()
+              if (query) change({ query: '' })
+              else {
+                close()
+                e.currentTarget.blur()
               }
             }}
             placeholder="Search"
@@ -295,8 +328,8 @@ export function Sidebar({
         </Ask>
       ) : null}
       <div className="tc-nav__list">
-        {query.trim() ? (
-          <Results onDone={() => setQuery('')} query={query.trim()} />
+        {finding ? (
+          <Searching find={find} />
         ) : loading ? (
           <div aria-hidden className="tc-nav__loading">
             {[70, 52, 61, 44].map((width) => (
@@ -305,7 +338,7 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            <Views />
+            <Views wide={wide} />
             <Section action={outside ? undefined : { label: 'New channel', onClick: onNewChannel }} title="Channels">
               {channels.map(row)}
               {others.length + archived.length > 0 ? (

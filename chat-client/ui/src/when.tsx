@@ -7,14 +7,15 @@ import { useEffect, useState } from 'react'
 import type { Choices, Moment, Purpose } from './api'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { useScreen } from './screen'
+import { twelve } from './telling'
 
 /** Where the person is, and how they read the time: as they chose for the whole console, else as the browser does. */
-function usePlace() {
+export function usePlace() {
   const { clock } = useDateTimeFormat()
   const { timeZone, hour12 } = Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
   }).resolvedOptions()
-  return { zone: timeZone, hour12: clock ? clock === '12h' : hour12 === true }
+  return { zone: timeZone, hour12: twelve(clock, hour12 === true) }
 }
 
 export function useChoices(purpose: Purpose): Choices | null {

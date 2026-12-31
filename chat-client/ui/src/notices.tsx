@@ -6,9 +6,10 @@
 import { type Host, IconButton } from '@iii-dev/console-ui'
 import { X } from '@iii-workers/icons'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Message } from './api'
+import type { LaterItem, Message } from './api'
 import { type ChatModel, type News, type State, waitingFor } from './model'
 import { plain } from './plain'
+import { laterWords } from './telling'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000
@@ -65,7 +66,7 @@ interface Notice {
   headline: string
   words: string
   /** What the page opens on. */
-  context: { conversation?: string; message?: string; thread?: string | null; machines?: boolean }
+  context: { conversation?: string; message?: string; thread?: string | null; machines?: boolean; view?: string }
   /** Read meanwhile, here or on another machine: no news any more. */
   over(state: State): boolean
   /** It stays until the person did something about it. */
@@ -91,6 +92,7 @@ function noticeOf(event: News): Notice {
       stays: true,
     }
   }
+  if (event.type === 'reminded') return reminderOf(event.item)
   const { conversation, title, message } = event
   const who = message.person.display_name
   return {
@@ -104,6 +106,24 @@ function noticeOf(event: News): Notice {
       const c = state.conversations?.find((x) => x.id === conversation)
       return !!c && c.seen >= message.seq
     },
+    stays: false,
+  }
+}
+
+const reminderKey = (id: string) => `remind:${id}`
+
+function reminderOf(item: LaterItem): Notice {
+  const { id, message, conversation, person, title, kind, text } = item
+  const where =
+    person && title ? `${person.display_name} ${kind === 'direct' ? 'in a direct message' : `in ${title}`}` : ''
+  return {
+    key: reminderKey(id),
+    headline: where ? `Reminder: ${where}` : 'Reminder',
+    words: text ?? (message ? words(message) : laterWords(item)),
+    context:
+      message && conversation ? { conversation, message: message.id, thread: message.thread } : { view: 'later' },
+    // Done or set to another time meanwhile: see `onPersonal` below.
+    over: () => false,
     stays: false,
   }
 }
@@ -165,8 +185,12 @@ export function createNotices(host: Host, model: ChatModel) {
         clearTimeout(gone.get(n.key))
         gone.set(n.key, setTimeout(leave, STAYS))
       })
+      const offPersonal = model.onPersonal((keys) =>
+        setNotices((all) => (all.some((n) => keys.includes(n.key)) ? all.filter((n) => !keys.includes(n.key)) : all)),
+      )
       return () => {
         off()
+        offPersonal()
         for (const timer of gone.values()) clearTimeout(timer)
       }
     }, [])

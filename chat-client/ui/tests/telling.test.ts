@@ -1,0 +1,138 @@
+import { describe, expect, it, test } from 'vitest'
+import type { ActivityItem, LaterItem, Mark, Message, UnreadItem, Unreads } from '../src/api'
+import { bringBack, did, inPlaceOf, laterPlace, laterWords, twelve, wordsOf } from '../src/telling'
+import { changed, follow, marked, summary } from '../src/unreads'
+
+const who = (...names: string[]) => names.map((name) => ({ name, display_name: `${name} Lima` }))
+const happened = (more: Partial<ActivityItem>) =>
+  ({
+    kind: 'mention',
+    title: 'launch',
+    conversation_kind: 'open',
+    people: who('Caio'),
+    emoji: [],
+    ...more,
+  }) as ActivityItem
+
+test('what somebody did', () => {
+  expect(did(happened({}))).toBe('named you in #launch')
+  expect(did(happened({ kind: 'everyone' }))).toBe('named everyone in #launch')
+  expect(did(happened({ kind: 'answer', own_thread: true }))).toBe('answered in your thread in #launch')
+  expect(did(happened({ kind: 'answer', conversation_kind: 'direct' }))).toBe(
+    'answered in a thread in a direct message',
+  )
+  expect(did(happened({ kind: 'keyword', word: 'billing' }))).toBe('wrote your word “billing” in #launch')
+  const reacted = (...names: string[]) =>
+    did(happened({ kind: 'reaction', emoji: ['🎉', '👍'], people: who(...names) }))
+  expect(reacted('Dani')).toBe('reacted 🎉 👍 in #launch')
+  expect(reacted('Dani', 'Caio')).toBe('and Caio reacted 🎉 👍 in #launch')
+  expect(reacted('Dani', 'Caio', 'Bia', 'Ana')).toBe('and 3 others reacted 🎉 👍 in #launch')
+})
+
+test('people are named as the conversation names them', () => {
+  const people = [{ name: 'ana', display_name: 'Ana Souza' }]
+  const words = (text: string) => wordsOf({ text, files: [] }, people)
+  expect(words('Hi @ana, **@Ana.** and @bia: ana@ana.dev x@ana')).toBe(
+    'Hi @Ana Souza, @Ana Souza. and @bia: ana@ana.dev x@ana',
+  )
+  expect(wordsOf({ text: '', files: [{ name: 'a.pdf' }, { name: 'b.csv' }] as Message['files'] })).toBe('a.pdf, b.csv')
+})
+
+const later = (more: Partial<LaterItem>): LaterItem => ({
+  id: 'm1',
+  message: null,
+  gone: null,
+  person: null,
+  conversation: 'c1',
+  title: 'launch',
+  kind: 'open',
+  text: null,
+  saved: null,
+  reminder: null,
+  due: false,
+  done: false,
+  says: '',
+  ...more,
+})
+
+describe('later', () => {
+  it('says what it is', () => {
+    expect(laterWords(later({ gone: 'deleted' }))).toBe('This message was deleted')
+    expect(laterPlace(later({ gone: 'left', title: null, kind: null }))).toBe('')
+    const own = later({ text: 'Call the printer', reminder: 5, conversation: null, title: null })
+    expect([laterWords(own), laterPlace(own)]).toEqual(['Call the printer', 'to yourself'])
+  })
+  it('what was removed comes back as it was', () => {
+    expect(bringBack(later({ saved: 3, reminder: 5 }))).toEqual([
+      { name: 'saved::set', payload: { message: 'm1', on: true, at: 3 } },
+      { name: 'reminder::add', payload: { message: 'm1', at: 5, back: true } },
+    ])
+    expect(bringBack(later({ id: 'r1', text: 'Call', reminder: 5, conversation: null, done: true }))).toEqual([
+      { name: 'reminder::add', payload: { id: 'r1', text: 'Call', at: 5, back: true } },
+      { name: 'reminder::done', payload: { id: 'r1', done: true } },
+    ])
+  })
+  it('the rows that were done with stay where they stood', () => {
+    const rows = (ids: string) => [...ids].map((id) => ({ id }))
+    const shown = (before: string, now: string, kept: string) =>
+      inPlaceOf(rows(before), rows(now), new Set(kept))
+        .map((r) => r.id)
+        .join('')
+    expect(shown('abcd', 'acd', 'b')).toBe('abcd')
+    expect(shown('abcd', 'cd', 'ab')).toBe('abcd')
+    expect(shown('abcd', 'bd', 'ac')).toBe('abcd')
+    // One that came meanwhile, and one that another machine is done with.
+    expect(shown('abc', 'xb', 'c')).toBe('xbc')
+    expect(shown('abc', 'abc', '')).toBe('abc')
+  })
+})
+
+const message = (id: string, seq: number, text = id) => ({ id, seq, text, at: seq }) as Message
+const unread = (id: string, messages: Message[], more = 0, seen = 0): UnreadItem => ({
+  conversation: { id, unread: messages.length + more, seen } as UnreadItem['conversation'],
+  messages,
+  more,
+  last: messages.at(-1)?.seq ?? 0,
+})
+const answer = (...conversations: UnreadItem[]): Unreads => ({ conversations, more: 0, messages: 0 })
+const shape = (all: ReturnType<typeof follow>) =>
+  all.map((it) => `${it.conversation.id}${it.read ? ' read' : ''} ${it.messages.map((m) => m.id).join('')}`)
+
+describe('unreads', () => {
+  const [a, b] = [unread('a', [message('m', 1), message('n', 2)]), unread('b', [message('o', 1)])]
+  it('keep their places while one looks, also once they are read', () => {
+    const first = follow([], answer(a, b))
+    const before: Mark[] = [{ conversation: 'a', seq: 0 }]
+    const after = marked(first, new Set(['a']), before)
+    expect(after[0].read).toEqual({ before: before[0] })
+    // The worker says the same a moment later, and something else came.
+    const more = follow(after, answer(unread('c', [message('p', 9)]), b))
+    expect(shape(more)).toEqual(['a read mn', 'b o', 'c p'])
+    expect(more[0].read).toEqual({ before: before[0] })
+    // Read on another machine it is only said; undone, it is there again.
+    expect(follow(more, answer(b))[2].read).toEqual({ before: null })
+    expect(shape(follow(more, answer(b, a)))).toEqual(['a mn', 'b o', 'c read p'])
+  })
+  it('what was read on goes on being shown', () => {
+    const all = Array.from({ length: 30 }, (_, i) => message(`m${i}`, i + 1))
+    const [it] = follow([], answer(unread('a', all.slice(0, 20), 10)))
+    const whole = [{ ...it, messages: all, more: 0, whole: true }]
+    const [now] = follow(whole, answer(unread('a', all.slice(0, 20), 11)))
+    expect([now.messages.length, now.more, now.whole]).toEqual([30, 1, true])
+  })
+  it('a message that changed is changed in place', () => {
+    const all = follow([], answer(a, b))
+    expect(changed(all, [message('x', 7)], ['y'])).toBe(all)
+    expect(changed(all, [message('o', 1, 'other')], [])[1].messages[0].text).toBe('other')
+    expect(shape([...changed(all, [], ['m'])])).toEqual(['a n', 'b o'])
+  })
+  it('counted in words', () => {
+    expect(summary(6, 3)).toBe('6 new messages in 3 conversations')
+    expect(summary(1, 1)).toBe('1 new message in 1 conversation')
+  })
+})
+
+test('who chose no clock reads the times of the system', () => {
+  expect([twelve('system', true), twelve(undefined, true), twelve('system', false)]).toEqual([true, true, false])
+  expect([twelve('12h', false), twelve('24h', true)]).toEqual([true, false])
+})

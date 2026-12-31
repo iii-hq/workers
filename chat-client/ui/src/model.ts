@@ -67,6 +67,9 @@ export interface State {
   conversations: readonly Conversation[] | null
   /** The parts that the person made of their list. */
   sections: readonly Section[]
+  /** How much is new in Activity, up to 100, and how many reminders are due. */
+  activity: number
+  due: number
   people: readonly Person[]
   machines: readonly Machine[]
   waiting: readonly Ask[]
@@ -110,7 +113,7 @@ export function newFrom(
 }
 
 /** What a person is told of wherever they are. */
-export type News = Extract<ChatEvent, { type: 'arrived' | 'machine' }>
+export type News = Extract<ChatEvent, { type: 'arrived' | 'machine' | 'reminded' }>
 
 export class ChatModel {
   #state: State = {
@@ -119,6 +122,8 @@ export class ChatModel {
     connected: true,
     conversations: null,
     sections: [],
+    activity: 0,
+    due: 0,
     people: [],
     machines: [],
     waiting: [],
@@ -132,6 +137,7 @@ export class ChatModel {
   #listeners = new Set<() => void>()
   #news = new Set<(event: News) => void>()
   #personal = new Set<(keys: readonly string[]) => void>()
+  #events = new Set<(event: ChatEvent) => void>()
   #stop: (() => void) | null = null
   #typed = new Map<string, number>()
   #focus = 0
@@ -179,6 +185,12 @@ export class ChatModel {
   onPersonal(listener: (keys: readonly string[]) => void): () => void {
     this.#personal.add(listener)
     return () => this.#personal.delete(listener)
+  }
+
+  /** All that the worker says: for a view that shows messages from everywhere. */
+  onEvent(listener: (event: ChatEvent) => void): () => void {
+    this.#events.add(listener)
+    return () => this.#events.delete(listener)
   }
 
   /** Says a pane shows this conversation; the return value says it no longer does. */
@@ -281,6 +293,7 @@ export class ChatModel {
   }
 
   #hear(event: ChatEvent): void {
+    for (const listener of this.#events) listener(event)
     switch (event.type) {
       case 'status': {
         const before = this.#state.status
@@ -307,6 +320,12 @@ export class ChatModel {
         if (inTheList(event.keys)) void this.#readConversations()
         for (const listener of this.#personal) listener(event.keys)
         break
+      case 'reminded':
+        // It is due now, though nothing was changed.
+        void this.#readConversations()
+        for (const listener of this.#personal) listener([`remind:${event.item.id}`])
+        for (const listener of this.#news) listener(event)
+        break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)
         break
@@ -331,6 +350,8 @@ export class ChatModel {
     this.#set({
       conversations: null,
       sections: [],
+      activity: 0,
+      due: 0,
       people: [],
       machines: [],
       waiting: [],
@@ -347,7 +368,7 @@ export class ChatModel {
 
   /** Conversations, people and machines, once for any number of changes in a row. */
   #conversations = lastWins(() =>
-    this.call<{ conversations: Conversation[]; sections: Section[] }>('conversation::list'),
+    this.call<Pick<State, 'sections' | 'activity' | 'due'> & { conversations: Conversation[] }>('conversation::list'),
   )
 
   #readLists = oneAtATime(() =>
@@ -724,6 +745,10 @@ export function waitingFor(state: State): number {
   )
   return talks + unreadThreads(state.mine)
 }
+
+/** The conversations with something new, as the view of them has them. */
+export const unreadTalks = (state: State): number =>
+  (state.conversations ?? []).filter((c) => c.member && !c.muted && c.unread > 0).length
 
 export const unreadThreads = (mine: readonly ThreadItem[]): number =>
   mine.reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)

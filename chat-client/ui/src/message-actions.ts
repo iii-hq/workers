@@ -1,7 +1,7 @@
 /** What can be done with a message that was sent: its menu and the buttons over it. One entry for each. */
 
 import { copyText } from '@iii-dev/console-ui/format'
-import { Copy, EyeOff, MessageSquareText, PenLine, Trash2 } from '@iii-workers/icons'
+import { Bookmark, BookmarkPlus, Clock, Copy, EyeOff, MessageSquareText, PenLine, Trash2 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
 import type { Message } from './api'
 import { Smile } from './icons'
@@ -39,6 +39,10 @@ export interface MessageAction {
   group: (typeof GROUPS)[number]
   /** Also a button that shows over the message. */
   bar?: boolean
+  /** How it is called and drawn while it is on. */
+  set?: { is(on: OnMessage): boolean; label: string; icon: ComponentType<{ size?: number }> }
+  /** It opens entries of its own: `SUBS` in ./message.tsx. */
+  sub?: 'remind'
   when(on: OnMessage): boolean
   run(on: OnMessage): unknown
   /** For what shows nothing by itself: said in its place for a moment, when `run` answers true. */
@@ -64,6 +68,16 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: (on) => on.actions.reply?.(on.message),
   },
   {
+    id: 'save',
+    label: 'Save for later',
+    icon: BookmarkPlus,
+    group: 'words',
+    bar: true,
+    set: { is: (on) => on.message.saved, label: 'Remove from Later', icon: Bookmark },
+    when: (on) => !on.screen.outside && !on.message.deleted,
+    run: ({ message: m, screen }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
+  },
+  {
     id: 'copy',
     label: 'Copy text',
     icon: Copy,
@@ -71,6 +85,15 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     when: (on) => on.message.text !== '',
     run: (on) => copyText(on.message.text),
     done: 'Copied',
+  },
+  {
+    id: 'remind',
+    label: 'Remind me',
+    icon: Clock,
+    group: 'words',
+    when: (on) => !on.screen.outside && !on.message.deleted,
+    run: () => {},
+    sub: 'remind',
   },
   {
     id: 'unread',
@@ -97,6 +120,9 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: (on) => on.actions.remove(on.message),
   },
 ]
+
+/** What an entry is called and how it is drawn now. */
+export const shownAs = (a: MessageAction, on: OnMessage) => (a.set?.is(on) ? a.set : a)
 
 /** The menu of a message, by group. */
 export const menuOf = (on: OnMessage): MessageAction[][] =>

@@ -1,7 +1,7 @@
 /** A row of a view: something that was said, where, and what can be done with it. Threads, Activity, Later, Drafts… */
 
 import { Button, uiClasses } from '@iii-dev/console-ui'
-import { type KeyboardEvent, type ReactNode, useRef } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef } from 'react'
 
 export function Hit({
   glyph,
@@ -71,10 +71,15 @@ export function Hit({
 
 /** In the place of a row that was done with, until the view closes. */
 export function Undone({ children, onUndo }: { children: ReactNode; onUndo: () => void }) {
+  const button = useRef<HTMLButtonElement>(null)
+  // The button that was pressed is gone with its row: the keyboard goes on here.
+  useEffect(() => {
+    if (document.activeElement === document.body) button.current?.focus()
+  }, [])
   return (
     <div className="tc-undone" role="status">
       <span>{children}</span>
-      <Button data-hit="" onClick={onUndo} size="sm" type="button" variant="ghost">
+      <Button data-hit="" onClick={onUndo} ref={button} size="sm" type="button" variant="ghost">
         Undo
       </Button>
     </div>

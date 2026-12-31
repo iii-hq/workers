@@ -53,8 +53,9 @@ describe('reading again', () => {
 
 describe('what a person keeps for themselves', () => {
   test('only some of it changes the list, and without keys it may be all of it', () => {
-    for (const key of ['star:c', 'section:1', 'level:c', 'draft:c:m']) expect(inTheList([key])).toBe(true)
-    expect(inTheList(['saved:m', 'prefs', 'remind:1', 'activity_seen'])).toBe(false)
+    for (const key of ['star:c', 'section:1', 'level:c', 'draft:c:m', 'remind:1', 'activity_seen', 'prefs'])
+      expect(inTheList([key])).toBe(true)
+    expect(inTheList(['saved:m', 'later:m'])).toBe(false)
     expect(inTheList([])).toBe(true)
     expect(touches(['saved:m'], 'later:', 'saved:')).toBe(true)
     expect(touches(['prefs'], 'saved:')).toBe(false)
