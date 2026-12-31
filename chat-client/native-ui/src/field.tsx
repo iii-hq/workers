@@ -7,7 +7,6 @@ import {
   Avatar,
   Card,
   Column,
-  Divider,
   For,
   Icon,
   IconButton,
@@ -26,17 +25,18 @@ import type { Attached } from './attached'
 import { Face, isWide } from './parts'
 import { emojiFile, fileIcon, size } from './rows'
 
-/** What stands over the words where a place has a rule: who writes there, and what the rule is. */
+/** What looks out over the field where a place has a rule: who writes there, and what the rule is. Its foot is behind the field. */
 export function Tray(props: { who: PersonRef; icon: IconName; rule: string }) {
   return (
-    <Column gap={8}>
-      <Row testTag="tray" gap={8} align="center" padding={[0, 4]}>
-        <Face of={props.who} size={20} />
-        <Text role="small" tone="muted" weight={1} maxLines={1} text={props.who.display_name} />
-        <Icon name={props.icon} size={14} tone="muted" />
-        <Text role="small" tone="muted" text={props.rule} />
-      </Row>
-      <Divider />
+    <Column padding={[0, 14]} width={-1}>
+      <Card testTag="tray" padding={[8, 16, 40, 16]}>
+        <Row gap={8} align="center">
+          <Face of={props.who} size={20} />
+          <Text role="small" tone="muted" weight={1} maxLines={1} text={props.who.display_name} />
+          <Icon name={props.icon} size={14} tone="muted" />
+          <Text role="small" tone="muted" text={props.rule} />
+        </Row>
+      </Card>
     </Column>
   )
 }
@@ -97,8 +97,11 @@ export function Offer(props: { mark: string; choices: readonly Choice[]; onChoos
   )
 }
 
+/** Keeps the field so far down that a {@link Tray} is seen: a line as large as its words. */
+export const UnderTray = () => <Text role="small" padding={[11, 0, 10, 0]} text={'\u00a0'} />
+
 /** A file on its way into the message: how far it is, that it is there, or why it cannot go. */
-export function Going(props: { of: Attached; onOut: () => void }) {
+export function Going(props: { of: Attached; width: number; onOut: () => void }) {
   const on = () => !props.of.error && !props.of.file
   const how = () => {
     const { error, part, size: bytes } = props.of
@@ -107,9 +110,11 @@ export function Going(props: { of: Attached; onOut: () => void }) {
   return (
     <Card
       testTag={`attached-${props.of.id}`}
-      padding={[6, 4, 6, 6]}
-      gap={6}
-      width={240}
+      // How far it is stands on the card's lower edge, so all are of one height.
+      padding={[6, 4, on() ? 0 : 6, 6]}
+      gap={4}
+      selected
+      width={props.width}
       tone={props.of.error ? 'danger' : 'default'}
     >
       <Row gap={10} align="center">
@@ -127,7 +132,8 @@ export function Going(props: { of: Attached; onOut: () => void }) {
         >
           <Image src={props.of.preview ?? ''} width={44} height={44} radius={8} fit="cover" a11yLabel="Picture" />
         </Show>
-        <Column gap={0} weight={1}>
+        {/* In a `Scroll` a weight has nothing to share: what the picture and the button leave. */}
+        <Column gap={0} width={props.width - 108}>
           <Text role="smallStrong" maxLines={1} overflow="middle" text={props.of.name} />
           <Text testTag="how" role="small" tone={props.of.error ? 'danger' : 'faint'} maxLines={2} text={how()} />
         </Column>

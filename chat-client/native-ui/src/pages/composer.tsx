@@ -1,5 +1,6 @@
 /** The field to write in, of a conversation and of a thread, and what stands over it. */
 import {
+  Box,
   Button,
   Card,
   Checkbox,
@@ -35,7 +36,7 @@ import { allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../att
 import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { Going, Offer, Tray } from '../field'
+import { Going, Offer, Tray, UnderTray } from '../field'
 import { askLeft, discards } from '../half-done'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
@@ -58,6 +59,8 @@ export function Composer(props: {
   thread: string | null
   /** The room at each side: the page's own. */
   side: number
+  /** Of a file on its way. */
+  fileWidth: number
   editing: Message | null
   /** What an edit goes on with that somebody left. */
   resumed?: string
@@ -238,6 +241,7 @@ export function Composer(props: {
     }
   }
 
+  const isSealed = () => props.conversation.kind !== 'open' && !props.editing
   const go = () => void send()
   let asking = false
   const send = async (asText = false) => {
@@ -396,112 +400,125 @@ export function Composer(props: {
       <Show when={choices().length > 0}>
         <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
       </Show>
-      <Card padding={[10, 10, 8, 10]} gap={6}>
-        <Show when={props.conversation.kind !== 'open' && !props.editing && me()}>
-          {(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}
-        </Show>
-        <Show when={props.editing}>
-          <Row gap={8} align="center">
-            <Icon name="pencil" size={14} tone="muted" />
-            <Text role="small" tone="secondary" weight={1}>
-              Editing your message
-            </Text>
-            <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
-              Cancel
-            </Button>
-          </Row>
-        </Show>
-        <TextField
-          testTag={props.thread ? 'reply' : 'message'}
-          ref={(node) => {
-            field = node
-          }}
-          role="body"
-          lines={2}
-          placeholder={
-            props.thread
-              ? 'Reply in the thread'
-              : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
-          }
-          value={text()}
-          onChange={(typed) => change(goesOn(text(), typed))}
-        />
-        <Show when={files().length > 0}>
-          <Scroll testTag="attached" axis="horizontal" gap={8}>
-            <Index each={files()}>{(f) => <Going of={f()} onOut={() => takeOut(key, f().id)} />}</Index>
-          </Scroll>
-        </Show>
-        <Show when={formatting() && choices().length === 0}>
-          <Scroll testTag="formatting" axis="horizontal" gap={8}>
-            <For each={MARKS}>
-              {({ mark: which, label }) => (
-                <Chip
-                  testTag={`mark-${which}`}
-                  text={label}
-                  selected={isOn(text(), which)}
-                  onPress={() => void mark(which)}
+      <Box>
+        <Show when={isSealed() && me()}>{(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}</Show>
+        <Column gap={0} width={-1}>
+          <Show when={isSealed()}>
+            <UnderTray />
+          </Show>
+          <Card padding={[10, 10, 8, 10]} gap={6}>
+            <Show when={props.editing}>
+              <Row gap={8} align="center">
+                <Icon name="pencil" size={14} tone="muted" />
+                <Text role="small" tone="secondary" weight={1}>
+                  Editing your message
+                </Text>
+                <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
+                  Cancel
+                </Button>
+              </Row>
+            </Show>
+            <TextField
+              testTag={props.thread ? 'reply' : 'message'}
+              ref={(node) => {
+                field = node
+              }}
+              role="body"
+              lines={2}
+              placeholder={
+                props.thread
+                  ? 'Reply in the thread'
+                  : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
+              }
+              value={text()}
+              onChange={(typed) => change(goesOn(text(), typed))}
+            />
+            <Show when={files().length > 0}>
+              <Scroll testTag="attached" axis="horizontal" gap={8}>
+                <Index each={files()}>
+                  {(f) => <Going of={f()} width={props.fileWidth} onOut={() => takeOut(key, f().id)} />}
+                </Index>
+              </Scroll>
+            </Show>
+            <Show when={formatting() && choices().length === 0}>
+              <Scroll testTag="formatting" axis="horizontal" gap={8}>
+                <For each={MARKS}>
+                  {({ mark: which, label }) => (
+                    <Chip
+                      testTag={`mark-${which}`}
+                      text={label}
+                      selected={isOn(text(), which)}
+                      onPress={() => void mark(which)}
+                    />
+                  )}
+                </For>
+              </Scroll>
+            </Show>
+            <Row align="center">
+              <Show when={!props.editing}>
+                <Button
+                  testTag="attach"
+                  visible={canAttach()}
+                  small
+                  kind="outline"
+                  icon="plus"
+                  a11yLabel="Photos and files"
+                  width={BOX}
+                  height={BOX}
+                  onPress={() => void attach(key, props.conversation.id)}
                 />
-              )}
-            </For>
-          </Scroll>
-        </Show>
-        <Row align="center">
-          <Show when={!props.editing}>
-            <Button
-              testTag="attach"
-              visible={canAttach()}
-              small
-              kind="outline"
-              icon="plus"
-              a11yLabel="Photos and files"
-              width={BOX}
-              height={BOX}
-              onPress={() => void attach(key, props.conversation.id)}
-            />
-          </Show>
-          <IconButton
-            testTag="format"
-            icon="case-sensitive"
-            label="Formatting"
-            size={TOOL}
-            active={formatting()}
-            onPress={() => setFormatting((on) => !on)}
-          />
-          <IconButton testTag="add-emoji" icon="heart" label="Emoji" size={TOOL} onPress={() => setSheet('emoji')} />
-          <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
-          <Text
-            testTag="left"
-            visible={left() < MAX_TEXT / 5}
-            role="small"
-            tone={left() < 0 ? 'danger' : 'muted'}
-            weight={1}
-            maxLines={1}
-            text={`${left()} left`}
-          />
-          <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
-          <Show when={!props.editing}>
-            <IconButton
-              testTag="wait"
-              icon="chevron-up"
-              label="Send later"
-              size={TOOL}
-              enabled={mayWait()}
-              onPress={() => setSheet('later')}
-            />
-          </Show>
-          <Button
-            testTag={props.thread ? 'send-reply' : 'send'}
-            small
-            width={BOX}
-            height={BOX}
-            a11yLabel={props.editing ? 'Save' : 'Send'}
-            icon={props.editing ? 'check' : 'arrow-up'}
-            kind={ready() ? 'primary' : 'outline'}
-            enabled={ready()}
-            onPress={() => void send()}
-          />
-        </Row>
-      </Card>
+              </Show>
+              <IconButton
+                testTag="format"
+                icon="case-sensitive"
+                label="Formatting"
+                size={TOOL}
+                active={formatting()}
+                onPress={() => setFormatting((on) => !on)}
+              />
+              <IconButton
+                testTag="add-emoji"
+                icon="heart"
+                label="Emoji"
+                size={TOOL}
+                onPress={() => setSheet('emoji')}
+              />
+              <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
+              <Text
+                testTag="left"
+                visible={left() < MAX_TEXT / 5}
+                role="small"
+                tone={left() < 0 ? 'danger' : 'muted'}
+                weight={1}
+                maxLines={1}
+                text={`${left()} left`}
+              />
+              <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
+              <Show when={!props.editing}>
+                <IconButton
+                  testTag="wait"
+                  icon="chevron-up"
+                  label="Send later"
+                  size={TOOL}
+                  enabled={mayWait()}
+                  onPress={() => setSheet('later')}
+                />
+              </Show>
+              <Button
+                testTag={props.thread ? 'send-reply' : 'send'}
+                small
+                width={BOX}
+                height={BOX}
+                a11yLabel={props.editing ? 'Save' : 'Send'}
+                icon={props.editing ? 'check' : 'arrow-up'}
+                kind={ready() ? 'primary' : 'outline'}
+                enabled={ready()}
+                onPress={() => void send()}
+              />
+            </Row>
+          </Card>
+        </Column>
+      </Box>
       <Show when={props.thread && !props.editing}>
         <Checkbox
           testTag="also"

@@ -64,6 +64,26 @@ describe('files', () => {
     expect(host.files.kept).toEqual([])
   })
 
+  test('stand two in a line of the field, and on a phone the second begins at its edge', async () => {
+    const { host } = await general(worker().calls)
+    host.files.next([
+      { name: 'store.png', bytes: 'png' },
+      { name: 'plan.pdf', bytes: 'pdf' },
+    ])
+    await tap(host, 'attach')
+    await host.tick(50)
+    const cards = () =>
+      host
+        .findAll({ type: 'Card' })
+        .filter((c) => /^attached-\d+$/.test(String(c.props?.testTag)))
+        .map((c) => c.props?.width)
+    expect(cards()).toEqual([224, 224])
+    await host.env({ windowClass: 'wide', platform: 'web', width: 1368, height: 900 })
+    await host.tick(20)
+    // The field is 760 wide: its edge and room at each side take 22, and 8 are between the two.
+    expect(cards()).toEqual([365, 365])
+  })
+
   test('sent before they are there, the message waits for them', async () => {
     const { calls } = worker()
     const { host, did } = await general(calls)
