@@ -151,24 +151,30 @@ const held = new Map<string, SessionInfo>()
 const MISSING = 'missing'
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
-/** Tabs the person closed that Undo still brings back, each as it is by now: out of sight, and not stopped yet. */
-const undoable = new Map<string, { info: SessionInfo; stop: () => void }>()
+/** A tab the person closed that Undo still brings back: as it is by now, and the tabs that stood before it. */
+interface Away {
+  info: SessionInfo
+  before: readonly string[]
+  stop: () => void
+}
+/** Those tabs, in the order they were closed: out of sight, and not stopped yet. */
+const undoable = new Map<string, Away>()
 let reading = false
 let readAgain = false
 let refreshTimer: number | undefined
 /** Counts what was heard or answered of handoffs: a read that began before
  * the last of it does not know it. */
 let handoffNews = 0
-/** Counts what was heard of the tabs, and the last of it of each: the same, for each on its own. */
-let news = 0
-const heardAt = new Map<string, number>()
-
 /** What an event says of a tab. */
 type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks' | 'wrong'>>
+/** Counts what was heard of the tabs, and of each tab the last word on each of these: the same, for each on its own. */
+let news = 0
+const heardAt = new Map<string, { [Of in keyof Heard]?: number }>()
 
 /** An event, or an answer, says how tab `id` is now: no wait for the next read. */
 function heard(id: string, now: Heard): void {
-  heardAt.set(id, ++news)
+  news++
+  heardAt.set(id, { ...heardAt.get(id), ...Object.fromEntries(Object.keys(now).map((of) => [of, news])) })
   const s = unwrap(known)[id]
   if (s) setKnown(id, reconcile(joined(s, now)))
   const away = undoable.get(id)
@@ -271,18 +277,12 @@ export function refreshSoon(ms = 150): void {
 function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number): void {
   for (const s of fresh) held.delete(s.session_id)
   const all = [...fresh, ...held.values()].map((s) => {
-    // Heard after this read began: that is newer.
+    // Heard after this read began: that is newer, and no more than that.
     const id = s.session_id
-    const now = (heardAt.get(id) ?? 0) > began ? (undoable.get(id)?.info ?? unwrap(known)[id]) : undefined
-    return now
-      ? joined(s, {
-          url: now.url,
-          title: now.title,
-          active: now.active,
-          holder: now.holder,
-          asks: now.asks,
-          wrong: now.wrong,
-        })
+    const had = undoable.get(id)?.info ?? unwrap(known)[id]
+    const said = Object.entries(heardAt.get(id) ?? {}).filter(([, at]) => at > began)
+    return had && said.length
+      ? joined(s, Object.fromEntries(said.map(([of]) => [of, had[of as keyof Heard]])) as Heard)
       : s
   })
   const ids = new Set(all.map((s) => s.session_id))
@@ -303,6 +303,7 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
     if (tab.closed() === MISSING) tab.setClosed(null)
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
+    if (s.holder) tab.anew = false
     if (s.holder?.step) heardSteps(tab, [s.holder.step])
     // A handoff requested before this app looked, or over since.
     if (handoffsCurrent && s.handoffs && !tab.closed())
@@ -340,7 +341,7 @@ function show(id: string | null): void {
       tab.setWaking(info?.active === false)
       if (info?.active === false) {
         tab.lastUsed = info.last_used_ms
-        tab.anew = true
+        tab.anew = !info.holder
       }
       // The tab becomes a phone the size of the view when RemoteScreen
       // resizes it; a page loaded before that keeps the desktop user agent.
@@ -435,6 +436,12 @@ function undo(text: string): Promise<boolean> {
   })
 }
 
+/** `list` with a tab that was away in its place again: right after the last of those that stood before it. */
+function withBack(list: SessionInfo[], away: Away): SessionInfo[] {
+  const at = list.reduce((after, s, i) => (away.before.includes(s.session_id) ? i + 1 : after), 0)
+  return [...list.slice(0, at), away.info, ...list.slice(at)]
+}
+
 /**
  * Closes tab `id`: the open one moves to the one that opened it, else to the
  * next one that is awake, else to the one before that is, else to the list.
@@ -453,8 +460,9 @@ export async function closeTab(id: string): Promise<void> {
     show(openerOf(id) ?? awake ?? null)
   }
   if (since(3) && info) {
-    const at = order().indexOf(id)
-    const kept = { info: { ...info }, stop: () => {} }
+    // Among those that are away too, for they may come back before it.
+    const row = [...undoable.values()].reduce(withBack, plain()).map((s) => s.session_id)
+    const kept: Away = { info: { ...info }, before: row.slice(0, row.indexOf(id)), stop: () => {} }
     const undone = await new Promise<boolean>((resolve) => {
       kept.stop = () => resolve(false)
       undoable.set(id, kept)
@@ -467,8 +475,7 @@ export async function closeTab(id: string): Promise<void> {
       return
     }
     if (undone) {
-      const list = plain()
-      if (!sessionOf(id)) setSessions([...list.slice(0, at), kept.info, ...list.slice(at)])
+      if (!sessionOf(id)) setSessions(withBack(plain(), kept))
       if (wasOpen) show(id)
       refreshSoon(0)
       return
@@ -699,7 +706,7 @@ export interface OpenTab {
   setPhone: Setter<boolean>
   /** Of one opened asleep: when it was last used, in ms. */
   lastUsed?: number
-  /** Its page loads as this app wakes it: nobody did anything there since. */
+  /** Its page loads as this app wakes it, and nobody had it or came to it: nothing was done there since. */
   anew?: boolean
   /** navigate calls of this app in flight. */
   navigating: number
@@ -946,8 +953,9 @@ function updated(tab: OpenTab, p: SessionUpdated): void {
   if (p.active === false) {
     // Asleep: it wakes as a desktop, and the live view makes it a phone again.
     tab.setWaking(true)
-    tab.lastUsed = sessionOf(tab.id)?.last_used_ms
-    tab.anew = true
+    const info = sessionOf(tab.id)
+    tab.lastUsed = info?.last_used_ms
+    tab.anew = !info?.holder
     watchMode(tab.id)
   }
   if (tab.settleTimer !== undefined) settle(tab)
