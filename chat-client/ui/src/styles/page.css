@@ -1,11 +1,16 @@
 /* the page and what lies over it */
 
+[data-iii-ui="chat-client"] {
+  font-optical-sizing: none;
+  font-weight: var(--font-weight-normal);
+  letter-spacing: normal;
+}
 [data-iii-ui="chat-client"] .tc-page {
-  /* The console's quiet grey is under 4.5:1 on a tinted surface, where most of the small text here stands. */
-  --color-ink-faint: color-mix(in oklab, var(--color-muted-foreground) 85%, var(--color-ink));
+  background: var(--color-bg);
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: var(--text-body);
+  font-size: 14px;
+  line-height: 20px;
 }
 [data-iii-ui="chat-client"] .tc-page button {
   font-family: inherit;
@@ -16,6 +21,11 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+}
+/* The line between the parts belongs to one of them, and is in its width. */
+[data-iii-ui="chat-client"] .tc-body > * {
+  gap: 0;
+  background: var(--color-bg);
 }
 [data-iii-ui="chat-client"] .tc-fill {
   flex: 1;
@@ -104,7 +114,7 @@
 }
 [data-iii-ui="chat-client"] .tc-failure {
   position: absolute;
-  top: 52px;
+  top: 72px;
   left: 50%;
   z-index: 7;
   width: max-content;
@@ -112,4 +122,15 @@
   background: linear-gradient(var(--color-alert-muted), var(--color-alert-muted)), var(--color-panel-raised);
   box-shadow: var(--shadow-floating);
   transform: translateX(-50%);
+}
+
+/* Said to who can not see it. */
+[data-iii-ui="chat-client"] .tc-unseen {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

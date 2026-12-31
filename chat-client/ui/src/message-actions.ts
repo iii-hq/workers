@@ -2,18 +2,18 @@
 
 import { copyText } from '@iii-dev/console-ui/format'
 import {
-  Bookmark,
-  BookmarkPlus,
   Clock,
   Copy,
-  CornerDownRight,
-  EyeOff,
+  Flag,
+  Inbox,
   Link,
   MessageSquareQuote,
   MessageSquareText,
   PenLine,
   Pin,
   PinOff,
+  Reply,
+  Send,
   Trash2,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
@@ -40,8 +40,6 @@ export interface MessageActions {
 export interface OnMessage {
   message: Message
   canWrite: boolean
-  /** The buttons over the message are out of reach: what they do is in the menu, too. */
-  touch: boolean
   actions: MessageActions
   /** Opens the emoji to choose from. */
   pick(): void
@@ -57,8 +55,8 @@ export interface MessageAction {
   /** Of the message: a pinned one shows how to unpin it. */
   icon(message: Message): ComponentType<{ size?: number }>
   group: (typeof GROUPS)[number]
-  /** A button over the message, too. */
-  bar?: boolean
+  /** A button over the message, too, with this icon. */
+  bar?: ComponentType<{ size?: number }>
   /** It is the submenu of moments to be reminded at, which does the rest. */
   reminds?: boolean
   when(on: OnMessage): boolean
@@ -72,19 +70,11 @@ const writes = (on: OnMessage) => !on.screen.outside
 
 export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
-    id: 'react',
-    label: 'More reactions',
-    icon: () => Smile,
-    group: 'answer',
-    when: (on) => on.canWrite && on.touch,
-    run: (on) => on.pick(),
-  },
-  {
     id: 'reply',
     label: 'Reply in a thread',
     icon: () => MessageSquareText,
     group: 'answer',
-    bar: true,
+    bar: Reply,
     when: (on) => on.canWrite && !!on.actions.reply,
     run: (on) => on.actions.reply?.(on.message),
   },
@@ -99,7 +89,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'forward',
     label: 'Forward…',
-    icon: () => CornerDownRight,
+    icon: () => Send,
     group: 'answer',
     when: writes,
     run: (on) => on.actions.forward(on.message),
@@ -130,9 +120,17 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     done: 'Copied',
   },
   {
+    id: 'react',
+    label: 'More reactions',
+    icon: () => Smile,
+    group: 'answer',
+    when: (on) => on.canWrite,
+    run: (on) => on.pick(),
+  },
+  {
     id: 'save',
     label: (m) => (m.saved ? 'Remove from Later' : 'Save for later'),
-    icon: (m) => (m.saved ? Bookmark : BookmarkPlus),
+    icon: () => Flag,
     group: 'keep',
     when: writes,
     run: ({ screen, message: m }) => screen.act(() => screen.model.call('saved::set', { message: m.id, on: !m.saved })),
@@ -158,7 +156,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'unread',
     label: 'Mark unread from here',
-    icon: () => EyeOff,
+    icon: () => Inbox,
     group: 'keep',
     when: (on) => !!on.actions.unread && !on.message.mine,
     run: (on) => on.actions.unread?.(on.message),

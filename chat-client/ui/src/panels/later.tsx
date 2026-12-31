@@ -1,19 +1,12 @@
 /** What the person comes back to: messages they saved, and reminders. Only they see it. */
 
-import {
-  Badge,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  EmptyState,
-  IconButton,
-} from '@iii-dev/console-ui'
+import { Badge, DropdownMenu, DropdownMenuItem, DropdownMenuTrigger, EmptyState, IconButton } from '@iii-dev/console-ui'
 import { Bookmark, Check, Clock, Ellipsis, Trash2, Undo2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { type Later as Answer, type LaterItem, touches } from '../api'
 import { Avatar, Tile } from '../bits'
 import { Hit, Hits, Undone } from '../hit'
+import { Menu } from '../menu'
 import { Loading, NotRead, NotReadAgain, ShowMore, usePages } from '../pages'
 import { type About, RemindMenu } from '../remind'
 import { useScreen } from '../screen'
@@ -208,12 +201,12 @@ function More({ item: it, onRemove }: { item: LaterItem; onRemove: () => void })
       <DropdownMenuTrigger aria-label="More" className="tc-tool">
         <Ellipsis size={16} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tc-menu">
+      <Menu align="end">
         {it.gone || it.done ? null : <RemindMenu about={about(it)} at={it.reminder} />}
         <DropdownMenuItem onClick={onRemove}>
           <Trash2 size={16} /> Remove
         </DropdownMenuItem>
-      </DropdownMenuContent>
+      </Menu>
     </DropdownMenu>
   )
 }

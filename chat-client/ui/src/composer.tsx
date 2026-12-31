@@ -1,5 +1,4 @@
 import { Button, useConfirm } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert, Plus } from '@iii-workers/icons'
 import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlsoToChannel } from './also'
@@ -35,6 +34,7 @@ import { useNames } from './rich'
 import { say } from './say'
 import { useScreen } from './screen'
 import { GoesOut, SendLater } from './send-later'
+import { sizeOf } from './size'
 import { useCommands } from './use-commands'
 import { uuid } from './uuid'
 
@@ -142,7 +142,7 @@ export function Composer({
     for (const file of files) {
       const refused =
         file.size > status.max_file_bytes
-          ? `Larger than ${formatBytes(status.max_file_bytes)}`
+          ? `A file has at most ${sizeOf(status.max_file_bytes)}`
           : file.size === 0
             ? 'This is empty, or a folder'
             : null
@@ -154,6 +154,8 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
+  const stuck =
+    draft.files.length > 1 || text.trim() ? 'Take out what is marked, and the rest can go' : 'This file cannot go'
   const mayBeCommand = !editing && beginsCommand(text)
   const length = lengthOf(mayBeCommand ? saidIn(text) : text)
   const tooLong = length > MAX_TEXT
@@ -264,6 +266,14 @@ export function Composer({
     setChosen(0)
   }
 
+  /** A command that was only begun cannot go: Send does what Enter does then, and takes the marked one. */
+  const chooses = open && mayBeCommand && !whole
+
+  const offered =
+    open && word ? (
+      <Choices at={at} choices={choices} id={key} mark={word.mark} onAt={setChosen} onChoose={choose} />
+    ) : null
+
   const mention = () => {
     const before = text.slice(0, caret)
     const put = /[^\s(]$/.test(before) ? ' @' : '@'
@@ -306,7 +316,7 @@ export function Composer({
 
   const where = conversation.kind === 'direct' ? conversation.title : `#${conversation.title}`
   const placeholder = thread
-    ? 'Reply…'
+    ? 'Reply in the thread'
     : conversation.kind === 'direct' && conversation.people.length === 1
       ? 'Write a note to yourself'
       : `Message ${where}`
@@ -341,6 +351,8 @@ export function Composer({
           ) : null}
         </p>
       ) : null}
+      {/* On a phone it stands over the field and what is behind it, and the messages make room. */}
+      {narrow ? offered : null}
       <div className="tc-composer">
         {editing ? null : <Tray conversation={conversation} />}
         <form
@@ -348,12 +360,11 @@ export function Composer({
           data-editing={editing ? '' : undefined}
           onSubmit={(e) => {
             e.preventDefault()
-            void send()
+            if (chooses) choose(choices[at])
+            else void send()
           }}
         >
-          {open && word ? (
-            <Choices at={at} choices={choices} id={key} mark={word.mark} onAt={setChosen} onChoose={choose} />
-          ) : null}
+          {narrow ? null : offered}
           {editing ? (
             <div className="tc-composer__mode">
               <span>Editing your message</span>
@@ -471,15 +482,15 @@ export function Composer({
               }}
             />
           ) : null}
-          {broken ? (
-            <p className="tc-composer__why" role="status">
-              {draft.files.length > 1 || text.trim()
-                ? 'Take out what is marked, and the rest can go.'
-                : 'This cannot go.'}
-            </p>
-          ) : null}
+          {/* It is red in the row of files; who can not see that is told, and Send says it, too. */}
+          <p className="tc-unseen" role="status">
+            {broken ? stuck : null}
+          </p>
           {formatting ? <FormatRow on={marks} onPress={mark} /> : null}
-          {thread && !editing ? <AlsoToChannel conversation={conversation} thread={thread} /> : null}
+          {/* A choice about what is written: it comes with the first words. */}
+          {thread && !editing && (text || draft.files.length > 0 || draft.also) ? (
+            <AlsoToChannel conversation={conversation} thread={thread} />
+          ) : null}
           <div className="tc-composer__bar">
             {editing ? null : (
               <>
@@ -497,10 +508,10 @@ export function Composer({
                   aria-label="Attach files"
                   className="tc-tool tc-tool--add"
                   onClick={() => picker.current?.click()}
-                  title={`Attach files, up to ${formatBytes(status.max_file_bytes)} each`}
+                  title={`Attach files, up to ${sizeOf(status.max_file_bytes)} each`}
                   type="button"
                 >
-                  <Plus size={16} />
+                  <Plus size={18} />
                 </button>
               </>
             )}
@@ -513,20 +524,23 @@ export function Composer({
               title="Formatting"
               type="button"
             >
-              <CaseSensitive size={18} />
+              <CaseSensitive size={20} />
             </button>
             <EmojiPicker
               align="start"
               onPick={(emoji) => place(text.slice(0, caret) + emoji + text.slice(caret), caret + emoji.length)}
               trigger={
                 <button aria-label="Emoji" className="tc-tool" title="Emoji" type="button">
-                  <Smile size={16} />
+                  <Smile size={18} />
                 </button>
               }
             />
-            <button aria-label="Mention somebody" className="tc-tool" onClick={mention} title="Mention" type="button">
-              <AtSign size={16} />
-            </button>
+            {narrow ? null : (
+              // On a phone there is no room for it, and its keyboard has an `@`.
+              <button aria-label="Mention somebody" className="tc-tool" onClick={mention} title="Mention" type="button">
+                <AtSign size={18} />
+              </button>
+            )}
             <span className="tc-composer__hint">
               {draft.sending ? (
                 <span role="status">Goes out when the files are there</span>
@@ -544,11 +558,13 @@ export function Composer({
             <button
               aria-label={editing ? 'Save' : 'Send'}
               className="tc-tool tc-tool--send"
-              disabled={!ready}
-              title={editing ? 'Save' : 'Send'}
+              // It can be pressed while files are on their way: the message goes once they are there.
+              data-waits={!editing && draft.files.some((f) => !f.added) ? '' : undefined}
+              disabled={!ready && !chooses}
+              title={editing ? 'Save' : broken ? stuck : 'Send'}
               type="submit"
             >
-              {editing ? <Check size={16} /> : <ArrowUp size={16} />}
+              {editing ? <Check size={18} /> : <ArrowUp size={18} />}
             </button>
           </div>
         </form>
