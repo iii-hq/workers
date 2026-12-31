@@ -43,6 +43,7 @@ import {
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
+  foldersNotice,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
   splitOversized,
@@ -58,6 +59,7 @@ import {
   readPromptClipboard,
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
+import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { PermissionNote } from '@/lib/chat-permissions'
@@ -149,6 +151,7 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { $insertWorkerMention } from './lexical/WorkerMentionNode'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
@@ -156,7 +159,7 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { useFileDrop } from './use-file-drop'
+import { mentionDroppedChat, useFileDrop } from './use-file-drop'
 import { useModelChords } from './use-model-chords'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -514,6 +517,11 @@ interface ComposerProps {
    */
   mentionContext?: MentionSearchContext
   /**
+   * The title of a chat dragged in from the chat list; `undefined` for one
+   * that is not known. Absent = no chat can be dropped here.
+   */
+  chatTitle?: (id: string) => string | undefined
+  /**
    * Open a mentioned file where it can be read (the shell explorer, on the
    * referenced lines) when its pill is clicked. Absent = clicking a pill
    * only selects it.
@@ -686,6 +694,7 @@ export function Composer({
   functionEntries,
   searchFiles,
   mentionContext,
+  chatTitle,
   onOpenFileMention,
   queuedForEdit,
   onEditQueued,
@@ -1111,11 +1120,8 @@ export function Composer({
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
-  const handleAttach = useCallback(
-    (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
-      if (picked.length === 0) return
-      const { fit, notice } = splitOversized(picked)
-      setAttachNotice(notice)
+  const addChips = useCallback(
+    (fit: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (fit.length === 0) return
       const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
@@ -1128,6 +1134,15 @@ export function Composer({
       })
     },
     [updateAttachments],
+  )
+  const handleAttach = useCallback(
+    (picked: Attachment[], placement?: AttachmentPlacement) => {
+      if (picked.length === 0) return
+      const { fit, notice } = splitOversized(picked)
+      setAttachNotice(notice)
+      addChips(fit, placement)
+    },
+    [addChips],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1361,11 +1376,15 @@ export function Composer({
   }, [])
 
   const attachFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+    async (files: File[], folders: readonly string[] = []) => {
+      const { fit, notice } = splitOversized(files)
+      // Before the files are read: one that takes long would come back to a
+      // notice about what was dropped since.
+      const said = [notice, foldersNotice(folders)].filter(Boolean).join(' ')
+      setAttachNotice(said || null)
+      if (fit.length > 0) addChips(await attachmentsFromFiles(fit))
     },
-    [handleAttach],
+    [addChips],
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
@@ -1503,7 +1522,16 @@ export function Composer({
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
-    onFiles: (files) => void attachFiles(files),
+    onFiles: (files, folders) => void attachFiles(files, folders),
+    ...mentionDroppedChat({
+      sessionId,
+      chatTitle,
+      mention: (provider, id) => {
+        const editor = lexicalEditorRef.current
+        editor?.update(() => $insertWorkerMention(provider, id))
+        editor?.focus()
+      },
+    }),
   })
 
   const attachmentsContext = useMemo(
@@ -1534,6 +1562,8 @@ export function Composer({
       effort: harnessControls.model && harnessControls.effort,
     },
   )
+  const permissionModeDecides =
+    showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
@@ -1683,7 +1713,7 @@ export function Composer({
   // Anything but iii asking first is said in words, and on the folded line.
   const permissionsStandOut =
     Boolean(permissionNote) ||
-    (showPermissionMode &&
+    (permissionModeDecides &&
       !permissionModeLoading &&
       permissionMode !== 'manual')
   const hasContent = hasText || attachments.length > 0
@@ -1719,7 +1749,7 @@ export function Composer({
   })
   // In both phone layouts: a message can be sent from either.
   const permissionButton =
-    permissionNote || showPermissionMode ? (
+    permissionNote || permissionModeDecides ? (
       <PermissionButton
         note={permissionNote}
         mode={permissionModeLoading ? null : permissionMode}
@@ -1734,7 +1764,7 @@ export function Composer({
     >
       <PermissionNotePill note={permissionNote} />
     </span>
-  ) : showPermissionMode ? (
+  ) : permissionModeDecides ? (
     <span
       className="composer-fold flex shrink-0 items-center"
       data-fold="permissions"
@@ -1810,7 +1840,7 @@ export function Composer({
       permissionModeLoading={permissionModeLoading}
       // A desktop has a button for these in the row, unless it was taken out.
       showPermissionMode={
-        showPermissionMode && (mobileLayout || !permissionsInBar)
+        permissionModeDecides && (mobileLayout || !permissionsInBar)
       }
       permissionNote={mobileLayout ? permissionNote : null}
       thinkingLevel={thinkingLevel}
@@ -1990,8 +2020,9 @@ export function Composer({
         <div>
           {dragging ? (
             <div className="flex items-center justify-center border-b border-border px-3 py-2 font-mono text-xs text-ink-faint">
-              drop to attach · up to {formatMegabytes(MAX_ATTACHMENT_BYTES)}{' '}
-              each
+              {dragging === 'chat'
+                ? 'drop to mention this chat'
+                : `drop to attach · up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </div>
           ) : attachNotice ? (
             <div
@@ -2180,6 +2211,11 @@ export function Composer({
                   <AgentOptionsMenu
                     options={agentOptions}
                     running={!!isStreaming}
+                    permissionMode={
+                      showPermissionMode && !permissionModeLoading
+                        ? permissionMode
+                        : null
+                    }
                     disabled={blocked}
                   />
                 </span>

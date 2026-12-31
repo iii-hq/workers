@@ -408,6 +408,35 @@ it('does not go alone later when a file added after the Enter is gone', async ()
   expect(field().textContent).toContain('look')
 })
 
+it('is off too when that file is gone before the chat can send', async () => {
+  await render({ initialText: 'look', ...waiting })
+  await click('send message')
+  const arrive = slowly()
+  await add('a.png')
+  await arrive(null)
+  expect(button('waiting to send')).toBeNull()
+  await render()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(field().textContent).toContain('look')
+})
+
+it('leaves the permission mode to an agent with a rule of its own', async () => {
+  const fold = () => document.querySelector('[data-fold="permissions"]')
+  const agent = (view: object) => ({
+    agentOptions: {
+      view: { rev: 1, options: [], asks: false, ...view },
+      error: null,
+      refresh: vi.fn(),
+      pick: vi.fn(),
+      reset: vi.fn(),
+    } as unknown as Props['agentOptions'],
+  })
+  await render(agent({}))
+  expect(fold()).not.toBeNull()
+  await render(agent({ asks: true }))
+  expect(fold()).toBeNull()
+})
+
 it('is off with a Stop, but not one that is sent while it stops', async () => {
   await render({ initialText: 'look' })
   const arrive = slowly()

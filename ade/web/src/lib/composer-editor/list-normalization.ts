@@ -198,7 +198,7 @@ function nestDeeperItems(tr: Transaction, pos: number): void {
 }
 
 /** Rebuilding from Markdown merges adjacent lists of one type whose markers share a delimiter. */
-function joinCompatibleLists(tr: Transaction, pos: number): void {
+export function joinCompatibleLists(tr: Transaction, pos: number): void {
   const $pos = tr.doc.resolve(pos)
   const before = $pos.nodeBefore
   const after = $pos.nodeAfter

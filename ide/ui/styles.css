@@ -1795,7 +1795,10 @@
     color: var(--color-ink-faint);
   }
   .shui-commit-status .mono { font-family: var(--font-mono); color: var(--color-ink-ghost); }
+  .shui-commit-status .mono.num { min-width: 6ch; text-align: right; }
   .shui-commit-status [data-over] { color: var(--color-warn-strong); }
+  .shui-commit-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shui-commit-status > :is(.shui-commit-link, .mono) { flex: none; }
   .shui-commit-writing { color: var(--color-ink); }
   .shui-commit-link {
     padding: 0 4px;
@@ -1809,6 +1812,13 @@
     cursor: pointer;
   }
   .shui-commit-link:hover { background: var(--color-surface-hover); }
+  .shui-commit-link:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: 0; }
+  .shui-commit-link[aria-disabled="true"] { background: transparent; color: var(--color-ink-ghost); cursor: default; }
+  .shui-written { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .shui-written-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 18px; }
+  .shui-written-options { display: contents; }
+  .shui-written-said { font: 400 11px / 16px var(--font-sans); color: var(--color-ink-faint); }
+  .shui-written-error { margin: 0; font: 400 12px / 16px var(--font-sans); color: var(--color-warn-strong); overflow-wrap: anywhere; }
   .shui-commit-note {
     display: flex;
     align-items: flex-start;
@@ -1882,10 +1892,7 @@
     min-width: 0;
     color: var(--color-ink);
   }
-  .shui-gen-row-value[data-stacked] { flex-direction: column; align-items: flex-end; gap: 0; }
   .shui-gen-row-model { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shui-gen-row-hint { color: var(--color-ink-faint); font: 400 12px / 16px var(--font-sans); }
-  .shui-gen-row:has(.shui-gen-row-hint) { min-height: 48px; }
   .shui-gen-row-caret { flex: none; width: 16px; height: 16px; color: var(--color-ink-faint); }
   .shui-gen-sep { flex: none; }
   .shui-gen-section { display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 12px; }

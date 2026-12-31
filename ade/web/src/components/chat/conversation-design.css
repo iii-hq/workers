@@ -919,8 +919,8 @@
    least important first, so the model's name is the last to give way. The
    choice stays in each trigger's accessible name. The widths are the row's
    own, 20px less than the composer's 760 at most, for a row with every
-   control in it. Order: the judge, the ACP agent's mode and the permissions,
-   the agent and the memory, then what the model's button says beside the name.
+   control in it. Order: the judge, the ACP agent's mode, the agent and the
+   memory, the permissions, then what the model's button says beside the name.
    The judge worker's own rule folds its picker at 36rem, too late for a full
    row. */
 @container (max-width: 48rem) {
@@ -935,8 +935,6 @@
 }
 
 @container (max-width: 44rem) {
-  .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]),
   .composer-fold[data-fold="agent-options"]
     :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
     display: none;

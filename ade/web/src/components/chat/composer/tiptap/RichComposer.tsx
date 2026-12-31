@@ -20,9 +20,11 @@ import {
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
+import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { isInBar, useMessageBar } from '@/lib/message-bar'
+import { formatMention } from '@/lib/mentions/token'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -43,7 +45,7 @@ import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
 import { focusProjectControl } from '../../folder-request'
 import { StarterPrompts } from '../../StarterPrompts'
-import { useFileDrop } from '../../use-file-drop'
+import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
 import { MicOrSend } from '../MicOrSend'
@@ -150,6 +152,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
 
+  // An agent with rules of its own about requests shows those instead.
+  const { permissions } = options
+  const modeDecides =
+    permissions.shown && !(options.agent && requestsRule(options.agent.view))
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
   useModelChords(shellRef, models, {
@@ -165,7 +171,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const dragging = useFileDrop({
     anchorRef: shellRef,
     disabled: state.blocked,
-    onFiles: (picked) => void state.attachFiles(picked),
+    onFiles: (picked, folders) => void state.attachFiles(picked, folders),
+    ...mentionDroppedChat({
+      sessionId: chat.sessionId,
+      chatTitle: host.commands.chatTitle,
+      mention: (provider, id) =>
+        editorRef.current?.mention(formatMention(provider, id)),
+    }),
   })
 
   const openFile = files.onOpenMention
@@ -233,11 +245,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     onDone: () => setSettingsOpen(false),
   })
 
-  const { permissions, memory } = options
+  const { memory } = options
   // Anything but iii asking first is said in words, and on the folded line.
   const permissionsStandOut =
     Boolean(permissions.note) ||
-    (permissions.shown && !permissions.loading && permissions.mode !== 'manual')
+    (modeDecides && !permissions.loading && permissions.mode !== 'manual')
   // Emptied, a message of the queue is removed with Send.
   const writes = state.hasContent || state.editsQueued
   const { folded } = usePhoneFold(shellRef, {
@@ -300,7 +312,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const { note, mode, loading } = permissions
   // In both phone layouts: a message can be sent from either.
   const permissionButton =
-    note || permissions.shown ? (
+    note || modeDecides ? (
       <PermissionButton
         note={note}
         mode={loading ? null : mode}
@@ -312,7 +324,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     <Fold name="permission-note">
       <PermissionNotePill note={note} />
     </Fold>
-  ) : permissions.shown ? (
+  ) : modeDecides ? (
     <Fold name="permissions" quiet={!permissionsStandOut}>
       <PermissionModePicker
         value={mode}
@@ -371,7 +383,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       permissionModeLoading={permissions.loading}
       // A desktop has a button for these beside the menu, unless it was taken
       // out.
-      showPermissionMode={permissions.shown && (phone || !permissionsInBar)}
+      showPermissionMode={modeDecides && (phone || !permissionsInBar)}
       permissionNote={phone ? permissions.note : null}
       thinkingLevel={models.thinkingLevel}
       speed={models.speed}
@@ -539,7 +551,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         >
           {dragging ? (
             <p className="border-b border-border px-3 py-2 text-center text-xs text-ink-faint">
-              Drop to attach, up to {formatMegabytes(MAX_ATTACHMENT_BYTES)} each
+              {dragging === 'chat'
+                ? 'Drop to mention this chat'
+                : `Drop to attach, up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </p>
           ) : state.notice ? (
             <div
@@ -630,6 +644,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   <AgentOptionsMenu
                     options={options.agent}
                     running={send.streaming}
+                    permissionMode={
+                      permissions.shown && !permissions.loading
+                        ? permissions.mode
+                        : null
+                    }
                     disabled={chat.blocked}
                   />
                 </Fold>
