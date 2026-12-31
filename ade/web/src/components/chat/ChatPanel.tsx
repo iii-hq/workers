@@ -1037,7 +1037,7 @@ export function ChatPanel({
               onLoadMore={
                 conversationsHasMore ? loadMoreConversations : undefined
               }
-              single={singleConversations}
+              single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}
