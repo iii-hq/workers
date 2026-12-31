@@ -3115,9 +3115,10 @@ none, the same folder) write freely. The person is asked the first time when the
 projects differ, and when the other chat runs without asking (approval-gate's `full`
 mode or no gate at all, Claude Code's `skip_permissions`) and the caller does not, or
 may not. The question is a `held_message` card in the chat that would get the message.
-It is not in that chat's transcript, where the model would read the message first.
-"Deliver" lets the two write to each other from then on; "Decline" tells the
-sender, which cannot write there again in that turn. Sub-agents, side chats, archived
+The person reads the message in that chat's transcript, in entries whose `origin` is
+`{ person_only: true }`: the harness gives them to no model.
+"Deliver" lets the two write to each other from then on; "Decline", or closing the
+card, tells the sender, which cannot write there again in that turn. Sub-agents, side chats, archived
 and read-only chats take no message, and sub-agents and side chats send none.
 
 **Who writes.** An agent of iii's own harness is known as for `sender` above, and its

@@ -80,7 +80,7 @@ pub async fn handle(deps: &Deps, req: PeersRequest) -> Result<PeersResponse, Har
         .collect();
     let more = found.len() > limit;
     found.truncate(limit);
-    let from_free = chat::runs_without_asking(deps, &from).await;
+    let from_free = chat::runs_without_asking(deps, &from, false).await;
     let peers = found.into_iter().map(|to| {
         let from = &from;
         async move {
@@ -88,7 +88,7 @@ pub async fn handle(deps: &Deps, req: PeersRequest) -> Result<PeersResponse, Har
                 .await
                 .is_ok_and(|pair| pair.allowed);
             let asks_first = !allowed && {
-                let to_free = chat::runs_without_asking(deps, &to).await;
+                let to_free = chat::runs_without_asking(deps, &to, true).await;
                 chat::asks(from, &to, from_free, to_free).is_some()
             };
             Peer {

@@ -33,6 +33,8 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// Every read of a row of the scope, and every write, answers an error.
+    pub(crate) fail_scope: Option<&'static str>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// `session::messages` answers an error.
@@ -140,6 +142,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
@@ -173,7 +178,9 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
-            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+            "harness::state::compare-and-set"
+                if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
+            {
                 Err("state unavailable".into())
             }
             "harness::state::compare-and-set" => {

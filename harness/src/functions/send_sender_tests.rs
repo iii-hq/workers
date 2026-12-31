@@ -257,12 +257,7 @@ async fn a_running_chat_queues_the_sender_and_the_drain_keeps_it() {
     assert_eq!(entry["message"]["content"][0]["text"], "hello");
 }
 
-/// Prevents: an agent of iii's own harness that cannot write to another chat,
-/// or that writes in the name of a third one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_tells_another_chat_in_its_own_name() {
-    let stack = stack().await;
-    stack.data.lock().unwrap().metadata = json!({ "project_id": "prj_shop" });
+async fn with_tell(stack: &Stack) {
     let deps = stack.deps.clone();
     let tell = RegisterFunction::new_async(move |req: crate::tell::TellRequest| {
         let deps = deps.clone();
@@ -271,7 +266,60 @@ async fn an_agent_tells_another_chat_in_its_own_name() {
             told.map_err(iii_sdk::errors::Error::from)
         }
     });
-    registered(&stack, crate::tell::TELL_ID, tell).await;
+    registered(stack, crate::tell::TELL_ID, tell).await;
+}
+
+/// Prevents: a message of another project that a chat of iii's own reads before
+/// the person's yes, or twice when a restart carries the yes out again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_an_iii_chat_must_not_read_yet_arrives_once_when_allowed() {
+    use crate::tell::held;
+    let stack = stack().await;
+    with_tell(&stack).await;
+    stack.reset("other", TurnStatus::Running).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let turn = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        turn.unwrap().unwrap().turn_id
+    };
+    let before = turn().await;
+    let agent = stack.deps.engine().await.for_agent_call();
+    let args = json!({ "session_id": "other", "to": "s", "message": "The price page moved" });
+    let told = invoke(&stack, &agent, "other", crate::tell::TELL_ID, args).await;
+    assert_eq!(told.details["deliveries"][0]["state"], "waiting_for_person");
+    assert_eq!(turn().await, before);
+    let read = stack.deps.session().await.messages("s", true).await;
+    assert!(!format!("{:?}", read.unwrap()).contains("moved"));
+
+    let waiting = held::pair(&stack.deps, "other", "s").await.unwrap();
+    let card = crate::ask_store::all(&stack.deps).await.unwrap().remove(0);
+    let answer = json!({ "session_id": "s", "question_id": card.question_id,
+        "answers": [{ "header": "Message", "choice": "Deliver" }], "by": { "channel": "chat" } });
+    let answer = serde_json::from_value(answer).unwrap();
+    let card = crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+    let started = turn().await;
+    assert_ne!(started, before);
+
+    let pair = held::Pair {
+        allowed: true,
+        ..waiting
+    };
+    crate::state::state_set(&stack.deps.iii, held::SCOPE, "other|s", json!(pair), 1000)
+        .await
+        .unwrap();
+    stack.reset("s", TurnStatus::Completed).await;
+    let ended = turn().await;
+    assert!(held::answered(&stack.deps, &card).await.unwrap());
+    assert_eq!(turn().await, ended, "it began no second turn");
+}
+
+/// Prevents: an agent of iii's own harness that cannot write to another chat,
+/// or that writes in the name of a third one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_tells_another_chat_in_its_own_name() {
+    let stack = stack().await;
+    stack.data.lock().unwrap().metadata = json!({ "project_id": "prj_shop" });
+    with_tell(&stack).await;
     let engine = stack.deps.engine().await;
     let agent = engine.for_agent_call();
     let tell = async |engine: &EngineClient, text: &str| {

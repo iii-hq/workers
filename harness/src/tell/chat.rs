@@ -121,8 +121,9 @@ pub fn asks(from: &Chat, to: &Chat, from_free: Option<bool>, to_free: Option<boo
 }
 
 /// Whether the agent of `chat` runs everything without asking the person.
-/// None: this harness does not know.
-pub async fn runs_without_asking(deps: &Deps, chat: &Chat) -> Option<bool> {
+/// None: this harness does not know. `unread` when it could not be read: the
+/// answer that asks the person.
+pub async fn runs_without_asking(deps: &Deps, chat: &Chat, unread: bool) -> Option<bool> {
     let id = chat.session_id.as_str();
     if chat.harness == III {
         if !deps.hooks.approval_gate_bound() {
@@ -135,10 +136,14 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat) -> Option<bool> {
             timeout_ms: Some(APPROVAL_SETTINGS_TIMEOUT_MS),
         });
         return match call.await {
-            Ok(answer) => Some(answer["settings"]["mode"].as_str()? == "full"),
+            Ok(answer) => Some(
+                answer["settings"]["mode"]
+                    .as_str()
+                    .map_or(unread, |mode| mode == "full"),
+            ),
             Err(error) => {
                 tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
-                None
+                Some(unread)
             }
         };
     }
@@ -150,7 +155,7 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat) -> Option<bool> {
         Ok(record) => record.filter(|r| !r.status.is_terminal()),
         Err(error) => {
             tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
-            return None;
+            return Some(unread);
         }
     };
     match running.and_then(|r| r.skip_permissions) {
@@ -162,7 +167,35 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::functions::ext_turn::tests::Stack;
     use serde_json::json;
+
+    // Prevents: a chat that never asks reached without the person's yes, when
+    // whether it asks can't be read or is known.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_whose_mode_can_not_be_read_counts_as_the_answer_that_asks() {
+        let stack = Stack::new().await;
+        let chat = Chat {
+            session_id: "s1".into(),
+            harness: crate::skip_permissions::HARNESS.into(),
+            title: String::new(),
+            project: Some("prj".into()),
+            folder: None,
+            working: false,
+            closed: None,
+        };
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        for on in [false, true] {
+            cfg.claude_code.skip_permissions = on;
+            crate::configuration::apply_config(&stack.deps.config, cfg.clone()).await;
+            let known = runs_without_asking(&stack.deps, &chat, true).await;
+            assert_eq!(known, Some(on));
+        }
+        stack.data.lock().unwrap().fail_scope = Some(crate::functions::ext_turn::SCOPE);
+        let from = runs_without_asking(&stack.deps, &chat, false).await;
+        let to = runs_without_asking(&stack.deps, &chat, true).await;
+        assert_eq!(asks(&chat, &chat, from, to), Some(Ask::RunsWithoutAsking));
+    }
 
     fn chat(metadata: serde_json::Value) -> Chat {
         let summary = json!({ "session_id": "s", "title": "Checkout", "metadata": metadata });

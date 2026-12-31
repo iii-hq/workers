@@ -121,6 +121,10 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
     "harness::link-card",
+    // It writes in the name of the chat that calls: from here none does, and a
+    // guest could name another.
+    "harness::tell",
+    "harness::peers",
     "harness::retry",
     // An agent spawns under its own turn, with that turn's limits. From here
     // the new agent would have no parent.

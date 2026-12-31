@@ -718,7 +718,7 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         // Another chat's message, which waits here too.
         Some(crate::tell::held::DELIVER_TO) => {
-            Box::pin(crate::tell::held::answered(deps, &entry)).await
+            Box::pin(crate::tell::held::answered(deps, &entry)).await?
         }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
@@ -1247,6 +1247,11 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
+    }
+    if next.deliver_to.as_deref() == Some(crate::tell::held::DELIVER_TO)
+        && let Err(error) = Box::pin(crate::tell::held::answered(deps, &next)).await
+    {
+        tracing::warn!(session_id = %req.session_id, %error, "a message was dismissed; its sender was not told");
     }
     Ok(next)
 }
@@ -1943,6 +1948,8 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     Ok(ListResponse { entries, cursor })
 }
 
+/// The chat's own questions that wait for the person. Not another chat's
+/// message: nothing here waits for that answer.
 pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessError> {
     Ok(all(deps)
         .await?
@@ -1951,6 +1958,7 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         // must not park a card between the reservation and the delivery.
         .filter(|entry| {
             entry.session_id == session_id
+                && entry.deliver_to.as_deref() != Some(crate::tell::held::DELIVER_TO)
                 && (entry.is_open() || entry.state == AskState::Answering)
         })
         .count())

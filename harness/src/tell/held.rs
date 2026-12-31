@@ -12,8 +12,8 @@ use super::{Caller, Message, State};
 use crate::ask::{
     AskAbout, AskClass, AskOption, AskQuestion, AskRequest, AskResponse, AskStatus, CardObjects,
 };
-use crate::ask_store::{Entry, WithdrawRequest};
-use crate::clients::session::PERSON_ONLY;
+use crate::ask_store::{AskState, Entry, WithdrawRequest};
+use crate::clients::session::{PERSON_ONLY, is_person_only};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::Marks;
@@ -119,10 +119,11 @@ pub(super) async fn hold(
         let detail = "The person declined a message to this chat. Go on without it and do not send it another way.";
         return Ok((State::Refused, Some(detail.into())));
     }
-    // A card that was dismissed or withdrawn takes what waited for it along.
+    // A card that was withdrawn takes what waited for it along. One that is
+    // being answered still has it: this message shares that answer.
     if let Some(first) = pair.waiting.iter().find(|w| w.to == to.session_id) {
         let card = crate::ask_store::find(deps, &first.to, &first.question_id).await?;
-        if !card.is_some_and(|card| card.is_open()) {
+        if !card.is_some_and(|card| card.is_open() || card.state == AskState::Answering) {
             pair.waiting.retain(|w| w.to != to.session_id);
         }
     }
@@ -151,8 +152,11 @@ pub(super) async fn hold(
     if open.is_none()
         && let Err(error) = ask(deps, to, &question_id, request, card).await
     {
-        pair.waiting.retain(|w| w.message.id != message.id);
+        // Nobody says yes to a message they can't read.
+        pair.waiting.retain(|w| w.question_id != question_id);
         write(deps, &key, &pair).await?;
+        drop(guard);
+        withdraw(deps, &to.session_id, &question_id).await;
         return Err(error);
     }
     let detail = "The person is asked in that chat. The message goes when they say yes; you hear if they decline.";
@@ -224,14 +228,9 @@ async fn ask(
     ];
     let session = deps.session().await;
     for (id, entry) in &entries {
-        let written = session
+        session
             .append(chat, entry, Some(id), None, Some(&origin))
-            .await;
-        if let Err(error) = written {
-            // Nobody says yes to a message they can't read.
-            withdraw(deps, chat, question_id).await;
-            return Err(error);
-        }
+            .await?;
     }
     Ok(())
 }
@@ -243,9 +242,9 @@ fn card(message: &Message, why: Ask) -> (AskRequest, CardObjects) {
     let body = if whole {
         cut
     } else {
-        // At the end of a line, when there is one.
+        // At the end of a line, when that leaves out little.
         cut.rfind('\n')
-            .filter(|at| *at > 0)
+            .filter(|at| *at > BODY_MAX / 2)
             .map_or(cut, |at| &cut[..at])
     };
     let mut held = json!({
@@ -298,67 +297,81 @@ fn card(message: &Message, why: Ask) -> (AskRequest, CardObjects) {
     (request, card)
 }
 
-/// The person answered a card of [`hold`]. `false`: nothing waited for it.
-pub async fn answered(deps: &Deps, entry: &Entry) -> bool {
+/// The person answered a card of [`hold`], or closed it, which is a no.
+/// `false`: nothing waited for it. An error is retried, and so is an answer
+/// that a restart cut: each step here can be carried out twice.
+///
+/// The pair's lock is never held while a chat's is waited for: an agent that
+/// writes to another may hold its own chat's already.
+pub async fn answered(deps: &Deps, entry: &Entry) -> Result<bool, HarnessError> {
     let chosen = entry
         .answers
         .as_ref()
         .and_then(|answers| answers.first())
         .and_then(|answer| answer.choice.as_deref());
-    let result = settle(deps, entry, chosen == Some(DELIVER)).await;
-    result.unwrap_or_else(|error| {
-        tracing::error!(session_id = %entry.session_id, question_id = %entry.question_id, %error, "the person's answer to a message was not carried out");
-        false
-    })
-}
-
-async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessError> {
     let Some(from) = sender_of(entry) else {
         return Ok(false);
     };
     let key = key(from, &entry.session_id);
-    let guard = deps.locks.guard(&lock(&key)).await;
-    let mut pair = read(deps, &key).await?;
-    if yes {
+    // One answer at a time for these two: their cards can be open both ways.
+    let _answer = deps
+        .locks
+        .guard(&format!("harness-tell-answer:{key}"))
+        .await;
+    if chosen == Some(DELIVER) {
+        allow(deps, entry, &key).await
+    } else {
+        decline(deps, entry, from, &key).await
+    }
+}
+
+async fn allow(deps: &Deps, entry: &Entry, key: &str) -> Result<bool, HarnessError> {
+    // Both ways: what waits in the other chat goes too.
+    let waiting = {
+        let _guard = deps.locks.guard(&lock(key)).await;
+        let mut pair = read(deps, key).await?;
         // Carried out before a restart: nothing is left to deliver.
         if pair.allowed && pair.waiting.is_empty() {
             return Ok(true);
         }
-        // Both ways: what waits in the other chat goes too.
         pair.allowed = true;
         pair.declined.clear();
-        let waiting = pair.waiting.clone();
-        let mut delivered = false;
-        let mut failed = Vec::new();
-        for w in &waiting {
-            let question = Some(w.question_id.as_str());
-            match super::deliver(deps, &w.to, &w.message, "person", question).await {
-                Ok(_) => delivered |= w.question_id == entry.question_id,
-                Err(error) => {
-                    tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
-                    failed.push(w);
-                }
+        write(deps, key, &pair).await?;
+        pair.waiting
+    };
+    let mut delivered = false;
+    let mut failed = Vec::new();
+    for w in &waiting {
+        let question = Some(w.question_id.as_str());
+        match super::deliver(deps, &w.to, &w.message, "person", question).await {
+            Ok(_) => delivered |= w.question_id == entry.question_id,
+            Err(error) => {
+                tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
+                failed.push(w);
             }
         }
-        pair.waiting.clear();
-        write(deps, &key, &pair).await?;
-        drop(guard);
-        let other = waiting.iter().find(|w| w.question_id != entry.question_id);
-        if let Some(other) = other {
-            withdraw(deps, &other.to, &other.question_id).await;
-        }
-        for w in failed {
-            let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
-                        Send it again if it still matters.";
-            notify(deps, &w.message, text).await;
-        }
-        return Ok(delivered);
     }
-    let declined: Vec<Waiting> = pair
-        .waiting
-        .extract_if(.., |w| w.to == entry.session_id)
-        .collect();
-    let Some(first) = declined.first() else {
+    for w in failed {
+        let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
+                    Send it again if it still matters.";
+        notify(deps, &w.message, text).await;
+    }
+    {
+        let _guard = deps.locks.guard(&lock(key)).await;
+        let mut pair = read(deps, key).await?;
+        pair.waiting.clear();
+        write(deps, key, &pair).await?;
+    }
+    let other = waiting.iter().find(|w| w.question_id != entry.question_id);
+    if let Some(other) = other {
+        withdraw(deps, &other.to, &other.question_id).await;
+    }
+    Ok(delivered)
+}
+
+async fn decline(deps: &Deps, entry: &Entry, from: &str, key: &str) -> Result<bool, HarnessError> {
+    let pair = read(deps, key).await?;
+    let Some(first) = (pair.waiting.iter()).find(|w| w.question_id == entry.question_id) else {
         return Ok(false);
     };
     let title = deps.session().await.summary(&entry.session_id).await;
@@ -371,16 +384,18 @@ async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessEr
          another way.",
         title.as_deref().unwrap_or("another conversation")
     );
+    let told = notify(deps, &first.message, &text).await;
+    // What came behind it meanwhile shares the answer.
+    let _guard = deps.locks.guard(&lock(key)).await;
+    let mut pair = read(deps, key).await?;
+    pair.waiting.retain(|w| w.question_id != entry.question_id);
     pair.declined.retain(|no| no.from != from);
-    write(deps, &key, &pair).await?;
-    // Told first: the turn that hears it is the one that may not insist.
-    if let Some(turn_id) = notify(deps, &first.message, &text).await {
-        pair.declined.push(Declined {
-            from: from.to_string(),
-            turn_id,
-        });
-        write(deps, &key, &pair).await?;
-    }
+    // The turn that hears it is the one that may not insist.
+    pair.declined.extend(told.map(|turn_id| Declined {
+        from: from.to_string(),
+        turn_id,
+    }));
+    write(deps, key, &pair).await?;
     Ok(true)
 }
 
@@ -391,11 +406,15 @@ fn sender_of(entry: &Entry) -> Option<&str> {
 /// Tell the chat that wrote what became of it; the turn that reads it.
 async fn notify(deps: &Deps, message: &Message, text: &str) -> Option<String> {
     let to = message.sender.session_id()?;
+    let entry_id = format!("e_{}_told", message.id);
+    if super::has(deps, to, &entry_id).await.unwrap_or(false) {
+        return None;
+    }
     let sent = Box::pin(crate::functions::send::inject_from(
         deps,
         to,
         AgentMessage::user_text(format!("[notification] {text}")),
-        Some(&format!("e_{}_told", message.id)),
+        Some(&entry_id),
         Marks {
             origin: Some(&json!({ "notification": true })),
             at_once: true,
@@ -424,8 +443,31 @@ async fn withdraw(deps: &Deps, session_id: &str, question_id: &str) {
     }
 }
 
-/// A chat was deleted: what it had with others goes, and a card that asks
-/// about its messages.
+/// What the harness hands an agent of its own without the text of the messages
+/// that wait for the person: the entries that show them, and the cards. An
+/// agent that lists its open questions does not read one by accident.
+pub fn keep_from_agents(function_id: &str, answer: &mut Value) {
+    if function_id == crate::ask_store::LIST_ID {
+        let entries = answer.get_mut("entries").and_then(Value::as_array_mut);
+        for entry in entries.into_iter().flatten() {
+            if entry["deliver_to"] == DELIVER_TO
+                && let Some(held) = entry.get_mut("held_message").and_then(Value::as_object_mut)
+            {
+                held.remove("body");
+            }
+        }
+    } else if function_id.starts_with("session::") {
+        if let Some(items) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+            items.retain(|item| !is_person_only(item));
+        }
+        if is_person_only(&answer["entry"]) {
+            answer["entry"] = Value::Null;
+        }
+    }
+}
+
+/// A chat was deleted: what it had with others goes, with the cards that ask
+/// about its messages, and who waits for an answer from it is told.
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
@@ -440,11 +482,20 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             continue;
         }
         let key = key(one, other);
-        let _guard = deps.locks.guard(&lock(&key)).await;
-        for w in pair.waiting.iter().filter(|w| w.to != session_id) {
-            withdraw(deps, &w.to, &w.question_id).await;
+        let waiting = {
+            let _guard = deps.locks.guard(&lock(&key)).await;
+            let pair = read(deps, &key).await?;
+            state_delete(&deps.iii, SCOPE, &key, timeout).await?;
+            pair.waiting
+        };
+        for w in waiting {
+            if w.to == session_id {
+                let text = "The chat you wrote to was deleted before the person answered: your message was not delivered.";
+                notify(deps, &w.message, text).await;
+            } else {
+                withdraw(deps, &w.to, &w.question_id).await;
+            }
         }
-        state_delete(&deps.iii, SCOPE, &key, timeout).await?;
     }
     Ok(())
 }

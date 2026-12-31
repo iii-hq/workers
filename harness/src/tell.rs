@@ -306,8 +306,8 @@ async fn route(
         ));
     }
     let (from_free, to_free) = (
-        chat::runs_without_asking(deps, &from.chat).await,
-        chat::runs_without_asking(deps, to).await,
+        chat::runs_without_asking(deps, &from.chat, false).await,
+        chat::runs_without_asking(deps, to, true).await,
     );
     let Some(why) = chat::asks(&from.chat, to, from_free, to_free) else {
         let state = deliver(deps, &to.session_id, &message, "direct", None).await?;
@@ -316,7 +316,19 @@ async fn route(
     held::hold(deps, from, to, message, why).await
 }
 
-/// Give `message` to the chat `to`. The same message twice arrives once.
+/// Whether the chat `to` has the entry already, or waits to read it: the
+/// answer that sends it is carried out again after a restart.
+pub(crate) async fn has(deps: &Deps, to: &str, entry_id: &str) -> Result<bool, HarnessError> {
+    if deps.session().await.entry(to, entry_id).await?.is_some() {
+        return Ok(true);
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let queued = crate::state::list_queued(&deps.iii, to, timeout).await?;
+    Ok(queued.iter().any(|row| row.entry_id == entry_id))
+}
+
+/// Give `message` to the chat `to`. One the person let through (`question_id`)
+/// arrives once, however often its answer is carried out.
 pub(crate) async fn deliver(
     deps: &Deps,
     to: &str,
@@ -334,6 +346,10 @@ pub(crate) async fn deliver(
     if let Some(question_id) = question_id {
         peer["question_id"] = json!(question_id);
     }
+    let entry_id = format!("e_{}", message.id);
+    if question_id.is_some() && has(deps, to, &entry_id).await? {
+        return Ok(State::Started);
+    }
     let origin = json!({ "notification": true, "peer_message": peer });
     let text = format!(
         "[notification] Message from {}\n\n{}",
@@ -343,7 +359,7 @@ pub(crate) async fn deliver(
         deps,
         to,
         AgentMessage::user_text(text),
-        Some(&format!("e_{}", message.id)),
+        Some(&entry_id),
         Marks {
             origin: Some(&origin),
             sender: Some(&message.sender),

@@ -1366,7 +1366,16 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, marks).await?;
+    let mut written = append_user(deps, &record.session_id, message, entry_id, marks).await;
+    if marks.at_once && written.is_err() {
+        // Its agent sends it again when told it failed, and this one has it.
+        written = append_user(deps, &record.session_id, message, entry_id, marks).await;
+        if let Err(error) = &written {
+            tracing::error!(session_id = %record.session_id, entry_id, %error, "an agent read a message the transcript does not show");
+            written = Ok(());
+        }
+    }
+    written?;
     if said {
         crate::said::told(deps, &record.session_id).await;
     }

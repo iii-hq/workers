@@ -85,6 +85,13 @@ async fn answer(
     crate::ask_store::answer(&stack.deps, answer).await.unwrap()
 }
 
+async fn open_card(stack: &Stack) -> crate::ask_store::Entry {
+    let mut open = cards(stack).await;
+    open.retain(|card| card.is_open());
+    assert_eq!(open.len(), 1);
+    open.remove(0)
+}
+
 /// What was written in `chat` for its agent to read.
 fn agent_reads(stack: &Stack, chat: &str) -> Vec<Value> {
     let mut entries = stack.appended(chat);
@@ -206,7 +213,10 @@ async fn another_project_waits_for_the_person_once() {
         "nothing for the model to read"
     );
     let loaded = stack.deps.session().await.messages("docs", true).await;
-    assert!(!json!(format!("{loaded:?}")).to_string().contains("moved"));
+    assert!(!format!("{:?}", loaded.unwrap()).contains("moved"));
+    // Its own questions are what a chat waits for, not this one.
+    let own = crate::ask_store::open_count(&stack.deps, "docs").await;
+    assert_eq!(own.unwrap(), 0);
     let open = cards(&stack).await;
     let [card] = open.as_slice() else {
         panic!("one card: {open:?}")
@@ -293,10 +303,10 @@ async fn a_declined_message_is_told_and_not_sent_again_in_that_turn() {
     );
 }
 
-// Prevents: messages kept behind a card that is gone, which nobody could let
-// through any more.
+// Prevents: a sender that waits for good for an answer after the person closed
+// the question, or messages kept behind a card that is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_dismissed_card_takes_its_messages_and_the_next_one_asks_again() {
+async fn a_closed_card_is_a_no_and_a_withdrawn_one_takes_its_messages() {
     let stack = stack().await;
     works(&stack, "shop", "k1").await;
     tell(&stack, "shop", "docs", "First").await;
@@ -306,19 +316,145 @@ async fn a_dismissed_card_takes_its_messages_and_the_next_one_asks_again() {
     crate::ask_store::dismiss(&stack.deps, dismiss)
         .await
         .unwrap();
+    assert!(last(&stack, "shop").0.contains("declined your message"));
+    let again = tell(&stack, "shop", "docs", "Second").await;
+    assert_eq!(again.state, State::Refused);
 
-    let told = tell(&stack, "shop", "docs", "Second").await;
-    assert_eq!(told.state, State::WaitingForPerson, "{told:?}");
-
-    let open: Vec<_> = cards(&stack)
+    ends(&stack, "shop").await;
+    works(&stack, "shop", "k2").await;
+    tell(&stack, "shop", "docs", "Third").await;
+    let open = open_card(&stack).await;
+    let withdraw = json!({ "session_id": "docs", "question_id": open.question_id });
+    crate::ask_store::withdraw(&stack.deps, serde_json::from_value(withdraw).unwrap())
         .await
-        .into_iter()
-        .filter(|c| c.is_open())
-        .collect();
-    assert_eq!(open.len(), 1);
-    answer(&stack, &open[0], "Deliver").await;
+        .unwrap();
+    let told = tell(&stack, "shop", "docs", "Fourth").await;
+    assert_eq!(told.state, State::WaitingForPerson, "{told:?}");
+    answer(&stack, &open_card(&stack).await, "Deliver").await;
     assert_eq!(agent_reads(&stack, "docs").len(), 1);
-    assert!(last(&stack, "docs").0.ends_with("Second"));
+    assert!(last(&stack, "docs").0.ends_with("Fourth"));
+}
+
+// Prevents: a message lost between the person's yes and its delivery, because
+// another one came in that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_comes_while_the_answer_is_carried_out_shares_it() {
+    for (choice, arrive) in [("Deliver", 2), ("Decline", 0)] {
+        let stack = stack().await;
+        works(&stack, "shop", "k1").await;
+        tell(&stack, "shop", "docs", "First").await;
+        let mut card = cards(&stack).await.remove(0);
+        let before = json!(card);
+        card.state = AskState::Answering;
+        let answers = json!([{ "header": "Message", "choice": choice }]);
+        card.answers = serde_json::from_value(answers).unwrap();
+        {
+            let mut data = stack.data.lock().unwrap();
+            let rows = data.state.values_mut();
+            *rows.into_iter().find(|row| **row == before).unwrap() = json!(card);
+        }
+
+        let told = tell(&stack, "shop", "docs", "Second").await;
+
+        assert_eq!(told.state, State::WaitingForPerson);
+        assert_eq!(cards(&stack).await.len(), 1);
+        assert!(held::answered(&stack.deps, &card).await.unwrap());
+        assert_eq!(agent_reads(&stack, "docs").len(), arrive, "{choice}");
+        let pair = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+        assert!(pair.waiting.is_empty(), "{pair:?}");
+    }
+}
+
+// Prevents: a yes that is lost because the state worker did not answer, and a
+// message its agent reads twice because the answer was carried out again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_is_carried_out_again_until_it_is_done_and_arrives_once() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    tell(&stack, "shop", "docs", "The price page moved").await;
+    let card = cards(&stack).await.remove(0);
+    let waiting = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+    stack.data.lock().unwrap().fail_scope = Some(held::SCOPE);
+
+    let answer = json!({ "session_id": "docs", "question_id": card.question_id,
+        "answers": [{ "header": "Message", "choice": "Deliver" }], "by": { "channel": "chat" } });
+    let answer = serde_json::from_value(answer).unwrap();
+    let _ = crate::ask_store::answer(&stack.deps, answer).await;
+
+    assert_eq!(cards(&stack).await[0].state, AskState::Answering);
+    assert!(agent_reads(&stack, "docs").is_empty());
+    stack.data.lock().unwrap().fail_scope = None;
+    for _ in 0..100 {
+        if cards(&stack).await[0].state == AskState::Answered {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let card = cards(&stack).await.remove(0);
+    assert_eq!(card.outcome, Some(crate::ask_store::Outcome::Answered));
+    assert_eq!(stack.calls(TURN).len(), 2);
+
+    // A restart before the last write: the message was given already.
+    {
+        let mut data = stack.data.lock().unwrap();
+        let pair = json!({ "allowed": true, "chats": waiting.chats, "waiting": waiting.waiting });
+        let key = (held::SCOPE.to_string(), "docs|shop".to_string());
+        assert!(data.state.insert(key, pair).is_some());
+    }
+    ends(&stack, "docs").await;
+    assert!(held::answered(&stack.deps, &card).await.unwrap());
+    assert_eq!(stack.calls(TURN).len(), 2);
+    assert!(stack.calls(STEER).is_empty());
+}
+
+// Prevents: an agent that reads a held message by listing its questions, its
+// chat, or the harness's state.
+#[test]
+fn what_an_agent_lists_has_no_text_of_a_held_message() {
+    assert!(crate::state::is_binding_scope(held::SCOPE));
+    let mut asks = json!({ "entries": [
+        { "deliver_to": "harness::tell", "held_message": { "body": "secret", "sender": {} } },
+        { "deliver_to": "claude-code", "held_message": { "body": "its own" } },
+        { "questions": [] },
+    ] });
+    held::keep_from_agents("harness::ask::list", &mut asks);
+    assert_eq!(
+        asks,
+        json!({ "entries": [
+            { "deliver_to": "harness::tell", "held_message": { "sender": {} } },
+            { "deliver_to": "claude-code", "held_message": { "body": "its own" } },
+            { "questions": [] },
+        ] })
+    );
+    let shown = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+    let said = json!({ "entry_id": "e_2" });
+    for function in ["session::messages", "session::messages-tail"] {
+        let mut page = json!({ "messages": [shown, said] });
+        held::keep_from_agents(function, &mut page);
+        assert_eq!(page, json!({ "messages": [said] }));
+    }
+    let mut one = json!({ "entry": shown });
+    held::keep_from_agents("session::get-message", &mut one);
+    assert_eq!(one, json!({ "entry": null }));
+    for mut other in [json!("text"), json!(null), json!([1])] {
+        let before = other.clone();
+        held::keep_from_agents("session::messages", &mut other);
+        held::keep_from_agents("harness::ask::list", &mut other);
+        assert_eq!(other, before);
+    }
+}
+
+// Prevents: an agent told that a message failed, so that it sends it again to
+// one that has read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_in_a_turn_is_delivered_though_the_chat_can_not_be_written() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "api", "k2").await;
+    stack.data.lock().unwrap().fail_append = true;
+    let told = tell(&stack, "shop", "api", "In cents?").await;
+    assert_eq!(told.state, State::ReadNext, "{told:?}");
+    assert_eq!(stack.calls(STEER).len(), 1);
 }
 
 // Prevents: a person asked to let through a message they can't read.
@@ -363,10 +499,19 @@ async fn a_chat_that_asks_nobody_is_reached_only_with_the_persons_yes() {
 async fn a_long_message_is_cut_on_the_card_and_whole_when_delivered() {
     let stack = stack().await;
     works(&stack, "shop", "k1").await;
+    // A short first line does not hide a long second one.
+    let payload = format!("hi\n{}", "y".repeat(9_000));
+    tell(&stack, "shop", "docs", &payload).await;
+    let card = cards(&stack).await.remove(0);
+    let body = card.card.held_message.as_ref().unwrap()["body"].clone();
+    assert_eq!(body.as_str().unwrap().len(), 6_000);
+    answer(&stack, &card, "Decline").await;
+    ends(&stack, "shop").await;
+    works(&stack, "shop", "k2").await;
     let long = "a \"quoted\" line\u{e9}\n".repeat(1_000);
     let long = long.trim();
     tell(&stack, "shop", "docs", long).await;
-    let card = cards(&stack).await.remove(0);
+    let card = open_card(&stack).await;
     card.card.validate().unwrap();
     let held = card.card.held_message.as_ref().unwrap();
     assert_eq!(
@@ -461,15 +606,28 @@ async fn peers_are_the_projects_chats_and_the_others_when_asked() {
 // messages.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_chat_leaves_no_message_behind() {
-    let stack = stack().await;
-    works(&stack, "shop", "k1").await;
-    tell(&stack, "shop", "docs", "First").await;
+    let deleted = |id: &str| {
+        serde_json::from_value::<crate::functions::on_session_deleted::SessionDeletedEvent>(
+            json!({ "session_id": id }),
+        )
+        .unwrap()
+    };
+    for (gone, state) in [("shop", AskState::Withdrawn), ("docs", AskState::Open)] {
+        let stack = stack().await;
+        works(&stack, "shop", "k1").await;
+        tell(&stack, "shop", "docs", "First").await;
 
-    held::forget(&stack.deps, "shop").await.unwrap();
+        crate::functions::on_session_deleted::handle(&stack.deps, deleted(gone))
+            .await
+            .unwrap();
 
-    assert_eq!(cards(&stack).await[0].state, AskState::Withdrawn);
-    assert_eq!(
-        held::pair(&stack.deps, "docs", "shop").await.unwrap(),
-        Default::default()
-    );
+        let left = cards(&stack).await;
+        assert!(left.iter().all(|card| card.state == state), "{left:?}");
+        let pair = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+        assert_eq!(pair, Default::default());
+        if gone == "docs" {
+            let (text, _) = last(&stack, "shop");
+            assert!(text.contains("was deleted"), "{text}");
+        }
+    }
 }
