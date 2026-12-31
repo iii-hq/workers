@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::functions::{About, Spec};
-use crate::worker::Worker;
+use crate::worker::{App, Worker};
 
 pub const ON_CHANGE: &str = "widgets::on-change";
 
@@ -23,7 +23,7 @@ const ABOUT: About = About {
     title: "A widget changed",
     says: "One call each time a widget is written or removed. Observe it and filter on input.widget_id or \
 input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, \
-with args { draws }. Private: only the widgets worker calls it.",
+with args { draws, pages }. Private: only the widgets worker calls it.",
     agents: false,
 };
 
@@ -43,6 +43,9 @@ pub struct Watching {
     /// The latest catalogue of `@iii-dev/native-ui` that it draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draws: Option<u32>,
+    /// It opens a widget as a page, beside its conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages: bool,
 }
 
 /// The harness observes for an agent, and for what an agent wrote. Neither has
@@ -61,7 +64,8 @@ impl AddedHook for Apps {
         }
         let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();
         if let Some(draws) = watching.draws {
-            self.0.app_came(observer.id(), draws);
+            let pages = watching.pages;
+            self.0.app_came(observer.id(), App { draws, pages });
         }
         Ok(())
     }

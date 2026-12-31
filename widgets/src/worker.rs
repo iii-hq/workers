@@ -41,7 +41,7 @@ pub struct Worker {
     changes: broadcast::Sender<Changed>,
     /// The apps on the engine that draw widgets, by their observer, and the
     /// catalogue each draws.
-    apps: Mutex<HashMap<String, u32>>,
+    apps: Mutex<HashMap<String, App>>,
     /// When a harness that keeps agents out was last there.
     kept_out: Mutex<Option<Instant>>,
 }
@@ -98,6 +98,22 @@ pub struct Open {
     pub can: Vec<Can>,
 }
 
+/// An app that draws widgets, as it says of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct App {
+    /// Up to which catalogue.
+    pub draws: u32,
+    /// It opens a widget as a page too.
+    pub pages: bool,
+}
+
+impl App {
+    /// It draws what is written now.
+    fn is_new(self) -> bool {
+        self.draws >= TABLE.catalog
+    }
+}
+
 impl Worker {
     pub fn new(folder: PathBuf, compiler: Compiler, others: Arc<dyn Others>) -> Res<Arc<Self>> {
         Ok(Arc::new(Self {
@@ -141,13 +157,13 @@ yours: update it (`iii call compose::update worker=harness`)"
         Err(refuse(codes::HARNESS_OUTDATED, why))
     }
 
-    fn apps(&self) -> MutexGuard<'_, HashMap<String, u32>> {
+    fn apps(&self) -> MutexGuard<'_, HashMap<String, App>> {
         self.apps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An app that draws widgets of the catalogue `draws` is on the engine.
-    pub fn app_came(&self, observer: &str, draws: u32) {
-        self.apps().insert(observer.to_string(), draws);
+    /// `app` is on the engine.
+    pub fn app_came(&self, observer: &str, app: App) {
+        self.apps().insert(observer.to_string(), app);
     }
 
     pub fn app_left(&self, observer: &str) {
@@ -156,7 +172,7 @@ yours: update it (`iii call compose::update worker=harness`)"
 
     /// An app that draws what is written now is on the engine.
     pub fn is_seen(&self) -> bool {
-        self.apps().values().any(|draws| *draws >= TABLE.catalog)
+        self.apps().values().any(|app| app.is_new())
     }
 
     /// What an agent is told when the apps that are here can't draw what it wrote.
@@ -166,6 +182,23 @@ yours: update it (`iii call compose::update worker=harness`)"
         (!self.apps().is_empty() && !self.is_seen()).then(|| {
             "the iii app that is connected is too old to draw this widget, and shows its `text`: say in your answer \
 what the person needs to know."
+                .to_string()
+        })
+    }
+
+    /// The same, when it wrote a page and none of them has pages.
+    fn no_page(&self, draft: &Draft) -> Option<String> {
+        let page = draft.places.contains(&Place::Page);
+        let (none, any) = {
+            let apps = self.apps();
+            (
+                apps.is_empty(),
+                apps.values().any(|app| app.is_new() && app.pages),
+            )
+        };
+        (page && !none && !any).then(|| {
+            "the iii app that is connected can't open a page, and the person sees nothing of this one there. Unless \
+they asked for a page, write it again with `places: [\"message\"]`."
                 .to_string()
         })
     }
@@ -221,7 +254,7 @@ what the person needs to know."
         let warnings = warnings.iter().take(MISTAKES);
         let mut warnings: Vec<String> = warnings.map(|one| one.say(&draft.source)).collect();
         warnings.extend(self.heard(&draft).await?);
-        warnings.extend(self.too_new());
+        warnings.extend(self.too_new().or_else(|| self.no_page(&draft)));
         let draft = Draft { code, ..draft };
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
         let Wrote { widget, gone } = wrote;
