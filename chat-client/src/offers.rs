@@ -20,8 +20,6 @@ use crate::store::Store;
 pub const YOUR_AGENT: &str = "Your agent";
 /// So many may wait in one place. An agent that goes on and on does not bury what the person has to read.
 const WAITING: usize = 5;
-/// Of so many chats it is known which message they were given.
-const GIVEN: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Held {
@@ -97,9 +95,9 @@ impl Store {
             .map(|n| n > 0)
     }
 
-    /// Takes away what answers a message that is gone, and which chat was given it. Answers where that was.
+    /// Takes away what answers a message that is gone. Answers where that was. The chat that was given it stays known: it
+    /// has read the message, and offers nothing any more.
     pub(crate) fn drop_answers(&self, message: &str) -> Res<Vec<(String, Option<String>)>> {
-        self.run("DELETE FROM given WHERE message = ?1", [message])?;
         self.rows(
             "DELETE FROM offers WHERE thread = ?1 OR message = ?1 RETURNING conversation, thread",
             [message],
@@ -124,23 +122,20 @@ impl Store {
 }
 
 impl Session {
-    /// Remembers which message a chat of the harness is given, before it is. The oldest ones are forgotten.
+    /// Remembers which message a chat of the harness is given, before it is, and for good: the chat may go on whenever
+    /// somebody writes in it, and could offer its words anywhere if this was forgotten.
     pub fn gives(&self, session: &str, given: &Given) -> Res<()> {
-        let core = self.core();
-        core.store.run(
-            "INSERT OR REPLACE INTO given (session, conversation, message, agent, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                session,
-                given.conversation,
-                given.message,
-                given.agent,
-                self.now()
-            ],
-        )?;
-        core.store
+        self.core()
+            .store
             .run(
-                "DELETE FROM given WHERE session IN (SELECT session FROM given ORDER BY at DESC LIMIT -1 OFFSET ?1)",
-                [GIVEN],
+                "INSERT OR REPLACE INTO given (session, conversation, message, agent, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    session,
+                    given.conversation,
+                    given.message,
+                    given.agent,
+                    self.now()
+                ],
             )
             .map(drop)
     }
@@ -185,6 +180,17 @@ impl Session {
                 return Err(ChatError::new(
                     "NOT_ALLOWED",
                     "This chat was given a message of another conversation. Offer the answer there.",
+                ));
+            }
+            if let Some(given) = &given
+                && core
+                    .store
+                    .message(&given.message)?
+                    .is_none_or(|m| m.deleted)
+            {
+                return Err(ChatError::new(
+                    "NOT_FOUND",
+                    "The message this chat was given was deleted. Nothing answers it any more.",
                 ));
             }
             if let Some(root) = &thread {

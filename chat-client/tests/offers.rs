@@ -104,7 +104,27 @@ async fn what_answers_a_message_goes_with_it() {
     assert!(waits(&ana, &private, None).is_empty());
     assert!(waits(&ana, &private, Some(&asked)).is_empty());
     assert_eq!(waits(&ana, &private, Some(&other)).len(), 1);
-    assert_eq!(ana.count("SELECT count(*) FROM given"), 0);
+}
+
+#[tokio::test]
+async fn a_chat_has_read_its_message_also_when_that_is_gone() {
+    let (ana, bia, private) = team().await;
+    let asked = bia.say(&private, "When does it ship?").await;
+    let stays = bia.say(&private, "And the notes?").await;
+    ana.hear().await;
+    give(&ana, "chat-1", &private, &asked);
+    // So many others after it.
+    for n in 0..600 {
+        give(&ana, &format!("chat-other-{n}"), &private, &stays);
+    }
+    let refused = |place: &str| offer(&ana, place, None, "On the 14th.", Some("chat-1"));
+    assert_eq!(refused(&ana.general()).unwrap_err().code, "NOT_ALLOWED");
+    bia.session.delete(&asked).unwrap();
+    bia.session.send_waiting().await.unwrap();
+    ana.hear().await;
+    assert_eq!(refused(&ana.general()).unwrap_err().code, "NOT_ALLOWED");
+    assert_eq!(refused(&private).unwrap_err().code, "NOT_FOUND");
+    offer(&ana, &private, None, "Here.", Some("chat-other-1")).unwrap();
 }
 
 #[tokio::test]
