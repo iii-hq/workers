@@ -140,8 +140,6 @@ impl IntoResponse for Failure {
 
 /// The ADE's iii Cloud account.
 pub struct Cloud {
-    /// Its console, where a person opens a project.
-    url: String,
     api: String,
     http: reqwest::Client,
     file: PathBuf,
@@ -153,10 +151,8 @@ impl Cloud {
     /// The account for `cloud_url` (its API is `<cloud_url>/api/v1`), kept in `file`.
     pub fn new(cloud_url: &str, file: PathBuf, device_name: String) -> Arc<Self> {
         let session = read_session(&file);
-        let url = cloud_url.trim_end_matches('/').to_string();
         Arc::new(Self {
-            api: format!("{url}/api/v1"),
-            url,
+            api: format!("{}/api/v1", cloud_url.trim_end_matches('/')),
             http: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
@@ -202,7 +198,6 @@ impl Cloud {
         match &inner.session {
             Some(s) => json!({
                 "signed_in": true,
-                "cloud_url": self.url,
                 "user": s.user,
                 "teams": s.teams,
                 "team_id": s.team_id,
@@ -805,9 +800,9 @@ async fn sizes_handler(
     }
 }
 
-/// The team's projects with their environments (`projects.summary`). They are
-/// apps on iii Cloud, not engines: the page links to them there. `1h` is the
-/// shortest traffic the summary reads, which the page doesn't show.
+/// The team's projects with their environments (`projects.summary`). iii Cloud
+/// gives no address for their engines, so the page can't connect to one. `1h`
+/// is the shortest traffic the summary reads, which the page doesn't show.
 async fn projects_handler(
     State(state): State<AppState>,
     headers: HeaderMap,

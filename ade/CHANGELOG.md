@@ -10,8 +10,7 @@
   its conversations only.
 - **Add engine shows your iii Cloud projects too.** It listed only the account's computers, so a
   team's projects looked lost. Projects now have their own list under Computers, each with its
-  environments and what they are doing. A project is a deployed app and not an engine, so View opens
-  it in iii Cloud.
+  environments and what they are doing, and it says that you can't connect to a project's engine yet.
 - **An agent settles where a worker's new page opens before it writes one.** The iii app doesn't show
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native

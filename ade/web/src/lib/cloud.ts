@@ -34,8 +34,6 @@ export interface CloudSignIn {
 
 export interface CloudSession {
   signed_in: boolean
-  /** iii Cloud's own console, such as `https://cloud.iii.dev`. */
-  cloud_url?: string
   user?: CloudUser
   teams?: CloudTeam[]
   team_id?: string | null
@@ -74,12 +72,10 @@ export interface CloudEnvironment {
   current?: unknown
 }
 
-/** An app deployed on iii Cloud. It is not an engine: it opens there. */
+/** An app deployed on iii Cloud, which gives no address for its engine. */
 export interface CloudProject {
   id: string
   name: string
-  /** Its part of a console address, `/<team>/<project>/<environment>`. */
-  endpoint_slug: string
   environments: CloudEnvironment[]
 }
 
@@ -334,22 +330,6 @@ export function environmentStateLabel(e: CloudEnvironment): string {
     default:
       return e.status
   }
-}
-
-/**
- * Where iii Cloud shows a project: its first environment, or the team's
- * Projects page while it has none (a project alone has no page there).
- */
-export function projectUrl(
-  cloudUrl: string,
-  teamSlug: string,
-  p: CloudProject,
-): string {
-  const [first] = projectEnvironments(p)
-  const path = first
-    ? [teamSlug, p.endpoint_slug, first.name]
-    : [teamSlug, 'projects']
-  return `${cloudUrl}/${path.map(encodeURIComponent).join('/')}`
 }
 
 /** The host a person knows the computer by, `<name>.iii.cloud`. */

@@ -280,8 +280,6 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
     }
     assert_eq!(session["signed_in"], true, "{session}");
     assert_eq!(session["team_id"], "team1");
-    // Where the page's links to a project go.
-    assert_eq!(session["cloud_url"], format!("http://{cloud}"));
     assert_eq!(session["user"]["name"], "Ada");
     assert!(
         !session.to_string().contains(TOKEN),

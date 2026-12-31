@@ -1,52 +1,41 @@
-import { ExternalLink, Globe } from '@iii-workers/icons'
+import { Globe } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { buttonVariants } from '@/components/shadcn/button'
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import {
   type CloudProject,
   cloud,
   environmentStateLabel,
   projectEnvironments,
-  projectUrl,
 } from '@/lib/cloud'
-import { cn } from '@/lib/utils'
 import { cloudErrorText, PanelAlert } from './PanelAlert'
 
 /**
- * The team's projects, under its computers. A project is an app deployed on
- * iii Cloud, with no engine address to connect to, so each one links to its
- * page there. Without this list, a person who signs in to find a project
- * sees only computers and takes the rest for lost.
+ * The team's projects, under its computers. iii Cloud keeps a project's
+ * engine private and gives no address for it, so a row has no action yet:
+ * it says the project is there, and the line above says why it can't be added.
  */
-export function CloudProjects({
-  teamId,
-  teamSlug,
-  cloudUrl,
-}: {
-  teamId: string
-  teamSlug?: string
-  cloudUrl?: string
-}) {
+export function CloudProjects({ teamId }: { teamId: string }) {
   const id = useId()
   const [projects, setProjects] = useState<CloudProject[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const mounted = useRef(true)
+  // Only the newest read counts; closing the panel makes every one old.
+  const newest = useRef(0)
 
   const read = useCallback(async () => {
+    const mine = ++newest.current
     setError(null)
     try {
       const found = await cloud.projects(teamId)
-      if (mounted.current) setProjects(found)
+      if (newest.current === mine) setProjects(found)
     } catch (e) {
-      if (mounted.current) setError(cloudErrorText(e))
+      if (newest.current === mine) setError(cloudErrorText(e))
     }
   }, [teamId])
 
   useEffect(() => {
-    mounted.current = true
     void read()
     return () => {
-      mounted.current = false
+      newest.current++
     }
   }, [read])
 
@@ -60,9 +49,11 @@ export function CloudProjects({
         <h3 id={id} className="text-body font-medium text-ink">
           Projects
         </h3>
-        <p className="text-xs text-ink-faint text-pretty">
-          Deployed apps. They open in iii Cloud, not as an engine.
-        </p>
+        {projects?.length ? (
+          <p className="text-xs text-ink-faint text-pretty">
+            You can’t connect to a project’s engine yet.
+          </p>
+        ) : null}
       </div>
       {error ? (
         <PanelAlert message={error} onRetry={() => void read()} />
@@ -90,20 +81,6 @@ export function CloudProjects({
                     .join(' · ') || 'No environments yet'}
                 </span>
               </span>
-              {cloudUrl && teamSlug ? (
-                <a
-                  href={projectUrl(cloudUrl, teamSlug, p)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`View ${p.name} in iii Cloud`}
-                  className={cn(
-                    buttonVariants({ variant: 'secondary', size: 'sm' }),
-                  )}
-                >
-                  <ExternalLink aria-hidden className="size-4" />
-                  View
-                </a>
-              ) : null}
             </li>
           ))}
         </ul>

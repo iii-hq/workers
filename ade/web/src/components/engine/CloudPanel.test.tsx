@@ -336,7 +336,6 @@ describe('CloudPanel', () => {
 
   const signedIn = (team_id = 't1') => ({
     signed_in: true,
-    cloud_url: 'https://cloud.iii.dev',
     teams: [
       { id: 't1', name: 'Acme', slug: 'acme' },
       { id: 't2', name: 'Ada', slug: 'ada', personal: true },
@@ -344,7 +343,7 @@ describe('CloudPanel', () => {
     team_id,
   })
 
-  it('lists the projects beside the computers, each a link to iii Cloud', async () => {
+  it('lists the projects beside the computers, with nothing that leaves the dialog', async () => {
     routes = {
       'GET /cloud/session': () => signedIn(),
       'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
@@ -353,7 +352,6 @@ describe('CloudPanel', () => {
           {
             id: 'p1',
             name: 'Registry',
-            endpoint_slug: 'registry',
             environments: [
               { id: 'e1', name: 'dev', status: 'active', current: null },
               {
@@ -366,7 +364,7 @@ describe('CloudPanel', () => {
               { id: 'e3', name: 'old', status: 'stopped', current: null },
             ],
           },
-          { id: 'p2', name: 'Blank', endpoint_slug: 'blank', environments: [] },
+          { id: 'p2', name: 'Blank', environments: [] },
         ],
       }),
     }
@@ -378,21 +376,12 @@ describe('CloudPanel', () => {
       'production: Running · dev: Nothing is live · old: Stopped',
     )
     expect(rows[1]?.textContent).toContain('No environments yet')
-    const links = rows.map((r) => r.querySelector('a'))
-    expect(links.map((a) => a?.getAttribute('href'))).toEqual([
-      'https://cloud.iii.dev/acme/registry/production',
-      'https://cloud.iii.dev/acme/projects',
-    ])
-    expect(links[0]?.getAttribute('aria-label')).toBe(
-      'View Registry in iii Cloud',
-    )
-    // A project is not an engine: nothing here switches this tab.
-    expect(switchEngine).not.toHaveBeenCalled()
+    expect(rows.some((r) => r.querySelector('a, button'))).toBe(false)
   })
 
   it('shows only the chosen account’s projects, also when the last one answers late', async () => {
     const project = (name: string) => ({
-      projects: [{ id: name, name, endpoint_slug: name, environments: [] }],
+      projects: [{ id: name, name, environments: [] }],
     })
     let answerLate: (r: Response) => void = () => undefined
     routes = {
@@ -424,9 +413,6 @@ describe('CloudPanel', () => {
     expect(rows.map((r) => r.getAttribute('data-cloud-project'))).toEqual([
       'ada-app',
     ])
-    expect(rows[0]?.querySelector('a')?.getAttribute('href')).toBe(
-      'https://cloud.iii.dev/ada/projects',
-    )
   })
 
   it('keeps the computers when the projects fail, and reads them again', async () => {

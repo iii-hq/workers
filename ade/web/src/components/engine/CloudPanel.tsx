@@ -74,7 +74,7 @@ function choiceOf(saved: SavedEngine): EngineChoice {
  * iii Cloud in the Add engine dialog, as the iii app has it: sign in with
  * a code approved at the cloud, then open one of the team's computers (a
  * Linux machine with iii on it) as this tab's engine, or make a new one.
- * The team's projects are listed too, as links: they are apps, not engines.
+ * The team's projects are listed too; iii Cloud can't connect to theirs yet.
  * The session stays with this ADE's worker; the page never holds it.
  */
 export function CloudPanel({ onDone }: { onDone: () => void }) {
@@ -589,12 +589,7 @@ function SignedIn({
       ) : null}
       {teamId ? (
         // Keyed by team: another account's projects never show under this one.
-        <CloudProjects
-          key={teamId}
-          teamId={teamId}
-          teamSlug={teams.find((t) => t.id === teamId)?.slug}
-          cloudUrl={session.cloud_url}
-        />
+        <CloudProjects key={teamId} teamId={teamId} />
       ) : null}
     </div>
   )
