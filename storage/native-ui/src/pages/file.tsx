@@ -28,7 +28,7 @@ import { endingOf, nameOf, shownAs, TEXT } from '../kinds'
 import { problemOf } from '../problem'
 import { textOf } from '../text'
 import { Notice, Trouble } from '../ui'
-import { Details } from './folder'
+import { Details } from './details'
 
 export function FilePage(props: { page: PageRef }) {
   const { bucket, key, etag } = props.page.params as { bucket: string; key: string; etag?: string }

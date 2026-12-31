@@ -36,6 +36,8 @@ export function useFolder(bucket: string, prefix: string) {
   const [failure, setFailure] = createSignal<Failure | null>(null)
   const [order, setOrder] = createSignal<Order>('name')
   const [selected, setSelected] = createSignal<string | null>(null)
+  const [seen, setSeen] = createSignal(0)
+  const [slow, setSlow] = createSignal(false)
   let folders: string[] = []
   let entries: Entry[] = []
   let files = new Map<string, Stored>()
@@ -60,7 +62,7 @@ export function useFolder(bucket: string, prefix: string) {
         folder: true,
         size: '',
         at: null,
-        selected: false,
+        selected: p === now,
       })),
       ...entries.map(({ file, at }) => ({
         key: file.key,
@@ -79,6 +81,9 @@ export function useFolder(bucket: string, prefix: string) {
     const all = { folders: [] as string[], entries: [] as Entry[] }
     let cursor: string | null = null
     setReading(true)
+    setSeen(0)
+    // The first look at a folder of thousands takes a second or two: a wait that long says what it is.
+    const patience = setTimeout(() => mine === turn && setSlow(true), 500)
     try {
       do {
         const page = await storage.list(bucket, prefix, cursor)
@@ -90,6 +95,7 @@ export function useFolder(bucket: string, prefix: string) {
           if (o.key.endsWith('/')) continue
           all.entries.push({ file: { ...o, bucket }, at: Date.parse(o.last_modified), as: sortable(nameOf(o.key)) })
         }
+        setSeen(all.entries.length)
         // The first thousand is on screen at once; the rest comes in one go when all of it is there.
         if (rows.items().length && cursor) continue
         folders = [...all.folders].sort((a, b) => (sortable(a) < sortable(b) ? -1 : 1))
@@ -108,7 +114,12 @@ export function useFolder(bucket: string, prefix: string) {
         setFailure(failureOf(why))
       })
     } finally {
-      if (mine === turn) setReading(false)
+      clearTimeout(patience)
+      if (mine === turn)
+        batch(() => {
+          setReading(false)
+          setSlow(false)
+        })
     }
   }
   void read()
@@ -117,6 +128,10 @@ export function useFolder(bucket: string, prefix: string) {
     rows,
     loading,
     reading,
+    /** It takes longer than a person waits without a word. */
+    slow,
+    /** How many files were read so far. */
+    seen,
     failure,
     order,
     selected,
@@ -129,9 +144,13 @@ export function useFolder(bucket: string, prefix: string) {
     },
     pick(key: string | null) {
       const before = selected()
-      if (before !== null) rows.update(before, { selected: false })
-      if (key !== null) rows.update(key, { selected: true })
+      const has = (k: string) => files.has(k) || folders.includes(k)
+      if (before === key) return
+      if (before !== null && has(before)) rows.update(before, { selected: false })
+      if (key !== null && has(key)) rows.update(key, { selected: true })
       setSelected(key)
     },
   }
 }
+
+export type Folder = ReturnType<typeof useFolder>

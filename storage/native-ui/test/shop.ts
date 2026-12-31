@@ -39,6 +39,8 @@ export interface Shop {
   fails: Record<string, { code: string; message?: string; stage?: string }>
   /** Until then no answer comes. */
   after?: Promise<void>
+  /** For a page of a folder after its first: what it waits for. */
+  later?: (cursor: number) => Promise<void> | undefined
   /** Until then no bytes of a file come. */
   gate?: Promise<void>
 }
@@ -90,7 +92,8 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
           }),
       }
     },
-    listObjects: ({ bucket, prefix, cursor, limit }: any) => {
+    listObjects: async ({ bucket, prefix, cursor, limit }: any) => {
+      await s.later?.(Number(cursor ?? 0))
       const inside = s.files
         .filter((f) => f.bucket === bucket && f.key.startsWith(prefix))
         .sort((a, b) => (a.key < b.key ? -1 : 1))
@@ -146,6 +149,8 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
       ]),
     ),
     ...options,
+    // A folder opens as a list: the columns have their own tests.
+    storage: { folders: 'list', ...options.storage },
     env: { ...WIDE, ...options.env },
   })
   return { h: host, s }

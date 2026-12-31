@@ -55,6 +55,13 @@ export const nameOf = (key: string) => {
 
 export const folderOf = (key: string) => key.slice(0, key.replace(/\/$/, '').lastIndexOf('/') + 1)
 
+/** The folders on the way to one, the bucket's root first: "a/b/" is "", "a/", "a/b/". */
+export const wayTo = (prefix: string): string[] => {
+  const way = ['']
+  for (let at = prefix.indexOf('/'); at >= 0; at = prefix.indexOf('/', at + 1)) way.push(prefix.slice(0, at + 1))
+  return way
+}
+
 export const endingOf = (name: string) => {
   const at = name.lastIndexOf('.')
   return at > 0 && at < name.length - 1 ? name.slice(at + 1).toLowerCase() : ''
