@@ -1,5 +1,5 @@
 import type { Attachment } from '@/types/chat'
-import { isDraftIn } from './unsent-elsewhere'
+import { isDraftIn, isLetter } from './unsent-elsewhere'
 
 const holds = (text: string, part: string) =>
   isDraftIn({ text: part, files: [] }, { text, files: [] })
@@ -15,7 +15,8 @@ export function joinTexts(before: string, here: string, there: string): string {
   const mine = before.trim()
   if (!here.trim() && mine && holds(there, before)) {
     const all = there.trim()
-    return all.startsWith(mine)
+    const isInFront = all.startsWith(mine) && !isLetter(all[mine.length])
+    return isInFront
       ? all.slice(mine.length).trim()
       : all.slice(0, -mine.length).trim()
   }
