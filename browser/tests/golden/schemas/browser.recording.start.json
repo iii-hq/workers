@@ -70,6 +70,17 @@
         "description": "Names it in every other browser::recording function.",
         "type": "string"
       },
+      "started_by": {
+        "description": "Who began it, as the worker knows them.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StartedBy"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "width": {
         "description": "The video's size in pixels, fixed by the first picture.",
         "type": "integer",
@@ -78,6 +89,26 @@
       }
     },
     "definitions": {
+      "Conversation": {
+        "description": "A conversation as a person knows it.",
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "description": "The one a person can open: for a sub-agent or a side chat, the one it is part of.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Not there when it has none, or none is known yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Format": {
         "description": "The two files a recording can be.",
         "oneOf": [
@@ -95,6 +126,36 @@
               "webm"
             ]
           }
+        ]
+      },
+      "StartedBy": {
+        "description": "Who began a recording, for the person who reads it.",
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "conversation": {
+            "description": "The agent's. Not there for a person, or when nothing names it.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/StarterKind"
+          }
+        }
+      },
+      "StarterKind": {
+        "type": "string",
+        "enum": [
+          "person",
+          "agent"
         ]
       }
     }

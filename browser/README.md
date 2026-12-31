@@ -598,6 +598,11 @@ as long as the recording did: 15 times a second the newest picture of the page
 is filmed again or anew, so a page that stands still takes its time too, and a
 busy machine loses repeated pictures, never seconds. There is no sound.
 
+- **Who began it.** `started_by` says so on every recording, in `start`, `stop`,
+  `list`, `get` and `browser::on-recording-changed`: `{ kind: "agent",
+  conversation: { id, name } }`, or `{ kind: "person" }` when one of the worker's
+  own screens did. The worker knows it from the call itself, as it knows [who has
+  a page](#who-has-a-page). `requested_by` is what the caller wrote there.
 - **Format.** `mp4` (H.264, the default, its index at the front so a player
   starts before the whole file came) or `webm` (VP9, which not every phone
   plays). `format` names it, or else the ending of `path`; a path that ends in
@@ -1293,7 +1298,7 @@ with `iii.observe`:
 | `browser::on-handoff-requested` | none; filter on `input.session_id` | An agent asked a human for a step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
 | `browser::on-handoff-resolved` | none; filter on `input.session_id` | What was asked for is over: done, no longer waited for (`timeout`), or gone with its tab or for another request (`cancelled`) | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
-| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
+| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", started_by?, timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)) | `{ session_id, rev, field, ack, refused? }` |
 | `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |

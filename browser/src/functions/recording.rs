@@ -12,10 +12,12 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::turn::Call;
 use super::{get_session, handler_err};
 use crate::recorder::encoder::Format;
 use crate::recorder::keep;
 use crate::recorder::library::{MAX_READ_BYTES, RecordingInfo};
+use crate::recorder::starter::StartedBy;
 use crate::session::Sessions;
 
 pub const RECORDING_START_ID: &str = "browser::recording::start";
@@ -76,6 +78,8 @@ pub struct RecordingStartOutput {
     /// The video's size in pixels, fixed by the first picture.
     pub width: u32,
     pub height: u32,
+    /// Who began it, as the worker knows them.
+    pub started_by: Option<StartedBy>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -201,9 +205,11 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
         RECORDING_START_ID,
-        RegisterFunction::new_async(move |req: RecordingStartInput| {
+        RegisterFunction::new_async(move |call: Call<RecordingStartInput>| {
             let sx = sx.clone();
             async move {
+                let caller = call.caller(|_| None);
+                let (_, req) = call.open();
                 let session = get_session(&sx, &req.session_id).await?;
                 let info = sx
                     .start_recording(
@@ -211,6 +217,7 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         req.format.as_deref(),
                         req.path.as_deref(),
                         req.requested_by,
+                        &sx.starter(&caller, &req.session_id),
                     )
                     .await
                     .map_err(handler_err)?;
@@ -221,6 +228,7 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     format: info.format,
                     width: info.width,
                     height: info.height,
+                    started_by: info.started_by,
                 })
             }
         })
@@ -234,7 +242,8 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let stopped = sx.stop_recording(&req.session_id).await;
-                let info = stopped.transpose().map_err(handler_err)?;
+                let mut info = stopped.transpose().map_err(handler_err)?;
+                sx.name_starters(info.as_mut_slice()).await;
                 Ok::<_, Error>(RecordingStopOutput {
                     ok: info.is_some(),
                     path: info.as_ref().map(|info| info.path.clone()),
@@ -253,19 +262,19 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingListInput| {
             let sx = sx.clone();
             async move {
-                on_disk(move || {
-                    let recordings = sx.recordings.list(req.session_id.as_deref());
-                    let total_bytes = recordings
-                        .iter()
-                        .filter(|info| info.in_worker && !info.missing)
-                        .map(|info| info.size_bytes)
-                        .sum();
-                    Ok(RecordingListOutput {
-                        recordings,
-                        total_bytes,
-                    })
+                let library = sx.recordings.clone();
+                let mut recordings =
+                    on_disk(move || Ok(library.list(req.session_id.as_deref()))).await?;
+                sx.name_starters(&mut recordings).await;
+                let total_bytes = recordings
+                    .iter()
+                    .filter(|info| info.in_worker && !info.missing)
+                    .map(|info| info.size_bytes)
+                    .sum();
+                Ok::<_, Error>(RecordingListOutput {
+                    recordings,
+                    total_bytes,
                 })
-                .await
             }
         })
         .description(RECORDING_LIST_DESC),
@@ -277,15 +286,19 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingGetInput| {
             let sx = sx.clone();
             async move {
-                on_disk(move || {
-                    let recording = sx.recordings.get(&req.recording_id)?;
-                    let poster =
-                        sx.recordings.poster(&req.recording_id).ok().map(|jpeg| {
-                            format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg))
-                        });
+                let library = sx.recordings.clone();
+                let mut found = on_disk(move || {
+                    let recording = library.get(&req.recording_id)?;
+                    let poster = library
+                        .poster(&req.recording_id)
+                        .ok()
+                        .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)));
                     Ok(RecordingGetOutput { recording, poster })
                 })
-                .await
+                .await?;
+                sx.name_starters(std::slice::from_mut(&mut found.recording))
+                    .await;
+                Ok::<_, Error>(found)
             }
         })
         .description(RECORDING_GET_DESC),

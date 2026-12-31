@@ -17,6 +17,7 @@ use browser::events::{Emitter, EventKind, EventSink};
 use browser::recorder::encoder::{Ffmpeg, Format, Size};
 use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
+use browser::recorder::starter::{StartedBy, StarterKind};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
 use chromiumoxide::cdp::browser_protocol::page::{EventScreencastFrame, ScreencastFrameMetadata};
@@ -192,6 +193,10 @@ fn plan(format: Format, path: Option<PathBuf>) -> Plan {
         url: "http://localhost:3000/orders".to_string(),
         incognito: false,
         requested_by: None,
+        started_by: StartedBy {
+            kind: StarterKind::Person,
+            conversation: None,
+        },
     }
 }
 

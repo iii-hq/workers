@@ -4,7 +4,8 @@
 //!   lasts as long as the recording did;
 //! - [`encoder`] is ffmpeg: the film while it is made, the video at the end;
 //! - [`library`] keeps the videos until somebody decides about them;
-//! - [`keep`] puts one in Storage.
+//! - [`keep`] puts one in Storage;
+//! - [`starter`] says who began one.
 //!
 //! A recording takes the pictures from the tab's own channel of frames, as
 //! any viewer does, and holds the screencast on while it lasts. It runs on
@@ -15,6 +16,7 @@ pub mod clock;
 pub mod encoder;
 pub mod keep;
 pub mod library;
+pub mod starter;
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,7 @@ use crate::events::RecordingChange;
 use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
 use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
+use starter::{StartedBy, Starter};
 
 /// The longest `requested_by` and title a record keeps.
 const LABEL_CHARS: usize = 200;
@@ -74,6 +77,8 @@ pub struct Plan {
     pub url: String,
     pub incognito: bool,
     pub requested_by: Option<String>,
+    /// Who began it, for whoever reads the recording.
+    pub started_by: StartedBy,
 }
 
 /// A recording under way. Dropping it stops it.
@@ -130,6 +135,7 @@ impl Recording {
             url: (!plan.incognito).then_some(plan.url),
             incognito: plan.incognito,
             requested_by: plan.requested_by.as_deref().and_then(label),
+            started_by: Some(plan.started_by),
             started_ms: now_ms(),
             ended_ms: None,
             duration_ms: 0,
@@ -164,7 +170,7 @@ impl Recording {
         let ffmpeg_pid = encoding.pid();
         let (stop, stopped) = watch::channel(None);
         let (done, outcome) = watch::channel(None);
-        library.changed(&id, &info.session_id, RecordingChange::Started);
+        library.changed(&info, RecordingChange::Started);
         library.follow(&info.session_id, outcome.clone());
         let keeper = library.clone();
         tokio::spawn(async move {
@@ -365,6 +371,7 @@ impl Sessions {
         format: Option<&str>,
         path: Option<&str>,
         requested_by: Option<String>,
+        by: &Starter,
     ) -> Result<RecordingInfo, String> {
         let path = path.map(|p| check_path(p, &self.recordings)).transpose()?;
         let format = Format::choose(format, path.as_deref())?;
@@ -407,6 +414,7 @@ impl Sessions {
             url: session.tab.url(),
             incognito: session.incognito,
             requested_by,
+            started_by: self.shown_starter(by),
         };
         let recording =
             Recording::start(self.recordings.clone(), ffmpeg, plan, frames, released).await;
@@ -419,6 +427,8 @@ impl Sessions {
         };
         let info = recording.info.clone();
         *slot = Some(recording);
+        drop(slot);
+        self.learn_starter(&info);
         Ok(info)
     }
 

@@ -23,6 +23,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
+use super::starter::StartedBy;
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
 use crate::session::now_ms;
@@ -102,6 +103,10 @@ pub struct RecordingInfo {
     /// Who asked for it, when the caller said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<String>,
+    /// Who began it, as the worker knows them. Absent for one of an older
+    /// worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
     pub started_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<i64>,
@@ -475,7 +480,7 @@ impl Library {
         if saved || made.in_worker {
             let _ = std::fs::remove_file(&film);
         }
-        self.changed(id, &info.session_id, RecordingChange::Finished);
+        self.changed(&made, RecordingChange::Finished);
         self.changed.notify_one();
         self.get(id)
     }
@@ -498,7 +503,7 @@ impl Library {
         }
         if matches!(found, Ok(None)) {
             self.forget(id);
-            self.changed(id, &info.session_id, RecordingChange::Failed);
+            self.changed(&info, RecordingChange::Failed);
             return Err(format!(
                 "{why}. There is nothing to play, so nothing was kept"
             ));
@@ -520,7 +525,7 @@ impl Library {
             entry.cut = cut;
             self.has_video(entry, &film, filmed);
         })?;
-        self.changed(id, &info.session_id, RecordingChange::Finished);
+        self.changed(&info, RecordingChange::Finished);
         self.get(id)
     }
 
@@ -574,11 +579,12 @@ impl Library {
     /// Say what happened, without waiting for anybody: the events are called
     /// one after the other on a task of their own, so a bus that does not
     /// answer holds no start, no stop and no tab that closes.
-    pub fn changed(&self, id: &str, session_id: &str, change: RecordingChange) {
+    pub fn changed(&self, info: &RecordingInfo, change: RecordingChange) {
         let event = RecordingChangedEvent {
-            recording_id: id.to_string(),
-            session_id: session_id.to_string(),
+            recording_id: info.recording_id.clone(),
+            session_id: info.session_id.clone(),
             change,
+            started_by: info.started_by.clone(),
             timestamp: now_ms(),
         };
         let events = self.events.get_or_init(|| {
@@ -703,11 +709,21 @@ impl Library {
         Ok(bytes)
     }
 
+    /// The conversation that began a recording has a name now.
+    pub fn began_by(&self, info: &RecordingInfo) {
+        let known = self.unshown(&info.recording_id);
+        if known.is_some_and(|(known, _)| known.started_by != info.started_by) {
+            let _ = self.update(&info.recording_id, |entry| {
+                entry.info.started_by.clone_from(&info.started_by);
+            });
+        }
+    }
+
     /// Remember the copy in Storage. The recording may have been deleted
     /// while it was sent: the copy is no less there.
     pub fn kept(&self, id: &str, kept: KeptCopy) {
         if let Ok((info, _)) = self.update(id, |entry| entry.info.kept = Some(kept)) {
-            self.changed(id, &info.session_id, RecordingChange::Kept);
+            self.changed(&info, RecordingChange::Kept);
         }
     }
 
@@ -717,7 +733,7 @@ impl Library {
         let info = self.stopped(id)?;
         let deleted = info.in_worker && self.delete_video(&info)?;
         self.forget(id);
-        self.changed(id, &info.session_id, RecordingChange::Deleted);
+        self.changed(&info, RecordingChange::Deleted);
         self.changed.notify_one();
         Ok(deleted)
     }
@@ -848,11 +864,11 @@ impl Library {
                     );
                     self.has_video(entry, &own, filmed);
                 });
-                self.changed(id, &info.session_id, RecordingChange::Finished);
+                self.changed(info, RecordingChange::Finished);
             }
             Ok(None) => {
                 self.forget(id);
-                self.changed(id, &info.session_id, RecordingChange::Failed);
+                self.changed(info, RecordingChange::Failed);
             }
         }
     }
@@ -1035,6 +1051,7 @@ mod tests {
             url: None,
             incognito: false,
             requested_by: None,
+            started_by: None,
             started_ms: ended_ms - 1_000,
             ended_ms: Some(ended_ms),
             duration_ms: 1_000,
