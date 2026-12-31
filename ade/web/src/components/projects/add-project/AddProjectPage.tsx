@@ -339,6 +339,7 @@ export function AddProjectPage({
           ? `Your ${addProjectRemoteSourceLabel(source.worker)} repositories can’t be listed: ${list.error}`
           : null
 
+  const goesIn = tildePath(flow.projectsRoot)
   return (
     <CommandPaletteContent
       key={pageKey}
@@ -387,11 +388,8 @@ export function AddProjectPage({
       {step === 'new' ? (
         <NewProjectSummary
           name={flow.newProjectName}
-          pathPreview={getNewProjectPathPreview(
-            flow.projectsRoot,
-            flow.newProjectName,
-          )}
-          projectsRoot={flow.projectsRoot}
+          pathPreview={getNewProjectPathPreview(goesIn, flow.newProjectName)}
+          projectsRoot={goesIn}
         />
       ) : null}
       {folderError ? (
@@ -401,7 +399,7 @@ export function AddProjectPage({
       ) : null}
       {cloneSource && !flow.existingRepository ? (
         <p role="status" className="px-4 pt-3 text-xs text-muted-foreground">
-          {`Goes in ${tildePath(flow.projectsRoot)}.${listNote ? ` ${listNote}` : ''}`}
+          {`Goes in ${goesIn}.${listNote ? ` ${listNote}` : ''}`}
         </p>
       ) : null}
     </CommandPaletteContent>
