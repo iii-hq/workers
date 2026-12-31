@@ -152,9 +152,61 @@ describe('a draft on two machines', () => {
     expect(text()).toBe('mine')
     await vi.advanceTimersByTimeAsync(PAUSE)
     expect(saved).toEqual([{ conversation: 'c', text: 'mine' }])
-    // Now both have it, and what comes later is newer.
+    // Now both have it. Who paused is still writing; what comes a minute later is newer.
+    take(item('theirs again'))
+    expect(text()).toBe('mine')
+    take(item('mine'))
+    await vi.advanceTimersByTimeAsync(60_000)
     take(item('theirs again'))
     expect(text()).toBe('theirs again')
+  })
+
+  it('goes on with what they wrote there after it, at once', async () => {
+    const { type, take, text } = await begin()
+    type('see you')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    take(item('see you at ten'))
+    expect(text()).toBe('see you at ten')
+  })
+
+  it('of other words stays on each machine, whoever sends first', async () => {
+    const { type, take, text, saved, sendDraft } = await begin()
+    type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    // The other machine wrote over it in the worker, and then sent its own.
+    take(item('theirs'))
+    take()
+    expect(text()).toBe('mine')
+    // This one sends its words: the draft of the other is not taken away from it.
+    take(item('theirs, longer'))
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([{ conversation: 'c', text: 'mine' }])
+    expect(text()).toBe('')
+    // And it follows again.
+    take(item('theirs, longer still'))
+    expect(text()).toBe('theirs, longer still')
+  })
+
+  it('of other words is left alone after a reload, too', async () => {
+    const before = await begin()
+    before.type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    before.take(item('theirs'))
+    const { take, text, saved, sendDraft } = await begin()
+    take(item('theirs'))
+    expect(text()).toBe('mine')
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([])
+  })
+
+  it('goes with the words that were sent from the other machine', async () => {
+    const { type, take, text } = await begin()
+    type('lunch?')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    take()
+    expect(text()).toBe('')
   })
 
   it('does not go back to an answer from before it was saved', async () => {

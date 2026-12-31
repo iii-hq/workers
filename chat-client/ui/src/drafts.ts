@@ -54,7 +54,7 @@ export const takeDrafts = sync.take.bind(sync)
 /** Kept over a reload, but not on a computer that is not theirs once the tab is closed. */
 const stored = (key: string) => `chat-client:draft:${key}`
 
-type Kept = { text?: unknown; files?: unknown; synced?: unknown }
+type Kept = { text?: unknown; files?: unknown; synced?: unknown; apart?: unknown }
 
 function read(key: string): Draft {
   let kept: Kept = {}
@@ -66,7 +66,7 @@ function read(key: string): Draft {
   }
   const files = Array.isArray(kept.files) ? (kept.files as Partial<Pending>[]) : []
   const text = typeof kept.text === 'string' ? kept.text : ''
-  if (typeof kept.synced === 'string') sync.known(key, kept.synced)
+  if (typeof kept.synced === 'string') sync.known(key, kept.synced, kept.apart === true)
   if (!text && files.length === 0) return EMPTY
   return {
     ...EMPTY,
@@ -122,7 +122,8 @@ function store(key: string): void {
   try {
     if (draft.text || draft.files.length > 0) {
       const files = draft.files.map(({ name, mime, size, added }) => ({ name, mime, size, added }))
-      sessionStorage.setItem(stored(key), JSON.stringify({ text: draft.text, files, synced: sync.synced(key) }))
+      const kept: Kept = { text: draft.text, files, synced: sync.synced(key), apart: sync.isApart(key) }
+      sessionStorage.setItem(stored(key), JSON.stringify(kept))
     } else sessionStorage.removeItem(stored(key))
   } catch {
     // A browser that keeps nothing: the draft lives as long as the tab.
