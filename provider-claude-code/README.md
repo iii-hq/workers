@@ -360,6 +360,11 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **The Enter of a message never chooses in a dialog.** The worker pastes a
+  message, then presses Enter. When a dialog, such as a permission's, has the
+  keys by then, because somebody at the terminal sent the text or cleared it,
+  the Enter waits until the person answered the dialog. What they write in the
+  prompt meanwhile is theirs to send.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next

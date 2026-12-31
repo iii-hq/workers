@@ -1856,12 +1856,12 @@ impl Worker {
         }
         let mut prompt = text.clone();
         let trimmed = text.trim();
-        if trimmed.starts_with('/')
+        let slash = trimmed.starts_with('/')
             && trimmed
                 .chars()
                 .nth(1)
-                .is_some_and(|c| c.is_ascii_alphabetic())
-        {
+                .is_some_and(|c| c.is_ascii_alphabetic());
+        if slash {
             // A slash command: it may answer in the transcript, run as a prompt, or open a screen.
             let rest = &trimmed[1..];
             let (name, args) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
@@ -1873,7 +1873,6 @@ impl Worker {
                     t.slash = true;
                 }
             });
-            self.watch_slash(id, &turn_id);
         }
         let typed = match self.pane(id) {
             Some(pane) => {
@@ -1923,6 +1922,11 @@ impl Worker {
                 });
                 // One that waited behind a card is saved until now.
                 self.save_state();
+                // From its Enter on: a dialog that held it back is not the
+                // command's to copy and close.
+                if slash {
+                    self.watch_slash(id, &turn_id);
+                }
                 // A session resumed as another account asks about it once it
                 // takes the message (`owner.rs`).
                 let me = self.clone();

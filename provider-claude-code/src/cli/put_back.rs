@@ -315,6 +315,19 @@ impl Draft {
         left.is_empty().then_some(Found { keys, sure })
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Whether words stand there, and `text`, typed, not at their end.
+    pub(crate) fn is_others(&self, text: &str) -> bool {
+        let typed = drawn(text);
+        !self.is_empty()
+            && before_paste(&self.text, text).is_none()
+            && !self.text.ends_with(&typed)
+            && !(self.cut && typed.ends_with(&self.text))
+    }
+
     /// The Backspaces that erase `text`, just pasted at its end: one for a
     /// paste drawn as one, and those for the command's name before it.
     pub(crate) fn keys_behind(&self, text: &str) -> usize {
@@ -434,17 +447,17 @@ impl Worker {
         true
     }
 
-    /// Makes the prompt of `pane` ready for the next message, once no held
-    /// message's dialog is over it: what Claude Code put back goes, also when
-    /// the Stop was a moment ago and it is not there yet. `given_up`: the next
-    /// message is not typed after all.
+    /// Makes the prompt of `pane` ready for the next message, once no dialog
+    /// has the keys: what Claude Code put back goes, also when the Stop was a
+    /// moment ago and it is not there yet. `given_up`: the next message is not
+    /// typed after all.
     pub(crate) async fn clear_prompt(
         self: &Arc<Self>,
         id: &str,
         pane: &Pane,
         given_up: impl Fn() -> bool,
     ) {
-        if !matches!(pane.held_message_gone(&given_up).await, Ok(true)) {
+        if !matches!(pane.dialog_gone(&given_up).await, Ok(true)) {
             return;
         }
         while !self.take_back(id, pane, false).await {

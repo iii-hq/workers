@@ -188,8 +188,8 @@ impl Worker {
         self.save_state();
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
-        // Not while a held message's dialog is over the prompt: the Stop
-        // ends its wait, as that of a message not typed yet (`behind.rs`).
+        // Not while a dialog has the keys: the Stop ends its wait, as that of
+        // a message not typed yet (`behind.rs`).
         let given_up = || {
             self.with(id, |s| {
                 !s.steers.iter().any(|p| p.entry_id == entry_id)
@@ -212,16 +212,22 @@ impl Worker {
                 tracing::info!(session = %id, entry = %entry_id, "the message is typed into Claude Code");
                 return;
             }
-            Ok(false) => "it was stopped under a held message's dialog".to_string(),
+            Ok(false) => "it was stopped under a dialog".to_string(),
             Err(error) => error,
         };
-        tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
         let end = self
             .with(id, |s| {
-                s.steers.retain(|p| p.entry_id != entry_id);
-                s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held)
+                let at = s.steers.iter().position(|p| p.entry_id == entry_id)?;
+                s.steers.remove(at);
+                Some(s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held))
             })
-            .unwrap_or(false);
+            .flatten();
+        // Claude Code took it meanwhile, sent in the terminal, or whoever gave
+        // it up said so in the Chat.
+        let Some(end) = end else {
+            return;
+        };
+        tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
         self.save_state();
         self.notice(id, LOST).await;
         if end {

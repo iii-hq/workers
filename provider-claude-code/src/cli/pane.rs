@@ -17,7 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
-use crate::cli::put_back::backspaces;
+use crate::cli::put_back::{Draft, backspaces};
 use crate::cli::util::now_ms;
 
 /// The size the daemon gives a background session's terminal.
@@ -164,8 +164,8 @@ impl Pane {
 
     /// Pastes `text` as one bracketed paste, as [`typed_text`] has it, then
     /// presses Enter, unless `stopped` says the turn was stopped while the
-    /// paste settled: the draft is erased instead. Answers whether Enter was
-    /// pressed.
+    /// paste settled: the draft is erased instead. Not while a dialog has the
+    /// keys ([`Self::dialog_gone`]). Answers whether the text went.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
         self.enter([&text], stopped).await
@@ -192,7 +192,7 @@ impl Pane {
     ) -> Result<bool> {
         let text = pastes.concat();
         let _typing = self.typing.lock().await;
-        if !self.held_message_gone(&stopped).await? {
+        if !self.dialog_gone(&stopped).await? {
             return Ok(false);
         }
         self.erase_left()?;
@@ -203,13 +203,20 @@ impl Pane {
         self.write(pastes.as_bytes())?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
-        if !self.held_message_gone(&stopped).await? {
+        // Not a held message's: the text stands under it, whatever it is drawn as.
+        let waited = self.dialog_has_keys() && !crate::cli::held::shows(&self.screen());
+        if !self.dialog_gone(&stopped).await? {
             // The keys that erase it would go to the dialog over it.
             self.leave(text);
             return Ok(false);
         }
         let draft = self.draft();
         self.set_pasted(draft.as_ref().and_then(|draft| draft.number_of(&text)));
+        // The dialog had the keys because somebody at the terminal sent the
+        // text, or cleared it: what they write there since is not sent.
+        if waited && draft.as_ref().is_some_and(|draft| draft.is_others(&text)) {
+            return Ok(true);
+        }
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
@@ -237,12 +244,16 @@ impl Pane {
         }
     }
 
-    /// Waits while Claude Code asks about a held message (`held.rs`): it
-    /// draws that over the prompt at any time, and an Enter there declines
-    /// the message. The draft stays under it. False once `stopped`, with the
-    /// dialog still up.
-    pub(crate) async fn held_message_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
-        while crate::cli::held::shows(&self.screen()) {
+    fn dialog_has_keys(&self) -> bool {
+        self.with_screen(dialog_has_keys).unwrap_or_default()
+    }
+
+    /// Waits while a dialog has the keys ([`dialog_has_keys`]): Claude Code
+    /// draws one at any time, and an Enter there chooses in it, which only the
+    /// person does. The draft may stay under it. False once `stopped`, with
+    /// the dialog still up.
+    pub(crate) async fn dialog_gone(&self, stopped: impl Fn() -> bool) -> Result<bool> {
+        while self.dialog_has_keys() {
             if !self.alive() {
                 anyhow::bail!("the terminal closed");
             }
@@ -262,9 +273,9 @@ impl Pane {
         }
     }
 
-    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a held
-    /// message's dialog, now that the prompt takes keys again. With the
-    /// person's words beside it, it stays.
+    /// Erases the draft a stopped [`Self::paste_and_enter`] left under a
+    /// dialog, now that the prompt takes keys again. With the person's words
+    /// beside it, it stays.
     pub fn erase_left(&self) -> Result<()> {
         self.erase_with(|left| {
             let text = left.take_if(|_| self.draft().is_some())?;
@@ -614,6 +625,31 @@ pub fn shows_dialog(screen: &str) -> bool {
         regex::Regex::new(r"(?i)Do you want|Enter to (confirm|select)|❯ \d+\.").unwrap()
     });
     DIALOG.is_match(screen) || screen_of(screen).is_some() || crate::cli::held::shows(screen)
+}
+
+/// Whether an Enter would choose in a dialog: a held message's (`held.rs`),
+/// or another, unless words stand in the prompt. Those have the keys, with the
+/// dialog drawn over the prompt, and it gets them two thirds of a second after
+/// the last word went, which it says (2.1.358).
+fn dialog_has_keys(screen: &vt100::Screen) -> bool {
+    let text = screen_text(screen);
+    crate::cli::held::shows(&text)
+        || match Draft::read(screen) {
+            Some(draft) => draft.is_empty() && answers_soon(&text),
+            None => open_dialog(&text).is_some() || points_at_option(&text),
+        }
+}
+
+/// Whether a dialog over the prompt says that it gets the keys in a moment:
+/// the dialog, as its frame is above it, with only its own rows between, and
+/// not an answer of Claude's that has those words.
+fn answers_soon(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .skip_while(|row| row.trim() != "You can answer in a moment")
+        .find(|row| !row.is_empty() && !row.starts_with([' ', '╌']))
+        .is_some_and(|row| DIALOG_FRAME.is_match(row))
 }
 
 /// The footer Claude Code ends a select dialog with: "enter to confirm ·
@@ -1530,6 +1566,44 @@ pub fn screen_of(capture: &str) -> Option<String> {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    // Prevents: an Enter that chooses in a dialog; or a message never sent,
+    // because it quotes one or stands under one. As Claude Code 2.1.358 drew
+    // a permission's.
+    #[test]
+    fn a_dialog_has_the_keys_unless_words_stand_in_the_prompt() {
+        let has_keys = |screen: &str| {
+            let mut parser = vt100::Parser::new(ROWS, COLS, 0);
+            parser.process(screen.replace('\n', "\r\n").as_bytes());
+            dialog_has_keys(parser.screen())
+        };
+        let screens =
+            include_str!("../../tests/fixtures/permission/claude-2.1.358-over-the-prompt.txt");
+        let drawn: Vec<(&str, bool)> = screens
+            .split("=== ")
+            .skip(1)
+            .map(|screen| screen.split_once('\n').unwrap())
+            .map(|(name, screen)| (name, has_keys(screen.trim_end())))
+            .collect();
+        let wanted = [
+            ("a draft", false),
+            ("in a moment", true),
+            ("the keys", true),
+            ("a hint", true),
+        ];
+        assert_eq!(drawn, wanted);
+        let rule = "─".repeat(200);
+        for (words, foot) in [
+            ("", "? for shortcuts"),
+            ("what does esc to cancel do", "? for shortcuts"),
+            ("Do you want to proceed?\n  1. Yes", "esc to cancel"),
+            ("You can answer in a moment", "? for shortcuts"),
+        ] {
+            let said = "● It says:\n\n  You can answer in a moment\n";
+            let screen = format!("{said}\n{rule}\n❯ {words}\n{rule}\n  {foot}");
+            assert!(!has_keys(&screen), "{words}");
+        }
+    }
 
     // Prevents: a path taken for a command, or a command for text.
     #[test]

@@ -295,7 +295,9 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// A worker whose `claude attach` has Claude Code's prompt: `<root>/box` is
 /// what stands in it, and `<root>/sent` what was sent, a line each. Escape puts
 /// the last one back a moment later, with `<root>/more` behind it, or not at all
-/// when `<root>/keeps` is there. `<root>/type` is typed by the person.
+/// when `<root>/keeps` is there. `<root>/type` is typed by the person. While
+/// `<root>/dialog` is there, that dialog has the keys unless words stand in the
+/// prompt; what they chose in it is in `<root>/answered`.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
@@ -307,6 +309,8 @@ agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","s
 attach)
   stty raw -echo 2>/dev/null; exec < <(exec cat)
   key() {{ k=; IFS= read -r -N1 -t $1 k; [ $? != 1 ] || exit 0; }}
+  asks() {{ [ -z "$box" ] && [ -e dialog ]; }}
+  answer() {{ echo "$1" >> answered; rm dialog; }}
   rule=────────────────────────────────────────
   box=$(cat box 2>/dev/null); last=; n=0
   draw() {{
@@ -314,15 +318,21 @@ attach)
     case "$text" in '!'*) mark='!'; text=${{text#!}}; foot='! for shell mode' ;; esac
     text=${{text//$'\n'/$'\r\n  '}}
     printf '%s' "$box" > box.new; mv box.new box
+    asks && over=1 || over=
+    [ -z "$over" ] || {{ printf '\033[2J\033[H'; cat dialog; return; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
   while true; do
     key 0.1
     case "$k" in
-    '') [ -e type ] && {{ box=$box$(cat type); rm type; draw; }}; continue ;;
+    '')
+      if [ -e type ]; then box=$box$(cat type); rm type; draw
+      elif asks; then [ -n "$over" ] || draw
+      else [ -z "$over" ] || draw; fi
+      continue ;;
     $'\177') case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac ;;
-    $'\r') last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent ;;
+    $'\r') if asks; then answer yes; elif [ -n "$box" ]; then last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent; fi ;;
     $'\033')
       key 0.5
       if [ "$k" = '[' ]; then
@@ -332,6 +342,7 @@ attach)
         [ ${{#ends}} -ge 3 ] && n=$((n+1)) && paste="[Pasted text #$n +${{#ends}} lines]"
         box=$box$paste
         k=; while [ "$k" != '~' ]; do key 5; done
+      elif asks; then answer no
       elif [ -z "$box" ] && [ ! -e keeps ]; then
         case "$last" in '[Pasted'*) n=$((n+1)); last="[Pasted text #$n +${{last#*+}}" ;; esac
         box=$last$(cat more 2>/dev/null); last=
@@ -438,6 +449,42 @@ impl Rig {
             lines.push_str(&format!("{entry}\n"));
         }
         std::fs::write(folder.join("u1.jsonl"), lines).unwrap();
+    }
+
+    /// Claude Code asks for a permission, as 2.1.358 drew it.
+    fn ask(&self) {
+        let screens =
+            include_str!("../../../tests/fixtures/permission/claude-2.1.358-over-the-prompt.txt");
+        let (_, screen) = screens.split_once("=== the keys\n").unwrap();
+        let screen = screen.split("=== ").next().unwrap().replace('\n', "\r\n");
+        std::fs::write(self.root.join("dialog.new"), screen).unwrap();
+        std::fs::rename(self.root.join("dialog.new"), self.root.join("dialog")).unwrap();
+    }
+
+    /// The person answers it, in the Chat or in the terminal.
+    fn answered(&self) {
+        std::fs::remove_file(self.root.join("dialog")).unwrap();
+    }
+
+    /// Starts `begin` with a text so long that its Enter is more than a second
+    /// away, and sends it from the terminal before that, with a permission
+    /// asked for.
+    async fn sent_by_hand(&mut self, begin: &str) {
+        let before = self.sent().len();
+        self.start(&format!("{begin}{}", "a line of it\n".repeat(1700)))
+            .await;
+        self.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+            .await;
+        self.ask();
+        self.w.pane("c1").unwrap().write(b"\r").unwrap();
+        self.until("not sent", |rig| rig.sent().len() > before)
+            .await;
+    }
+
+    fn untyped(&self) -> bool {
+        self.w
+            .with("c1", |s| s.turn.as_ref().is_some_and(|t| t.untyped))
+            == Some(true)
     }
 
     fn sent(&self) -> Vec<String> {
@@ -570,6 +617,89 @@ async fn a_command_stopped_before_its_enter_goes_with_its_name() {
         assert_eq!(draft("mine:").find(&texts, None), None);
     }
     assert_eq!(rig.sent(), ["first"]);
+}
+
+// Prevents: a permission given by the Enter of a long message, after the person
+// sent or cleared it in the terminal and its dialog got the keys (2.1.358); or
+// what they write there meanwhile sent by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_enter_of_a_message_answers_no_dialog() {
+    let mut rig = Rig::new();
+    // Nor is it closed for the screen of a command.
+    for begin in ["", "/plain "] {
+        rig.sent_by_hand(begin).await;
+        sleep_ms(2_500).await;
+        assert_eq!(rig.read("answered"), "");
+        assert!(rig.untyped());
+        rig.answered();
+        rig.until("still waits", |rig| !rig.untyped()).await;
+        rig.w.end_turn("c1", "completed", json!({}), false).await;
+    }
+
+    rig.sent_by_hand("").await;
+    sleep_ms(1_500).await;
+    std::fs::write(rig.root.join("type"), "and th").unwrap();
+    rig.until("still waits", |rig| !rig.untyped()).await;
+    sleep_ms(300).await;
+    assert_eq!(rig.read("box"), "and th");
+    assert_eq!(rig.sent().len(), 3);
+    assert_eq!(rig.read("answered"), "");
+}
+
+// Prevents: a message typed into a dialog that opened just before it, where a
+// question takes it for its answer; or one that waits on after a Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_waits_for_the_dialog_before_it() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    let pane = rig.w.pane("c1").unwrap();
+    rig.ask();
+    rig.until("not drawn", |_| pane.screen().contains("esc to cancel"))
+        .await;
+    assert!(!pane.paste_and_enter("stopped", || true).await.unwrap());
+    let typing = tokio::spawn({
+        let pane = pane.clone();
+        async move { pane.paste_and_enter("second", || false).await }
+    });
+    sleep_ms(1_000).await;
+    assert!(!typing.is_finished());
+    assert_eq!((rig.read("box"), rig.read("answered")), Default::default());
+    rig.answered();
+    assert!(typing.await.unwrap().unwrap());
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: "did not reach it; send it again" said of a message that Claude
+// Code took while its Enter waited for a dialog to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_under_a_dialog_is_not_said_lost() {
+    let mut rig = Rig::new();
+    rig.send("first").await;
+    rig.w.mark_resumed();
+    rig.w
+        .with("c1", |s| s.turn.as_mut().unwrap().prompt_seen = true);
+    let long = "a line of it\n".repeat(1700);
+    let sent = json!({
+        "session_id": "c1", "turn_id": "t1", "user_entry_id": "e2",
+        "message": { "role": "user", "content": long },
+    });
+    assert_eq!(rig.w.on_steer(sent).await["accepted"], true);
+    rig.until("not pasted", |rig| rig.read("box").ends_with("lines]"))
+        .await;
+    rig.ask();
+    rig.w.pane("c1").unwrap().write(b"\r").unwrap();
+    sleep_ms(2_000).await;
+    let taken = json!({ "type": "queued_command", "prompt": long });
+    rig.w.on_queued_command("c1", &taken);
+    assert_eq!(rig.w.with("c1", |s| s.steers.len()), Some(0));
+    // What is typed next comes after it.
+    let typing = rig.w.with("c1", |s| s.typing.clone()).unwrap();
+    typing.push(Box::pin(async {})).await.unwrap();
+    assert_eq!(rig.read("answered"), "");
+    let said = crate::cli::worker::tests_support::notices(&rig.w);
+    let lost = crate::cli::steer::LOST;
+    assert!(!said.iter().any(|said| said == lost), "{said:?}");
 }
 
 // Prevents: a long paste of the person's, in the place of the Chat's message,

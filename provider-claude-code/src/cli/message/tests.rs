@@ -153,7 +153,7 @@ async fn only_the_persons_exact_choice_answers() {
 /// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
 /// draws all the same. `<root>/busy`: Claude works behind the dialog.
 /// `<root>/under`: a message that comes at the first key of a paste. What is
-/// typed stands in the prompt.
+/// typed stands in the prompt, an image's path as `[Image #1]`.
 /// The setting that accepts all releases them, but for `<root>/strict`: one
 /// of the project's holds them all the same.
 fn worker(root: &Path) -> Arc<Worker> {
@@ -214,6 +214,7 @@ attach)
       else
         echo "key $k" >> '{root}/calls'
         [ "$k" = $'\177' ] && box=${{box%?}} || box=$box$k
+        case "$box" in *.png) box='[Image #1]';; esac
       fi
       draw
     else
@@ -1260,6 +1261,42 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     pane.erase_left().unwrap();
     sleep_ms(500).await;
     assert_eq!(erased(root), before);
+    w.stop();
+}
+
+// Prevents: an image left in the prompt without its Enter, once the person
+// answered the dialog that came over it: Claude Code draws it as `[Image #1]`
+// (2.1.358).
+#[tokio::test]
+async fn an_image_under_the_dialog_is_sent_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    w.attach("c1", "ab12cd34").await.unwrap();
+    let pane = w.pane("c1").unwrap();
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        let end = now_ms() + 10_000;
+        while !done() {
+            assert!(now_ms() < end, "{what}: {:?}", typed(root));
+            sleep_ms(20).await;
+        }
+    };
+    until("no prompt", &|| pane.screen().contains("shortcuts")).await;
+    std::fs::write(root.join("under"), " one\n").unwrap();
+    let typing = tokio::spawn({
+        let pane = pane.clone();
+        async move { pane.paste_and_enter("/tmp/a.png", || false).await }
+    });
+    until("not pasted", &|| typed(root).iter().any(|k| k == "key g")).await;
+    until("no dialog", &|| pane.screen().contains("esc to cancel")).await;
+    sleep_ms(500).await;
+    assert!(!typing.is_finished());
+    std::fs::remove_file(root.join("msgs/1")).unwrap();
+    assert!(typing.await.unwrap().unwrap());
+    until("not sent", &|| {
+        typed(root).iter().any(|k| k == "enter at the prompt")
+    })
+    .await;
     w.stop();
 }
 
