@@ -45,8 +45,22 @@
           "$ref": "#/definitions/ContentBlock"
         }
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "details": {
         "$ref": "#/definitions/ScreenshotDetails"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "definitions": {

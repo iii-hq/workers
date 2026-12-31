@@ -86,6 +86,7 @@ import {
   worktreeAt,
   worktreePathFor,
 } from './worktrees'
+import { writeBranchForChanges, writeBranchForItsCommits } from './written-texts'
 
 function describe(head: Head): string {
   const parts = [head.branch ? `branch ${head.branch}` : 'detached HEAD']
@@ -1011,6 +1012,9 @@ export const WorktreeMenu = memo(function WorktreeMenu({
         worktree={holder !== null && removable(holder) ? holder : null}
         ops={ops}
         busy={busy}
+        writeName={
+          dir === null || ref.remote ? undefined : (revision) => writeBranchForItsCommits(host, dir, ref.name, target, revision)
+        }
         flyout={beside}
         onSettle={onSettle}
         onBack={back}
@@ -1163,6 +1167,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                         label="New branch"
                         placeholder={`Branch (Enter to create from ${currentBranch ?? 'HEAD'} and check it out)`}
                         busy={busy}
+                        write={dir === null ? undefined : (revision) => writeBranchForChanges(host, dir, revision)}
                         onSubmit={(name) => ops.newBranchHere(name, currentBranch ?? 'HEAD', () => setTopForm(null))}
                         onCancel={() => setTopForm(null)}
                       />
