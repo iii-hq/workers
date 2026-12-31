@@ -20,9 +20,9 @@
 
 import type { Attachment } from '@/types/chat'
 import {
-  ATTACHED_FILE_PREFIX,
   type AttachmentFailure,
   type AttachmentReadSummary,
+  attachedFileBlock,
   type CallFn,
   callOr,
   describeWorkerFailure,
@@ -252,9 +252,8 @@ async function expandOne(
     )
   }
 
-  const preamble = notes.length > 0 ? `${notes.join(' ')}\n\n` : ''
   return {
-    block: `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`,
+    block: attachedFileBlock(attrs, notes, text),
     inlined,
     summary: {
       id: attachment.id,

@@ -19,6 +19,7 @@ import {
 } from 'react'
 import { catalog, type Json } from '../host/catalog'
 import { textOf } from '../host/files'
+import type { WebHost } from '../host/host'
 import { common, InWidgetContext, ItemContext, useFire, useHost } from './core'
 import { Failure, useBox, useFile, usePicture } from './files'
 import type { NodeComponent, NodeProps } from './node'
@@ -61,6 +62,13 @@ export function sealed(html: string, theme: string, pass: string): string {
   const page = `${doctype}${boot(pass)}${html.slice(doctype.length)}`
   const fill = `position:absolute;inset:0;width:100%;height:100%;border:0;color-scheme:${theme}`
   return `<!DOCTYPE html><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><iframe style="${fill}" sandbox="allow-scripts" srcdoc="${attribute(page)}"></iframe>`
+}
+
+/** Whether `name` shows its page: only in a host that says the pages are its own (WebHostOptions.ownPages). */
+export function showsPages(host: WebHost, name: string): boolean {
+  if (host.options.ownPages) return true
+  host.logOnce(`page:${name}`, `${name}: its page isn't shown: the host doesn't say it is its own (ownPages)`)
+  return false
 }
 
 export interface SealedPageProps {
@@ -140,15 +148,16 @@ const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.is
 const has = (v: Json, ...names: string[]): v is { [key: string]: Json } =>
   v !== null && typeof v === 'object' && !Array.isArray(v) && names.every((n) => isNumber(v[n]))
 
-/** In a widget and in a List template: its label, nothing else. */
+/** In a widget, in a List template and in a host that doesn't say `ownPages`: its label, nothing else. */
 export function LabelOnly({ p, parent }: NodeProps): ReactNode {
   return <div {...common(p, parent, 'nui-label-only nui-t-small nui-one-line')}>{p.text('label')}</div>
 }
 
 function HtmlView(props: NodeProps): ReactNode {
+  const host = useHost()
   const inWidget = useContext(InWidgetContext)
   const item = useContext(ItemContext)
-  return inWidget || item ? <LabelOnly {...props} /> : <View {...props} />
+  return inWidget || item || !showsPages(host, 'HtmlView') ? <LabelOnly {...props} /> : <View {...props} />
 }
 
 function View({ p, parent }: NodeProps): ReactNode {

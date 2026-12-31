@@ -1,0 +1,137 @@
+{
+  "description": "List the authenticated user's gists, secret ones included. Returns each gist's metadata, comment count and files (name, size, language, raw_url) without their contents; github::gist::view reads those.",
+  "function_id": "github::gist::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "limit": {
+        "default": 30,
+        "description": "Maximum number of gists, 1 to 1000 (default 30). All pages share one timeout (default_timeout_ms) and one max_output_bytes.",
+        "format": "uint32",
+        "maximum": 1000.0,
+        "minimum": 1.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "since": {
+        "description": "Only gists updated after this time (ISO 8601, e.g. \"2026-01-31T00:00:00Z\").",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Gist": {
+        "description": "A gist's metadata and its files, without their contents.",
+        "properties": {
+          "comments": {
+            "description": "Number of comments.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "When the gist was created (ISO 8601).",
+            "type": "string"
+          },
+          "description": {
+            "description": "Description; null when the gist has none (GitHub sends null or \"\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "The gist's files, by name.",
+            "items": {
+              "$ref": "#/definitions/GistFile"
+            },
+            "type": "array"
+          },
+          "html_url": {
+            "description": "The gist's page.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Gist id.",
+            "type": "string"
+          },
+          "public": {
+            "description": "True for a public gist, false for a secret one.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "When the gist last changed (ISO 8601).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comments",
+          "created_at",
+          "files",
+          "html_url",
+          "id",
+          "public",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "GistFile": {
+        "description": "A gist's file, without its content.",
+        "properties": {
+          "language": {
+            "description": "Language GitHub detected; null when it detected none, and for the files past about the first 900 KB of a gist, in lists too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Filename.",
+            "type": "string"
+          },
+          "raw_url": {
+            "description": "URL of the file's whole raw content.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "raw_url",
+          "size"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::list` response.",
+    "properties": {
+      "value": {
+        "description": "The gists, at most `limit`.",
+        "items": {
+          "$ref": "#/definitions/Gist"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "ListResponse",
+    "type": "object"
+  }
+}

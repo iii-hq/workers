@@ -56,4 +56,5 @@ pub mod search;
 pub mod service;
 pub mod store;
 pub mod surface;
+pub mod trim_timer;
 pub mod types;
