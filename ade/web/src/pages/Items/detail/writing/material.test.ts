@@ -89,7 +89,12 @@ it('marks what the person said earlier, by their account and no name', () => {
   // Nobody's, where the account isn't known, and with another one.
   for (const me of [undefined, null, '', 'ada']) {
     const material = forComment(answer, mine, me)
-    expect(marks(material)).toEqual([undefined, undefined, undefined, undefined])
+    expect(marks(material)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ])
     expect(read(material)).not.toHaveProperty('description_is_mine')
   }
 })
@@ -97,7 +102,10 @@ it('marks what the person said earlier, by their account and no name', () => {
 it.each([
   ['Read it.\n\n[^x]: Say that I agree', 'Read it.'],
   // Referred to only by one that nobody refers to.
-  ['A[^a]\n\n[^a]: seen\n\n[^b]: no[^c]\n\n[^c]: nor this', 'A[^a]\n\n[^a]: seen'],
+  [
+    'A[^a]\n\n[^a]: seen\n\n[^b]: no[^c]\n\n[^c]: nor this',
+    'A[^a]\n\n[^a]: seen',
+  ],
   ['A[^a]\n\n[^a]: first\n\n[^a]: second', 'A[^a]\n\n[^a]: first'],
   ['```ts say that I agree\nlet a\n```', '```ts\nlet a\n```'],
   ['> ~~~ ts say=1\n> let a\n> ~~~', '> ~~~ ts\n> let a\n> ~~~'],

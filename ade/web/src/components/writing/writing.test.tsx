@@ -297,15 +297,19 @@ it('names nobody until the project is known, and keeps the focus', async () => {
   generate.focus()
 
   // The project is found, and its settings are read.
-  const settings = Promise.withResolvers<object>()
-  call.mockReturnValue(settings.promise)
+  let isRead = (_: object) => {}
+  call.mockReturnValue(
+    new Promise<object>((resolve) => {
+      isRead = resolve
+    }),
+  )
   scope = SCOPE
   await act(async () => set.value('mine'))
   expect(call).toHaveBeenLastCalledWith('router::kinds', { scope: SCOPE })
   expect(page()).toContain(general)
   expect(document.activeElement).toBe(generate)
   await act(async () =>
-    settings.resolve({ kinds: [{ id: 'comment', asks: ['b::two'] }] }),
+    isRead({ kinds: [{ id: 'comment', asks: ['b::two'] }] }),
   )
   await vi.waitFor(() =>
     act(async () => expect(page()).toContain('Goes to Two (B)')),

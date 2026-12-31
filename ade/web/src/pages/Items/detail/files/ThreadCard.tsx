@@ -24,14 +24,7 @@ export const CARD =
 
 /** One conversation: under its line, or in the list of those without one. */
 export function ThreadCard({ thread }: { thread: Talk }) {
-  const {
-    answer: item,
-    drafts,
-    busy,
-    me,
-    save,
-    start,
-  } = useItemActions()
+  const { answer: item, drafts, busy, me, save, start } = useItemActions()
   const [written, setWritten] = useDraft(drafts, thread.id)
   const [open, setOpen] = useState(!thread.resolved)
   const [writing, setWriting] = useState(written !== '')
