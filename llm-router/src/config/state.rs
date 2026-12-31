@@ -109,6 +109,7 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
     }
     let mut next = ConfigSnapshot::from_value(value);
     next.revision = current.revision.wrapping_add(1);
+    next.settings.keep_valid(&current.settings);
     let at = Instant::now();
     let ids: BTreeSet<&String> = current.provider_ids().chain(next.provider_ids()).collect();
     let edited = ids
