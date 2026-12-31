@@ -13,7 +13,7 @@ import {
   type TicketSummary,
 } from '../shared'
 import { parentOptions, projectOptions, releaseGroups } from '../subtask-rules'
-import { AssigneeName, assigneeName } from './avatar'
+import { AssigneeName, assigneeRows, otherOwner, signedName } from './avatar'
 import { PriorityIcon, StatusIcon } from './glyphs'
 import { OptionMenu } from './option-menu'
 import { type PickerOption, SearchPicker } from './search-picker'
@@ -153,6 +153,7 @@ export function PriorityMenu({
 export function AssigneePicker({
   agents,
   value,
+  owner,
   onChange,
   iconOnly,
   quiet,
@@ -160,46 +161,52 @@ export function AssigneePicker({
 }: {
   agents: AgentProfile[]
   value: string | null
+  /** Whose agent it is, on a team board. */
+  owner?: string | null
   onChange: (assignee: string | null) => void
   iconOnly?: boolean
   quiet?: boolean
   disabled?: boolean
 }) {
+  const name = signedName(value, owner, agents)
+  // Ana's tech-lead and yours have the same id: hers is a choice of its own, so that yours can be picked instead.
+  const current = value && otherOwner(owner) ? `${value} ${owner}` : (value ?? '')
   const options = useMemo<PickerOption[]>(() => {
-    const known = new Set(agents.map((agent) => agent.id))
+    const rows = assigneeRows(agents)
     return [
       { value: '', label: 'Unassigned' },
-      ...[...agents]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((agent) => ({ value: agent.id, label: agent.name })),
-      // An assignee with no profile (a removed agent, `user`) still shows, so it can be seen and changed.
-      ...(value && !known.has(value) ? [{ value, label: assigneeName(value, agents) }] : []),
+      ...rows,
+      // An assignee that nothing new can go to (a removed agent, someone else's, `user`) still shows, so it can be
+      // seen and changed.
+      ...(current && !rows.some((row) => row.value === current) ? [{ value: current, label: name }] : []),
     ]
-  }, [agents, value])
+  }, [agents, current, name])
   const trigger = iconOnly ? (
     <ShadcnButton
-      aria-label={`Assignee: ${assigneeName(value, agents)}`}
+      aria-label={`Assignee: ${name}`}
       className="kb-assignee-trigger"
       size="xs"
       type="button"
       variant="ghost"
     >
-      <AssigneeName agents={agents} id={value} />
+      <AssigneeName agents={agents} id={value} owner={owner} />
     </ShadcnButton>
   ) : (
     <PropertyButton empty={!value} quiet={quiet}>
-      {assigneeName(value, agents)}
+      {name}
     </PropertyButton>
   )
   return (
     <SearchPicker
       disabled={disabled}
       label="Assignee"
-      onChange={(next) => onChange(next === '' ? null : next)}
+      onChange={(next) => {
+        if (next !== current) onChange(next === '' ? null : next)
+      }}
       options={options}
       searchPlaceholder="Assign to…"
       trigger={trigger}
-      value={value ?? ''}
+      value={current}
     />
   )
 }
