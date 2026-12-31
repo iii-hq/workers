@@ -1,6 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useTerminalFontSize } from '@iii-workers/terminal-font'
-import type { Terminal } from '@xterm/xterm'
 import {
   useCallback,
   useEffect,
@@ -10,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { createOutputGap, type OutputGap } from './output-gap'
 import {
   backendConfirmedSessionMissing,
   closeTerminalConnection,
@@ -17,8 +17,12 @@ import {
   disposeTerminalConnection,
   legacyTerminalStorageKey,
   reclaimTerminalLease,
+  terminalCredentialsRefused,
+  terminalOpenElsewhere,
+  terminalTakenElsewhere,
   type TerminalConnection,
 } from './terminal-connection'
+import type { ChatRef } from './chat-terminals'
 import {
   type LocalTerminalLease,
   loadRecoverableTerminalLeases,
@@ -33,6 +37,12 @@ import {
 } from './terminal-output-router'
 import { takeTerminalStartupCommand } from './terminal-startup'
 import {
+  createSharedView,
+  mayTakeFocus,
+  sharedTerminalComponent,
+  type TerminalView,
+} from './terminal-view'
+import {
   createTerminalConnectionCoordinator,
   createTerminalSessionState,
   exitedStatus,
@@ -45,7 +55,13 @@ import {
   type TerminalStatus,
 } from './terminal-session-state'
 import { terminalAnsiPalette } from './terminal-palette'
+import {
+  filterReplayedQueries,
+  resolveReplayCarry,
+} from './terminal-replay-filter'
 import { bufferTerminalFrame, type TerminalFrame } from './terminal-stream'
+
+const NO_BYTES = new Uint8Array(0)
 
 export type {
   ActivatedTerminalConnection,
@@ -82,6 +98,7 @@ export interface TerminalSessionOptions {
   leaseStore: Storage | null
   storageKey?: string
   connectionCoordinator?: TerminalConnectionCoordinator
+  chatRef?: ChatRef
 }
 
 interface LegacyTerminalSessionOptions {
@@ -290,6 +307,7 @@ export function useTerminalSession(
       ? legacyTerminalStorageKey(root)
       : (options.storageKey ?? 'iii::shell-ui::terminal-leases')
   const host = router ? terminalOutputRouterHost(router) : legacyHost
+  const chatRef = 'host' in options ? undefined : options.chatRef
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const [state, dispatch] = useReducer(
     reduceTerminalSessionState,
@@ -299,7 +317,10 @@ export function useTerminalSession(
   const [atBottom, setAtBottom] = useState(true)
   const [restartToken, setRestartToken] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const terminalRef = useRef<Terminal | null>(null)
+  const viewRef = useRef<TerminalView | null>(null)
+  // The console's shared terminal could not be drawn here: the pane uses its
+  // own xterm from then on.
+  const [sharedFailed, setSharedFailed] = useState(false)
   const fitRef = useRef<(() => void) | null>(null)
   // The size every terminal in the console shares, agent pages included. Held
   // in a ref for the mount effect below: changing the type must not rebuild a
@@ -314,11 +335,11 @@ export function useTerminalSession(
   const preMountOutputRef = useRef<Uint8Array[]>([])
   const queuedInputRef = useRef<Uint8Array[]>([])
   const queuedInputBytesRef = useRef(0)
-  // What this pane's xterm shows: a session, through a sequence, in that
+  // What this pane's terminal shows: a session, through a sequence, in that
   // terminal instance. A reattach while the instance lives resumes after it
   // instead of clearing the screen and replaying everything the backend kept.
   const shownRef = useRef<{
-    terminal: Terminal
+    view: TerminalView
     sessionId: string
     sequence: number
   } | null>(null)
@@ -335,6 +356,12 @@ export function useTerminalSession(
       : (options.connectionCoordinator ?? localCoordinatorRef.current)
   const exitNotifiedRef = useRef(false)
   const liveFramesRef = useRef(new Map<number, TerminalFrame>())
+  // While a pane's saved output is replayed into a fresh terminal, the
+  // reply-soliciting sequences in it are dropped so the terminal does not answer
+  // them a second time and type those answers into the shell. Live output and
+  // the person's own keystrokes never pass through the filter.
+  const replayingRef = useRef(false)
+  const replayCarryRef = useRef<Uint8Array>(NO_BYTES)
 
   const saveLease = useCallback(
     (lease: LocalTerminalLease) => {
@@ -345,25 +372,45 @@ export function useTerminalSession(
   )
 
   const removeLease = useCallback(() => {
+    const reconnectToken = leaseRef.current?.reconnectToken
     leaseRef.current = null
-    removeRecoverableTerminalLease(leaseStore, storageKey, paneId)
+    removeRecoverableTerminalLease(
+      leaseStore,
+      storageKey,
+      paneId,
+      reconnectToken,
+    )
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
-    const terminal = terminalRef.current
-    if (!terminal) {
-      preMountOutputRef.current.push(data)
+    let bytes = data
+    if (replayingRef.current) {
+      const filtered = filterReplayedQueries(replayCarryRef.current, data)
+      replayCarryRef.current = filtered.carry
+      bytes = filtered.output
+      if (bytes.length === 0) return
+    } else if (replayCarryRef.current.length > 0) {
+      // Replay ended part-way through a sequence: classify it against the first
+      // live bytes so a query split across the boundary is not answered either,
+      // then the rest of the live output passes through untouched.
+      const resolved = resolveReplayCarry(replayCarryRef.current, data)
+      replayCarryRef.current = resolved.carry
+      bytes = resolved.output
+      if (bytes.length === 0) return
+    }
+    const view = viewRef.current
+    if (!view) {
+      preMountOutputRef.current.push(bytes)
       return
     }
-    const viewport = terminal.buffer.active.viewportY
-    const following = viewport >= terminal.buffer.active.baseY
-    terminal.write(data, () => {
-      if (following) {
-        terminal.scrollToBottom()
-      } else {
-        terminal.scrollToLine(viewport)
-      }
-    })
+    view.write(bytes)
+  }, [])
+
+  // Close the replay window. Any unfinished sequence stays in replayCarryRef and
+  // is resolved against the first live output by appendOutput, so a query split
+  // across the boundary is dropped there rather than written back and answered.
+  const endReplay = useCallback(() => {
+    replayingRef.current = false
   }, [])
 
   const applyFrame = useCallback(
@@ -394,6 +441,14 @@ export function useTerminalSession(
       setRestartToken((token) => token + 1)
     }, 250)
   }, [])
+
+  const outputGapRef = useRef<OutputGap | null>(null)
+  if (!outputGapRef.current) {
+    outputGapRef.current = createOutputGap(() =>
+      setRestartToken((token) => token + 1),
+    )
+  }
+  const outputGap = outputGapRef.current
 
   const applyExit = useCallback(
     (exit: {
@@ -430,12 +485,9 @@ export function useTerminalSession(
           return
         }
         for (const frame of frames) applyFrame(frame)
-        if (liveFramesRef.current.size > 0) {
-          scheduleReplay()
-        } else if (gapReplayTimerRef.current !== null) {
-          window.clearTimeout(gapReplayTimerRef.current)
-          gapReplayTimerRef.current = null
-        }
+        outputGap.arrived(
+          liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+        )
       }
       if (event.eof) {
         applyExit({
@@ -445,7 +497,7 @@ export function useTerminalSession(
         })
       }
     },
-    [applyExit, applyFrame, scheduleReplay],
+    [applyExit, applyFrame, outputGap],
   )
 
   const writeInput = useCallback(
@@ -531,6 +583,47 @@ export function useTerminalSession(
     // The import can take a while: focus the user has since put elsewhere
     // (the editor, the chat composer) stays there.
     const focusedBefore = document.activeElement
+
+    // A console that has the shared terminal draws this pane with it, and no
+    // xterm is loaded. Leases, replay and input below are the same for both.
+    const Shared = sharedFailed ? null : sharedTerminalComponent()
+    if (Shared) {
+      setLoadError(null)
+      // It measures itself and reports through `onResize`.
+      fitRef.current = null
+      const shared = createSharedView({
+        Shared,
+        container,
+        fontSize: fontSizeRef.current,
+        onInput: sendInput,
+        onResize: (cols, rows) => {
+          // Not from a sliver: see `fitTerminal` below.
+          if (terminalPaneMeasurable(container)) sendResize(cols, rows)
+        },
+        onAtBottom: setAtBottom,
+        onReady: (view) => {
+          viewRef.current = view
+          view.setFontSize(fontSizeRef.current)
+          for (const chunk of preMountOutputRef.current) view.write(chunk)
+          preMountOutputRef.current = []
+          if (mayTakeFocus(container, focusedBefore)) view.focus()
+        },
+        onFailed: () => {
+          if (cancelled) return
+          // What the shared terminal already took is gone with it: the backend
+          // replays it onto the xterm.
+          const tookOutput = viewRef.current !== null
+          setSharedFailed(true)
+          if (tookOutput) setRestartToken((token) => token + 1)
+        },
+      })
+      return () => {
+        cancelled = true
+        shared.dispose()
+        viewRef.current = null
+      }
+    }
+
     // A module still registering 404s at first: retry, backing off. A
     // console without importModule never loads it, so that fails once.
     const load = (attempt: number): Promise<XtermModule> =>
@@ -586,7 +679,6 @@ export function useTerminalSession(
         terminal.loadAddon(fitAddon)
         container.appendChild(terminalHost)
         terminal.open(terminalHost)
-        terminalRef.current = terminal
 
         const input = terminal.onData((data) =>
           sendInput(new TextEncoder().encode(data)),
@@ -628,6 +720,27 @@ export function useTerminalSession(
           })
         }
         fitRef.current = fitTerminal
+        const view: TerminalView = {
+          write: (data) => {
+            const viewport = terminal.buffer.active.viewportY
+            const following = viewport >= terminal.buffer.active.baseY
+            terminal.write(data, () => {
+              if (following) {
+                terminal.scrollToBottom()
+              } else {
+                terminal.scrollToLine(viewport)
+              }
+            })
+          },
+          reset: () => terminal.reset(),
+          focus: () => terminal.focus(),
+          scrollToBottom: () => terminal.scrollToBottom(),
+          setFontSize: (size) => {
+            terminal.options.fontSize = size
+            fitTerminal()
+          },
+        }
+        viewRef.current = view
         const observer = new ResizeObserver(scheduleFit)
         observer.observe(container)
         const themeObserver = new MutationObserver(() => {
@@ -638,10 +751,7 @@ export function useTerminalSession(
         })
         const frame = window.requestAnimationFrame(() => {
           fitTerminal()
-          const focused = document.activeElement
-          if (!focused || focused === document.body || focused === focusedBefore) {
-            terminal.focus()
-          }
+          if (mayTakeFocus(container, focusedBefore)) terminal.focus()
         })
 
         terminalCleanupRef.current = () => {
@@ -654,7 +764,7 @@ export function useTerminalSession(
           binary.dispose()
           input.dispose()
           terminal.dispose()
-          if (terminalRef.current === terminal) terminalRef.current = null
+          if (viewRef.current === view) viewRef.current = null
           if (fitRef.current === fitTerminal) fitRef.current = null
         }
       },
@@ -666,17 +776,14 @@ export function useTerminalSession(
       terminalCleanupRef.current?.()
       terminalCleanupRef.current = null
     }
-  }, [container, host, sendInput, sendResize, visible])
+  }, [container, host, sendInput, sendResize, sharedFailed, visible])
 
   // New type means new cell metrics: the pane refits, and the PTY learns the
   // new geometry through the onResize path the session already forwards. A
   // pane too small to fit (a hidden one) keeps its size until the
   // ResizeObserver refits it.
   useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal) return
-    terminal.options.fontSize = fontSize
-    fitRef.current?.()
+    viewRef.current?.setFontSize(fontSize)
   }, [fontSize])
 
   useEffect(() => {
@@ -701,7 +808,7 @@ export function useTerminalSession(
       lease &&
       shown &&
       shown.sessionId === lease.sessionId &&
-      shown.terminal === terminalRef.current
+      shown.view === viewRef.current
         ? shown.sequence
         : 0
     preMountOutputRef.current = []
@@ -712,7 +819,7 @@ export function useTerminalSession(
     if (resumeAfter === 0) {
       exitNotifiedRef.current = false
       dispatch({ type: 'connecting', cwd: root })
-      terminalRef.current?.reset()
+      viewRef.current?.reset()
     }
 
     const connectionPromise = connectTerminalSession({
@@ -724,6 +831,7 @@ export function useTerminalSession(
       cols,
       rows,
       afterSequence: resumeAfter,
+      conversationId: chatRef?.current,
     })
     connectionPromiseRef.current = connectionPromise
     void connectionPromise
@@ -792,7 +900,7 @@ export function useTerminalSession(
             // no longer continues the screen: it starts over from that.
             if (resumeAfter > 0) {
               exitNotifiedRef.current = false
-              terminalRef.current?.reset()
+              viewRef.current?.reset()
             }
             dispatch({ type: 'replay-truncated' })
             appendOutput(new TextEncoder().encode(REPLAY_TRUNCATION_NOTICE))
@@ -802,9 +910,13 @@ export function useTerminalSession(
           } else {
             for (const frame of activated.frames) {
               if (frame.sequence <= activated.replayThrough) {
+                // Replay: filter out the queries so they are not answered again.
+                replayingRef.current = true
                 applyFrame(frame)
                 continue
               }
+              // Past the replay point the output is live again and must answer.
+              endReplay()
               const contiguous = bufferTerminalFrame(
                 liveFramesRef.current,
                 frame,
@@ -812,7 +924,10 @@ export function useTerminalSession(
               )
               for (const pendingFrame of contiguous) applyFrame(pendingFrame)
             }
-            if (liveFramesRef.current.size > 0) scheduleReplay()
+            endReplay()
+            outputGap.arrived(
+              liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+            )
           }
           for (const event of activated.events) applyOutputEvent(event)
 
@@ -870,7 +985,8 @@ export function useTerminalSession(
         }
         if (
           lease &&
-          !errorMessage(error).includes('reconnect token is invalid')
+          !terminalTakenElsewhere(error) &&
+          !terminalOpenElsewhere(error)
         ) {
           dispatch({
             type: 'reconnecting',
@@ -894,12 +1010,13 @@ export function useTerminalSession(
       cancelled = true
       const active = activeRef.current
       activeRef.current = null
+      outputGap.clear()
       queuedInputRef.current = []
       queuedInputBytesRef.current = 0
       if (!active) return
-      if (terminalRef.current) {
+      if (viewRef.current) {
         shownRef.current = {
-          terminal: terminalRef.current,
+          view: viewRef.current,
           sessionId: active.sessionId,
           sequence: active.lastSequence,
         }
@@ -917,10 +1034,13 @@ export function useTerminalSession(
     applyExit,
     applyFrame,
     applyOutputEvent,
+    chatRef,
     connectionCoordinator,
+    endReplay,
     host,
     leaseStore,
     loadError,
+    outputGap,
     paneId,
     removeLease,
     restartToken,
@@ -958,6 +1078,34 @@ export function useTerminalSession(
       }
     })
   }, [connectionCoordinator, host, visible])
+
+  // A window that closes unmounts nothing. Letting go here is what lets the
+  // chat's terminals come back at once in another browser; without it the
+  // worker waits a minute, in case the page returns. A reload attaches again
+  // by its lease.
+  useEffect(() => {
+    if (!visible || !host || !chatRef) return
+    const letGo = () => {
+      const active = activeRef.current
+      if (!active || !chatRef.current) return
+      void host.iii
+        .call('shell::pty::detach', {
+          session_id: active.sessionId,
+          access_key: active.accessKey,
+        })
+        .catch(() => undefined)
+    }
+    // The browser kept the page and shows it again as it was.
+    const takeUp = (event: PageTransitionEvent) => {
+      if (event.persisted) setRestartToken((token) => token + 1)
+    }
+    window.addEventListener('pagehide', letGo)
+    window.addEventListener('pageshow', takeUp)
+    return () => {
+      window.removeEventListener('pagehide', letGo)
+      window.removeEventListener('pageshow', takeUp)
+    }
+  }, [chatRef, host, visible])
 
   useEffect(() => {
     if (!visible || !host || !container) return
@@ -1014,6 +1162,7 @@ export function useTerminalSession(
       }
     }
     const active = activeRef.current
+    let refused = false
     if (active && host) {
       try {
         await host.iii.call('shell::pty::close', {
@@ -1021,6 +1170,7 @@ export function useTerminalSession(
           access_key: active.accessKey,
         })
       } catch (error) {
+        refused = terminalCredentialsRefused(error)
         if (!backendConfirmedSessionMissing(error)) {
           connectionCoordinator.closing = false
           dispatch({ type: 'failed', error: errorMessage(error) })
@@ -1030,6 +1180,10 @@ export function useTerminalSession(
       active.unsubscribe()
       router?.drain(active.sessionId)
       activeRef.current = null
+    }
+    // Refused is not closed: another window may have the terminal, and the
+    // lease finds out below.
+    if (active && host && !refused) {
       let warning: string | null = null
       try {
         removeLease()
@@ -1044,11 +1198,12 @@ export function useTerminalSession(
       leaseRef.current ?? findPaneLease(leaseStore, storageKey, paneId)
     if (lease && host && router) {
       try {
-        const warning = await reclaimTerminalLease(host, router, {
-          ...lease,
-          update: saveLease,
-          remove: removeLease,
-        })
+        const warning = await reclaimTerminalLease(
+          host,
+          router,
+          { ...lease, update: saveLease, remove: removeLease },
+          { byHand: true },
+        )
         dispatch({ type: 'closed' })
         return warning
       } catch (error) {
@@ -1080,7 +1235,7 @@ export function useTerminalSession(
     void close()
       .then(() => {
         connectionCoordinator.closing = false
-        terminalRef.current?.reset()
+        viewRef.current?.reset()
         preMountOutputRef.current = []
         setRestartToken((token) => token + 1)
       })
@@ -1110,15 +1265,15 @@ export function useTerminalSession(
   const startFresh = useCallback(() => {
     forget()
     connectionCoordinator.closing = false
-    terminalRef.current?.reset()
+    viewRef.current?.reset()
     preMountOutputRef.current = []
     setRestartToken((token) => token + 1)
   }, [connectionCoordinator, forget])
 
-  const focus = useCallback(() => terminalRef.current?.focus(), [])
+  const focus = useCallback(() => viewRef.current?.focus(), [])
   const jumpToLatest = useCallback(() => {
-    terminalRef.current?.scrollToBottom()
-    terminalRef.current?.focus()
+    viewRef.current?.scrollToBottom()
+    viewRef.current?.focus()
     setAtBottom(true)
   }, [])
 

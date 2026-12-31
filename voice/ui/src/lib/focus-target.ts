@@ -49,11 +49,14 @@ export function isChatComposer(element: HTMLElement): boolean {
   return element.closest('[data-lexical-editor]') !== null
 }
 
+/** Where a program reads the keys: the console's shared terminal, or a page's own xterm. */
+export const TERMINAL = '.xterm, [data-terminal]'
+
 /** The field's own text before the caret, for spacing; null where the
-    textarea is only a proxy (Monaco, xterm) or there is no plain value. */
+    textarea is only a proxy (Monaco, a terminal) or there is no plain value. */
 function textBefore(element: HTMLElement): string | null {
   if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) return null
-  if (element.closest('.monaco-editor, .xterm')) return null
+  if (element.closest(`.monaco-editor, ${TERMINAL}`)) return null
   const caret = element.selectionStart ?? element.value.length
   return element.value.slice(0, caret)
 }
@@ -65,7 +68,7 @@ export function typeInto(element: HTMLElement, text: string): boolean {
   // Run on from what is there as speech would: a space after a word, none at the start.
   const spaced = before !== null && before !== '' && !/\s$/.test(before) ? ` ${text}` : text
   element.focus({ preventScroll: true })
-  if (hasEditContext(element) || element.closest('.xterm')) return pasteInto(element, spaced)
+  if (hasEditContext(element) || element.closest(TERMINAL)) return pasteInto(element, spaced)
   // biome-ignore lint/suspicious/noExplicitAny: execCommand is deprecated in the types but is the one API that types like a person
   if ((document as any).execCommand?.('insertText', false, spaced)) return true
   if (pasteInto(element, spaced)) return true

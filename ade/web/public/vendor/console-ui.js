@@ -183,6 +183,7 @@ export const {
   TabsContent,
   TabsList,
   TabsTrigger,
+  SharedTerminal,
   TerminalCommandLine,
   TerminalStream,
   Toggle,

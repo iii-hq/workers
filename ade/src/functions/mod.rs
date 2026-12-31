@@ -7,6 +7,7 @@
 //! layout functions (`ade::workspace::*`) that let an agent show a
 //! screen to the human.
 
+pub mod chat_panels;
 pub mod mentions;
 pub mod status;
 pub mod subscribe;

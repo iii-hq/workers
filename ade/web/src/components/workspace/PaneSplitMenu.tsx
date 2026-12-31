@@ -1,7 +1,15 @@
-import { Columns2, PanelLeft, PanelRight, Square } from '@iii-workers/icons'
+import {
+  Columns2,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  Square,
+} from '@iii-workers/icons'
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -68,6 +76,7 @@ export function PaneSplitMenu({ className }: { className?: string }) {
   const beside = screenOptions.filter((option) => !open.has(option.value))
   const splitRight = shortcutText('panel.split')
   const splitLeft = shortcutText('panel.splitLeft')
+  const fullKey = shortcutText('panel.full')
   return (
     <span ref={slotRef} className={roomy ? 'contents' : 'hidden'}>
       <DropdownMenu>
@@ -125,9 +134,40 @@ export function PaneSplitMenu({ className }: { className?: string }) {
               <DropdownMenuShortcut>{splitLeft}</DropdownMenuShortcut>
             ) : null}
           </DropdownMenuItem>
-          {actions.closeOthers ? (
+          {actions.chat ? (
             <>
               <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                disabled={actions.busy}
+                checked={actions.chat.inEveryChat}
+                onCheckedChange={actions.chat.setInEveryChat}
+              >
+                Show in every chat
+              </DropdownMenuCheckboxItem>
+            </>
+          ) : null}
+          {actions.toggleFull ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={actions.busy}
+                onClick={actions.toggleFull}
+              >
+                {actions.full ? (
+                  <Minimize2 aria-hidden />
+                ) : (
+                  <Maximize2 aria-hidden />
+                )}
+                {actions.full ? 'Show all panels' : 'Expand panel'}
+                {fullKey ? (
+                  <DropdownMenuShortcut>{fullKey}</DropdownMenuShortcut>
+                ) : null}
+              </DropdownMenuItem>
+            </>
+          ) : null}
+          {actions.closeOthers ? (
+            <>
+              {actions.toggleFull ? null : <DropdownMenuSeparator />}
               <DropdownMenuItem
                 disabled={actions.busy}
                 onClick={actions.closeOthers}

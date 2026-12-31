@@ -1,0 +1,552 @@
+// @vitest-environment jsdom
+
+import { act, createRef, StrictMode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createKeyDispatcher,
+  type KeybindingHandlers,
+} from '@/hooks/use-keybindings'
+import { isConsoleShortcut } from './console-keys'
+import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
+import {
+  GhosttyTerminalSurface,
+  type GhosttyTerminalSurfaceOptions,
+} from './src/surface'
+import { parseComputedColor } from './theme'
+import type { XtermFallbackOptions } from './xterm-fallback'
+
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+/* The real fallback is driven in xterm-fallback.test.ts with the real xterm;
+   here it stands in, so the component's wiring to it is what the test sees. */
+interface FakeBackend {
+  write: ReturnType<typeof vi.fn>
+  setGrid: ReturnType<typeof vi.fn>
+  focus: ReturnType<typeof vi.fn>
+  setTheme: ReturnType<typeof vi.fn>
+  setFont: ReturnType<typeof vi.fn>
+  reset: ReturnType<typeof vi.fn>
+  scrollToBottom: ReturnType<typeof vi.fn>
+  isAtBottom: ReturnType<typeof vi.fn>
+  getSelection: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+}
+const fallback = vi.hoisted(() => ({
+  create: vi.fn<(host: HTMLElement, options: unknown) => void>(),
+  options: null as XtermFallbackOptions | null,
+  backend: null as unknown as FakeBackend,
+}))
+vi.mock('./xterm-fallback', () => ({
+  createXtermFallback: (host: HTMLElement, options: XtermFallbackOptions) => {
+    fallback.options = options
+    fallback.backend = {
+      write: vi.fn(),
+      setGrid: vi.fn(),
+      focus: vi.fn(),
+      setTheme: vi.fn(),
+      setFont: vi.fn(),
+      reset: vi.fn(),
+      scrollToBottom: vi.fn(),
+      isAtBottom: vi.fn(() => true),
+      getSelection: vi.fn(() => ''),
+      dispose: vi.fn(),
+    }
+    fallback.create(host, options)
+    return fallback.backend
+  },
+}))
+
+/** Let the dynamic `import('./xterm-fallback')` and its `then` settle. */
+const settle = () => act(async () => {})
+
+/* jsdom has no canvas, so the surface is a stand-in here; src/surface.test.ts
+   runs the real one with the real engine. */
+interface FakeSurface {
+  options: GhosttyTerminalSurfaceOptions
+  write: ReturnType<typeof vi.fn>
+  setSharedGrid: ReturnType<typeof vi.fn>
+  focus: ReturnType<typeof vi.fn>
+  dispose: ReturnType<typeof vi.fn>
+  setTheme: ReturnType<typeof vi.fn>
+  setFont: ReturnType<typeof vi.fn>
+  resetAndWrite: ReturnType<typeof vi.fn>
+  scrollToBottom: ReturnType<typeof vi.fn>
+  isAtBottom: ReturnType<typeof vi.fn>
+  getSelection: ReturnType<typeof vi.fn>
+  ready: () => Promise<void>
+  fail: (error: Error) => Promise<void>
+}
+
+let surfaces: FakeSurface[]
+let root: Root
+let container: HTMLElement
+const onError = vi.fn()
+const onResize = vi.fn()
+
+beforeEach(() => {
+  surfaces = []
+  vi.spyOn(GhosttyTerminalSurface, 'create').mockImplementation(
+    (_mount, options) => {
+      let resolve!: (surface: GhosttyTerminalSurface) => void
+      let reject!: (error: Error) => void
+      const started = new Promise<GhosttyTerminalSurface>((done, failed) => {
+        resolve = done
+        reject = failed
+      })
+      const surface = {
+        options,
+        write: vi.fn(),
+        setSharedGrid: vi.fn(),
+        focus: vi.fn(),
+        dispose: vi.fn(),
+        setTheme: vi.fn(),
+        setFont: vi.fn(async () => {}),
+        resetAndWrite: vi.fn(),
+        scrollToBottom: vi.fn(),
+        isAtBottom: vi.fn(() => true),
+        getSelection: vi.fn(() => ''),
+        ready: () =>
+          act(async () =>
+            resolve(surface as unknown as GhosttyTerminalSurface),
+          ),
+        fail: (error: Error) => act(async () => reject(error)),
+      }
+      surfaces.push(surface)
+      return started
+    },
+  )
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  fallback.create.mockReset()
+  fallback.options = null
+  fallback.backend = null as unknown as FakeBackend
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  onError.mockReset()
+  onResize.mockReset()
+})
+
+function mount(strict = false): SharedTerminalHandle {
+  const ref = createRef<SharedTerminalHandle>()
+  const terminal = (
+    <SharedTerminal ref={ref} onError={onError} onResize={onResize} />
+  )
+  act(() =>
+    root.render(strict ? <StrictMode>{terminal}</StrictMode> : terminal),
+  )
+  if (!ref.current) throw new Error('no handle')
+  return ref.current
+}
+
+describe('SharedTerminal', () => {
+  it('keeps output, size and focus until the engine is there', async () => {
+    const terminal = mount()
+    // "é" split over two writes.
+    terminal.write(new Uint8Array([0x61, 0xc3]))
+    terminal.write(new Uint8Array([0xa9]))
+    terminal.resize(80, 24)
+    terminal.focus()
+    await surfaces[0].ready()
+    expect(surfaces[0].write.mock.calls.flat().join('')).toBe('aé')
+    expect(surfaces[0].setSharedGrid).toHaveBeenCalledWith({
+      cols: 80,
+      rows: 24,
+    })
+    expect(surfaces[0].focus).toHaveBeenCalledOnce()
+    terminal.write('later')
+    expect(surfaces[0].write).toHaveBeenLastCalledWith('later')
+  })
+
+  it('sends typed text as UTF-8 and binary reports byte for byte', async () => {
+    const terminal = mount()
+    const sent: number[][] = []
+    const stop = terminal.onData((data) => sent.push([...data]))
+    await surfaces[0].ready()
+    surfaces[0].options.onData('é')
+    surfaces[0].options.onBinary('\u00e9')
+    stop()
+    surfaces[0].options.onData('x')
+    expect(sent).toEqual([[0xc3, 0xa9], [0xe9]])
+  })
+
+  it('opens http and https links and no other scheme', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    mount()
+    const { canActivateLink, onLinkActivate } = surfaces[0].options
+    const click = new MouseEvent('pointerup')
+    for (const text of [
+      'javascript:alert(1)',
+      ' javascript:https://example.com',
+      'java\tscript:alert(1)',
+      'data:text/html,https://example.com',
+      'file:///etc/passwd',
+      'vscode://file/x',
+      'mailto:a@example.com',
+      '//example.com',
+      'src/main.ts:3',
+      'https://',
+    ]) {
+      expect(canActivateLink?.(text), text).toBe(false)
+      onLinkActivate(text, click)
+    }
+    expect(open).not.toHaveBeenCalled()
+    for (const text of ['http://example.com/', 'HTTPS://example.com/a?b#c']) {
+      expect(canActivateLink?.(text)).toBe(true)
+      expect(open).not.toHaveBeenCalled()
+      onLinkActivate(text, click)
+      expect(open).toHaveBeenCalledWith(
+        new URL(text).href,
+        '_blank',
+        'noopener,noreferrer',
+      )
+      open.mockClear()
+    }
+  })
+
+  it('refuses a failed download of the engine', async () => {
+    mount()
+    const { loadAsset } = surfaces[0].options
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('not found', { status: 404 })),
+    )
+    await expect(loadAsset('ghostty-vt.wasm')).rejects.toThrow(
+      'Unable to load ghostty-vt.wasm (404)',
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ok')),
+    )
+    expect((await loadAsset('ghostty-write-pty.wasm')).byteLength).toBe(2)
+  })
+
+  it('falls back to xterm when the engine does not start', async () => {
+    const terminal = mount()
+    terminal.write('before')
+    terminal.resize(40, 12)
+    const error = new Error('no WebAssembly')
+    await surfaces[0].fail(error)
+    await settle()
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+    expect(fallback.create).toHaveBeenCalledOnce()
+    // The output, size and routing kept before a backend existed move across.
+    expect(fallback.backend.setGrid).toHaveBeenCalledWith({
+      cols: 40,
+      rows: 12,
+    })
+    expect(fallback.backend.write).toHaveBeenCalledWith('before')
+    terminal.write('after')
+    expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
+  })
+
+  it('starts the fallback in an empty element, not below the canvas', async () => {
+    vi.mocked(GhosttyTerminalSurface.create).mockRestore()
+    // jsdom has no canvas either: the real engine stops there, its elements drawn.
+    fallback.create.mockImplementation((host) => {
+      expect(host.childElementCount).toBe(0)
+    })
+    mount()
+    await settle()
+    await settle()
+    expect(onError).toHaveBeenCalledOnce()
+    expect(fallback.create).toHaveBeenCalledOnce()
+  })
+
+  it('hands the fallback what the engine choked on', async () => {
+    const terminal = mount()
+    terminal.write('kept')
+    surfaces[0].write.mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('unreachable')
+    })
+    await surfaces[0].ready()
+    await settle()
+    expect(surfaces[0].dispose).toHaveBeenCalledOnce()
+    expect(fallback.backend.write).toHaveBeenCalledExactlyOnceWith('kept')
+  })
+
+  it('throws when the engine breaks later, so that the page can replay', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].write.mockImplementation(() => {
+      throw trap
+    })
+    // Taking a broken engine down can break too.
+    surfaces[0].dispose.mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('memory access out of bounds')
+    })
+    // `act` throws what a root would report as uncaught.
+    expect(() => act(() => terminal.write('x'))).toThrow(trap)
+  })
+
+  it('does not take the focus back from where the user has put it', async () => {
+    const composer = document.createElement('textarea')
+    document.body.append(composer)
+    const terminal = mount()
+    terminal.focus()
+    composer.focus()
+    await surfaces[0].ready()
+    expect(surfaces[0].focus).not.toHaveBeenCalled()
+    composer.remove()
+  })
+
+  it('shows what is typed, and does not move for an answer to a program', async () => {
+    mount()
+    await surfaces[0].ready()
+    surfaces[0].isAtBottom.mockReturnValue(false)
+    surfaces[0].options.onReply('\u001b[1;1R')
+    // A program that asks for it is told of the focus: nobody has typed that.
+    surfaces[0].options.onData('\u001b[I')
+    surfaces[0].options.onData('\u001b[O')
+    expect(surfaces[0].scrollToBottom).not.toHaveBeenCalled()
+    surfaces[0].options.onData('l')
+    expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
+  })
+
+  it('throws when the engine breaks while the screen is cleared', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].resetAndWrite.mockImplementation(() => {
+      throw trap
+    })
+    expect(() => act(() => terminal.reset())).toThrow(trap)
+  })
+
+  it('leaves the console only shortcuts that it takes from a terminal', () => {
+    // What the dispatcher runs for a key pressed in the terminal's own field.
+    const field = document.body.appendChild(document.createElement('textarea'))
+    const run = vi.fn()
+    const left = (
+      platform: 'mac' | 'other',
+      key: string,
+      held: KeyboardEventInit,
+    ) => {
+      const dispatcher = createKeyDispatcher(
+        () => new Proxy({}, { get: () => run }) as KeybindingHandlers,
+        platform,
+      )
+      const event = new KeyboardEvent('keydown', { key, ...held })
+      Object.defineProperty(event, 'target', { value: field })
+      const toConsole = isConsoleShortcut(event, platform)
+      run.mockClear()
+      dispatcher.onKeyDown(event)
+      if (toConsole) expect(run, `${platform} ${key}`).toHaveBeenCalled()
+      return toConsole
+    }
+    for (const key of ['k', '/', 'o'])
+      expect(left('mac', key, { metaKey: true }), key).toBe(true)
+    expect(left('other', '/', { ctrlKey: true })).toBe(true)
+    // vim's previous file, tmux, the shell: nothing in the console, so theirs.
+    for (const key of ['6', '1', ',', 't', 'w'])
+      expect(left('mac', key, { ctrlKey: true }), key).toBe(false)
+    for (const key of ['k', 't', 'w', 'o', 'c', 'd', '6'])
+      expect(left('other', key, { ctrlKey: true }), key).toBe(false)
+    expect(left('other', '3', { altKey: true })).toBe(false)
+    field.remove()
+  })
+
+  it('takes the focus after a menu has given it to its button', async () => {
+    const item = document.body.appendChild(document.createElement('button'))
+    const trigger = document.body.appendChild(document.createElement('button'))
+    const terminal = mount()
+    item.focus()
+    terminal.focus()
+    trigger.focus()
+    await surfaces[0].ready()
+    expect(surfaces[0].focus).toHaveBeenCalledOnce()
+    item.remove()
+    trigger.remove()
+  })
+
+  it('gives up on an engine that breaks while it is asked where it is', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].isAtBottom.mockImplementation(() => {
+      throw trap
+    })
+    expect(() => act(() => void terminal.isAtBottom())).toThrow(trap)
+  })
+
+  it("leaves the page's shortcuts to the page", () => {
+    act(() =>
+      root.render(
+        <SharedTerminal
+          pageShortcuts={[{ mac: ['Mod+J', 'Ctrl+`'], other: ['Ctrl+`'] }]}
+        />,
+      ),
+    )
+    const { beforeKey } = surfaces[0].options
+    const press = (key: string) =>
+      beforeKey(new KeyboardEvent('keydown', { key, ctrlKey: true }))
+    expect(press('`')).toBe(false)
+    expect(press('c')).toBe(true)
+  })
+
+  it('throws for the error boundary when xterm does not start either', async () => {
+    mount()
+    const error = new Error('no canvas')
+    fallback.create.mockImplementation(() => {
+      throw error
+    })
+    const failing = async () => {
+      await surfaces[0].fail(new Error('no WebAssembly'))
+      await settle()
+    }
+    await expect(failing()).rejects.toBe(error)
+    expect(container.childElementCount).toBe(0)
+  })
+
+  it('routes scroll and reset to the backend, and holds them until it is there', async () => {
+    const terminal = mount()
+    // Before a backend: at the bottom by default, reset drops kept output.
+    expect(terminal.isAtBottom()).toBe(true)
+    terminal.write('kept')
+    terminal.reset()
+    await surfaces[0].ready()
+    expect(surfaces[0].write).not.toHaveBeenCalled()
+    terminal.reset()
+    terminal.scrollToBottom()
+    expect(surfaces[0].resetAndWrite).toHaveBeenLastCalledWith('')
+    expect(surfaces[0].scrollToBottom).toHaveBeenCalledOnce()
+    surfaces[0].isAtBottom.mockReturnValue(false)
+    expect(terminal.isAtBottom()).toBe(false)
+  })
+
+  it('repaints on a theme change, even between two dark themes', async () => {
+    mount()
+    await surfaces[0].ready()
+    surfaces[0].setTheme.mockClear()
+    // `use-theme` re-stamps data-theme even when light/dark does not change.
+    await act(async () => {
+      document.documentElement.setAttribute('data-theme', 'ocean')
+    })
+    expect(surfaces[0].setTheme).toHaveBeenCalled()
+    document.documentElement.removeAttribute('data-theme')
+  })
+
+  it('tells listeners when the surface scrolls', async () => {
+    const terminal = mount()
+    const scrolled = vi.fn()
+    const stop = terminal.onScroll(scrolled)
+    await surfaces[0].ready()
+    surfaces[0].options.onScroll?.()
+    expect(scrolled).toHaveBeenCalledOnce()
+    stop()
+    surfaces[0].options.onScroll?.()
+    expect(scrolled).toHaveBeenCalledOnce()
+  })
+
+  it('gives the marked text, and says when the mark changes', async () => {
+    const terminal = mount()
+    const changed = vi.fn()
+    const stop = terminal.onSelectionChange(changed)
+    expect(terminal.getSelection()).toBe('')
+    await surfaces[0].ready()
+    surfaces[0].getSelection.mockReturnValue('error: no such file')
+    surfaces[0].options.onSelectionChange()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(terminal.getSelection()).toBe('error: no such file')
+    stop()
+    surfaces[0].options.onSelectionChange()
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
+  it('does not load the engine until a terminal is shown', () => {
+    expect(GhosttyTerminalSurface.create).not.toHaveBeenCalled()
+    mount()
+    expect(GhosttyTerminalSurface.create).toHaveBeenCalledOnce()
+  })
+
+  it('never reaches for the xterm fallback while the engine works', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    terminal.write('hi')
+    expect(fallback.create).not.toHaveBeenCalled()
+  })
+
+  it('opens only http and https links in the xterm fallback too', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    mount()
+    await surfaces[0].fail(new Error('no WebAssembly'))
+    await settle()
+    const options = fallback.options
+    if (!options) throw new Error('no fallback options')
+    for (const text of [
+      'javascript:alert(1)',
+      'data:text/html,https://example.com',
+      'file:///etc/passwd',
+      'vscode://file/x',
+      'mailto:a@example.com',
+      'src/main.ts:3',
+      'https://',
+    ]) {
+      expect(options.canOpenLink(text), text).toBe(false)
+      options.openLink(text)
+    }
+    expect(open).not.toHaveBeenCalled()
+    for (const text of ['http://example.com/', 'HTTPS://example.com/a?b#c']) {
+      expect(options.canOpenLink(text)).toBe(true)
+      options.openLink(text)
+      expect(open).toHaveBeenCalledWith(
+        new URL(text).href,
+        '_blank',
+        'noopener,noreferrer',
+      )
+      open.mockClear()
+    }
+  })
+
+  it('ends a start that StrictMode overtook, and keeps one terminal', async () => {
+    const terminal = mount(true)
+    terminal.write('hello')
+    expect(surfaces).toHaveLength(2)
+    await surfaces[0].ready()
+    await surfaces[1].ready()
+    expect(surfaces[0].dispose).toHaveBeenCalledOnce()
+    expect(surfaces[0].write).not.toHaveBeenCalled()
+    expect(surfaces[1].write).toHaveBeenCalledWith('hello')
+    expect(container.firstElementChild?.childElementCount).toBe(1)
+  })
+
+  it('is silent after dispose', async () => {
+    const terminal = mount()
+    const listener = vi.fn()
+    terminal.onData(listener)
+    await surfaces[0].ready()
+    terminal.dispose()
+    terminal.write('x')
+    surfaces[0].options.onData('x')
+    surfaces[0].options.onResize(1, 1)
+    expect(surfaces[0].dispose).toHaveBeenCalledOnce()
+    expect(surfaces[0].write).not.toHaveBeenCalled()
+    expect(listener).not.toHaveBeenCalled()
+    expect(onResize).not.toHaveBeenCalled()
+  })
+})
+
+describe('parseComputedColor', () => {
+  it('reads what browsers compute', () => {
+    expect(parseComputedColor('rgb(26, 27, 30)')).toEqual({
+      r: 26,
+      g: 27,
+      b: 30,
+    })
+    expect(parseComputedColor('color(srgb 1 0.5 -1e-7)')).toEqual({
+      r: 255,
+      g: 128,
+      b: 0,
+    })
+    expect(parseComputedColor('oklch(1 0 0)')).toBeNull()
+  })
+})

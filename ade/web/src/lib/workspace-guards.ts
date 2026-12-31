@@ -1,8 +1,14 @@
-/** Unsaved-work registry per tab and pane; closing either asks first. */
+/**
+ * Unsaved-work registry, one mark per pane; closing the pane or its tab asks
+ * first. A chat's own panel (`lib/chat-panels.ts`) can be on screen in several
+ * workspace tabs, and stays with its chat when one of them closes: its mark is
+ * the same in all of them, and no tab's.
+ */
 
 import { useEffect, useSyncExternalStore } from 'react'
 
 export interface DirtyEntry {
+  /** The tab the pane was in when it reported last. */
   tabId: string
   paneId: string
   reason: string
@@ -11,10 +17,6 @@ export interface DirtyEntry {
 const entries = new Map<string, DirtyEntry>()
 const listeners = new Set<() => void>()
 let snapshot: DirtyEntry[] = []
-
-function key(tabId: string, paneId: string): string {
-  return JSON.stringify([tabId, paneId])
-}
 
 function emit(): void {
   snapshot = [...entries.values()]
@@ -27,22 +29,25 @@ export function setPaneDirty(
   paneId: string,
   reason: string | false,
 ): void {
-  const k = key(tabId, paneId)
   if (reason === false) {
-    if (!entries.delete(k)) return
+    if (!entries.delete(paneId)) return
   } else {
-    const current = entries.get(k)
-    if (current?.reason === reason) return
-    entries.set(k, { tabId, paneId, reason })
+    const current = entries.get(paneId)
+    if (current?.reason === reason && current.tabId === tabId) return
+    entries.set(paneId, { tabId, paneId, reason })
   }
   emit()
 }
 
-/** Drop every reason a tab's panes registered (the tab is gone). */
-export function clearTabDirty(tabId: string): void {
+type PaneIds = ReadonlySet<string>
+const NONE: PaneIds = new Set()
+
+/** Drop every reason a tab's panes registered (the tab is gone), but not
+    those of the chats' own panels. */
+export function clearTabDirty(tabId: string, chatPanes: PaneIds = NONE): void {
   let changed = false
   for (const [k, entry] of entries) {
-    if (entry.tabId === tabId) {
+    if (entry.tabId === tabId && !chatPanes.has(entry.paneId)) {
       entries.delete(k)
       changed = true
     }
@@ -50,13 +55,16 @@ export function clearTabDirty(tabId: string): void {
   if (changed) emit()
 }
 
-/** Drop entries whose tab or pane no longer exists in the layout. */
+/** Drop entries whose tab or pane no longer exists in the layout. A chat's own
+    panel holds its unsaved work while another chat is on screen. */
 export function pruneDirty(
   tabIds: Set<string>,
   paneIdsByTab: Map<string, Set<string>>,
+  chatPanes: PaneIds = NONE,
 ): void {
   let changed = false
   for (const [k, entry] of entries) {
+    if (chatPanes.has(entry.paneId)) continue
     const panes = paneIdsByTab.get(entry.tabId)
     if (!tabIds.has(entry.tabId) || (panes && !panes.has(entry.paneId))) {
       entries.delete(k)
@@ -66,14 +74,18 @@ export function pruneDirty(
   if (changed) emit()
 }
 
-export function dirtyReasonsForTab(tabId: string): string[] {
-  return snapshot.filter((e) => e.tabId === tabId).map((e) => e.reason)
+/** What closing the tab would lose. */
+export function dirtyReasonsForTab(
+  tabId: string,
+  chatPanes: PaneIds = NONE,
+): string[] {
+  return snapshot
+    .filter((e) => e.tabId === tabId && !chatPanes.has(e.paneId))
+    .map((e) => e.reason)
 }
 
-export function dirtyReasonsForPane(tabId: string, paneId: string): string[] {
-  return snapshot
-    .filter((e) => e.tabId === tabId && e.paneId === paneId)
-    .map((e) => e.reason)
+export function dirtyReasonsForPane(paneId: string): string[] {
+  return snapshot.filter((e) => e.paneId === paneId).map((e) => e.reason)
 }
 
 export function anyDirty(): boolean {
