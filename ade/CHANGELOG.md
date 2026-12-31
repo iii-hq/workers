@@ -89,7 +89,9 @@
   it, or downloads it with its sub-agents; the command palette has the first two. It is the whole chat,
   also what isn't loaded, and what a worker keeps out of the raw view of its calls stays out here.
   An export needs the workers' pages, since they say what stays out of a view: where they didn't load,
-  it stops and says so, and where a single one is missing it names that worker.
+  it stops and asks to reload. Where one worker's page is missing it goes on, leaves out the values of
+  calls and events that no other page speaks for, and says so. On an engine whose worker pages are off
+  it says that values can be in it that a worker would hide.
 - **A marked part of a chat is copied as Markdown.** Links keep their address, lists their numbers,
   code its fence, and tables, mentions and pictures what they mean; a mail or a document gets clean
   HTML. Words marked inside one line stay just those words, and lines inside one code block just those

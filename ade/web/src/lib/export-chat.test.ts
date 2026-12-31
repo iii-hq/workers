@@ -123,6 +123,7 @@ afterEach(() => {
   offs = []
   setUiAssetsStatus('unavailable')
   setWorkerPagesOff(false)
+  setWorkerScriptFailed('cloud/page.js', false)
   mockCall.mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -179,7 +180,40 @@ it('names a worker whose page did not load, also when the browser refused first'
   await exportChat('copy', chat)
   expect(reads()).toBe(1)
   expect(copied).toHaveLength(1)
-  expect(noticeShown()).toContain('Chat copied. It can hold values that cloud')
+  expect(noticeShown()).toContain('Chat copied. The page of cloud didn’t load')
+  // Nobody knows what that page would have hidden.
+  expect(copied[0]).toContain('cloud::login')
+  expect(copied[0]).not.toContain('TOPSECRET')
+})
+
+it('keeps what the pages that are there have a word in', async () => {
+  const event = (text: string) => ({
+    entry_id: 'e_fire_o1_1',
+    message: { role: 'user', content: [{ type: 'text', text }], timestamp: 2 },
+  })
+  store([
+    ...login,
+    call('c2', 'mail::send', { subject: 'Lunch' }),
+    call('c3', 'harness::observe', { function_id: 'cloud::on-login' }),
+    result('c3', JSON.stringify({ observer_id: 'o1' })),
+    event('[notification] cloud: {"token":"TOPSECRET"}'),
+  ])
+  offs.push(
+    registerExtRenderer({
+      scope: 'mail',
+      path: 'mail/page.js',
+      renderer: {
+        id: 'mail',
+        isMatch: (id) => id.startsWith('mail::'),
+        tryRender: () => null,
+      },
+    }),
+  )
+  setWorkerScriptFailed('cloud/page.js', true)
+  await exportChat('copy', chat)
+  expect(copied[0]).toContain('Lunch')
+  expect(copied[0]).toContain('[notification] cloud: (left out')
+  expect(copied[0]).not.toContain('TOPSECRET')
 })
 
 it('writes a refused text anew once a worker says what to leave out', async () => {
@@ -194,27 +228,32 @@ it('writes a refused text anew once a worker says what to leave out', async () =
   expect(copied[0]).not.toContain('TOPSECRET')
 })
 
-it('leaves out an event while nothing says which observer it came from', async () => {
-  store([
-    {
-      entry_id: 'e_fire_o1_1',
-      message: {
-        role: 'user',
-        content: [
-          { type: 'text', text: '[notification] mail: {"body":"TOPSECRET"}' },
-        ],
-        timestamp: 2,
+it.each([
+  ['as JSON', 'mail: {"body":"TOPSECRET"}', 'mail: (left out'],
+  ['as plain text', 'mail: TOPSECRET', '(left out'],
+  ['cut off', 'mail: {"body":"TOPSECRET', '(left out'],
+])(
+  'leaves out an event, %s, while nothing says which observer it came from',
+  async (_, event, shown) => {
+    store([
+      {
+        entry_id: 'e_fire_o1_1',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: `[notification] ${event}` }],
+          timestamp: 2,
+        },
       },
-    },
-  ])
-  await exportChat('copy', chat)
-  // No worker hides anything of an event: it is as the screen shows it.
-  expect(copied[0]).toContain('TOPSECRET')
-  hideEvents()
-  await exportChat('copy', chat)
-  expect(copied[1]).toContain('[notification] mail: (left out')
-  expect(copied[1]).not.toContain('TOPSECRET')
-})
+    ])
+    await exportChat('copy', chat)
+    // No worker hides anything of an event: it is as the screen shows it.
+    expect(copied[0]).toContain('TOPSECRET')
+    hideEvents()
+    await exportChat('copy', chat)
+    expect(copied[1]).toContain(`[notification] ${shown}`)
+    expect(copied[1]).not.toContain('TOPSECRET')
+  },
+)
 
 it('goes on where the engine is set to serve no pages, and says so', async () => {
   store(login)

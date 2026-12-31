@@ -88,14 +88,29 @@ export function dismissExportNotice(): void {
   changed()
 }
 
-/** What workers keep out of the raw view of their calls and observers. */
+const LEFT_OUT = '(left out: a worker’s page didn’t load)'
+
+/** What workers keep out of the raw view of their calls and observers. Where a
+ *  worker's page is missing, everything it could have had a word in. */
 function redactMessages(messages: Message[]): Message[] {
-  const calls = functionCallRenderers(getExtRenderers())
+  const injected = getExtRenderers()
+  const calls = functionCallRenderers(injected)
   const observers = observerActivityRenderers(getExtObserverActivityRenderers())
+  // Nothing says which functions a missing page speaks for. Those of a page
+  // that is there aren't among them.
+  const isOnePageMissing = getFailedWorkers().length > 0
+  const callsOfPages = calls.slice(0, injected.length)
+  const isUnclaimed = (
+    renderers: readonly { isMatch: (functionId: string) => boolean }[],
+    functionId: string,
+  ) =>
+    isOnePageMissing &&
+    !renderers.some((renderer) => renderer.isMatch(functionId))
   // Most workers hide nothing here: then nobody has to look for the observers.
-  const registrations = observers.some((renderer) => renderer.redactRaw)
-    ? resolveRegistrations(messages)
-    : null
+  const registrations =
+    isOnePageMissing || observers.some((renderer) => renderer.redactRaw)
+      ? resolveRegistrations(messages)
+      : null
   // The records of an observer's fires name its function too.
   const observed = new Map<string, string>()
   for (const message of messages) {
@@ -106,7 +121,14 @@ function redactMessages(messages: Message[]): Message[] {
   return messages.map((message) => {
     if (message.role === 'function-call') {
       const redact = rawRedactor(calls, message.functionId)
-      if (!redact) return message
+      if (!redact) {
+        if (!isUnclaimed(callsOfPages, message.functionId)) return message
+        return {
+          ...message,
+          input: LEFT_OUT,
+          output: message.output === undefined ? undefined : LEFT_OUT,
+        }
+      }
       return {
         ...message,
         input: redact(message.input),
@@ -119,10 +141,13 @@ function redactMessages(messages: Message[]): Message[] {
         registrations?.get(message.id)?.activity.functionId ??
         observed.get(message.observerId ?? '')
       const parsed = parseNotification(message.content)
+      const name = parsed?.name ? `${parsed.name}: ` : ''
       // The record that names the observed function comes after its event, and
-      // can be missing: then nobody can say what a worker would keep out.
-      if (!functionId && registrations && parsed) {
-        const name = parsed.name ? `${parsed.name}: ` : ''
+      // can be missing: then nobody can say what a worker would keep out. An
+      // event can be plain or cut text too. Without the envelope it is the
+      // report of a sub-agent.
+      const isEvent = message.content.startsWith('[notification]')
+      if (!functionId && registrations && isEvent) {
         return {
           ...message,
           content: `[notification] ${name}(left out: this chat doesn’t say yet what sent it)`,
@@ -130,10 +155,12 @@ function redactMessages(messages: Message[]): Message[] {
       }
       const redact =
         functionId && observerActivityRawRedactor(observers, functionId)
-      if (!redact) return message
+      if (!redact) {
+        if (!functionId || !isUnclaimed(observers, functionId)) return message
+        return { ...message, content: `[notification] ${name}${LEFT_OUT}` }
+      }
       const shown = redact(parsed ? parsed.payload : message.content)
       const text = typeof shown === 'string' ? shown : formatJson(shown)
-      const name = parsed?.name ? `${parsed.name}: ` : ''
       return {
         ...message,
         content: parsed ? `[notification] ${name}${text}` : text,
@@ -154,7 +181,7 @@ function cautionNow(): string {
   }
   const failed = getFailedWorkers()
   return failed.length > 0
-    ? ` It can hold values that ${failed.join(', ')} would hide: that worker page didn’t load. Reload the page and try again to leave them out.`
+    ? ` The page of ${failed.join(', ')} didn’t load, so values it might hide are left out. Reload the page and try again to have them.`
     : ''
 }
 
