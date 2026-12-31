@@ -50,6 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
+  # Both spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself.
+  - '!router::draft'
+  - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -198,8 +202,9 @@ rules:
   - '!shell::ui-state::*'
   # The Commit panel's Generate button: `commit-message` spends an LLM call
   # through router::complete, outside the harness loop's accounting (the same
-  # reason router::complete itself is denied above), and both functions are
-  # console plumbing the page calls on the person's behalf.
+  # reason router::complete itself is denied above), and so do the functions
+  # that name a branch or a stash. All of them are console plumbing a page calls
+  # on the person's behalf.
   - '!shell::scm::*'
   - '!run::start'
   - '!ade::conversations::*'
@@ -212,8 +217,9 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
-  # Archiving takes a conversation out of the person's lists: their choice,
-  # never an agent's. session::sizes is a read and follows session::list.
+  # Archiving takes a conversation out of the person's lists. The harness
+  # refuses its agents the other writes here whatever a policy says, and leaves
+  # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
   - '!session::set-harness'
@@ -350,6 +356,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # The folders a chat may use beside its own: the person's yes, and their
+  # taking it back.
+  - '!harness::filesystem::grant'
+  - '!harness::filesystem::revoke'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
@@ -542,6 +552,7 @@ rules:
   - '!browser::field::step'
   - '!browser::ask::file'
   - '!browser::on-config-change'
+  - '!browser::on-turn-over'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
   # build page URLs from it instead of assuming port 3111.
