@@ -24,6 +24,7 @@ import {
   type News,
   obj,
   type Pictures,
+  picturesCame,
   readChange,
   readListing,
   readPictures,
@@ -266,9 +267,12 @@ function follow(): () => void {
     const changed = iii.on(FN.onChange, {}, (payload) => {
       const change = readChange(payload)
       if (!change) return
+      if (change.what === 'pictures' && !ofPictures) {
+        ofPictures = true
+        picturesCame()
+      }
       for (const handler of [...changeHandlers]) handler(change.id, change.what)
       stale = true
-      ofPictures ||= change.what === 'pictures'
       // The first of several is not kept waiting by the ones after it.
       soon ??= setTimeout(() => {
         soon = undefined

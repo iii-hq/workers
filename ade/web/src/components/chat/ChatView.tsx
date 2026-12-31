@@ -2293,7 +2293,8 @@ export function ChatView({
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
-    ) => fn(sessionId, functionCallId, decision, { namespace })
+      pendingAt?: number,
+    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -2346,6 +2347,7 @@ export function ChatView({
             sessionId: event.sessionId,
             namespace: event.namespace,
             filesystemAccess: event.filesystemAccess,
+            pendingAt: event.pendingAt,
           }))
           return
         }
@@ -2361,6 +2363,7 @@ export function ChatView({
           sessionId: event.sessionId,
           namespace: event.namespace,
           filesystemAccess: event.filesystemAccess,
+          pendingAt: event.pendingAt,
           createdAt: Date.now(),
         }
         onAppendMessage(conversation.id, message)
@@ -2572,18 +2575,35 @@ export function ChatView({
       functionCallId: string,
       functionId: string,
       namespace?: string,
+      pendingAt?: number,
     ) => {
-      // The gate reads the grants of the chat that made the call, and that can
-      // be a sub-agent's.
-      if (sId === sessionId) {
-        await approvalSettings.approveAlways(functionId, namespace)
-      } else {
-        await approveAlways(sId, functionId, namespace)
+      let approved = false
+      try {
+        // Answered first: an answer that decided nothing leaves no grant.
+        await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
+        approved = true
+        // The gate reads the grants of the chat that made the call, and that
+        // can be a sub-agent's.
+        if (sId === sessionId) {
+          await approvalSettings.approveAlways(functionId, namespace)
+        } else {
+          await approveAlways(sId, functionId, namespace)
+        }
+      } catch (err) {
+        // Said in the chat: the card shows no error once the call left it.
+        onAppendMessage(
+          sessionId,
+          makeSystemNotice(
+            `“approve always” was not saved for ${functionId}: ${err instanceof Error ? err.message : String(err)}`,
+            'warn',
+          ),
+        )
+        if (!approved) throw err
+        return
       }
-      await resolveFn(sId, functionCallId, 'allow', { namespace })
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
-  }, [backend, approvalSettings, announcer, sessionId])
+  }, [backend, approvalSettings, announcer, sessionId, onAppendMessage])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
   const addFilesystemGrant = filesystemGrants.addOptimistic
@@ -2600,6 +2620,7 @@ export function ChatView({
       functionCallId: string,
       action: FilesystemAccessAction,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2607,7 +2628,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny')
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2622,6 +2643,7 @@ export function ChatView({
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
         namespace,
+        pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         addFilesystemGrant(requestedRoot)
@@ -3459,6 +3481,7 @@ export function ChatView({
                     sessionId: event.sessionId,
                     namespace: event.namespace,
                     filesystemAccess: event.filesystemAccess,
+                    pendingAt: event.pendingAt,
                   }))
                   fcallId = existing
                   break
@@ -3483,6 +3506,7 @@ export function ChatView({
                 sessionId: event.sessionId,
                 namespace: event.namespace,
                 filesystemAccess: event.filesystemAccess,
+                pendingAt: event.pendingAt,
                 createdAt: Date.now(),
               }
               fcallId = msg.id
@@ -4499,6 +4523,19 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
+  // The row last clicked or focused, waiting or not: the only one the approve,
+  // deny and always commands answer, wherever the focus went since. The click
+  // counts by itself, since Safari does not focus a button on one.
+  const usedRowRef = useRef<string | null | undefined>(undefined)
+  const rememberUsedRow = (event: { target: EventTarget }) => {
+    const row = (event.target as Element).closest<HTMLElement>(
+      '[data-message-row]',
+    )
+    if (!row) return
+    // A group has the key of its first row, and is itself no call: null.
+    const group = row.querySelector(':scope > [data-function-call-group]')
+    usedRowRef.current = group ? null : row.dataset.messageRow
+  }
   useEffect(() => {
     if (!commands) return
     const messageNodes = () =>
@@ -4506,8 +4543,11 @@ export function ChatView({
         viewRef.current?.querySelectorAll<HTMLElement>('[data-message-row]') ??
           [],
       )
+    // The innermost: a group's row holds the rows of its calls.
     const focusedRow = () =>
-      messageNodes().find((node) => node.contains(document.activeElement))
+      messageNodes()
+        .filter((node) => node.contains(document.activeElement))
+        .at(-1)
     const actOnFocused = (action: string) => {
       const row = focusedRow()
       const button = row?.querySelector<HTMLButtonElement>(
@@ -4515,27 +4555,23 @@ export function ChatView({
       )
       if (button && !button.disabled) button.click()
     }
-    const pendingApproval = () => {
-      const view = viewRef.current
-      return (
-        view !== null && view.querySelector('[data-approval-actions]') !== null
-      )
-    }
-    const answerApproval = (action: 'approve' | 'deny' | 'always-allow') => {
-      const row = focusedRow()
+    // The row last used, and none while it does not wait; with no row used,
+    // the only waiting call. Two are a choice the keyboard must not make.
+    const approvalButton = (action: 'approve' | 'deny' | 'always-allow') => {
+      const used = usedRowRef.current
       const waiting = Array.from(
         viewRef.current?.querySelectorAll('[data-approval-actions]') ?? [],
+      ).filter(
+        (actions) =>
+          used === undefined ||
+          actions.closest<HTMLElement>('[data-message-row]')?.dataset
+            .messageRow === used,
       )
-      // The focused row if it is waiting; else the only waiting call. Two
-      // waiting calls and no focus is a choice the keyboard must not make.
-      const scope = row?.querySelector('[data-approval-actions]')
-        ? row
-        : waiting.length === 1
-          ? waiting[0]
-          : null
-      scope
-        ?.querySelector<HTMLButtonElement>(`[data-message-action="${action}"]`)
-        ?.click()
+      return waiting.length === 1
+        ? waiting[0].querySelector<HTMLButtonElement>(
+            `[data-message-action="${action}"]`,
+          )
+        : null
     }
     return commands.register([
       {
@@ -4596,24 +4632,24 @@ export function ChatView({
         title: 'Approve function call',
         detail: 'Let the waiting function call run',
         keywords: ['allow', 'yes', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('approve'),
+        enabled: () => approvalButton('approve') !== null,
+        run: () => approvalButton('approve')?.click(),
       },
       {
         id: 'deny',
         title: 'Deny function call',
         detail: 'Stop the waiting function call from running',
         keywords: ['reject', 'no', 'permission'],
-        enabled: pendingApproval,
-        run: () => answerApproval('deny'),
+        enabled: () => approvalButton('deny') !== null,
+        run: () => approvalButton('deny')?.click(),
       },
       {
         id: 'always-allow',
         title: 'Always allow this function',
         detail: 'Approve it now and stop asking',
         keywords: ['allow', 'permission', 'session', 'trust'],
-        enabled: pendingApproval,
-        run: () => answerApproval('always-allow'),
+        enabled: () => approvalButton('always-allow') !== null,
+        run: () => approvalButton('always-allow')?.click(),
       },
       {
         id: 'expand',
@@ -4902,6 +4938,8 @@ export function ChatView({
   const view = (
     <section
       ref={viewRef}
+      onFocusCapture={rememberUsedRow}
+      onPointerDownCapture={rememberUsedRow}
       data-chat-session-id={conversation.id}
       data-chat-session-hydrated={conversation.hydrated}
       data-phone-chrome={phoneViewport ? '' : undefined}

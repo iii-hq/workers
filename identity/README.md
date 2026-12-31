@@ -207,10 +207,25 @@ and is kept nowhere else.
 | `IDENTITY_UNAVAILABLE` | Nobody can say now; the same call may work later. Also what a join says when the proxy closes the door on an invite that is no good any more: from outside, that looks like a server that is away |
 | `INVITE_REFUSED` | The invite was used, taken back or is older than a week |
 | `NAME_REFUSED` | Somebody has that name, or it cannot be one; the message has one that is free. The invite is not used |
+| `NO_ACCOUNT` | No provider's worker is on this machine, so there is no account to come with |
 | `ALREADY_JOINED` | This machine is on that team already; the invite is not used |
+| `LEFT_HERE` | A worker joined with `unasked: true`, and the person had left that team on this machine |
 | `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
 | `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may; or the function that asked `identity::verify` can be observed |
 | `PERSON_ONLY` | An agent asked for what only a person does |
+
+To save people from being told an address, a worker's page may ask
+`identity::servers::find { having: "<worker>::status" }`: the teams that this
+person's account opens and this machine is not on, on engines that have that
+function. `name` is set on one the person is on already from another machine, and
+`left` on one they left here. It joins nothing, and the servers put nobody on a
+team for being asked. Which one to join is for the person to say, except one they
+are on already and did not leave here.
+
+```json
+{ "teams": [{ "server": "team-box.iii.cloud", "url": "wss://team-box.iii.cloud/_iii/ws",
+              "computer": "team-box", "host": "clara", "name": "ana", "left": false }] }
+```
 
 ## Agents
 
@@ -222,7 +237,7 @@ you, so keep that in mind where an agent has one.
 
 ## Add a provider
 
-A provider is two functions that a worker registers, and `provider` in the
+A provider is two or three functions that a worker registers, and `provider` in the
 configuration of the team's engine names it. A member then joins with the
 server's address instead of an invite: `identity::join url=wss://…`. Their
 machine takes the one provider whose worker is there; with several, `provider`
@@ -232,6 +247,7 @@ says which. `accounts` in `identity::team::get` tells which one a team takes.
 |---|---|---|---|
 | `identity-<provider>::token` | the member's machine | `{ audience }` | `{ token, expires_at }` |
 | `identity-<provider>::verify` | the team's engine | `{ token, audience }` | `{ subject, handle, display_name?, avatar_url?, machine, admin, expires_at }` |
+| `identity-<provider>::servers`, optional | the member's machine | `{}` | `{ servers: [{ url, name }] }` |
 
 `audience` is the server's `host[:port]`: a token is for one server, and
 `verify` refuses another's with `NOT_A_MEMBER`. `verify` also refuses who the
@@ -245,6 +261,10 @@ Being an admin by `admin` ends when `verify` stops saying it. When the provider
 does not let somebody in any more, their machines are out as their tokens end.
 Nobody tells `identity` that they are gone, so remove them too: that also takes
 back the invites they made.
+
+`servers` says where the account leads, for `identity::servers::find`. List only
+engines whose door takes the account's token by itself: each of them is sent one.
+When nobody is signed in, fail with `SIGN_IN_REQUIRED`.
 
 An invite and a provider work side by side, and a person removed from the team
 stays out whatever the provider says, until somebody invites them again.
