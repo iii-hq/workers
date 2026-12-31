@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import { useEffect, useRef } from 'react'
 
 /** How long a status read may take. The client's own limit is five minutes, and
@@ -21,13 +22,20 @@ export function useTimedRefresh({ loading, refresh }: { loading: boolean; refres
   }, [refresh, ms, on])
 }
 
-/** Reads again when the person comes back to the tab: an event sent while the
- *  machine slept or the connection was gone is not sent again. */
-export function useRefreshOnReturn(refresh: () => void) {
+/** Reads again when the person comes back to the tab and when the connection
+ *  comes back: an event sent while the machine slept or the connection was gone
+ *  is not sent again. */
+export function useRefreshOnReturn(iii: Host['iii'], refresh: () => void) {
   useEffect(() => {
     const back = () => { if (!document.hidden) refresh() }
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
     return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
   }, [refresh])
+  useEffect(() => {
+    let was: 'never' | 'connected' | 'lost' = 'never'
+    return iii.addConnectionStateListener?.((state) => {
+      if (state === 'connected') { if (was === 'lost') refresh(); was = 'connected' } else if (was === 'connected') was = 'lost'
+    })
+  }, [iii, refresh])
 }

@@ -267,9 +267,11 @@ var configAppliedSchema = json.RawMessage(`{
 
 // tellAtStart calls tell once something observes the event, or not at all: a
 // page that was open before knows the worker that ran before, and the engine
-// makes its observer active again only a moment after the registration.
-func tellAtStart(ctx context.Context, observed func() bool, tell func(), every, limit time.Duration) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+// makes its observer active again only a moment after the registration. It does
+// that one by one, so tell is called once more after again: for the pages whose
+// observer came back after the first.
+func tellAtStart(parent context.Context, observed func() bool, tell func(), every, limit, again time.Duration) {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -281,6 +283,11 @@ func tellAtStart(ctx context.Context, observed func() bool, tell func(), every, 
 		}
 	}
 	tell()
+	select {
+	case <-parent.Done():
+	case <-time.After(again):
+		tell()
+	}
 }
 
 // emitConfigApplied does not wait for the observers.
@@ -351,7 +358,7 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
 			mu.Unlock()
 			emitConfigApplied(ctx, event, client.Call)
-		}, 100*time.Millisecond, 10*time.Second)
+		}, 100*time.Millisecond, 10*time.Second, 2*time.Second)
 	}
 	if local {
 		if !m.interfaceOnly {

@@ -368,19 +368,20 @@ func TestConfigurationTellsWhenItIsAppliedOrRefused(t *testing.T) {
 }
 
 // Prevents: a page that stayed open over a restart and shows what the worker
-// before had, because the event went out before anything could hear it.
+// before had, because the event went out before anything, or before this page,
+// could hear it.
 func TestStartIsToldOnceSomethingObserves(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	asked, told := 0, 0
-	tellAtStart(ctx, func() bool { asked++; return asked > 3 }, func() { told++ }, time.Millisecond, time.Minute)
-	if asked != 4 || told != 1 {
+	tellAtStart(ctx, func() bool { asked++; return asked > 3 }, func() { told++ }, time.Millisecond, time.Minute, time.Millisecond)
+	if asked != 4 || told != 2 {
 		t.Fatalf("asked %d times, told %d times", asked, told)
 	}
-	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, 20*time.Millisecond)
+	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, 20*time.Millisecond, time.Millisecond)
 	cancel()
-	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, time.Minute)
-	if told != 1 {
+	tellAtStart(ctx, func() bool { return false }, func() { told++ }, time.Millisecond, time.Minute, time.Millisecond)
+	if told != 2 {
 		t.Fatal("told although nothing observes")
 	}
 }

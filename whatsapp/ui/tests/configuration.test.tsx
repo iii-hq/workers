@@ -26,10 +26,12 @@ async function render(initial: ConfigStatus) {
   const call = vi.fn(async () => backend)
   const observers: Array<{ source: { function_id: string }; target: string }> = []
   const handlers = new Map<string, () => void>()
+  let connection: (state: string) => void = () => {}
   const host = { iii: {
     call, browserId: 'test',
     on: (id: string, handler: () => void) => { handlers.set(`${id}::test`, handler); return () => handlers.delete(`${id}::test`) },
     observe: (source: { function_id: string }, target: string) => { observers.push({ source, target }); return () => {} },
+    addConnectionStateListener: (listener: typeof connection) => { connection = listener; listener('connected'); return () => {} },
   } } as unknown as Host
   /** The worker has taken over a configuration. */
   const tell = () => act(async () => { for (const { source, target } of observers) if (source.function_id === 'whatsapp::on-config-applied') handlers.get(target)?.() })
@@ -38,7 +40,7 @@ async function render(initial: ConfigStatus) {
   const root = createRoot(container)
   await act(async () => root.render(<RuntimeStatus host={host} quietWhenApplied />))
   cleanups.push(() => { act(() => root.unmount()); container.remove() })
-  return { container, call, tell, setBackend(next: ConfigStatus) { backend = next } }
+  return { container, call, tell, connection: (state: string) => act(async () => connection(state)), setBackend(next: ConfigStatus) { backend = next } }
 }
 
 afterEach(() => {
@@ -106,5 +108,18 @@ describe('configuration environment overrides', () => {
     view.setBackend(applied)
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(view.container.textContent).toBe('')
+  })
+
+  // Prevents: an event that nobody heard while the connection was away.
+  it('reads again once when the connection comes back', async () => {
+    const view = await render({ ...applied, environment_overrides: overrides })
+    const before = view.call.mock.calls.length
+    view.setBackend(applied)
+    await view.connection('connected')
+    expect(view.call).toHaveBeenCalledTimes(before)
+    await view.connection('reconnecting')
+    await view.connection('connected')
+    expect(view.container.textContent).toBe('')
+    expect(view.call).toHaveBeenCalledTimes(before + 1)
   })
 })

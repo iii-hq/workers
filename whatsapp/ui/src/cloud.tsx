@@ -25,7 +25,7 @@ export function CloudPanel({ host, narrow, panelSide, onDirty, navigate, configu
   const status = useWorkerLive<CloudStatus>({ iii: host.iii, sources: CONFIG_APPLIED,
     handlerId: `iii::whatsapp-ui::cloud::${instance}`, fetch: () => host.iii.call('whatsapp::cloud::status', {}, STATUS_READ) })
   useTimedRefresh(status, 10000, status.error !== null)
-  useRefreshOnReturn(status.refresh)
+  useRefreshOnReturn(host.iii, status.refresh)
   if (!status.data) return status.error
     ? <div className="wa-ui-reader-notice"><StatusPanel role="alert" variant="alert" headline="Cloud API status unavailable" detail={status.error} action={<Button variant="ghost" onClick={status.refresh}>Try again</Button>} /></div>
     : <Skeleton className="wa-ui-loading" />

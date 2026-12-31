@@ -32,7 +32,7 @@ export function RuntimeStatus({ host, quietWhenApplied = false }: { host: Host; 
   const status = useWorkerLive<ConfigStatus>({ iii: host.iii, sources: CONFIG_APPLIED,
     handlerId: `iii::whatsapp-ui::configuration::${instance}`, fetch: () => host.iii.call('whatsapp::config-status', undefined, STATUS_READ) })
   useTimedRefresh(status, 10000, status.error !== null)
-  useRefreshOnReturn(status.refresh)
+  useRefreshOnReturn(host.iii, status.refresh)
   if (status.error) return <StatusPanel variant="warn" role="alert" headline="Active configuration unavailable" detail={status.error} action={<Button variant="ghost" onClick={status.refresh}>Try again</Button>} />
   if (!status.data) return null
   const current = status.data
