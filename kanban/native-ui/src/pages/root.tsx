@@ -38,13 +38,14 @@ import {
   stopFinding,
   tell,
 } from '../actions'
+import { which } from '../boards'
 import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
 import { followDoor, forgetLost, goThere, lost } from '../door'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
 import { asRoot, keep } from '../ground'
-import { header, VIEWS_ROOM } from '../header'
+import { header, isTwo, SIGN, unread, VIEWS_ROOM } from '../header'
 import { grouping, groupings } from '../lanes'
 import { milestoneWords, otherWords, whoWords } from '../look'
 import { Loading, Square } from '../pieces'
@@ -65,10 +66,12 @@ import {
   projectOf,
   readAll,
   readingAll,
+  remote,
   restore,
   scope,
   setFilters,
   stampVisit,
+  switchBoard,
 } from '../state'
 import { Blank, Choice, EDGE, isWide } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
@@ -86,6 +89,9 @@ export const projectName = (): string => {
   return ids[0] ? names.project(ids[0]) : 'No project'
 }
 
+/** Why the team's board can't be used now, when it is the one on screen. */
+const teamDown = () => (which() === 'team' ? (remote()?.error ?? null) : null)
+
 /** The project kept on the device was deleted since. */
 const gone = () => !!meta() && !!scope() && !projectOf(scope())
 
@@ -98,10 +104,12 @@ export function RootPage(props: { params: JsonObject }) {
   let makeButton: NodeRef | undefined
 
   onMount(() => {
-    void Promise.all([restore(), restoreChoices()]).finally(() => {
-      goThere(props.params)
-      setReady(true)
-    })
+    // The board first: some choices are kept for each.
+    void restore()
+      .then(restoreChoices)
+      .catch(() => {})
+      .then(() => goThere(props.params))
+      .finally(() => setReady(true))
   })
   asRoot()
   followDoor()
@@ -125,7 +133,9 @@ export function RootPage(props: { params: JsonObject }) {
     })
   })
   // Another view or another project: what it shows is read as it comes on screen.
-  createEffect(on([view, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }))
+  createEffect(
+    on([view, which, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }),
+  )
   // The list orders every ticket, so it needs them all.
   createEffect(() => ready() && needWhole('list', view() === 'list'))
   // A lane that isn't a column takes its tickets from all of them.
@@ -169,18 +179,24 @@ export function RootPage(props: { params: JsonObject }) {
         : []),
       ...(projectOf(scope()) ? [['New milestone', 'milestone', () => newMilestone(scope() as string)] as never] : []),
       ['Filters', 'funnel', () => iii.nav.push('filters')],
+      ['Inbox', 'inbox', () => iii.nav.push('inbox')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
+      ['Team', 'users', () => iii.nav.push('team')],
       ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks(), readPulse()])],
     ]
     if (!isWide() ? shows('list') : makesProject()) items.unshift(['New ticket', 'plus', () => newTicket()])
     if (narrowed() && !watching()) items.push(['Clear filters', 'x', clearFilters])
     const n = activeCount(withoutScope(filters()))
+    const hints: Record<string, string | undefined> = {
+      Filters: n ? `${n} on` : undefined,
+      Inbox: unread() ? `${unread()} new` : undefined,
+    }
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
       actions: items.map(([label, icon, , hint]) => ({
         label,
         icon,
-        hint: hint ?? (label === 'Filters' && n ? `${n} on` : undefined),
+        hint: hint ?? hints[label],
       })),
     })
     await tell(() => items[choice]?.[2]())
@@ -197,7 +213,12 @@ export function RootPage(props: { params: JsonObject }) {
           // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
           // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
           <Row>
-            <Row testTag="header" gap={8} width={header().name + (header().views ? VIEWS_ROOM : 0)}>
+            <Row
+              testTag="header"
+              gap={8}
+              width={(isTwo() ? SIGN : 0) + header().name + (header().views ? VIEWS_ROOM : 0)}
+            >
+              <BoardButton />
               <ProjectButton />
               <Show when={header().views}>
                 <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
@@ -218,6 +239,14 @@ export function RootPage(props: { params: JsonObject }) {
             <Show when={header().field}>
               <Search testTag="search" width={220} />
             </Show>
+            <IconButton
+              testTag="inbox-unread"
+              visible={unread() > 0}
+              icon="inbox"
+              label={`Inbox, ${unread()} new`}
+              tone="accent"
+              onPress={() => void iii.nav.push('inbox')}
+            />
             <IconButton
               testTag="search-toggle"
               visible={!header().field}
@@ -298,7 +327,7 @@ export function RootPage(props: { params: JsonObject }) {
               </Button>
             </Row>
           </Show>,
-          <Show when={watching() && !loadError() ? failed() : null}>
+          <Show when={watching() && !loadError() && !teamDown() ? failed() : null}>
             {(message: () => string) => (
               <StatusPanel
                 testTag="pulse-error"
@@ -320,18 +349,27 @@ export function RootPage(props: { params: JsonObject }) {
               />
             )}
           </Show>,
-          <Show when={loadError()}>
+          <Show when={teamDown() ?? loadError()}>
             {(message: () => string) => (
               <StatusPanel
                 testTag="board-error"
                 variant="alert"
-                headline="Couldn't read the board"
+                headline={teamDown() ? 'The team board is not available' : "Couldn't read the board"}
                 detail={message()}
                 padding={[8, EDGE]}
                 action={
-                  <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
-                    Retry
-                  </Button>
+                  <Show
+                    when={remote()?.code === 'NOT_A_MEMBER' && teamDown()}
+                    fallback={
+                      <Button testTag="board-retry" small enabled={online()} onPress={() => void load()}>
+                        Retry
+                      </Button>
+                    }
+                  >
+                    <Button testTag="board-team" small onPress={() => void iii.nav.push('team')}>
+                      What to do
+                    </Button>
+                  </Show>
                 }
               />
             )}
@@ -366,7 +404,7 @@ function Tickets() {
     <Show
       when={meta()}
       fallback={
-        <Show when={!loadError()}>
+        <Show when={!loadError() && !teamDown()}>
           <Loading tag="board-loading" />
         </Show>
       }
@@ -427,6 +465,38 @@ const KEYS = [
   { id: 'choose', keys: 'x', label: 'Choose the ticket' },
   { id: 'open', keys: 'enter', label: 'Open the ticket' },
 ]
+
+const BOARDS = [
+  { id: 'local', label: 'Board of this machine', icon: 'monitor' },
+  { id: 'team', label: 'Team board', icon: 'users' },
+] as const
+
+/** Which board this is, and the way to the other: only where there are two. */
+function BoardButton() {
+  let anchor: NodeRef | undefined
+  const board = () => BOARDS[which() === 'team' ? 1 : 0]
+  const choose = async () => {
+    const choice = await iii.ui.actionMenu(anchor ?? null, {
+      title: 'Board',
+      actions: BOARDS.map(({ id, label, icon }) => ({ label, icon, ...mark(id === which()) })),
+    })
+    if (BOARDS[choice]) void switchBoard(BOARDS[choice].id)
+  }
+  return (
+    <IconButton
+      testTag="board-switch"
+      ref={(node) => {
+        anchor = node
+      }}
+      visible={isTwo()}
+      icon={board().icon}
+      label={`${board().label}. Choose a board`}
+      tone={which() === 'team' ? 'accent' : 'secondary'}
+      size={36}
+      onPress={() => void choose()}
+    />
+  )
+}
 
 /** The project on screen: its colour, its name and the menu of the others, all of it one button. */
 function ProjectButton() {

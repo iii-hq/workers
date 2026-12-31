@@ -260,14 +260,8 @@ async fn hold(
     // Idempotency backstop: a duplicate that raced past the check in
     // `handle` re-holds the same call, unless a person already approved it
     // and its resume reaches this gate again.
-    match pending::get(iii, &input.session_id, &call.id).await {
-        Ok(Some(existing)) if approves(&existing, call, &input.turn_id) => {
-            return HookOutput::Continue;
-        }
-        Ok(Some(_existing)) => {
-            return HookOutput::Hold;
-        }
-        Ok(None) => {}
+    let prior = match pending::stored(iii, &input.session_id, &call.id).await {
+        Ok(prior) => prior.unwrap_or_default(),
         Err(e) => {
             let envelope = gate_unavailable_envelope(
                 &call.function_id,
@@ -275,6 +269,13 @@ async fn hold(
             );
             return deny(&envelope.reason);
         }
+    };
+    match pending::parse_record(&prior) {
+        Some(existing) if approves(&existing, call, &input.turn_id) => {
+            return HookOutput::Continue;
+        }
+        Some(_existing) => return HookOutput::Hold,
+        None => {}
     }
 
     // Whatever the hook has left after keeping back time for the write. With
@@ -316,7 +317,8 @@ async fn hold(
         approved: false,
     };
 
-    match pending::put(iii, &record).await {
+    let value = serde_json::to_value(&record).unwrap_or_default();
+    match pending::swap(iii, &input.session_id, &call.id, &prior, value).await {
         Err(e) => {
             let envelope = gate_unavailable_envelope(
                 &call.function_id,
@@ -325,9 +327,10 @@ async fn hold(
             deny(&envelope.reason)
         }
         // Lost a write race with a concurrent duplicate hold: the first
-        // writer's record (and emission) stands.
-        Ok(Some(_prior)) => HookOutput::Hold,
-        Ok(None) => {
+        // writer's record (and emission) stands, with the `pending_at` people
+        // answer with.
+        Ok(false) => HookOutput::Hold,
+        Ok(true) => {
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
@@ -565,6 +568,38 @@ mod tests {
             );
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// Two copies of one step at once: the record written first stays, with
+    /// the `pending_at` people were shown and answer with.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_that_lost_the_race_leaves_the_first_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            // The session read keeps this copy between its check and its write.
+            let input = test_hook_input(SLOW_SESSION_ID, "c_1", "shell::run");
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            let deps = stack.deps.clone();
+            let late = tokio::spawn(async move { handle(&deps, input).await });
+            tokio::time::sleep(SESSION_CONTEXT_BUDGET / 4).await;
+            let key = format!("{SLOW_SESSION_ID}/c_1");
+            let first = json!({
+                "session_id": SLOW_SESSION_ID,
+                "turn_id": "t_1",
+                "function_call_id": "c_1",
+                "function_id": "shell::run",
+                "kind": "function",
+                "arguments_excerpt": {},
+                "pending_at": 100,
+                "depth": 0,
+            });
+            state_set(&stack.iii, PENDING_SCOPE, &key, first.clone()).await;
+
+            assert_eq!(late.await.unwrap().unwrap(), HookOutput::Hold);
+            assert_eq!(state_get(&stack.iii, PENDING_SCOPE, &key).await, first);
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
         })
         .await;
     }
