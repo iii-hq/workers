@@ -366,8 +366,8 @@
   with a `sender` opens with one line in the model's request that says so and
   names the chat. The transcript and pre-generate hooks do not get it. Other
   harnesses' workers get it in the message they are handed, except before a
-  command or skill. A side chat of that chat hears the
-  same: such a message is `another chat`'s there, not the person's.
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and

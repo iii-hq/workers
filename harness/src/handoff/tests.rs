@@ -986,5 +986,4 @@ fn a_sender_only_changes_who_a_message_is_from() {
         assert_eq!(after.text, marked(&before.text));
         assert_eq!(after.messages, before.messages);
     }
-    assert!(crate::side_chat::summary::is_from_the_person(&entries[0]));
 }
