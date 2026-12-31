@@ -8,6 +8,7 @@ import {
   createEffect,
   createSignal,
   For,
+  Icon,
   IconButton,
   ListRow,
   onCleanup,
@@ -194,6 +195,7 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
       <Column gap={4}>
         <Card selected padding={[7, 7, 7, 12]}>
           <Row gap={10} align="center">
+            <Icon name="wand-sparkles" size={14} />
             <TextField
               testTag="make-text"
               weight={1}
