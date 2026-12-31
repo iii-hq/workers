@@ -17,6 +17,7 @@ export interface FakeTab {
   active?: boolean
   incognito?: boolean
   read_only?: boolean
+  opener?: string
   handoffs?: Payload[]
 }
 
@@ -219,11 +220,15 @@ export async function start(
   return { host, fake }
 }
 
-/** The payloads of every `call` of `fn`, in order. */
+/** The payloads of every `call` of `fn`, in order, less that a person makes it: each says so. */
 export function callsOf(host: TestHost, fn: string): Payload[] {
   return host.requests
     .filter((r) => r.method === 'call' && r.args.fn === fn)
-    .map((r) => (r.args.payload ?? {}) as Payload)
+    .map((r) => {
+      const { by, ...payload } = (r.args.payload ?? {}) as Payload
+      if (by !== 'person') throw new Error(`${fn} was called without saying that a person does`)
+      return payload
+    })
 }
 
 /** The live observers of `fn` the app holds: their args and filters. */

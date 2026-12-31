@@ -156,6 +156,10 @@ pub struct Turn {
     /// The message it types waited behind a card: how many turns failed
     /// before they typed it.
     pub waited: Option<u8>,
+    /// The harness ran it when this worker started, and Claude Code does
+    /// not: over, unless the harness is only now handing it over
+    /// (`Worker::end_left_turn`).
+    pub left: bool,
 }
 
 impl Turn {
@@ -179,6 +183,7 @@ impl Turn {
             behind: false,
             borrowed: false,
             waited: None,
+            left: false,
         }
     }
 
@@ -204,8 +209,11 @@ pub struct Steer {
     /// The turn that took it.
     pub turn_id: String,
     /// What was typed; None while its attachments are saved (nothing is
-    /// typed yet).
+    /// typed yet). In the form it is compared in.
     pub text: Option<String>,
+    /// The same, as it was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     /// Claude Code's turn ended (a `turn_duration`, an interruption) since
     /// it was typed: Claude Code runs it right away, or never.
     #[serde(default)]
@@ -343,6 +351,14 @@ pub struct Pending {
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
 }
 
+/// A card's answer that waits for the card's hook to come back.
+pub struct EarlyAnswer {
+    pub question: String,
+    pub answer: CardAnswer,
+    /// Told once the hook has it.
+    pub taken: oneshot::Sender<()>,
+}
+
 /// Runs a session's Chat writes one after another, in order.
 #[derive(Clone)]
 pub struct Chain(mpsc::UnboundedSender<BoxFuture<()>>);
@@ -443,6 +459,8 @@ pub struct Sess {
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
+    /// Answers that were here before their hook ([`EarlyAnswer`]).
+    pub early_answers: Vec<EarlyAnswer>,
     pub waking: bool,
     /// What the last wake said in the Chat.
     pub woke_for: Option<String>,
@@ -451,6 +469,9 @@ pub struct Sess {
     pub last_activity: u64,
     pub last_child_scan: u64,
     pub last_end: Option<LastEnd>,
+    /// The turn left behind that ended ([`Turn::left`]): not accepted any
+    /// more, should the harness hand it over only now.
+    pub left_ended: Option<String>,
     pub quiet_until: u64,
     pub compacted_at: u64,
     /// Following a transcript Claude Code also rewrites in place (it shortens
@@ -557,9 +578,11 @@ pub struct Sess {
     /// The last prompt Claude Code read, by the id it gives each turn of its
     /// own (`turnPromptId`, a hook's `prompt_id`), and when.
     pub prompt: Option<(String, u64)>,
-    /// The `!` message typed last, whole, until the transcript says its
-    /// command is over (`shell.rs`).
-    pub shell: Option<String>,
+    /// What the Chat typed last, while Claude Code may put it back in its
+    /// prompt (`put_back.rs`).
+    pub typed: Option<crate::cli::put_back::Typed>,
+    /// The number Claude Code gave the last long paste from the Chat.
+    pub pasted: Option<u32>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -672,12 +695,14 @@ impl Sess {
             streamed: BoundedSet::new(500),
             chain: Chain::new(),
             asks: Vec::new(),
+            early_answers: Vec::new(),
             waking: false,
             woke_for: None,
             ended_without_turn: false,
             last_activity: 0,
             last_child_scan: 0,
             last_end: None,
+            left_ended: None,
             quiet_until: 0,
             compacted_at: 0,
             tail_bytes: None,
@@ -743,7 +768,8 @@ impl Sess {
             due: Vec::new(),
             away: Vec::new(),
             prompt: None,
-            shell: None,
+            typed: None,
+            pasted: None,
             stop_owed: None,
             term_by_hand: None,
             none_beside: false,
@@ -873,12 +899,17 @@ pub struct SavedSession {
     /// Messages delivered here that the transcript had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_through: Vec<crate::cli::peer::Given>,
-    /// [`Sess::prompt`], [`Sess::shell`] and [`Sess::stop_owed`]: Claude Code
+    /// [`Sess::prompt`], [`Sess::typed`] and [`Sess::stop_owed`]: Claude Code
     /// goes on while the worker is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<(String, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<crate::cli::put_back::Typed>,
+    /// Where a worker before `typed` kept a `!` command.
+    #[serde(default, skip_serializing)]
     pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::away`]: `offset` is past them.

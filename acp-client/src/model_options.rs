@@ -9,6 +9,7 @@
 //! without it does not reset it either.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -265,7 +266,7 @@ impl Manager {
     /// nothing. Answers what to tell the person, and whether the turn has to
     /// set the effort's default itself, as the record could not be written.
     pub(crate) async fn take_model_options(
-        &self,
+        self: &Arc<Self>,
         entry: &AgentEntry,
         session_id: &str,
         picks: &Picks,
@@ -355,7 +356,7 @@ impl Manager {
             Err(error) => return Err(error),
         };
         if record.values != values {
-            self.changed(entry, Some(&shared), &record);
+            self.tell_later(entry.clone(), Some(shared), record);
         }
         Ok((notices, false))
     }
