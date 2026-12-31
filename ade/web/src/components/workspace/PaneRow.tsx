@@ -1,5 +1,5 @@
 import { AppWindow, PanelRightClose, Plus } from '@iii-workers/icons'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { PaneSplitMenu } from '@/components/workspace/PaneSplitMenu'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
@@ -12,6 +12,7 @@ import {
   rowTabs,
   wasLastTab,
 } from '@/lib/lent-tabs'
+import { paneRootOf } from '@/lib/pane-focus'
 import type { PaneTab } from '@/lib/pane-tabs'
 import { screenLabel } from '@/lib/workspace-tabs'
 import type { LentTabs } from '@/types/injectable-ui'
@@ -90,13 +91,29 @@ export function PaneRow({
   // A page may ask before it closes a tab: the panel may have changed by then.
   const nowRef = useRef({ pages, lent, onClosePage })
   nowRef.current = { pages, lent, onClosePage }
+  const row = rowTabs(pages, lent)
+  const shown = activeRowTab(row, front, lent)
+  // A click on a lent tab is for what it shows: once the page shows it, the
+  // focus goes on to the page's `data-autofocus`, if it has one.
+  const [pointedAt, setPointedAt] = useState<string>()
+  useEffect(() => {
+    if (!pointedAt) return
+    const tab = document.activeElement
+    const waits = tab instanceof HTMLElement && tab.dataset.rowTab === pointedAt
+    if (waits && shown !== pointedAt) return
+    setPointedAt(undefined)
+    if (waits)
+      paneRootOf(tab)
+        ?.querySelector<HTMLElement>('[data-pane-tab-shown] [data-autofocus]')
+        ?.focus({ preventScroll: true })
+  }, [pointedAt, shown])
   if (pages.length < 2 && !pages.some(({ id }) => lent.has(id))) return null
 
-  const row = rowTabs(pages, lent)
   const find = (key: string) => row.find((tab) => tab.key === key)
-  const activate = (key: string) => {
+  const activate = (key: string, intoPage = false) => {
     const tab = find(key)
     if (!tab) return
+    setPointedAt(intoPage && tab.lent ? key : undefined)
     if (tab.lent) lent.get(tab.page)?.onSelect(tab.lent.id)
     if (tab.page !== front) onActivate(tab.page)
   }
@@ -133,7 +150,7 @@ export function PaneRow({
           lent: tab,
         }
       })}
-      activeId={activeRowTab(row, front, lent) ?? front}
+      activeId={shown ?? front}
       onActivate={activate}
       onClose={(key) => void close(key)}
       onMove={move}

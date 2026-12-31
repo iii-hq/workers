@@ -60,7 +60,11 @@ function Web({ lendTabs }: PageRenderProps) {
       ...page.more,
     })
   })
-  return lendTabs ? null : <header>Browser's own strip</header>
+  return lendTabs ? (
+    <textarea data-autofocus="" aria-label={page.active ?? ''} />
+  ) : (
+    <header>Browser's own strip</header>
+  )
 }
 
 let root: Root
@@ -75,6 +79,7 @@ function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
   const { lent, lend } = useLentTabs()
   return (
     <TooltipProvider>
+      <div data-workspace-pane-id="panel">
       <PaneRow
         pages={pages}
         front={front}
@@ -87,8 +92,11 @@ function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
         onMove={onMove}
       />
       {pages.some(({ id }) => id === 'web') ? (
-        <ExtPage pageId="browser" paneId="web" onLendTabs={lend} />
+        <div data-pane-tab-shown={front === 'web' || undefined}>
+          <ExtPage pageId="browser" paneId="web" onLendTabs={lend} />
+        </div>
       ) : null}
+      </div>
     </TooltipProvider>
   )
 }
@@ -343,4 +351,51 @@ it("leaves the browser's own menu to a tab whose page gives none", async () => {
   await show()
   expect((await rightClick(tabs()[1])).defaultPrevented).toBe(false)
   expect(menuItems()).toEqual([])
+})
+
+/** A click as the browser does it: the press puts the focus on the tab. */
+const press = (tab: HTMLElement, pointerType = 'mouse') =>
+  act(async () => {
+    tab.focus()
+    const event = new MouseEvent('click', { bubbles: true })
+    tab.dispatchEvent(Object.assign(event, { pointerType }))
+  })
+const focused = () => document.activeElement?.getAttribute('aria-label')
+
+it('hands the focus to the page after a click, once it shows the tab', async () => {
+  await show()
+  await press(tabs()[2])
+  expect(focused()).toBe('b')
+  // The one on show already, too.
+  await press(tabs()[2])
+  expect(focused()).toBe('b')
+  // From another page of the panel: only when this one is in front.
+  await show(PAGES, 'ide')
+  await press(tabs()[1])
+  expect(document.activeElement).toBe(tabs()[1])
+  await show()
+  expect(focused()).toBe('a')
+})
+
+it('keeps the focus in the row for the arrow keys and a finger', async () => {
+  await show()
+  tabs()[1].focus()
+  await act(async () => {
+    tabs()[1].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    )
+  })
+  expect(shown()).toBe('Tide tables')
+  expect(document.activeElement).toBe(tabs()[2])
+  await press(tabs()[1], 'touch')
+  expect(shown()).toBe('Harbor tours')
+  expect(document.activeElement).toBe(tabs()[1])
+})
+
+it('goes on to the page once a new name is written', async () => {
+  page.more = { onRename: vi.fn() }
+  await show()
+  await doubleClick(tabs()[1])
+  await write('Boats', 'Enter')
+  expect(focused()).toBe('a')
 })

@@ -51,7 +51,8 @@ export interface PaneTabView {
 interface PaneTabStripProps {
   tabs: readonly PaneTabView[]
   activeId: string
-  onActivate: (id: string) => void
+  /** `intoPage`: it was pointed at, and the page may take the focus. */
+  onActivate: (id: string, intoPage?: boolean) => void
   onClose: (id: string) => void
   /** Move the tab at `from` to `to` (indexes into `tabs`). */
   onMove: (from: number, to: number) => void
@@ -253,6 +254,15 @@ export function PaneTabStrip({
   const [menu, setMenu] = useState<TabMenu>()
   const [renaming, setRenaming] = useState<string>()
   const stripRef = useRef<HTMLDivElement>(null)
+  const endRenaming = (id: string) => {
+    setRenaming(undefined)
+    // After Enter or Escape the focus was in the field, and goes on from its
+    // tab. Pressing elsewhere has moved it already.
+    const field = document.activeElement
+    if (!field?.matches('input') || !stripRef.current?.contains(field)) return
+    field.closest<HTMLElement>('[data-row-tab]')?.focus()
+    if (id === activeId) onActivate(id, true)
+  }
   const [edges, setEdges] = useState({ start: false, end: false })
   const [drag, setDrag] = useState<{ from: number; to: number; dx: number }>()
   const pressRef = useRef<Press | null>(null)
@@ -487,12 +497,14 @@ export function PaneTabStrip({
             title={
               tab.lent?.hint ? `${tab.label}: ${tab.lent.hint}` : tab.label
             }
-            onClick={() => {
+            onClick={(event) => {
               if (suppressClickRef.current) {
                 suppressClickRef.current = false
                 return
               }
-              onActivate(tab.id)
+              // Under a finger the focus would bring up the phone's keyboard.
+              const { pointerType } = event.nativeEvent as PointerEvent
+              onActivate(tab.id, pointerType !== 'touch')
             }}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' && event.key !== ' ') return
@@ -613,11 +625,11 @@ export function PaneTabStrip({
                 label={`Rename ${tab.label}`}
                 className="min-w-0 flex-1 text-body text-ink"
                 onCommit={(name) => {
-                  setRenaming(undefined)
+                  endRenaming(tab.id)
                   const title = name.trim()
                   if (title && title !== tab.label) onRename?.(tab.id, title)
                 }}
-                onCancel={() => setRenaming(undefined)}
+                onCancel={() => endRenaming(tab.id)}
               />
             ) : (
               <span
