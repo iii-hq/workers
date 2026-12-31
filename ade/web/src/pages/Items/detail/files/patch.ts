@@ -17,6 +17,8 @@ const TYPES = {
   copied: 'change',
 } as const
 
+let made = 0
+
 /** What the diff library shows. A file without a patch has no hunks. */
 export function parsePatch(
   file: ChangedFile,
@@ -33,6 +35,9 @@ export function parsePatch(
     { isGitDiff: false },
   )
   if (!diff) throw new Error(`No diff for ${file.path}`)
+  // Without a key of its own a diff goes by its name in the library, and what
+  // was drawn for the file stays: with other whitespace, or after a push.
+  diff.cacheKey = `${++made} ${file.path}`
   // Names go around the patch: in it, a tab or an umlaut becomes another.
   diff.name = file.path
   diff.prevName = file.was && file.was !== file.path ? file.was : undefined
