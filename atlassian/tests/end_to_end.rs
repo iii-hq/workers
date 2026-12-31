@@ -75,7 +75,7 @@ async fn a_site_is_set_up_and_a_call_gets_as_far_as_its_token() {
         (ids::UPDATE, json!({ "issue": "WEB-1" })),
         (
             ids::COMMENT,
-            json!({ "issue": "WEB-1", "body": "x", "visibility": { "kind": "role", "name": "Developers" } }),
+            json!({ "issue": "WEB-1", "text": "x", "visibility": { "kind": "role", "name": "Developers" } }),
         ),
     ] {
         let (code, message) = refused(call(&person, id, payload).await);

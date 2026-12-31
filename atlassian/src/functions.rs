@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_misspelled_field_is_refused_by_name() {
-        let comment = |field: &str| json!({ "issue": "WEB-1", "body": "x", field: { "kind": "role", "name": "Developers" } });
+        let comment = |field: &str| json!({ "issue": "WEB-1", "text": "x", field: { "kind": "role", "name": "Developers" } });
         assert!(read_request::<CommentRequest>(comment("visible_to")).is_ok());
         let said = refused::<CommentRequest>(comment("visibility"));
         assert!(
@@ -398,7 +398,7 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("`visible_to`"), "{said}");
-        let inside = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "role", "name": "a", "id": 1 } });
+        let inside = json!({ "issue": "WEB-1", "text": "x", "visible_to": { "kind": "role", "name": "a", "id": 1 } });
         assert!(refused::<CommentRequest>(inside).starts_with("unknown field \"id\""));
         assert!(refused::<Nothing>(json!({ "site": "x" })).starts_with("unknown field \"site\""));
     }
@@ -414,12 +414,12 @@ mod tests {
     #[test]
     fn an_error_names_the_field_and_no_value() {
         assert_eq!(refused::<IssueRequest>(json!({})), "missing field `issue`");
-        let inside = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "role" } });
+        let inside = json!({ "issue": "WEB-1", "text": "x", "visible_to": { "kind": "role" } });
         assert_eq!(
             refused::<CommentRequest>(inside),
             "missing field `name` in `visible_to`"
         );
-        let wrong = json!({ "issue": "WEB-1", "body": "x", "visible_to": { "kind": "SECRET", "name": "a" } });
+        let wrong = json!({ "issue": "WEB-1", "text": "x", "visible_to": { "kind": "SECRET", "name": "a" } });
         let said = refused::<CommentRequest>(wrong);
         assert!(
             said.contains("`visible_to.kind`") && !said.contains("SECRET"),
