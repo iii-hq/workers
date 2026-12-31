@@ -31,6 +31,9 @@ const DAYS: i64 = 90;
 /// What all the widgets are together, in bytes. Past it, the ones that nobody kept
 /// and nobody looked at for [`QUIET`] days go first, the oldest first.
 const WHOLE: usize = 512 << 20;
+/// What those of one conversation are together: some that write all they may don't
+/// leave the others without room.
+const SHARE: usize = 8 << 20;
 const QUIET: i64 = 7;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Places one widget is kept in.
@@ -147,6 +150,14 @@ pub struct Draft {
     pub places: Vec<Place>,
 }
 
+/// What a writing did.
+#[derive(Debug)]
+pub struct Wrote {
+    pub widget: Widget,
+    /// The ones that went to make room for it.
+    pub gone: Vec<Widget>,
+}
+
 pub struct Shelf {
     root: PathBuf,
     widgets: Mutex<HashMap<String, Widget>>,
@@ -154,6 +165,8 @@ pub struct Shelf {
     sdk: String,
     /// [`WHOLE`], but in a test.
     whole: usize,
+    /// [`SHARE`], but in a test.
+    share: usize,
 }
 
 pub fn now_ms() -> i64 {
@@ -197,6 +210,7 @@ impl Shelf {
             widgets: Mutex::new(widgets),
             sdk: sha256(&[sdk::SCRIPT]),
             whole: WHOLE,
+            share: SHARE,
         };
         shelf.sweep(now_ms())?;
         Ok(shelf)
@@ -234,7 +248,9 @@ impl Shelf {
         some
     }
 
-    pub fn write(&self, draft: Draft) -> Res<Widget> {
+    /// Writes a widget, or refuses and leaves everything as it was. What goes to
+    /// make room goes after the new one is there.
+    pub fn write(&self, draft: Draft) -> Res<Wrote> {
         let mut all = self.all();
         let now = now_ms();
         let before = match &draft.widget_id {
@@ -311,6 +327,7 @@ impl Shelf {
         widget.places = draft.places;
         widget.looked_ms = now;
         widget.trouble = None;
+        let go = self.room_for(&widget, &all)?;
 
         let folder = self.of(&widget.id);
         let failed = || disk("the widget");
@@ -330,7 +347,53 @@ impl Shelf {
             }
         }
         all.insert(widget.id.clone(), widget.clone());
-        Ok(widget)
+        let gone = self.drop_all(&mut all, go);
+        Ok(Wrote { widget, gone })
+    }
+
+    /// The ones that have to go for `widget` as it will be, the longest unseen
+    /// first. Refused when they aren't enough, or when its conversation has its
+    /// share.
+    fn room_for(&self, widget: &Widget, all: &HashMap<String, Widget>) -> Res<Vec<String>> {
+        let others = || all.values().filter(|other| other.id != widget.id);
+        let size = |some: &mut dyn Iterator<Item = &Widget>| -> usize {
+            some.map(Widget::on_disk).sum::<usize>() + widget.on_disk()
+        };
+        let its = &mut others().filter(|other| other.session_id == widget.session_id);
+        if size(its) > self.share {
+            return Err(refuse(
+                codes::TOO_BIG,
+                format!(
+                    "the widgets of this conversation have all the {} MB they may: write smaller files, or remove \
+                     the ones that nobody needs, with widgets::remove",
+                    self.share >> 20
+                ),
+            ));
+        }
+        let quiet = |other: &&Widget| {
+            other.kept.is_empty() && widget.looked_ms - other.looked_ms > QUIET * DAY
+        };
+        let mut quiet: Vec<_> = others().filter(quiet).collect();
+        quiet.sort_by_key(|other| other.looked_ms);
+        let mut over = size(&mut others()).saturating_sub(self.whole);
+        let goes = |other: &&Widget| {
+            let goes = over > 0;
+            over = over.saturating_sub(other.on_disk());
+            goes
+        };
+        let go: Vec<_> = quiet.into_iter().take_while(goes).collect();
+        match over {
+            0 => Ok(go.into_iter().map(|other| other.id.clone()).collect()),
+            _ => Err(refuse(
+                codes::TOO_BIG,
+                format!(
+                    "the widgets of this engine have all the {} MB they may, and somebody looked at each of them \
+                     this week: remove the ones of this conversation that nobody needs, with widgets::remove, or tell \
+                     the person",
+                    self.whole >> 20
+                ),
+            )),
+        }
     }
 
     fn note(&self, widget: &Widget) -> Res<()> {
@@ -420,7 +483,10 @@ impl Shelf {
     }
 
     pub fn remove(&self, id: &str) -> Res<Widget> {
-        let mut all = self.all();
+        self.take(&mut self.all(), id)
+    }
+
+    fn take(&self, all: &mut HashMap<String, Widget>, id: &str) -> Res<Widget> {
         let widget = all.get(id).cloned().ok_or_else(|| gone(id))?;
         fs::remove_dir_all(self.of(id)).map_err(disk("the widget"))?;
         all.remove(id);
@@ -430,14 +496,13 @@ impl Shelf {
     /// The conversation was deleted, and with it its widgets, but for the ones
     /// kept somewhere. The ones that went.
     pub fn forget(&self, session_id: &str) -> Vec<Widget> {
-        let its = self.list(Some(session_id));
-        self.drop_all(its.into_iter().filter(|widget| widget.kept.is_empty()))
+        self.drop_those(|widget| widget.session_id == session_id && widget.kept.is_empty())
     }
 
     /// Nobody looked at them for long, and nobody kept them.
     pub fn sweep(&self, now: i64) -> Res<Vec<Widget>> {
         let old = |widget: &Widget| widget.kept.is_empty() && now - widget.looked_ms > DAYS * DAY;
-        let gone = self.drop_all(self.list(None).into_iter().filter(old));
+        let gone = self.drop_those(old);
         let all = self.all();
         let versions = all.values().flat_map(|widget| &widget.versions);
         let used: HashSet<_> = versions.map(|version| version.sdk.as_str()).collect();
@@ -454,44 +519,22 @@ impl Shelf {
         Ok(gone)
     }
 
-    /// Makes room for `more` bytes. The ones that went for it.
-    pub fn make_room(&self, more: usize, now: i64) -> Res<Vec<Widget>> {
-        let all = self.list(None);
-        let mut over: usize = all.iter().map(Widget::on_disk).sum::<usize>() + more;
-        let quiet =
-            |widget: &Widget| widget.kept.is_empty() && now - widget.looked_ms > QUIET * DAY;
-        let mut old: Vec<_> = all.into_iter().filter(quiet).collect();
-        old.sort_by_key(|widget| widget.looked_ms);
-        let goes = |widget: &Widget| {
-            let goes = over > self.whole;
-            if goes {
-                over -= widget.on_disk();
-            }
-            goes
-        };
-        let gone = self.drop_all(old.into_iter().take_while(goes));
-        match self.all().values().map(Widget::on_disk).sum::<usize>() + more > self.whole {
-            false => Ok(gone),
-            true => Err(refuse(
-                codes::TOO_BIG,
-                format!(
-                    "the widgets of this engine have all the {} MB they may: remove the ones of this conversation \
-                     that nobody needs, with widgets::remove",
-                    self.whole >> 20
-                ),
-            )),
-        }
+    fn drop_those(&self, goes: impl Fn(&Widget) -> bool) -> Vec<Widget> {
+        let mut all = self.all();
+        let some = all.values().filter(|widget| goes(widget));
+        let some = some.map(|widget| widget.id.clone()).collect();
+        self.drop_all(&mut all, some)
     }
 
-    fn drop_all(&self, some: impl Iterator<Item = Widget>) -> Vec<Widget> {
-        let dropped = |widget: &Widget| match self.remove(&widget.id) {
-            Ok(_) => true,
+    fn drop_all(&self, all: &mut HashMap<String, Widget>, some: Vec<String>) -> Vec<Widget> {
+        let dropped = |id: String| match self.take(all, &id) {
+            Ok(widget) => Some(widget),
             Err(refusal) => {
-                tracing::warn!(widget = %widget.id, "a widget stays: {refusal}");
-                false
+                tracing::warn!(widget = %id, "a widget stays: {refusal}");
+                None
             }
         };
-        some.filter(dropped).collect()
+        some.into_iter().filter_map(dropped).collect()
     }
 }
 

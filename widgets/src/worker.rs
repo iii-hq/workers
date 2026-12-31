@@ -16,7 +16,7 @@ use crate::events::Changed;
 use crate::lists::{is_an_id, never, not_told, only_reads};
 use crate::others::{Called, Decision, Others};
 use crate::sdk::TABLE;
-use crate::shelf::{Draft, Place, Shelf, Widget, now_ms};
+use crate::shelf::{Draft, Place, Shelf, Widget, Wrote, now_ms};
 
 /// What an agent may write in one file.
 const LONGEST_SOURCE: usize = 64 << 10;
@@ -179,10 +179,9 @@ the `text` of the widget until one is: say in your answer what they need to know
         warnings.extend(self.heard(&draft).await?);
         warnings.extend(self.unseen());
         let draft = Draft { code, ..draft };
-        let room = draft.source.len() + draft.code.len();
-        let gone = self.shelf(move |shelf| shelf.make_room(room, now_ms()));
-        self.went(&gone.await?);
-        let widget = self.shelf(move |shelf| shelf.write(draft)).await?;
+        let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
+        let Wrote { widget, gone } = wrote;
+        self.went(&gone);
         self.tell_change(&widget, false);
         Ok(Written {
             can: self.can(&widget).await,

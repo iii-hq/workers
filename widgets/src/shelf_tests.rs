@@ -36,7 +36,7 @@ fn code<T: std::fmt::Debug>(made: Res<T>) -> &'static str {
 #[test]
 fn a_widget_is_there_after_the_worker_starts_again() {
     let (_folder, shelf) = shelf();
-    let made = shelf.write(draft("s1", "one()")).unwrap();
+    let made = shelf.write(draft("s1", "one()")).unwrap().widget;
     let hash = made.now().hash.clone();
     let served = shelf.bundle(&hash).unwrap();
     assert_eq!(served, format!("{}one()", sdk::SCRIPT));
@@ -52,8 +52,8 @@ fn a_widget_is_there_after_the_worker_starts_again() {
 #[test]
 fn it_is_written_again_only_by_who_read_the_last_version() {
     let (_folder, shelf) = shelf();
-    let one = shelf.write(draft("s1", "one()")).unwrap();
-    let two = shelf.write(again(&one, "two()")).unwrap();
+    let one = shelf.write(draft("s1", "one()")).unwrap().widget;
+    let two = shelf.write(again(&one, "two()")).unwrap().widget;
     assert_eq!((two.id.as_str(), two.version()), (one.id.as_str(), 2));
     assert_eq!(code(shelf.write(again(&one, "late()"))), codes::CHANGED);
     let blind = Draft {
@@ -72,10 +72,13 @@ fn it_is_written_again_only_by_who_read_the_last_version() {
 #[test]
 fn the_last_versions_are_here_and_the_older_ones_gone() {
     let (_folder, shelf) = shelf();
-    let first = shelf.write(draft("s1", "v1()")).unwrap();
+    let first = shelf.write(draft("s1", "v1()")).unwrap().widget;
     let mut last = first.clone();
     for at in 2..=5 {
-        last = shelf.write(again(&last, &format!("v{at}()"))).unwrap();
+        last = shelf
+            .write(again(&last, &format!("v{at}()")))
+            .unwrap()
+            .widget;
     }
     assert_eq!(last.version(), 5);
     assert_eq!(shelf.source(&last.id, Some(3)).unwrap(), "// v3()");
@@ -91,7 +94,12 @@ fn a_conversation_has_so_many() {
     let (_folder, shelf) = shelf();
     let mut last = None;
     for at in 0..EACH {
-        last = Some(shelf.write(draft("s1", &format!("n{at}()"))).unwrap());
+        last = Some(
+            shelf
+                .write(draft("s1", &format!("n{at}()")))
+                .unwrap()
+                .widget,
+        );
     }
     assert_eq!(code(shelf.write(draft("s1", "more()"))), codes::TOO_BIG);
     assert!(shelf.write(draft("s2", "more()")).is_ok());
@@ -103,9 +111,9 @@ fn a_conversation_has_so_many() {
 #[test]
 fn a_conversation_takes_its_widgets_with_it_but_for_the_kept() {
     let (_folder, shelf) = shelf();
-    let gone = shelf.write(draft("s1", "gone()")).unwrap();
-    let kept = shelf.write(draft("s1", "kept()")).unwrap();
-    let other = shelf.write(draft("s2", "other()")).unwrap();
+    let gone = shelf.write(draft("s1", "gone()")).unwrap().widget;
+    let kept = shelf.write(draft("s1", "kept()")).unwrap().widget;
+    let other = shelf.write(draft("s2", "other()")).unwrap().widget;
     shelf.keep(&kept.id, "home/work/1", true).unwrap();
 
     let went: Vec<_> = shelf.forget("s1").into_iter().map(|one| one.id).collect();
@@ -118,8 +126,8 @@ fn a_conversation_takes_its_widgets_with_it_but_for_the_kept() {
 #[test]
 fn what_nobody_looks_at_goes_with_its_sdk() {
     let (_folder, shelf) = shelf();
-    let old = shelf.write(draft("s1", "old()")).unwrap();
-    let kept = shelf.write(draft("s1", "kept()")).unwrap();
+    let old = shelf.write(draft("s1", "old()")).unwrap().widget;
+    let kept = shelf.write(draft("s1", "kept()")).unwrap().widget;
     shelf.keep(&kept.id, "home/work/1", true).unwrap();
     let lonely = shelf.sdk_file(&"0".repeat(64));
     fs::write(&lonely, "an older worker's").unwrap();
@@ -136,42 +144,115 @@ fn what_nobody_looks_at_goes_with_its_sdk() {
     assert_eq!(shelf.sweep(later(DAYS + 1)).unwrap().len(), 1);
 }
 
+/// Nobody looked at it for `days` more days.
+fn ago(shelf: &Shelf, widget: &Widget, days: i64) {
+    let change = |widget: &mut Widget| {
+        widget.looked_ms -= days * DAY;
+        Ok(())
+    };
+    shelf.change(&widget.id, change).unwrap();
+}
+
+fn ids(some: Vec<Widget>) -> Vec<String> {
+    some.into_iter().map(|widget| widget.id).collect()
+}
+
+/// `// one()`, and `one()`.
+const ONE: usize = 13;
+
 #[test]
 fn all_of_them_have_so_much_room_and_the_quiet_ones_make_it() {
     let (_folder, mut shelf) = shelf();
-    let write = |shelf: &Shelf, session_id: &str| shelf.write(draft(session_id, "one()")).unwrap();
-    let [oldest, old, kept, fresh] = ["s1", "s2", "s3", "s4"].map(|session| write(&shelf, session));
+    let write = |shelf: &Shelf, session_id: &str| shelf.write(draft(session_id, "one()"));
+    let [oldest, old, kept, fresh] =
+        ["s1", "s2", "s3", "s4"].map(|session| write(&shelf, session).unwrap().widget);
+    assert_eq!(fresh.on_disk(), ONE);
     shelf.keep(&kept.id, "dashboard", true).unwrap();
-    let ago = |widget: &Widget, days: i64| {
-        let change = |widget: &mut Widget| {
-            widget.looked_ms -= days * DAY;
-            Ok(())
-        };
-        shelf.change(&widget.id, change).unwrap();
-    };
-    ago(&oldest, 30);
-    ago(&old, 8);
-    ago(&kept, 60);
-    ago(&fresh, 6);
-    let each = "// one()".len() + "one()".len();
-    assert_eq!(fresh.on_disk(), each);
-    let ids = |gone: Res<Vec<Widget>>| -> Vec<String> {
-        gone.unwrap().into_iter().map(|widget| widget.id).collect()
-    };
+    ago(&shelf, &oldest, 30);
+    ago(&shelf, &old, 8);
+    ago(&shelf, &kept, 60);
+    ago(&shelf, &fresh, 6);
 
-    shelf.whole = 5 * each;
-    assert!(ids(shelf.make_room(each, now_ms())).is_empty());
     // One goes, the one that nobody looked at for longest.
-    shelf.whole = 4 * each;
-    let gone = ids(shelf.make_room(each, now_ms()));
-    assert_eq!(gone.as_slice(), std::slice::from_ref(&oldest.id));
-    assert!(!shelf.of(&oldest.id).exists());
+    shelf.whole = 4 * ONE;
+    let wrote = write(&shelf, "s5").unwrap();
+    assert_eq!(ids(wrote.gone), [oldest.id.as_str()]);
+    assert!(!shelf.of(&oldest.id).exists() && shelf.get(&wrote.widget.id).is_ok());
     // Then the next. What somebody keeps, or looked at this week, stays.
-    shelf.whole = 3 * each;
-    assert_eq!(ids(shelf.make_room(each, now_ms())), [old.id]);
-    shelf.whole = 2 * each;
-    assert_eq!(code(shelf.make_room(each, now_ms())), codes::TOO_BIG);
-    assert_eq!(shelf.list(None).len(), 2);
+    assert_eq!(ids(write(&shelf, "s5").unwrap().gone), [old.id]);
+    assert_eq!(code(write(&shelf, "s5")), codes::TOO_BIG);
+    assert_eq!(shelf.list(None).len(), 4);
+    shelf.whole = 5 * ONE;
+    assert!(write(&shelf, "s5").unwrap().gone.is_empty());
+}
+
+#[test]
+fn a_writing_that_is_refused_takes_nobodys_widget() {
+    let (_folder, mut shelf) = shelf();
+    let mine = shelf.write(draft("s1", "one()")).unwrap().widget;
+    let theirs = shelf.write(draft("s2", "one()")).unwrap().widget;
+    ago(&shelf, &mine, 8);
+    ago(&shelf, &theirs, 9);
+    shelf.whole = 2 * ONE;
+    let late = Draft {
+        version: Some(7),
+        ..again(&mine, "two()")
+    };
+    let unknown = Draft {
+        widget_id: Some("w_0000000000000000".to_string()),
+        ..draft("s1", "two()")
+    };
+    let large = draft("s1", &"x".repeat(LARGEST_BUNDLE));
+    for (refused, why) in [
+        (late, codes::CHANGED),
+        (unknown, codes::NOT_FOUND),
+        (large, codes::TOO_BIG),
+        // Both would go, and it still wouldn't fit.
+        (draft("s3", "much_longer_than_one()"), codes::TOO_BIG),
+    ] {
+        assert_eq!(code(shelf.write(refused)), why);
+        assert!(shelf.get(&mine.id).is_ok() && shelf.get(&theirs.id).is_ok());
+    }
+}
+
+/// It would otherwise be the first to go: nobody looked at it for longest.
+#[test]
+fn what_is_written_again_doesnt_make_its_own_room() {
+    let (_folder, mut shelf) = shelf();
+    let mine = shelf.write(draft("s1", "one()")).unwrap().widget;
+    let theirs = shelf.write(draft("s2", "one()")).unwrap().widget;
+    ago(&shelf, &mine, 30);
+    ago(&shelf, &theirs, 8);
+    shelf.whole = 2 * ONE;
+    let wrote = shelf.write(again(&mine, "two()")).unwrap();
+    assert_eq!(wrote.widget.version(), 2);
+    assert_eq!(ids(wrote.gone), [theirs.id]);
+    // Nobody is left to go for it, and it stays as it was.
+    let refused = shelf.write(again(&wrote.widget, "six()"));
+    assert_eq!(code(refused), codes::TOO_BIG);
+    assert_eq!(shelf.source(&mine.id, None).unwrap(), "// two()");
+    // The versions that a writing leaves behind count no more.
+    shelf.whole = 3 * ONE;
+    let mut last = wrote.widget;
+    for _ in 0..4 {
+        last = shelf.write(again(&last, "six()")).unwrap().widget;
+    }
+    assert_eq!(last.version(), 6);
+}
+
+#[test]
+fn a_conversation_has_its_share_and_leaves_the_others_theirs() {
+    let (_folder, mut shelf) = shelf();
+    (shelf.whole, shelf.share) = (4 * ONE, 2 * ONE);
+    let first = shelf.write(draft("s1", "one()")).unwrap().widget;
+    shelf.write(draft("s1", "one()")).unwrap();
+    for more in [draft("s1", "one()"), again(&first, "two()")] {
+        assert_eq!(code(shelf.write(more)), codes::TOO_BIG);
+    }
+    for _ in 0..2 {
+        assert!(shelf.write(draft("s2", "one()")).unwrap().gone.is_empty());
+    }
+    assert!(EACH * SHARE < WHOLE, "forty full ones leave room");
 }
 
 #[test]
@@ -180,7 +261,7 @@ fn a_widget_of_an_older_worker_keeps_the_sdk_it_came_with() {
     // What the binary before this one wrote.
     let before = sha256(&["the sdk before;"]);
     let now = std::mem::replace(&mut shelf.sdk, before.clone());
-    let old = shelf.write(draft("s1", "old()")).unwrap();
+    let old = shelf.write(draft("s1", "old()")).unwrap().widget;
     fs::write(shelf.sdk_file(&before), "the sdk before;").unwrap();
     shelf.sdk = now;
     let served = shelf.bundle(&old.now().hash).unwrap();
@@ -190,12 +271,12 @@ fn a_widget_of_an_older_worker_keeps_the_sdk_it_came_with() {
 #[test]
 fn one_version_has_one_trouble() {
     let (_folder, shelf) = shelf();
-    let one = shelf.write(draft("s1", "one()")).unwrap();
+    let one = shelf.write(draft("s1", "one()")).unwrap().widget;
     assert!(shelf.trouble(&one.id, 1, "x is undefined").unwrap());
     assert!(!shelf.trouble(&one.id, 1, "y is undefined").unwrap());
     let trouble = shelf.get(&one.id).unwrap().trouble.unwrap();
     assert_eq!(trouble.error, "x is undefined");
-    let two = shelf.write(again(&one, "two()")).unwrap();
+    let two = shelf.write(again(&one, "two()")).unwrap().widget;
     assert_eq!(two.trouble, None);
     assert!(!shelf.trouble(&one.id, 1, "an old screen").unwrap());
     assert!(shelf.trouble(&one.id, 2, "again").unwrap());
@@ -226,7 +307,7 @@ fn what_isnt_whole_is_left_out_and_nothing_else_is_touched() {
 fn nobody_else_on_the_machine_reads_them() {
     use std::os::unix::fs::PermissionsExt;
     let (_folder, shelf) = shelf();
-    let one = shelf.write(draft("s1", "one()")).unwrap();
+    let one = shelf.write(draft("s1", "one()")).unwrap().widget;
     for folder in [shelf.folder().to_path_buf(), shelf.folder().join(&one.id)] {
         let mode = fs::metadata(folder).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
