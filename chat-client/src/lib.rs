@@ -17,6 +17,8 @@
 #![warn(clippy::significant_drop_in_scrutinee)]
 
 pub mod again;
+pub mod bookmarks;
+pub mod browse;
 pub mod chat;
 pub mod config;
 pub mod configuration;
@@ -29,6 +31,7 @@ pub mod link;
 pub mod native_ui;
 pub mod people;
 pub mod personal;
+pub mod sections;
 pub mod session;
 pub mod store;
 pub mod ui;

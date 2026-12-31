@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::core::Core;
 use crate::events::ChatEvent;
 use crate::personal::{DRAFT, LEVEL, Level, SAVED, SECTION, STAR, Saved, Section};
+use crate::sections::in_order;
 use crate::session::{file_name, newer_here};
 use crate::store::{Item, Message, Outgoing, Talk};
 
@@ -247,6 +248,9 @@ pub struct ConversationView {
     pub pins: u64,
     /// This person began something here, or in a thread of it, and did not send it.
     pub draft: bool,
+    /// Who made it, and when.
+    pub created_by: PersonRef,
+    pub created_at: i64,
 }
 
 /// A part of this person's list, with a name they gave it.
@@ -662,7 +666,7 @@ pub fn threads(core: &Core, limit: u32) -> Res<Vec<ThreadItem>> {
     Ok(threads)
 }
 
-fn kind(conversation: &Conversation) -> &'static str {
+pub(crate) fn kind(conversation: &Conversation) -> &'static str {
     match conversation.kind {
         Kind::Open => "open",
         Kind::Private => "private",
@@ -783,6 +787,8 @@ fn conversation_with(core: &Core, talk: &Talk, own: &Own) -> Res<Option<Conversa
         bookmarks,
         pins,
         draft: own.drafts(&c.id),
+        created_by: person_ref(core, &c.created_by),
+        created_at: c.created_at,
         blocked: if core.locked.is_some() {
             Some("Let this machine in to write here.".into())
         } else if c.newer && member {
@@ -816,14 +822,12 @@ pub fn conversations(core: &Core) -> Res<Vec<ConversationView>> {
 /// The sections this person made, in their order, the empty ones too.
 pub fn sections(core: &Core) -> Res<Vec<SectionView>> {
     let sections: BTreeMap<String, Section> = core.store.personals_as(SECTION)?;
-    let view = |(id, section): (String, Section)| SectionView {
-        id,
-        name: section.name,
-        order: section.order,
+    let view = |id: &String| SectionView {
+        id: id.clone(),
+        name: sections[id].name.clone(),
+        order: sections[id].order,
     };
-    let mut sections: Vec<SectionView> = sections.into_iter().map(view).collect();
-    sections.sort_by_key(|section| section.order);
-    Ok(sections)
+    Ok(in_order(&sections).into_iter().map(view).collect())
 }
 
 pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {

@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use iii_chat_protocol::conversation::Op;
+use iii_chat_protocol::entry::Bookmark;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DONE, Empty, add, conversation, person, persons, shown};
+use super::{DONE, Empty, add, conversation, person, persons, shown, yes};
+use crate::browse::{self, ChannelView};
 use crate::chat::{self, Chat};
 use crate::view::{self, ConversationView, SectionView};
 
@@ -69,6 +71,43 @@ struct UpdateInput {
 struct MuteInput {
     conversation: String,
     muted: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StarInput {
+    conversation: String,
+    #[serde(default = "yes")]
+    starred: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct BookmarksInput {
+    conversation: String,
+    /// The whole list in its order, 20 at most. A link begins with `https://`, `http://` or `iii://`; without a title it
+    /// is called by its address.
+    bookmarks: Vec<Bookmark>,
+    /// The list as the caller last saw it. When somebody changed it since, nothing is done and the error is
+    /// `CHANGED_MEANWHILE`.
+    #[serde(default)]
+    before: Option<Vec<Bookmark>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct BrowseInput {
+    /// Words of the name or of what the channel is for.
+    #[serde(default)]
+    query: Option<String>,
+    /// At most 500; 100 when it is left out.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Channels {
+    /// The last ones written in first, the archived ones at the end.
+    channels: Vec<ChannelView>,
+    /// There are others that fit.
+    more: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -234,6 +273,47 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let id = conversation(&session, &input.conversation, false).await?;
             session.mute(&id, input.muted).await?;
             shown(&session, &id)
+        },
+    );
+    add(
+        chat,
+        "chat-client::conversation::star",
+        Some("Star a conversation"),
+        "Keep a conversation on top of this person's own list, or, with `starred: false`, no longer. Only they see it, on every machine of theirs.",
+        async |chat: Arc<Chat>, input: StarInput| {
+            let session = chat.session()?;
+            let id = conversation(&session, &input.conversation, false).await?;
+            session.star(&id, input.starred)?;
+            shown(&session, &id)
+        },
+    );
+    add(
+        chat,
+        "chat-client::conversation::bookmarks",
+        Some("Set the bookmarks of a conversation"),
+        "Set the links that stand over a conversation for everyone in it: the whole list, as it is from now on. `chat-client::conversation::list` tells the ones of now.",
+        async |chat: Arc<Chat>, input: BookmarksInput| {
+            let session = chat.session()?;
+            let id = conversation(&session, &input.conversation, false).await?;
+            let sent = session.set_bookmarks(&id, &input.bookmarks, input.before.as_deref())?;
+            chat::send(&session).await?;
+            match sent.map_or(Ok(None), |sent| session.bookmarks_refused(&sent))? {
+                Some(refused) => Err(refused),
+                None => shown(&session, &id),
+            }
+        },
+    );
+    add(
+        chat,
+        "chat-client::conversation::browse",
+        Some("Browse channels"),
+        "The channels this person is in and the open ones they can join: what each is for, how many are in it and when somebody last wrote. Searched by name and topic.",
+        async |chat: Arc<Chat>, input: BrowseInput| {
+            let session = chat.session()?;
+            let limit = input.limit.unwrap_or(100).clamp(1, 500);
+            let query = input.query.unwrap_or_default();
+            let (channels, more) = browse::channels(&session.core(), &query, limit)?;
+            Ok(Channels { channels, more })
         },
     );
     add(
