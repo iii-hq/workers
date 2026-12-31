@@ -4225,11 +4225,19 @@ async fn a_video_has_the_size_of_its_page_whenever_that_changes() {
             size(&id, to).await;
         }
         shown(PHONE).await;
-        // Whatever cuts its frames, a stream finds out and has them whole.
-        let cut = "(async () => { const [{ track }] = captures.values();\
-            await track.applyConstraints({ width: 300, height: 700 }); await askFrame(track) })()";
+        // Whatever cuts its frames, a stream finds out and has them whole. That may be a
+        // moment later, before anybody saw them: it has its turn once the viewer did (a
+        // tab with a job isn't looked after). A picture asked for right after another
+        // isn't made, so until one was.
+        let cut = "(async () => { const [{ tabId, track }] = captures.values();\
+            await onTab(tabId, async () => {\
+                await track.applyConstraints({ width: 300, height: 700 });\
+                while (!(await askFrame(track)));\
+                tabJobs.set(tabId, new Promise((seen) => {\
+                    globalThis.goOn = () => { tabJobs.delete(tabId); seen() } })) }) })()";
         in_host(&h, cut).await;
         wait_for(&client, &watcher, "window.wide === 300").await;
+        in_host(&h, "goOn()").await;
         shown(PHONE).await;
         // And over another page.
         call(
