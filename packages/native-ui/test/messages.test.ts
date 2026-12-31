@@ -118,7 +118,7 @@ describe('a mounted message', () => {
     const inst = await h.mountMessage('file', [put('a.png', 4)], { w: 300, session: 'c1' })
     const root = h.tree(inst)
     expect(root?.type).toBe('Message')
-    expect(root?.props).toEqual({ text: 'Kept a.png' })
+    expect(root?.props).toEqual({ text: 'Kept a.png', calls: 1 })
     expect(h.prop('file-a.png', 'text')).toBe('a.png 4 put 0')
     expect(h.prop('place', 'text')).toBe('message 300 c1')
     expect(h.messageShows(inst)).toEqual({ shows: 'view', text: 'Kept a.png', left: [] })
@@ -133,6 +133,18 @@ describe('a mounted message', () => {
     // The answer of that one came whole: it isn't left any more.
     await h.setMessageCalls(inst, calls.map((c, i) => (i === 2 ? put('c.png') : c)))
     expect(h.messageShows(inst)).toEqual({ shows: 'view', text: 'Kept 4 files', left: [] })
+  })
+
+  it('counts the calls it is of, also one that draws nothing new, so that a host knows when its row may go', async () => {
+    const h = await host()
+    const calls = [put('a.png')]
+    const inst = await h.mountMessage('file', calls)
+    const counts = () => h.tree(inst)?.props.calls
+    expect(counts()).toBe(1)
+    await h.setMessageCalls(inst, [...calls, put('a.png')])
+    expect(counts()).toBe(2)
+    await h.setMessageCalls(inst, [...calls, put('a.png'), { fn: 'demo::finish', input: {} }])
+    expect([counts(), h.messageShows(inst).left]).toEqual([3, [2]])
   })
 
   it('goes on in place: a call more, another width', async () => {
@@ -266,7 +278,16 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+  const { descriptors, folds, heights, crews } = JSON.parse(readFileSync(join(pkg, 'vectors/message.json'), 'utf8'))
+
+  it('never has a second one beside a built-in that asks for a newer app, nor loses its messages for it', () => {
+    for (const { name, builtIn, draws, descriptor: d, has } of descriptors) {
+      const beside = d.v === 2 && builtIn.includes(d.replaces) && d.catalog > draws
+      if (beside || d.v > 2) expect(has, name).not.toBe('all')
+      if (beside) expect(has, name).toBe(d.messages ? 'messages' : 'nothing')
+    }
+    expect(new Set(descriptors.map((c: { has: string }) => c.has))).toEqual(new Set(['all', 'messages', 'nothing']))
+  })
 
   it('has every call in one message at most, in order, and each message where its first call is', () => {
     expect(folds.length).toBeGreaterThanOrEqual(10)

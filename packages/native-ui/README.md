@@ -1557,11 +1557,19 @@ defineApp({ messages: [report], pages: { root: Root } })
 - **It lives while it is seen.** At most four are live in a conversation; the
   others are their last picture, and the VM stops 30 s after the last one left
   the screen. Keep nothing in it that isn't in the calls or in `iii.storage`.
+  The picture stays in the conversation: a text that a person asked to see for a
+  moment, an e-mail address behind a button, has other words for it there,
+  `<Text text={address} still="Hidden" />`.
 - **The declarations** go in `ready.messages`, and the build writes them next
   to the bundle (`dist/native.messages.json`) for the worker's descriptor
   (`NativeUi::messages`). A worker may have messages and no page anybody opens:
   leave `.app(…)` out there. An iii app of an older catalogue shows the rows of
   the calls as ever.
+- **A worker whose UI takes the place of something built in** (Storage's, one
+  day) says so in its descriptor: `v: 2` and `replaces: 'storage'`. An iii app
+  that can't draw that UI yet has its messages and keeps what it has built in,
+  without a second Storage beside it; one from before catalogue 10 refuses
+  `v: 2` whole and stays as it was.
 
 ### Home widgets (catalogue 4)
 

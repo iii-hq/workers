@@ -693,6 +693,7 @@ export const TYPES = {
       selectable: [21, T_BOOL, false],
       overflow: [22, T_ENUM, 0, 'overflow'],
       size: [23, T_DP],
+      still: [24, T_STRING],
     },
     events: 6, // press, longPress
     slots: {},
@@ -1389,6 +1390,7 @@ export const TYPES = {
     props: {
       text: [16, T_STRING],
       left: [17, T_JSON],
+      calls: [18, T_INT],
     },
     events: 0,
     slots: { body: [0, true] },

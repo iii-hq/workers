@@ -185,6 +185,11 @@
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
  * message.json, `message`:
+ *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
+ *     app, messages}, has}], message.descriptor: what a host with these keys
+ *     built in, whose pages are drawn by catalogue draws, has of a worker's
+ *     native_ui: 'all', its 'messages' alone or 'nothing'. app: there is
+ *     one; messages: how many.
  *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
  *     calls}]}], message.fold: the messages of one answer. at, the place in
  *     the answer's calls where it is drawn; calls, the places of its calls.

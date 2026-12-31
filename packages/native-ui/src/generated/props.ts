@@ -218,6 +218,8 @@ export interface TextProps extends CommonProps {
   overflow?: Prop<Overflow>
   /** Catalogue 6: the size of the letters, for a figure larger than the largest role: 16 to 120 (clamped), in the unit a role's size has, so it grows with the person's text size; null = the role's. The role gives the face and the weight. From 32 up a line is 1.1 times as tall and letters 0.02 em closer; under 32 the role's own line to size and its letters. It wraps, cuts and takes maxLines as any Text, and never shrinks to fit. */
   size?: Prop<number>
+  /** Catalogue 10: what its last picture says in the place of text (message.life): for words that are on screen because a person asked to see them now, and shouldn't stay there once nobody looks. null = text. */
+  still?: Prop<string>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
@@ -1096,6 +1098,8 @@ export interface MessageProps extends CommonProps {
   text?: Prop<string>
   /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
   left?: Prop<JsonValue>
+  /** How many of params.calls all of this is of: a host that gave it more keeps the rows of those until they are counted here (message.rows). null: every one it was given. */
+  calls?: Prop<number>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element

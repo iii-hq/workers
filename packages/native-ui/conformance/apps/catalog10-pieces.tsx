@@ -36,7 +36,9 @@ const ticket = defineMessage({
         </Head>
         <Places titles={['To do', 'In progress', 'Done']} at={at()} testTag="places" onSelect={move}>
           <Text>{first().title}</Text>
-          <Text role="small">{at() < 2 ? 'Mira is on it' : 'Finished'}</Text>
+          <Text role="small" still="Somebody is on it">
+            {at() < 2 ? 'Mira is on it' : 'Finished'}
+          </Text>
         </Places>
         <Crew
           testTag="crew"
