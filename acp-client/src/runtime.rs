@@ -129,6 +129,9 @@ pub struct SessionRow {
     /// The folder whose own Codex settings the conversation was told stay out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<String>,
+    /// The conversation was told what is known of the agent's asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_asks: bool,
 }
 
 impl SessionRow {
@@ -149,6 +152,7 @@ impl SessionRow {
             start_mode: None,
             mode_by_chat: false,
             asks_from_start: false,
+            told_asks: false,
             home: None,
             ..self
         }

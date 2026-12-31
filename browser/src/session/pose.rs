@@ -10,6 +10,7 @@
 //! taken; long after the last one it waits for nothing. And a picture waits
 //! for a click that is on its way.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -22,6 +23,18 @@ use super::*;
 /// The longest that one waits for the other: a page that is stuck answers
 /// neither, and one that nobody sees paints nothing.
 const LIMIT: Duration = Duration::from_millis(500);
+
+/// A short wait of the worker's for something that a page is about to do. The tests
+/// make it so many times as long: what comes of it must not depend on how busy their
+/// machine is.
+pub(crate) fn patient(limit: Duration) -> Duration {
+    static TIMES: LazyLock<u32> = LazyLock::new(|| {
+        let times = std::env::var("BROWSER_TEST_WAITS_LONGER").ok();
+        let times = times.filter(|_| cfg!(debug_assertions));
+        times.and_then(|times| times.parse().ok()).unwrap_or(1)
+    });
+    limit * *TIMES
+}
 
 /// Back once the page painted what it was told before.
 const PAINTED: &str = "document.hidden || \
@@ -100,7 +113,7 @@ impl Pose {
         let free = async {
             let mut done = self.0.subscribe();
             loop {
-                let waited = |since: Instant| Instant::now() >= by.min(since + LIMIT);
+                let waited = |since: Instant| Instant::now() >= by.min(since + patient(LIMIT));
                 if self.change(|now| {
                     let free = now.acts_since.is_none_or(waited);
                     if free {
@@ -116,7 +129,7 @@ impl Pose {
                 let since = done.borrow_and_update().acts_since;
                 if let Some(since) = since {
                     let done = done.wait_for(|now| now.acts == 0);
-                    let _ = timeout_at(by.min(since + LIMIT), done).await;
+                    let _ = timeout_at(by.min(since + patient(LIMIT)), done).await;
                 }
             }
         };
@@ -131,7 +144,7 @@ impl Pose {
     /// from the call, so that several clicks on a page that is stuck wait once.
     async fn act<F: Future>(&self, painted: impl Fn() -> F) -> Acting<'_> {
         let asked = Instant::now();
-        let until = |since: Instant| since.min(asked) + LIMIT;
+        let until = |since: Instant| since.min(asked) + patient(LIMIT);
         let mut taken = self.0.subscribe();
         loop {
             let at = taken.borrow_and_update().picture;
@@ -187,7 +200,7 @@ impl Session {
         if paints_at.zip(density).is_some_and(same) {
             return None;
         }
-        let by = Instant::now() + LIMIT;
+        let by = Instant::now() + patient(LIMIT);
         let (mut posing, video) = self.pose.begin(by, self.pose_by_video(by)).await;
         posing.video = video;
         Some(posing)
