@@ -623,10 +623,11 @@ functions_policy:
   session that can call it can shed its own identity, or start a session with
   no profile at all.
 - It limits which functions the session dispatches, not what they do. An
-  allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
-  `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not
-  read-only: those run their own steps under their own authority. There is no
-  read-only shell; leave `shell::*` out for a read-only profile.
+  allow-list that includes a carrier, such as `shell::*`, `harness::send`,
+  `harness::spawn` or `workflow::start`, is not read-only: those run their own
+  steps under their own authority. There is no read-only shell; leave
+  `shell::*` out for a read-only profile. The steps of `fp::pipe` and
+  `fp::batch` are held to the list too, so name them in it.
 - A directory that predates the key does not serve it, and a harness that
   predates it ignores it, so the profile then runs unrestricted. Require both
   releases before relying on it.
@@ -1728,9 +1729,11 @@ payload names: the steps of `fp::pipe` and `fp::batch`, the `target` of
 what a command of `shell::exec` or `shell::exec_bg` does with the `iii` command line. The card
 names them ("Call fp::pipe, which uses slack::chat::post"), its "always" never stands for
 one, and a step that can't be read asks. What a program, a saved schedule, a workflow or a
-queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runner::*`,
-`tmux::*`, `workflow::start`, `cron::schedules::run`, `queue::publish` and the like belong in
-`ask_each`.
+queue's topic calls is not in the payload, nor are the workers that a kit or an edit of the
+stack adds or takes away: `code-runner::*`, `sandbox-code-runner::*`, `tmux::*`,
+`workflow::start`, `cron::schedules::run`, `queue::publish`, `directory::download-kit`,
+`directory::kits::apply`, `directory::kits::remove`, `ade::compose::edit` and the like belong
+in `ask_each`.
 
 **What a call puts in a queue** is held to what the agent may call itself, in every
 conversation of iii's own agent, with `ask` lists or without. `engine::queue::enqueue` is
@@ -1738,14 +1741,36 @@ refused when the function it names is one that the policy refuses or that approv
 denies, also as a step of a pipe, the target of a schedule, or what an observer or a
 validator of the conversation calls; and so is a queued pipe, batch, schedule or `iii call`
 of a shell command that would call one. A function named without a namespace is judged in
-`default`, where the queue calls it. Under an allow list, name in it what may be queued, not
-only the queue. `harness::*`, `workflow::start` and `workflow-result::submit` are never
-queued for that agent, nor called by its observers: they go by the conversation that calls
-them, so the agent calls them itself. Nothing is queued either when the function that it
-would call can't be read: a schedule that starts an agent, or a message whose `function_id`,
-or the steps, the calls or the `target` in its `data`, another step's result gives. Other
-`data` may come from a step. What an agent of another harness types in its shell goes by
-`harness::limits::check`, in a conversation with limits.
+`default`, where the queue calls it. With `run_jobs_in: worker` the queue calls it in the
+namespace of the worker that takes the job instead, also when the message names another: what
+must not run there goes in `deny` without a namespace in front. Under an allow list, name in
+it what may be queued, not only the queue. `harness::*`, `workflow::start` and
+`workflow-result::submit` are never queued for that agent, nor called by its observers: they
+go by the conversation that calls them, so the agent calls them itself. Nothing is queued
+either when the function that it would call can't be read: a schedule that starts an agent,
+or a message whose `function_id`, or the steps, the calls or the `target` in its `data`,
+another step's result gives. Other `data` may come from a step. What an agent of another
+harness types in its shell goes by `harness::limits::check`, in a conversation with limits.
+
+**The steps of `fp::pipe` and `fp::batch`** are held to it as well, with `ask` lists or
+without: the call is refused when the policy refuses a function that one of its steps names,
+also when an observer or a validator of the conversation makes it. Under an allow list, name
+in it the steps too, `fp::get` and the other transforms included, not only `fp::pipe`.
+`harness::*`, `workflow::start` and `workflow-result::submit` are never steps: the agent calls
+them itself. A `coder::scaffold-worker` in a step, or in any other call inside this one, counts
+as a call of `compose::add` too, because it starts the worker it writes, unless its own payload
+says `start: false`. In another namespace it never starts one, as when the agent calls it itself.
+
+**A shell command that is plainly one `iii call`** is refused when `deny` names the function
+that it calls, with `ask` lists or without. One that writes files in the conversation's
+folder is refused there whatever the policy says: the agent calls it itself. Without `ask`
+lists, what an allow list only doesn't name is not refused there, and no command is refused
+for not being read in full. A plain `iii call` counts as a call of this engine, also from
+the folder of a project that has an engine of its own, so name that one with `--engine`: a
+call with `--engine`, or `III_URL=` in front, is refused only when the address is this
+engine's own. An address that names this computer some other way, by its name or its IP in
+the network, counts as another engine's. The rule reads a direct `iii call` and nothing that
+a script does: a conversation that must not reach a function should not have a shell.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
@@ -1757,8 +1782,9 @@ nor a new conversation has it. `deny` is read again when the answer comes. What 
 ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
-what would ask is refused; an observer set up earlier calls only what runs by itself in the
-policy the conversation has when it fires. If its turn can't be read then, an observer set up
+what would ask is refused, an observer when the agent makes it. One set up earlier calls only
+what runs by itself both in the policy it was set up with and in the one the conversation has
+when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
@@ -1857,8 +1883,9 @@ quotes, is that function and is judged as one, the calls its payload names inclu
 a shell they carry none of these limits, and `harness::link-card` is denied, since only an
 agent's own call has its own chat written into it. A call written any other way (a pipe, `&&`, a
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
-how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
-`III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
+how to write it. Another subcommand or another engine (`iii compose …`, `--engine` or
+`III_URL=…` with an address that isn't this engine's own) asks, and so does a command whose name
+is known only when it runs (`$TOOL x`,
 `timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii.
 
 What a text says of iii counts by who gets it. Programs that only read or write text

@@ -80,6 +80,10 @@ host_can_chat: false          # let who works at this machine chat from this sam
 
 - **Back `data_path` up.** It is the only complete copy. A person's machines
   keep what they have read, not everybody's messages.
+- The data has a version: an older chat-server may not open that of a newer
+  one.
+- Update the server before the people if you can: what a newer chat-client can
+  write in an open channel is not offered while the server would refuse it.
 - Leave `host_can_chat` off on a computer several people reach directly: any
   of them could be the host. It takes effect at once; the other two are read when
   the worker starts.
@@ -90,9 +94,20 @@ host_can_chat: false          # let who works at this machine chat from this sam
 |---|---|---|
 | Text, file names and contents | Yes | No |
 | Who talks to whom, when, how much, and what each has read | Yes | Yes |
+| What a person keeps for themselves, such as a star | – | Only that it changed, and when |
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 
+- **What people say of themselves is not encrypted**: their status, their title,
+  the time zone of the machine they are at, and until when they paused their
+  notices, which is how the others see the small moon. The server keeps it until
+  it is changed or over, and gives it to everybody in the chat. It does not learn
+  what a person keeps for themselves: what they star or save, their reminders,
+  the words they want to be told of, their quiet hours.
+- **Who is active** is what each connected machine says: that it was used in the
+  last 10 minutes. The server has it in memory only, forgets a machine that went
+  away within a minute, and does not write down when somebody was there. "Show me
+  as away" looks to it like nobody being there.
 - Whoever comes in as somebody on the team, with an invite or their account,
   reads the open channels at once, on a new machine too, and learns how many
   private conversations the person has. Their private messages, and writing as
@@ -100,6 +115,8 @@ host_can_chat: false          # let who works at this machine chat from this sam
 - Keys are made on people's machines and are never sent here unsealed. Each
   person's machines are a chain of signatures that others check, so this worker
   cannot add a machine to somebody.
+- The team's own emoji belong to everybody, so the server sees their names,
+  their pictures and who added them. In which private messages they are, it is not told.
 - When a person or a machine leaves a private conversation, the next message
   uses a new key that they do not get. What they had read before, they may
   have kept.

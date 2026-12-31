@@ -14,7 +14,7 @@ const lines = (h: TestHost) => h.findAll({ type: 'Text' }).map((n) => h.prop(n.i
 
 describe('what catalogue 10 adds to the schema', () => {
   it('types whose tags were free, and nothing in an older one', () => {
-    expect(catalog.catalogVersion).toBe(10)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(10)
     const tag = (name: string) => catalog.types.find((t: { name: string }) => t.name === name).tag
     const names = ['Band', 'Head', 'Places', 'Message', 'Crew']
     expect(names.map(tag)).toEqual([7, 8, 9, 43, 91])
