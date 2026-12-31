@@ -72,7 +72,8 @@ stays.",
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// Components, functions or types of the SDK, by name: `["Chart", "iii"]`.
-    /// `["components"]` lists them all, `["icons"]` the icons.
+    /// `["components"]` lists them all, `["icons"]` the icons, and `["page"]`
+    /// is how a page is written.
     #[serde(default)]
     pub of: Vec<String>,
     /// Your conversation, only if you run outside iii: what

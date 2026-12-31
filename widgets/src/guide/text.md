@@ -3,7 +3,8 @@
 One TSX file that you write and the iii app draws where your message is, on the person's phone or computer. Use one when
 the person will look at it again, try something in it or press something: a thing that is running, numbers to compare, a
 choice to play with, a switch. For an answer that is read once, write words, or a Markdown table. One widget for one
-question.
+question. When the person means to come back to it, or the answers are several and belong together, write a page:
+`widgets::guide { "of": ["page"] }` says how.
 
 ## The file
 

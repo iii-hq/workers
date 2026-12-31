@@ -15,6 +15,18 @@ const ANSWERS = {
   'photos::progress': { moved: 1240, total: 4900, paused: false },
   'photos::pause': { moved: 1250, total: 4900, paused: true },
   'orders::by-day': { days: ['Mon', 'Tue'], orders: [120, 980], best: [{ name: 'Mug', orders: 40 }] },
+  'shop::sale': {
+    sold: 1946,
+    hoped: 2400,
+    days: [
+      { name: 'Fri', sold: 392 },
+      { name: 'Sat', sold: 371 },
+    ],
+    steps: [
+      { name: 'Cart', people: 3910 },
+      { name: 'Paid', people: 1946 },
+    ],
+  },
 }
 const answer = ({ fn }) =>
   fn in ANSWERS ? { outcome: 'done', value: ANSWERS[fn] } : { outcome: 'refused', code: 'not_listed', message: 'no' }
@@ -34,6 +46,11 @@ const touches = {
   },
   'orders.tsx': async (host) => {
     await host.select({ type: 'Segmented' }, 2)
+  },
+  'sale.tsx': async (host) => {
+    await host.mount('root', { place: 'page' })
+    await host.select({ type: 'Chart', labels: ['Fri', 'Sat'] }, 1)
+    await host.emitObserved('widget::feed', { event: { ...ANSWERS['shop::sale'], sold: 1950 } })
   },
 }
 
