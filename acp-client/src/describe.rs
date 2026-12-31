@@ -51,6 +51,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "effort": !efforts(cache).is_empty(),
             "profiles": false,
             "attachments": true,
+            // `@attachment(id="…")` in the words is read as the file's name (`uploads.rs`).
+            "attachment_mentions": true,
             // The command goes to the agent as typed, like any slash command.
             "compact": cache
                 .and_then(|c| c.available_commands.as_ref())
@@ -131,7 +133,6 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         .collect();
     let thinking_off = efforts.iter().any(|level| level.value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
-    let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
         .iter()
         .flat_map(|m| &m.values)
@@ -149,8 +150,7 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             if let Some(cache) = cache {
                 row["option_descriptors"] = json!(descriptors(entry, cache, value));
             }
-            // The probe measured the window of the current model only.
-            if let Some(size) = window.filter(|_| current_model == Some(value)) {
+            if let Some(size) = cache.and_then(|c| c.window_of(value)) {
                 row["context_window"] = json!(size);
             }
             row
@@ -332,7 +332,7 @@ mod tests {
     fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
         assert_eq!(
             describe(&codex_through_npx(), None)["description"],
-            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.13.0`, over ACP"
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.18.0`, over ACP"
         );
         // An entry of the person's shows its command alone: its args may hold a secret.
         let mine = AgentEntry {
@@ -350,7 +350,7 @@ mod tests {
         let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
         assert_eq!(
             describe(&codex_through_npx(), Some(&failed))["detail"],
-            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.13.0` from npm; \
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.18.0` from npm; \
              a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
              and the next recheck runs it. Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );
@@ -422,13 +422,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
         );
     }
 
@@ -509,6 +509,20 @@ mod tests {
         }
         assert!(m["models"][0].get("context_window").is_none());
         assert_eq!(m["models"][1]["context_window"], 200_000);
+    }
+
+    // Prevents: one model's window shown for another, or forgotten with the next probe.
+    #[test]
+    fn a_model_a_turn_ran_on_keeps_its_window() {
+        let mut old = probed();
+        old.learn_windows([("m1".into(), 950_000), ("m2".into(), 1)]);
+        // The new probe's own word counts before the old one.
+        let mut cache = probed();
+        cache.learn_windows([("m2".into(), 258_400)]);
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 258_400);
     }
 
     #[test]
