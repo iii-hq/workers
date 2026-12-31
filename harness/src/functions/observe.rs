@@ -634,6 +634,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // It ends the commands of the conversations it is given, in the
         // person's name.
         || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
+        // It calls what an MCP client from outside names, with that worker's
+        // authority: no conversation is in it.
+        || function_id.ends_with("mcp-server::handler")
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
@@ -1654,11 +1657,12 @@ async fn resolve_target(
             if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
                 return Err(HarnessError::InvalidRequest(reason));
             }
-            crate::limits::queues(
+            crate::limits::inner_calls(
                 deps,
                 session_id,
                 Some(policy),
                 &target.function_id,
+                None,
                 &arguments,
             )
             .await
@@ -1894,7 +1898,7 @@ async fn observe_post_turn(
     if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
         return Err(HarnessError::InvalidRequest(reason));
     }
-    crate::limits::queues(deps, session_id, Some(policy), &validator, &template)
+    crate::limits::inner_calls(deps, session_id, Some(policy), &validator, None, &template)
         .await
         .map_err(HarnessError::InvalidRequest)?;
     crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
@@ -3428,6 +3432,7 @@ pub(crate) mod tests {
         "harness::state::compare-and-set",
         "state::claim-namespace",
         "engine::observers::dispose",
+        "mcp-server::handler",
         "harness::child-report",
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,

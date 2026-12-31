@@ -120,6 +120,15 @@
   `harness::*`, `workflow::start` and `workflow-result::submit` are refused to a queue
   whatever the policy says, as they are to an observer: they go by the conversation that
   calls them, so the agent calls them from its own turn.
+- **The steps of `fp::pipe` and `fp::batch` are held to the conversation's policy, with `ask`
+  lists or without.** The call is refused when the policy refuses a function that one of its
+  steps names, and `harness::*`, `workflow::start` and `workflow-result::submit` are refused
+  as steps whatever it says. The same holds for a pipe or a batch that an observer or a
+  validator calls, one that was made before the update included. **An allow list that names
+  only `fp::pipe` is not enough any more: name its steps too**, `fp::get` and the other
+  transforms included. A policy that allows `*` and denies some functions needs no change.
+- **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
+  refuses it as a step too.
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.

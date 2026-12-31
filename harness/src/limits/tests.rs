@@ -1294,8 +1294,8 @@ async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
             pipe(&[step("fp::pipe", pipe(&[look(), post()]))]),
             "asks",
         ),
-        // Of the person's own controls: from a worker it has no parent.
-        (pipes, pipe(&[step("harness::spawn", json!({}))]), "asks"),
+        // From a worker it has no parent.
+        (pipes, pipe(&[step("harness::spawn", json!({}))]), "refused"),
         // Not to be read.
         (pipes, json!({}), "asks"),
         (pipes, pipe(&[look(), json!({ "payload": {} })]), "asks"),
@@ -1340,6 +1340,10 @@ fn queued_ways(function: &str, data: Value) -> Vec<(&'static str, Value)> {
             "cron::schedules::create",
             json!({ "target": { "function_id": "queue::enqueue", "input": message } }),
         ),
+        (
+            SHELL,
+            json!({ "command": format!("cd /tmp && iii call queue::enqueue --json '{message}'") }),
+        ),
     ]
 }
 
@@ -1355,6 +1359,7 @@ async fn no_queue_calls_what_the_policy_refuses() {
         "engine::queue::*",
         "fp::*",
         "cron::schedules::*",
+        SHELL,
         SHIP,
     ];
     for (functions, asks) in [
@@ -1470,6 +1475,85 @@ async fn no_queue_calls_what_approval_gate_denies() {
     fake.data.lock().unwrap().unread_verdicts = true;
     let (function, args) = queued_ways(SHIP, data).swap_remove(0);
     assert!(denied(&called(&fake.deps, &turn, function, args).await));
+}
+
+/// `function` with `payload`, as a step of each that has steps.
+fn step_ways(function: &str, payload: Value) -> Vec<(&'static str, Value)> {
+    let steps = [step(LOOK, json!({})), step(function, payload)];
+    vec![
+        ("fp::pipe", pipe(&steps)),
+        ("fp::batch", json!({ "calls": steps })),
+    ]
+}
+
+// A step is a call of the conversation, whether its policy has ask lists or
+// not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_is_held_to_the_policy_without_ask_lists() {
+    let (fake, mut turn) = limited().await;
+    for functions in [
+        json!({ "allow": ["*"], "deny": [REFUND] }),
+        json!({ "allow": ["fp::*", LOOK, SHIP] }),
+    ] {
+        turn.options.functions = Some(serde_json::from_value(functions.clone()).unwrap());
+        assert!(!turn.options.functions.as_ref().unwrap().asks());
+        for (inner, allowed) in [(REFUND, false), (SHIP, true)] {
+            for (function, args) in step_ways(inner, json!({ "id": 1 })) {
+                let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+                assert_eq!(runs(&outcome), allowed, "{functions} {args}: {outcome:?}");
+                if let PreCallOutcome::Deny(reason) = &outcome {
+                    let why = format!("{inner} is not allowed in this conversation");
+                    assert!(reason.starts_with(&why), "{function}: {reason}");
+                }
+                let released = release(
+                    &fake.deps,
+                    &turn,
+                    "test::hook",
+                    "fc_1",
+                    function,
+                    "default",
+                    args,
+                    None,
+                );
+                let released = released.await;
+                assert_eq!(runs(&released), allowed, "{function}: {released:?}");
+            }
+        }
+        // Called from its own turn alone, whatever the policy says.
+        for inner in ["harness::spawn", "harness::send", "workflow::start"] {
+            for (function, args) in step_ways(inner, json!({ "task": "x", "message": "x" })) {
+                let outcome = called(&fake.deps, &turn, function, args.clone()).await;
+                let PreCallOutcome::Deny(reason) = &outcome else {
+                    panic!("{functions} {args}: {outcome:?}");
+                };
+                assert!(reason.contains("not as a step"), "{reason}");
+            }
+        }
+    }
+    // A step runs where its pipe does.
+    let functions = json!({ "allow": ["fp::pipe", "laptop/*"] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    let refund = pipe(&[step(REFUND, json!({}))]);
+    for (namespace, allowed) in [("laptop", true), ("default", false)] {
+        let args = refund.clone();
+        let outcome = called_in(&fake.deps, &turn, "fp::pipe", namespace, args, true).await;
+        assert_eq!(runs(&outcome), allowed, "{namespace}: {outcome:?}");
+    }
+}
+
+// Where the line is: a policy without ask lists judges a pipe by its steps, and
+// a shell command as `shell::exec`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_ask_lists_steps_are_judged_and_a_command_is_the_shells() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["fp::pipe", SHELL] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    let direct = json!({ "command": format!("iii call {REFUND} --json '{{}}'") });
+    let steps = pipe(&[step(REFUND, json!({}))]);
+    for (function, args, allowed) in [("fp::pipe", steps, false), (SHELL, direct, true)] {
+        let outcome = called(&fake.deps, &turn, function, args).await;
+        assert_eq!(runs(&outcome), allowed, "{function}: {outcome:?}");
+    }
 }
 
 // Prevents: a call that waited for the person, or that a hook changed, queueing

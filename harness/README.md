@@ -623,10 +623,11 @@ functions_policy:
   session that can call it can shed its own identity, or start a session with
   no profile at all.
 - It limits which functions the session dispatches, not what they do. An
-  allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
-  `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not
-  read-only: those run their own steps under their own authority. There is no
-  read-only shell; leave `shell::*` out for a read-only profile.
+  allow-list that includes a carrier, such as `shell::*`, `harness::send`,
+  `harness::spawn` or `workflow::start`, is not read-only: those run their own
+  steps under their own authority. There is no read-only shell; leave
+  `shell::*` out for a read-only profile. The steps of `fp::pipe` and
+  `fp::batch` are held to the list too, so name them in it.
 - A directory that predates the key does not serve it, and a harness that
   predates it ignores it, so the profile then runs unrestricted. Require both
   releases before relying on it.
@@ -1741,6 +1742,13 @@ call one. A function named without a namespace is judged in `default`, where the
 it. Under an allow list, name in it what may be queued, not only the queue. `harness::*`,
 `workflow::start` and `workflow-result::submit` are never queued for an agent, nor called by
 its observers: they go by the conversation that calls them, so the agent calls them itself.
+
+**The steps of `fp::pipe` and `fp::batch`** are held to it as well, with `ask` lists or
+without: the call is refused when the policy refuses a function that one of its steps names,
+also when an observer or a validator of the conversation makes it. Under an allow list, name
+in it the steps too, `fp::get` and the other transforms included, not only `fp::pipe`.
+`harness::*`, `workflow::start` and `workflow-result::submit` are never steps: the agent calls
+them itself.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and

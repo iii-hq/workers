@@ -215,28 +215,37 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
-/// The calls that `call`, or one its payload names, puts in a queue, and those
-/// that they make here. A queue makes them later, where nobody judges them.
-pub(super) fn queued(call: Called) -> Vec<Inner> {
-    fn gather(call: Called, queued: bool, depth: usize, found: &mut Vec<Inner>) {
+/// A call that a queue, a pipe or a batch makes on this engine.
+pub(super) struct Made {
+    pub inner: Inner,
+    /// A queue makes it later, where nobody judges it.
+    pub queued: bool,
+}
+
+/// The steps of `call`, a pipe or a batch, and at every depth what it, or a
+/// call its payload names, puts in a queue, with those that they make there.
+pub(super) fn made(call: Called) -> Vec<Made> {
+    fn gather(call: Called, steps: bool, queued: bool, depth: usize, found: &mut Vec<Made>) {
         if depth == DEEPEST {
             return;
         }
-        let queued = queued || bare(call.function_id) == QUEUE;
+        let id = bare(call.function_id);
+        let steps = steps && matches!(id, "fp::pipe" | "fp::batch");
+        let queued = queued || id == QUEUE;
         for inner in makes(call) {
             let call = Called {
                 function_id: &inner.function_id,
                 namespace: &inner.namespace,
                 payload: &inner.payload,
             };
-            gather(call, queued, depth + 1, found);
-            if queued && !inner.elsewhere {
-                found.push(inner);
+            gather(call, steps, queued, depth + 1, found);
+            if (steps || queued) && !inner.elsewhere {
+                found.push(Made { inner, queued });
             }
         }
     }
     let mut found = Vec::new();
-    gather(call, false, 0, &mut found);
+    gather(call, true, false, 0, &mut found);
     found
 }
 
