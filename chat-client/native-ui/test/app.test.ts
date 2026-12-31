@@ -168,6 +168,16 @@ describe('a conversation', () => {
     expect(host.keys('messages')).toContain('a')
   })
 
+  test('what follows a quote is not in it, but in code nothing is a quote', async () => {
+    const w = world()
+    w.messages = [message('a', 1, '> yours\n> too\nmine\n\n> again\n\n```\n> a\nb\n```')]
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    const { text } = host.items('messages')[0] as { text: string }
+    expect(text).toBe('> yours  \n> too  \n\nmine  \n\n> again  \n\n```\n> a\nb\n```')
+  })
+
   test('a line break stays one, and code stays as it was written', async () => {
     const w = world()
     w.messages = [message('a', 1, 'one\ntwo\n```\nx\ny\n```')]

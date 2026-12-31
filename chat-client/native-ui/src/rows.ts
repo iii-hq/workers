@@ -154,20 +154,27 @@ export function fileIcon(f: { mime: string; name: string }): IconName {
   return f.mime.startsWith('text/') || f.mime === 'application/pdf' ? 'file-text' : 'file'
 }
 
-/** A line break of the person is a line break: in Markdown it would be a space. Code stays as it is. */
+/**
+ * A line break of the person is a line break: in Markdown it would be a space, and what follows a quote would be in it.
+ * Code stays as it is.
+ */
 export function markdown(text: string): string {
   let code = false
+  let quoted = false
   return text
     .split('\n')
     .map((line) => {
+      const out = quoted && line.trim() !== '' && !QUOTE.test(line) ? '\n' : ''
+      quoted = !code && QUOTE.test(line)
       if (/^\s*```/.test(line)) {
         code = !code
-        return line
+        return out + line
       }
-      return code || line.trim() === '' ? line : `${line}  `
+      return code || line.trim() === '' ? line : `${out}${line}  `
     })
     .join('\n')
 }
+const QUOTE = /^ {0,3}>/
 
 /** A block of code with more lines than this is cut, as in the ADE's page. */
 const LONG = 20
