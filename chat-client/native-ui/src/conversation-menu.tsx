@@ -73,11 +73,13 @@ export function useConversationMenu(options: Pick<OnConversation, 'shown' | 'lef
 export function Notifications(props: { conversation: Conversation; flush?: boolean }) {
   const c = () => props.conversation
   const now = () => c().level ?? 'default'
+  /** Of a direct message one is told by default, unless it is of nothing at all. */
+  const byDefault = () => (c().kind === 'direct' && usual() === 'mentions' ? 'all' : usual())
   const set = (level: string) =>
     act(() => call('conversation::notify', { conversation: c().id, level: levelOf(level) }))
   return (
     <Column>
-      <For each={levels(usual())}>
+      <For each={levels(byDefault())}>
         {({ value, label }) => (
           <ListRow
             testTag={`level-${value}`}

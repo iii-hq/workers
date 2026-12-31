@@ -20,10 +20,13 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { MOST, matches, type Place, places } from '../../../ui/src/places'
+import { MOST, matches, type Place, places, wentTo } from '../../../ui/src/places'
 import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
+import { openConversation } from '../links'
+import { named } from '../names'
 import { LEAD, Section, Tile } from '../parts'
+import { fromOf } from '../rows'
 import { conversation, conversations, people } from '../state'
 import { newId } from '../uuid'
 
@@ -54,10 +57,11 @@ export function ForwardPage() {
   const [busy, setBusy] = createSignal(false)
   const all = createMemo(() => places(conversations(), people()))
   const has = (p: Place) => chosen().includes(p.to)
-  /** While something is searched for, those chosen stand first. */
+  /** Those chosen stand first, in the order they were chosen in. */
   const listed = () => {
-    if (!query().trim()) return all().slice(0, LISTED)
-    return [...all().filter(has), ...all().filter((p) => !has(p) && matches(p, query()))].slice(0, LISTED)
+    const first = chosen().flatMap((to) => all().find((p) => p.to === to) ?? [])
+    const rest = all().filter((p) => !has(p) && (!query().trim() || matches(p, query())))
+    return [...first, ...rest].slice(0, LISTED)
   }
   const from = () => conversation(m?.conversation ?? null)
   const secret = () => !!from() && from()?.kind !== 'open'
@@ -71,13 +75,16 @@ export function ForwardPage() {
     if (!m || busy() || chosen().length === 0) return
     setBusy(true)
     await act(async () => {
-      const { failed } = await call<Forwarded>(
+      const done = await call<Forwarded>(
         'message::forward',
         { message: m.id, to: [...chosen()], note: note().trim(), anyway: warn(), id },
         120_000,
       )
+      const { failed } = done
+      const went = chosen().filter((to) => !failed.some((f) => f.to === to))
+      sent.push(...went.map((to, i) => ({ to, conversation: done.sent[i]?.conversation ?? to })))
       if (failed.length === 0) {
-        iii.ui.toast('Forwarded', 'success')
+        void told()
         page.pop()
         return
       }
@@ -88,16 +95,26 @@ export function ForwardPage() {
     })
     setBusy(false)
   }
+  /** Where it is already, also when another try was needed for the rest. */
+  const sent: { to: string; conversation: string }[] = []
+  const told = async () => {
+    const went = m && wentTo(all(), sent, m.conversation)
+    if (!went) return
+    const words = `Forwarded to ${went.names}`
+    if (!went.open) iii.ui.toast(words, 'success')
+    else if (await iii.ui.toast(words, { action: 'Open', kind: 'success' })) openConversation(went.open)
+  }
   /** Where it was said first, for who passes on what was passed on. */
   const where = () => {
-    if (m?.forward) return m.forward.title === null ? 'from a private conversation' : `from ${m.forward.title}`
+    if (m?.forward) return fromOf(m.forward)
     const c = from()
-    if (!c || c.kind === 'direct') return 'from a private conversation'
+    if (!c) return 'from a private conversation'
+    if (c.kind === 'direct') return 'in a direct message'
     return c.kind === 'open' ? `from #${c.title}` : `from #${c.title}, private`
   }
   const words = () => {
     if (!m) return ''
-    return (m.forward?.text ?? m.text) || m.files.map((f) => f.name).join(', ')
+    return named(m.forward?.text ?? m.text) || m.files.map((f) => f.name).join(', ')
   }
   return (
     <Page

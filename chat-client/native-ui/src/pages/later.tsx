@@ -17,9 +17,9 @@ import type { Later as Answer, LaterItem } from '../api'
 import { act, call, hear, touches } from '../api'
 import { type Line, Lines, line, part, Tabs } from '../lines'
 import { showAt } from '../links'
+import { named } from '../names'
 import { More, NoRows, paged } from '../paged'
 import { useRemind } from '../remind'
-import { people } from '../state'
 import { place } from '../when'
 
 /** "Tomorrow at 9:00 · Caio, direct message", "Due 14:00 · Reminder to yourself" */
@@ -47,7 +47,7 @@ export function LaterPage() {
   createEffect(() => {
     const drawn = (all: readonly LaterItem[]) =>
       all.map((it) =>
-        line(it.id, laterWords(it, people()), {
+        line(it.id, named(laterWords(it)), {
           subtitle: under(it),
           subtitleTone: it.due && !it.done ? 'warning' : 'faint',
           who: it.person?.display_name ?? '',
@@ -97,7 +97,7 @@ export function LaterPage() {
     const entries: { label: string; icon: IconName; destructive?: boolean; run: () => unknown }[] = [
       ...(it.gone || it.done
         ? []
-        : [{ label: 'Remind me…', icon: 'timer' as const, run: () => remind(it, laterWords(it, people())) }]),
+        : [{ label: 'Remind me…', icon: 'timer' as const, run: () => remind(it, named(laterWords(it))) }]),
       ...(it.saved !== null && it.reminder !== null && !it.done
         ? [
             {

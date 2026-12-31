@@ -156,7 +156,7 @@ function About(props: { on: OnConversation; onBookmark: () => void }) {
                 title={a.row?.(c()) ?? ''}
                 tone={a.destructive ? 'danger' : 'default'}
                 enabled={!a.online || online()}
-                onPress={() => void act(async () => a.run(props.on))}
+                onPress={() => void act(async () => a.run(props.on), `${a.id} ${c().id}`)}
               />
             )}
           </For>

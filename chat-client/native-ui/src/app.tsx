@@ -12,7 +12,7 @@ import { DetailsPage } from './pages/details'
 import { PicturePage } from './pages/files'
 import { ForwardPage } from './pages/forward'
 import { MachinesPage } from './pages/machines'
-import { ChannelPage, DirectPage } from './pages/new'
+import { AddPeoplePage, ChannelPage, DirectPage } from './pages/new'
 import { PersonPage } from './pages/person'
 import { PreferencesPage } from './pages/preferences'
 import { RootPage } from './pages/root'
@@ -39,6 +39,7 @@ defineApp({
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },
     forward: { component: ForwardPage, modal: true },
+    'add-people': { component: AddPeoplePage, modal: true },
     when: { component: WhenPage, modal: true },
   },
 })

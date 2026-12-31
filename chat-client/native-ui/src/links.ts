@@ -2,6 +2,7 @@
 import { createSignal, iii } from '@iii-dev/native-ui'
 import { type LinkTo, readLink } from '../../ui/src/links'
 import { call, type Linked, say } from './api'
+import { personIn, showPerson } from './names'
 import { setOpen, setShown } from './state'
 import { place } from './when'
 
@@ -21,7 +22,7 @@ const ask = (to: LinkTo) =>
 export const literal = (words: string) => words.replace(/[\\`*_[\]<>~|]/g, '\\$&')
 
 /** Code stays as it was written. */
-const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/
+export const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/
 
 /** The words with each link to a message as a link that says where it leads. One that has words of its own keeps them. */
 export const withLinks = (text: string): string =>
@@ -92,7 +93,9 @@ export function openConversation(id: string): void {
 /** A press on a link in a text. */
 export function openLink(href: string): void {
   const to = readLink(href)
+  const person = personIn(href)
   if (to) void openTo(to)
+  else if (person) showPerson(person)
   // The host takes no other scheme and asks before it opens one.
   else if (/^(https?|mailto):/i.test(href)) void iii.openUrl(href)
 }

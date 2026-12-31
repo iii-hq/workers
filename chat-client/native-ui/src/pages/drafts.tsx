@@ -21,11 +21,11 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { NEEDS_A_MACHINE } from '../../../ui/src/later'
-import { plain } from '../../../ui/src/plain'
 import type { DraftItem, Hit, Place, Scheduled } from '../api'
 import { act, call, say } from '../api'
 import { Ago, type Line, Lines, line, Tabs } from '../lines'
-import { setOpen } from '../state'
+import { lineOf, named } from '../names'
+import { conversation } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { begun, keyOf, scheduled, setDraft, textIn } from '../writing'
 
@@ -44,17 +44,20 @@ const looks = (at: Pick<Place, 'title' | 'kind'> | null): Partial<Line> => {
   return at.kind === 'direct' && !at.title.includes(',') ? { who: at.title } : { icon: ICONS[at.kind] }
 }
 
+/** The person is not in the conversation any more: the words are theirs still. The list may know it before the draft. */
+const isGone = (d: DraftItem & { gone?: boolean }) => !!d.gone || !conversation(d.conversation)
+
 const draftLine = (d: DraftItem) =>
-  line(keyOf(d), plain(d.text), {
+  line(keyOf(d), named(d.text), {
     ...looks(d),
-    subtitle: where(d),
+    subtitle: isGone(d) ? `You are not in ${where(d)} any more` : where(d),
     at: d.at,
     more: true,
     to: { conversation: d.conversation, thread: d.thread ?? undefined },
   })
 
 const scheduledLine = (s: Scheduled) =>
-  line(s.id, plain(s.text), {
+  line(s.id, named(s.text), {
     ...looks(s.place),
     subtitle: `${s.problem ? 'Not sent' : capital(s.words)} · ${where(s.place)}`,
     subtitleTone: s.problem ? 'warning' : 'faint',
@@ -64,22 +67,20 @@ const scheduledLine = (s: Scheduled) =>
   })
 
 const sentLine = ({ message: m, title, kind }: Hit) =>
-  line(m.id, plain(m.text) || (m.files[0]?.name ?? ''), {
+  line(m.id, lineOf(m), {
     ...looks({ title, kind }),
     subtitle: where({ title, kind, thread: m.thread }),
     at: m.at,
     to: { conversation: m.conversation, message: m.id, thread: m.thread ?? undefined },
   })
 
-/** Goes to where something is written. */
+/** Goes to where something is written. Going back leads here again. */
 function goTo({ conversation, thread }: Line['to']) {
-  if (!conversation) return
-  setOpen(conversation)
-  iii.nav.popToRoot()
-  if (thread) void iii.nav.push('thread', { conversation, message: thread })
+  if (conversation)
+    void (thread ? iii.nav.push('thread', { conversation, message: thread }) : iii.nav.push('place', { conversation }))
 }
 
-const now = (s: Scheduled) => act(() => call('schedule::change', { id: s.id, now: true, ...place() }))
+const now = (s: Scheduled) => act(() => call('schedule::change', { id: s.id, now: true, ...place() }), `later ${s.id}`)
 
 /** What a row's "…" opens. */
 type Opened =
@@ -104,11 +105,15 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
       onPress={p.onPress}
     />
   )
+  const copy = async (d: DraftItem) => {
+    close()
+    if (await act(() => iii.clipboard.writeText(textIn(keyOf(d)) || d.text))) iii.ui.toast('Copied')
+  }
   const deleteDraft = async (d: DraftItem) => {
     // What the field here has is newer than the row.
     const words = textIn(keyOf(d)) || d.text
     close()
-    if (!(await act(() => setDraft(d, '')))) return
+    if (!(await act(() => setDraft(d, ''), `draft ${keyOf(d)}`))) return
     if (await iii.ui.toast('Draft deleted', { action: 'Undo' })) await act(() => setDraft(d, words))
   }
   const deleteScheduled = async (s: Scheduled) => {
@@ -120,12 +125,12 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
         confirm: 'Delete',
         destructive: true,
       })
-      if (yes && (await act(() => call('schedule::remove', { id: s.id })))) close()
+      if (yes && (await act(() => call('schedule::remove', { id: s.id }), `later ${s.id}`))) close()
       return
     }
     const { conversation, thread } = s.place
     close()
-    if (!(await act(() => call('schedule::remove', { id: s.id })))) return
+    if (!(await act(() => call('schedule::remove', { id: s.id }), `later ${s.id}`))) return
     if (await iii.ui.toast('Message deleted', { action: 'Undo' }))
       await act(() =>
         call('schedule::add', { conversation, ...(thread ? { thread } : {}), text: s.text, at: s.at, ...place() }),
@@ -133,13 +138,13 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
   }
   const change = async (s: Scheduled, at: number) => {
     close()
-    await act(() => call('schedule::change', { id: s.id, at, ...place() }))
+    await act(() => call('schedule::change', { id: s.id, at, ...place() }), `later ${s.id}`)
   }
   const pick = async (s: Scheduled) => {
     close()
     const moment = await pickTime({
       title: 'Change the time',
-      subject: plain(s.text),
+      subject: named(s.text),
       button: 'Change the time',
       says: 'Goes out {when}.',
       note: NEEDS_A_MACHINE,
@@ -149,6 +154,7 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
     if (moment) await change(s, moment.at)
   }
   const save = async (s: Scheduled) => {
+    if (busy()) return
     setBusy(true)
     if (await act(() => call('schedule::change', { id: s.id, text: text().trim(), ...place() }))) close()
     setBusy(false)
@@ -159,15 +165,20 @@ function More(props: { opened: Opened | null; show: (next: Opened | null) => voi
       case 'draft':
         return (
           <Column>
-            <Item
-              testTag="edit"
-              icon="pencil"
-              title="Edit"
-              onPress={() => {
-                close()
-                goTo(draftLine(o.of).to)
-              }}
-            />
+            <Show
+              when={!isGone(o.of)}
+              fallback={<Item testTag="copy" icon="copy" title="Copy" onPress={() => void copy(o.of)} />}
+            >
+              <Item
+                testTag="edit"
+                icon="pencil"
+                title="Edit"
+                onPress={() => {
+                  close()
+                  goTo(draftLine(o.of).to)
+                }}
+              />
+            </Show>
             <Item testTag="delete" icon="trash-2" title="Delete" danger onPress={() => void deleteDraft(o.of)} />
           </Column>
         )
@@ -340,7 +351,9 @@ export function DraftsPage(props: { params: JsonObject }) {
       <Lines
         testTag="written"
         source={list}
-        onOpen={(row) => goTo(row.to)}
+        onOpen={(row) =>
+          at() === 0 && begun().some((d) => keyOf(d) === row.key && isGone(d)) ? open(row.key) : goTo(row.to)
+        }
         onHold={(row) => open(row.key)}
         trailing={(row) => (
           <Row gap={4} align="center">

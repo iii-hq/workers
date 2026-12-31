@@ -1,7 +1,7 @@
 /** What the person set for themselves, and that they are here. */
 import { createSignal, iii } from '@iii-dev/native-ui'
-import { act, call, inside, onlyLooks, type Prefs } from './api'
-import { people, status } from './state'
+import { act, call, inside, onlyLooks, type Person, type Prefs } from './api'
+import { online, people, status } from './state'
 
 /** Who uses the app is active for ten minutes; it is said again after one at the soonest. */
 const USED_EVERY = 60_000
@@ -13,6 +13,8 @@ export const [prefs, showPrefs] = createSignal<Prefs | null>(null)
 export const mine = () => people().find((p) => p.me)
 /** Whether the team's server knows who is active and what people say of themselves. */
 export const known = () => !!status()?.can.people
+/** The dot beside a face. Without the server nobody knows who is there. */
+export const dot = (person: Person | undefined) => (known() && online() && person?.active_now ? 'ok' : null)
 
 /** Another number for each change: what was read before one is not shown after it. */
 let chosen = 0

@@ -19,15 +19,19 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import type { Conversation, Message } from '../api'
+import type { Conversation, Message, Person } from '../api'
 import { act, call } from '../api'
 import { useBookmarks } from '../bookmarks'
-import { menuOf } from '../conversation-actions'
+import { menuOf, tellOut } from '../conversation-actions'
 import { useConversationMenu } from '../conversation-menu'
-import { conversation, me, outside, readLists, setShown, shown } from '../state'
+import { takeLeft } from '../half-done'
+import { showPerson } from '../names'
+import { dot } from '../own'
+import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer } from './composer'
 import { Messages } from './messages'
+import { standing } from './person'
 
 /** What stands in place of the field, with the one thing to do about it. */
 const Instead = (props: { testTag: string; title: string; words?: string; children: JSX.Element }) => (
@@ -49,7 +53,7 @@ export function Closed(props: { conversation: Conversation }) {
     act(async () => {
       await call('conversation::join', { conversation: c().id })
       await readLists()
-    })
+    }, `join ${c().id}`)
   return (
     <Column padding={[8, 12]}>
       <Show when={outside()}>
@@ -88,6 +92,15 @@ export const canWrite = (c: Conversation) => c.member && !c.archived && !c.block
 const under = (talk: Talk, words: string | null | undefined) =>
   talk.typing() ? `${talk.typing()} is writing…` : words || null
 
+const knownAs = (name: string) => people().find((p) => p.name === name)
+
+/** Under the name of somebody one writes to: whether they are there, and what they say of themselves. */
+const howIs = (person: Person) => {
+  const { status } = person
+  const now = online() ? standing(person) : 'Offline'
+  return [now, status && `${status.emoji} ${status.text}`.trim()].filter(Boolean).join(' · ') || 'Encrypted'
+}
+
 /** What nobody else can read says so where one looks to know where one is. */
 const sealed = (c: Conversation | undefined, words: string) =>
   c && c.kind !== 'open' ? [words, 'encrypted'].filter(Boolean).join(' · ') : words
@@ -111,8 +124,8 @@ function takeShown(id: string): string | null {
   return now.message
 }
 
-/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. */
-export function ConversationView(props: { id: string; at?: string; onLeft?: () => void }) {
+/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. `onAgain`: opens its page again. */
+export function ConversationView(props: { id: string; at?: string; onLeft?: () => void; onAgain?: () => void }) {
   const c = createMemo(() => conversation(props.id))
   const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, props.at ?? takeShown(props.id))
   createEffect(() => {
@@ -120,17 +133,44 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
     const message = props.at ? null : takeShown(props.id)
     if (message) void talk.show(message)
   })
-  const [editing, setEditing] = createSignal<Message | null>(null)
+  const left = takeLeft(props.id)
+  const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
+  const [stands, setStands] = createSignal('')
+  createEffect((was: Conversation | undefined) => {
+    const now = c()
+    // With no list there is another team, or none.
+    if (read() && was?.member && !now?.member) tellOut(was)
+    if (read() && was && !now) {
+      if (props.onLeft) props.onLeft()
+      else setOpen(null)
+    }
+    return now
+  }, undefined)
+  const again = () => {
+    if (props.onAgain) props.onAgain()
+    else setOpen(props.id)
+  }
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
   }
   const others = () => c()?.people.filter((p) => p.name !== me()?.name) ?? []
+  /** The one other person of a direct message. */
+  const other = () => (c()?.kind === 'direct' && others().length === 1 ? knownAs(others()[0].name) : undefined)
   const subtitle = () => {
     const now = c()
     if (!now) return null
+    const one = other()
+    if (one) return howIs(one)
     if (now.kind === 'direct') return others().length > 1 ? `${now.people.length} people, encrypted` : 'Encrypted'
     return sealed(now, now.topic || `${now.people.length} ${now.people.length === 1 ? 'person' : 'people'}`)
+  }
+  const isAlone = () => c()?.kind === 'direct' && others().length < 2
+  /** The kit's title takes no press: what stands beside it does. */
+  const details = () => {
+    const one = other()
+    if (one) showPerson(one.name)
+    else if (c()) void iii.nav.push('details', { conversation: props.id })
   }
   let more: NodeRef | undefined
   const { on, show, sheets } = useConversationMenu({ shown: true, left: props.onLeft })
@@ -141,14 +181,18 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
       title={c() ? `${c()?.kind === 'direct' ? '' : '#'}${c()?.title}` : 'Conversation'}
       subtitle={under(talk, subtitle())}
       leading={
-        <Show when={c()?.kind === 'direct'}>
-          <Avatar
-            name={others().length > 1 ? '' : (c()?.title ?? '')}
-            icon={others().length > 1 ? 'users' : null}
-            size={28}
-            alignSelf="center"
-          />
-        </Show>
+        <Avatar
+          testTag="header-face"
+          visible={!!c()}
+          a11yLabel={other() ? `About ${other()?.display_name}` : 'Details'}
+          name={isAlone() ? (c()?.title ?? '') : ''}
+          icon={isAlone() ? null : c()?.kind === 'direct' ? 'users' : c()?.kind === 'private' ? 'lock' : 'hash'}
+          shape={c()?.kind === 'direct' ? 'circle' : 'rounded'}
+          status={dot(other())}
+          size={28}
+          alignSelf="center"
+          onPress={details}
+        />
       }
       actions={
         <IconButton
@@ -168,7 +212,15 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
-              <Composer conversation={now()} thread={null} editing={editing()} onEdited={() => setEditing(null)} />
+              <Composer
+                conversation={now()}
+                thread={null}
+                editing={editing()}
+                resumed={left?.text}
+                onEdited={() => setEditing(null)}
+                onBack={again}
+                onUnder={setStands}
+              />
             </Show>
           )}
         </Show>,
@@ -184,7 +236,16 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
         </Row>
       </Show>
       <Show when={talk.place()} keyed>
-        {(_) => <Messages talk={talk} thread={false} conversation={c()} writable={writable()} onEdit={setEditing} />}
+        {(_) => (
+          <Messages
+            talk={talk}
+            thread={false}
+            conversation={c()}
+            writable={writable()}
+            under={stands()}
+            onEdit={setEditing}
+          />
+        )}
       </Show>
       {sheets()}
       {bookmarks.sheet()}
@@ -192,14 +253,16 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
   )
 }
 
-/** A conversation at one of its messages, over the list that led there. */
+/** A conversation over the list that led there, at one of its messages or at its end. */
 export function PlacePage(props: { params: JsonObject }) {
   const page = usePage()
+  const { params } = props
   return (
     <ConversationView
-      id={String(props.params.conversation)}
-      at={String(props.params.message)}
+      id={String(params.conversation)}
+      at={typeof params.message === 'string' ? params.message : undefined}
       onLeft={() => page.pop()}
+      onAgain={() => void iii.nav.push('place', params)}
     />
   )
 }
@@ -210,7 +273,9 @@ export function ThreadPage(props: { params: JsonObject }) {
   const c = createMemo(() => conversation(id))
   const at = typeof props.params.at === 'string' ? props.params.at : null
   const talk = useTalk(id, root, 0, at)
-  const [editing, setEditing] = createSignal<Message | null>(null)
+  const left = takeLeft(root)
+  const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
+  const [stands, setStands] = createSignal('')
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -225,14 +290,24 @@ export function ThreadPage(props: { params: JsonObject }) {
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
-              <Composer conversation={now()} thread={root} editing={editing()} onEdited={() => setEditing(null)} />
+              <Composer
+                conversation={now()}
+                thread={root}
+                editing={editing()}
+                resumed={left?.text}
+                onEdited={() => setEditing(null)}
+                onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
+                onUnder={setStands}
+              />
             </Show>
           )}
         </Show>,
       ]}
     >
       <Show when={talk.place()} keyed>
-        {(_) => <Messages talk={talk} thread conversation={c()} writable={writable()} onEdit={setEditing} />}
+        {(_) => (
+          <Messages talk={talk} thread conversation={c()} writable={writable()} under={stands()} onEdit={setEditing} />
+        )}
       </Show>
     </Page>
   )

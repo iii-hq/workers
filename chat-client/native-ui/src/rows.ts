@@ -1,8 +1,9 @@
 import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
-import { plain } from '../../ui/src/plain'
-import type { Day, Message, PersonRef, TeamEmoji } from './api'
+import type { Day, Message, Person, PersonRef, TeamEmoji } from './api'
+import { isToday } from './days'
 import { literal, withLinks } from './links'
+import { named, withNames } from './names'
 import { firstName } from './parts'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
@@ -63,6 +64,8 @@ export interface Row {
   at: number
   saved: boolean
   remind: number
+  /** Of another day the day is said, too. */
+  remindStyle: 'time' | 'dateTime'
   hasRemind: boolean
   pinned: string
   hasPinned: boolean
@@ -75,6 +78,7 @@ export interface Row {
   hasMenu: boolean
   /** Of kind 3: a day, or where new ones begin. */
   line: string
+  hasLine: boolean
   lineTone: Tone
   passed: Passed
   card0: Card
@@ -254,18 +258,30 @@ export interface Around {
   whole(message: string): boolean
   /** The team's own emoji. */
   team: readonly TeamEmoji[]
+  people: readonly Person[]
+  /** The message that somebody looked for: it is told from the others. */
+  found: string | null
 }
 
-const passed = (m: Message, team: readonly TeamEmoji[]): Passed => {
+/** What was written, with the links and the people in it as one reads them. */
+const written = (text: string, { people, me }: Around) => withNames(withLinks(text), people, me)
+
+/** Where something was said that was passed on. A direct message is called by the other's name, who may have said it. */
+export const fromOf = ({ title }: Pick<NonNullable<Message['forward']>, 'title'>) => {
+  if (title === null) return 'from a private conversation'
+  return title.startsWith('#') ? `from ${title}` : 'in a direct message'
+}
+
+const passed = (m: Message, around: Around): Passed => {
   const { forward: f } = m
   if (!f || m.deleted) return NOT_PASSED
   const { text, images } = f.deleted
     ? { text: '_The message was deleted_', images: {} }
-    : withPictures(withLinks(markdown(f.text)), team)
+    : withPictures(written(markdown(f.text), around), around.team)
   return {
     on: true,
     name: f.person.display_name,
-    from: f.title === null ? 'from a private conversation' : `from ${f.title}`,
+    from: fromOf(f),
     at: f.at,
     text,
     images,
@@ -278,7 +294,7 @@ const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : 
 function also(m: Message, { inside, title }: Around): string {
   if (!m.also || m.deleted) return ''
   if (inside) return `Also sent to ${title}`
-  return `answered in a thread: ${plain(m.about ?? '') || 'a message that was deleted'}`
+  return `answered in a thread: ${named(m.about ?? '') || 'a message that was deleted'}`
 }
 
 export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {
@@ -313,7 +329,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const does = m.me && !m.deleted
   const words = m.forward?.note ?? m.text
   const [cut, lines] = around.whole(m.id) || m.deleted ? [words, 0] : folded(words)
-  const said = does ? `_${literal(who)} ${withLinks(m.text.replace(/\s+/g, ' ').trim())}_` : withLinks(markdown(cut))
+  const said = does
+    ? `_${literal(who)} ${written(m.text.replace(/\s+/g, ' ').trim(), around)}_`
+    : written(markdown(cut), around)
   const { text, images } = m.deleted
     ? { text: '_This message was deleted_', images: {} }
     : withPictures(said, around.team)
@@ -336,6 +354,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     at: m.at,
     saved: m.saved,
     remind: m.reminder ?? 0,
+    remindStyle: isToday(m.reminder ?? 0) ? 'time' : 'dateTime',
     hasRemind: m.reminder !== null,
     pinned,
     hasPinned: pinned !== '',
@@ -345,8 +364,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     isEvent: !!m.happened,
     hasMenu: !m.happened && !m.deleted,
     line: '',
+    hasLine: false,
     lineTone: 'muted',
-    passed: passed(m, around.team),
+    passed: passed(m, around),
     card0: card(0),
     card1: card(1),
     card2: card(2),
@@ -404,6 +424,8 @@ const NOWHERE: Around = {
   writable: false,
   whole: () => true,
   team: [],
+  people: [],
+  found: null,
 }
 
 /** A line across the messages. */
@@ -412,6 +434,7 @@ const line = (key: string, words: string, tone: Tone): Row => ({
   key,
   kind: 3,
   line: words,
+  hasLine: words !== '',
   lineTone: tone,
 })
 
@@ -434,7 +457,18 @@ export function rows(messages: readonly Message[], newAfter: number, around: Aro
       if (i > 0) out.push(line('new', 'New messages', 'accent'))
       first = true
     }
+    if (m.id === around.found) {
+      out.push(line('found', 'The message you opened', 'accent'))
+      first = true
+    }
     out.push(row(m, messages[i - 1], first, around))
   })
   return out
 }
+
+/**
+ * A list at its end goes there again only when its last row is another one, and not when it has less room: a row that
+ * nobody sees, called by what stands under the list now.
+ */
+export const withEnd = (all: readonly Row[], under: string): readonly Row[] =>
+  under && all.length > 0 ? [...all, line(`end ${all[all.length - 1].key} ${under}`, '', 'muted')] : all

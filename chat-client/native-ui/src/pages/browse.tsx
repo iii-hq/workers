@@ -116,12 +116,13 @@ export function BrowsePage() {
     page.pop()
   }
   const join = async (id: string) => {
+    if (joining() === id) return
     setJoining(id)
     await act(async () => {
       await call('conversation::join', { conversation: id })
       await readLists()
     })
-    setJoining(null)
+    if (joining() === id) setJoining(null)
   }
   const create = async () => {
     const before = open()

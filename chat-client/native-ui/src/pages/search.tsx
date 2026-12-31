@@ -49,9 +49,10 @@ import {
   standing,
   without,
 } from '../../../ui/src/query'
-import { place as placeOf, wordsOf } from '../../../ui/src/telling'
+import { place as placeOf } from '../../../ui/src/telling'
 import type { Conversation, Filter, Hit, Hits, Person, Sent, SentItem } from '../api'
 import { openConversation, showAt } from '../links'
+import { lineOf, named } from '../names'
 import { More, NoRows, paged } from '../paged'
 import { LEAD, Section } from '../parts'
 import { type SentLine, SentRow, sentKey, sentLine } from '../sent'
@@ -87,7 +88,7 @@ const NONE: Found = {
 /** The words around what was found. A message found by the name of a file begins with it. */
 function said({ message: m }: Hit, words: readonly string[]): string {
   const names = m.files.map((f) => f.name).filter((name) => snippet(name, words).some((p) => p.marked))
-  const text = m.text ? [...names, wordsOf({ text: m.text, files: [] }, people())].join(' · ') : wordsOf(m)
+  const text = m.text ? [...names, named(m.text)].join(' · ') : lineOf(m)
   return snippet(text, words)
     .map((p) => p.text)
     .join('')
@@ -128,11 +129,15 @@ export function SearchPage() {
   const filters = createMemo(() => standing(whole(), messages.first()?.filters ?? []))
   const bareWords = createMemo(() => without(whole(), filters()))
 
+  /** One of a few words, and it is written: nothing can follow that makes it another. */
+  const isWhole = (f: Filter) => HAS.some((h) => h.filter === f.text.toLowerCase())
   // A filter that was typed becomes a chip once the next word begins.
   createEffect(
     on(messages.first, (answer) => {
       if (!answer) return
-      const typed = standing(words(), answer.filters).filter((f) => !f.problem && f.end < words().length)
+      const typed = standing(words(), answer.filters).filter(
+        (f) => !f.problem && (f.end < words().length || isWhole(f)),
+      )
       if (typed.length === 0) return
       batch(() => {
         const rest = without(words(), typed)
