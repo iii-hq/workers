@@ -37,7 +37,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Conversation as ConversationInfo, Message } from './api'
+import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
 import { Avatar, namesOf, Tile, useGoes } from './bits'
 import { BookmarksBar } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
@@ -45,7 +45,7 @@ import { star } from './conversation-actions'
 import { ConversationMenu, useConversationMenu } from './conversation-menu'
 import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
-import { leftOf, standsAt } from './end'
+import { leftOf, NEAR_END, type Stands, standsAt } from './end'
 import { ForwardDialog, WentTo } from './forward'
 import { StarLine } from './icons'
 import { MessageRow } from './message'
@@ -151,13 +151,14 @@ export function useLooking(visible: boolean): boolean {
   return visible && focused
 }
 
-export function Typing({ id }: { id: string }) {
+export function Typing({ id, among }: { id: string; among: readonly PersonRef[] }) {
   const { model } = useScreen()
   const typing = useChat(
     model,
     useCallback((s) => s.typing[id], [id]),
   )
-  const people = typing?.map((t) => t.person) ?? []
+  // Who was taken out of the conversation while they wrote writes nothing in it.
+  const people = typing?.map((t) => t.person).filter((p) => among.some((q) => q.name === p.name)) ?? []
   return (
     <div aria-live="polite" className="tc-typing">
       {people.length > 0 ? `${namesOf(people)} ${people.length === 1 ? 'is' : 'are'} writing…` : null}
@@ -315,12 +316,12 @@ export function Conversation({
       const line = element.querySelector<HTMLElement>('[data-new-line]')
       if (line && !focusOn) {
         element.scrollTop = line.offsetTop - 80
-        v.stick = standsAt(element, { stick: false, room: 0 }).stick
+        v.stick = leftOf(element) < NEAR_END
         setAtEnd(v.stick)
       } else if (!focusOn) toEnd()
     } else if (v.first !== first && v.last === last?.id) {
       element.scrollTop = v.top + (element.scrollHeight - v.height)
-    } else if (v.last !== last?.id && v.stick) toEnd()
+    } else if (v.stick) toEnd()
     if (v.stick || v.more || !v.last) setLeft(lastSeq(messages))
     v.more = !!talk?.moreAfter
     v.first = first
@@ -371,13 +372,11 @@ export function Conversation({
   const onScroll = () => {
     const element = list.current
     if (!element || !talk) return
-    const now = standsAt(element, view.current)
-    view.current.room = now.room
-    if (now.back) return toEnd()
+    const { back, ...now } = standsAt(element, view.current)
     const left = leftOf(element)
     const end = now.stick && !talk.moreAfter
-    view.current.stick = end
-    view.current.top = element.scrollTop
+    Object.assign(view.current, now, { stick: end })
+    if (back && end) return toEnd()
     setAtEnd(end)
     if (element.scrollTop < 400 && talk.moreBefore && !talk.loading && !reading) void more('before')
     if (left < 400 && talk.moreAfter && !talk.loading && !reading) void more('after')
@@ -573,7 +572,7 @@ export function Conversation({
               }}
               ref={composer}
             />
-            <Typing id={c.id} />
+            <Typing among={c.people} id={c.id} />
           </>
         ) : (
           <CannotWrite conversation={c} online={status.online} onAct={act} />
@@ -729,7 +728,7 @@ export function Thread({
   const [atEnd, setAtEnd] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
-  const view = useRef({ stick: true, room: 0 })
+  const view = useRef<Stands>({ stick: true, room: 0, height: 0, top: 0 })
   const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
@@ -762,7 +761,8 @@ export function Thread({
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
-      view.current.room = outer.clientHeight
+      const { stick } = view.current
+      view.current = { stick, room: outer.clientHeight, height: outer.scrollHeight, top: outer.scrollTop }
     })
     watch.observe(content)
     watch.observe(outer)
@@ -867,7 +867,7 @@ export function Thread({
               ref={composer}
               thread={id}
             />
-            <Typing id={id} />
+            <Typing among={c.people} id={id} />
           </>
         ) : null}
       </div>
