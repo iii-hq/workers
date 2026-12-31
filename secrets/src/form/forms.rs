@@ -135,8 +135,7 @@ fn notice(form: &FormRecord, action: Option<ChangeAction>, at: &str) -> Notice {
             state: form.state,
             kept: form.sealed.is_some(),
         },
-        // No fingerprint: agents can read these events' names.
-        secret: action.map(|action| ChangedEvent::new(&form.name, action, None, at)),
+        secret: action.map(|action| ChangedEvent::new(&form.name, action, at)),
     }
 }
 
