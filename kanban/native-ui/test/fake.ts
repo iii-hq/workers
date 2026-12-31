@@ -36,10 +36,14 @@ export interface FakeTicket {
   updated_at: string
   deleted_at: string | null
   created_by: string
+  assignee_owner?: string | null
+  claim?: Payload | null
   parent_id: string | null
   project_id: string | null
   release_id: string | null
   milestone_ids: string[]
+  /** The tickets it comes after, the deleted ones too. */
+  after_ids: string[]
   due_at: string | null
   /** The whole list, or only its counts (a row of the fixtures). */
   criteria: Payload[] | Payload
@@ -87,6 +91,15 @@ export class FakeKanban {
   ]
   next = 1
   seq = 1
+  /** The team's board: another one, which answers the calls that name it. */
+  team: FakeKanban | null = null
+  /** `config::info`'s `remote`; null without a team's board. */
+  remote: Payload | null = null
+  /** Who is on this board (`member::list`); none = only oneself. */
+  people: Payload[] = []
+  invites: Payload[] = []
+  teamLink: string | null = null
+  notices: Payload[] = []
   /** The host that delivers `kanban::on-change` calls, when set (`emit`). */
   host: TestHost | null = null
   /** The events of the writes from now on are lost on their way. */
@@ -95,6 +108,8 @@ export class FakeKanban {
   overview: ((payload: Payload) => unknown) | null = null
   /** The dispatch rules that name a project, by its id: the agents of each. */
   rules: Record<string, { agent: string; max: number }[]> = {}
+  /** Whether the worker knows what comes after what. */
+  ties = true
   /** Answers by function id (without `kanban::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -129,6 +144,7 @@ export class FakeKanban {
       project_id: null,
       release_id: null,
       milestone_ids: [],
+      after_ids: [],
       due_at: null,
       criteria: [],
       plan: null,
@@ -166,8 +182,95 @@ export class FakeKanban {
       .sort((a, b) => a.order - b.order || (a.created_at < b.created_at ? -1 : 1))
   }
 
+  /** What `ids` name, as `after` and `waited_by` give it: without the deleted ones. */
+  tied(ids: string[]): Payload[] {
+    return ids.flatMap((id) => {
+      const t = this.tickets.find((x) => x.id === id && !x.deleted_at)
+      return t ? { id, key: t.key, title: t.title, done: ['done', 'canceled'].includes(t.status) } : []
+    })
+  }
+
+  /** The same on a ticket's own page, with what each one's column stands for. */
+  private whole(ids: string[]): Payload[] {
+    const stages: Record<string, string> = {
+      in_progress: 'doing',
+      in_review: 'review',
+      done: 'done',
+      canceled: 'canceled',
+    }
+    return this.tied(ids).map((x) => {
+      const { status } = this.get(x.id) as FakeTicket
+      return { ...x, status, stage: stages[status] ?? 'todo' }
+    })
+  }
+
+  /** What a write makes of the ones before a ticket, as ids; refused in the worker's own words (kanban/src/after.rs `set`). */
+  private afterOf({ after, remove_after = [], add_after = [] }: Payload, own?: FakeTicket): string[] {
+    const who = own?.key ?? 'the new ticket'
+    const fail = (why: string, how = "can't come after"): never => {
+      throw new HostError('invocation_failed', `handler error: ${who} ${how} ${why}`)
+    }
+    const had = own?.after_ids ?? []
+    /** The id `ref` names; one the ticket has may no longer be on the board. */
+    const idOf = (ref: string, how?: string): string => {
+      if (!ref.trim()) return fail('a ticket without a key', how)
+      const id = this.get(ref)?.id ?? had.find((x) => x === ref)
+      return id ?? fail(`${ref}: there is no such ticket`, how)
+    }
+    const isSeen = (id: string) => this.get(id)?.deleted_at === null
+    /** The keys between `t` and this ticket, the nearest way; null when it doesn't come after it. */
+    const between = (t: FakeTicket): string[] | null => {
+      const ways: [FakeTicket, string[]][] = [[t, []]]
+      const seen = new Set([t.id])
+      for (const [at, way] of ways)
+        for (const id of at.deleted_at ? [] : at.after_ids) {
+          if (id === own?.id) return way
+          const next = this.get(id)
+          if (next && !seen.has(id)) ways.push([next, [...way, next.key]])
+          seen.add(id)
+        }
+      return null
+    }
+    /** `ids`, and at their end the ones `wanted` names. The ones the ticket has already aren't checked again. */
+    const enter = (ids: string[], wanted: string[]): string[] => {
+      let added = false
+      for (const ref of wanted) {
+        const id = idOf(ref)
+        if (ids.includes(id)) continue
+        const t = this.get(id)
+        if (t && !had.includes(id)) {
+          if (t === own) return fail('itself')
+          if (t.deleted_at) return fail(`${t.key}: it is deleted`)
+          const way = own ? between(t) : null
+          if (way)
+            return fail(
+              `${t.key}: ${t.key} already comes after ${who}${way.length ? `, through ${way.join(', ')}` : ''}`,
+            )
+          added = true
+        }
+        ids.push(id)
+        // A deleted one takes no place.
+        if (added && ids.filter(isSeen).length > 10) return fail('more than 10 tickets')
+      }
+      return ids
+    }
+    let ids = [...had]
+    if (after) {
+      ids = enter([], after)
+      // Nobody saw the deleted ones to leave them out: only an empty list takes them away.
+      const unseen = had.filter((id) => !isSeen(id) && !ids.includes(id))
+      const same = had.filter((id) => !unseen.includes(id)).join() === ids.join()
+      if (ids.length) ids = same ? [...had] : [...unseen, ...ids]
+    }
+    const gone = remove_after.map((ref: string) => idOf(ref, "doesn't come after"))
+    return enter(
+      ids.filter((id) => !gone.includes(id)),
+      add_after,
+    )
+  }
+
   summary(t: FakeTicket): Payload {
-    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, ...rest } = t
+    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, claim: _l, after_ids, ...rest } = t
     const counts = Array.isArray(criteria)
       ? { met: criteria.filter((c) => c.met).length, total: criteria.length }
       : criteria
@@ -179,8 +282,11 @@ export class FakeKanban {
       ...rest,
       criteria: counts,
       plan: how,
+      // An empty one is left out.
+      ...(this.ties && after_ids.length ? { after_ids, after: this.tied(after_ids) } : {}),
       comment_count: comments.length,
       open_questions: this.open(t).length,
+      ...(this.isTeam ? { board: 'team' } : {}),
     }
   }
 
@@ -195,13 +301,18 @@ export class FakeKanban {
   taken = new Map<string, string>()
 
   /** An agent asks on a ticket, an option being its label or all of it (`questions.rs` mirrors the harness's card): the question's comment. */
-  ask(ref: string, questions: Payload | Payload[], more: { why?: string; author?: string; at?: number } = {}): Payload {
+  ask(
+    ref: string,
+    questions: Payload | Payload[],
+    more: { why?: string; author?: string; owner?: string; at?: number } = {},
+  ): Payload {
     const t = this.get(ref) as FakeTicket
     const n = this.seq
     const at = this.stamp()
     const asked = more.at ?? Date.parse(at)
     return this.append(t, {
       author: more.author ?? t.assignee ?? 'sess_1',
+      ...(more.owner ? { owner: more.owner } : {}),
       body: '⛔ Needs you',
       created_at: new Date(asked).toISOString(),
       question: {
@@ -246,6 +357,15 @@ export class FakeKanban {
     return comment
   }
 
+  /** Who waits for it, by number: only a ticket read alone says so. */
+  private waitedBy(t: FakeTicket): Payload {
+    if (!this.ties) return {}
+    const number = (x: FakeTicket) => Number(x.key.slice(4))
+    const by = this.tickets.filter((x) => x.after_ids.includes(t.id) && !x.deleted_at)
+    const waited_by = this.whole(by.sort((a, b) => number(a) - number(b)).map((x) => x.id)).slice(0, 50)
+    return { waited_by, ...(by.length > 50 && { waited_by_total: by.length }) }
+  }
+
   view(t: FakeTicket): Payload {
     const children = this.tickets.filter((c) => c.parent_id === t.id && !c.deleted_at)
     const parent = t.parent_id ? this.tickets.find((p) => p.id === t.parent_id) : undefined
@@ -260,10 +380,13 @@ export class FakeKanban {
       project_id: b.project_id,
       release_id: b.release_id,
     })
+    const { after_ids, ...own } = t
     return {
-      ...t,
+      ...own,
+      ...(this.ties ? { after_ids, after: this.whole(after_ids) } : {}),
       open_questions: this.open(t).length,
       comment_count: t.comments.length,
+      ...(this.isTeam ? { board: 'team' } : {}),
       parent: parent ? brief(parent) : null,
       children: children.map(brief),
       progress: {
@@ -288,6 +411,9 @@ export class FakeKanban {
     })
   }
 
+  /** Set on a team's board: what it answers says so. */
+  isTeam = false
+
   /** Deliveries in flight (`elsewhere` waits for them). */
   private sending: Promise<unknown>[] = []
 
@@ -295,6 +421,7 @@ export class FakeKanban {
   emit(event: string, t: FakeTicket, at = t.updated_at, comment: Payload | null = null): Promise<void> {
     return this.post({
       event,
+      ...(this.isTeam ? { board: 'team' } : {}),
       ticket_id: t.id,
       ticket_key: t.key,
       ticket: this.summary(t),
@@ -394,6 +521,12 @@ export class FakeKanban {
       'project::options',
       'milestone::options',
       'release::list',
+      'member::list',
+      'member::invite',
+      'member::remove',
+      'team::join',
+      'inbox::list',
+      'inbox::read',
       'overview::get',
       'ticket::criterion',
       'milestone::get',
@@ -480,8 +613,21 @@ export class FakeKanban {
     }
   }
 
+  /** A ticket, a project or a milestone of this board. */
+  has(ref: string): boolean {
+    return !!this.get(ref) || [...this.projects, ...this.milestones].some((x) => x.id === ref)
+  }
+
   answer(fn: string, p: Payload): unknown {
     const name = fn.slice('kanban::'.length)
+    if (p.board === 'team') {
+      const { board: _b, ...payload } = p
+      if (!this.team) throw new HostError('invocation_failed', 'NO_TEAM_BOARD: this machine has no team board')
+      return this.team.answer(fn, payload)
+    }
+    // One that names no board goes where what it names is, like route.rs.
+    const named = [p.id, p.ticket_id, p.project, p.milestone].find((ref) => typeof ref === 'string' && ref)
+    if (named && this.team && !this.has(named) && this.team.has(named)) return this.team.answer(fn, p)
     const override = this.overrides[name]
     if (override) return override(p)
     const fail = (message: string) => {
@@ -491,6 +637,7 @@ export class FakeKanban {
     switch (name) {
       case 'config::info':
         return {
+          remote: this.remote,
           columns: this.columns,
           priorities: this.priorities,
           default_status: 'backlog',
@@ -529,13 +676,18 @@ export class FakeKanban {
         return { tickets, count: tickets.length, total: rows.length }
       }
       case 'ticket::get':
-        return this.view(found(p.id))
+        return { ...this.view(found(p.id)), ...this.waitedBy(found(p.id)) }
       case 'ticket::lookup': {
         const named = (p.keys as string[]).map((key) => [key, this.get(key)] as const)
         const has = (t?: FakeTicket) => !!t && (p.include_deleted || !t.deleted_at)
+        const tickets = named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title }))
+        const missing = named.filter(([, t]) => !has(t)).map(([key]) => key)
+        if (!this.team || !missing.length) return { tickets, missing }
+        // What is not here is looked for on the team's board.
+        const there = this.team.answer(fn, { ...p, keys: missing }) as { tickets: Payload[]; missing: string[] }
         return {
-          tickets: named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title })),
-          missing: named.filter(([, t]) => !has(t)).map(([key]) => key),
+          tickets: [...tickets, ...there.tickets.map((t) => ({ ...t, board: 'team' }))],
+          missing: there.missing,
         }
       }
       case 'ticket::links': {
@@ -563,6 +715,7 @@ export class FakeKanban {
           project_id: p.project ?? null,
           release_id: p.release ?? null,
           milestone_ids: p.milestones ?? [],
+          after_ids: p.after ? this.afterOf(p) : [],
           created_by: p.actor ?? 'user',
         })
         void this.emit('ticket.created', t)
@@ -570,6 +723,11 @@ export class FakeKanban {
       }
       case 'ticket::update': {
         const t = found(p.id)
+        if (p.if_unchanged_since) {
+          const later = t.activity.filter((a) => a.at > p.if_unchanged_since)
+          const clash = later.find((a) => (a.changes ?? []).some((c: Payload) => c.field in p))
+          if (clash) fail(`EDIT_CONFLICT: ${clash.actor} changed it at ${clash.at}`)
+        }
         const at = this.stamp()
         const changes: Payload[] = []
         const set = (field: keyof FakeTicket, value: unknown, key = field as string) => {
@@ -602,6 +760,12 @@ export class FakeKanban {
         if ('project' in p) set('project_id', p.project, 'project')
         if ('release' in p) set('release_id', p.release, 'release')
         if ('due_at' in p) set('due_at', p.due_at)
+        if (p.after || p.add_after || p.remove_after) {
+          const keys = (ids: string[]) => this.tied(ids).map((x) => x.key)
+          const [was, now] = [t.after_ids, this.afterOf(p, t)]
+          if (was.join() !== now.join()) changes.push({ field: 'after', from: keys(was), to: keys(now) })
+          t.after_ids = now
+        }
         if (p.criteria) {
           // The same words keep what they had.
           const was = Array.isArray(t.criteria) ? t.criteria : []
@@ -806,6 +970,42 @@ export class FakeKanban {
       }
       case 'agent::list':
         return { source: 'directory', agents: this.agents }
+      case 'member::list':
+        return {
+          team: this.people.length > 0,
+          admin: true,
+          url: null,
+          team_link: this.teamLink,
+          people: this.people,
+          invites: this.invites,
+        }
+      case 'member::invite':
+        if (!p.name) {
+          this.invites.push({
+            id: 'link',
+            name: '',
+            anyone: true,
+            used: 0,
+            admin: false,
+            expires_at: '2027-01-03T00:00:00Z',
+          })
+          return { name: '', invite: 'wss://team.example.com#idl_1', link: 'https://team.example.com/#idl_1' }
+        }
+        this.invites.push({ id: `i:${p.name}`, name: p.name, admin: false, expires_at: '2027-01-03T00:00:00Z' })
+        return { name: p.name, invite: `wss://team.example.com#${p.name}`, expires_at: '2027-01-03T00:00:00Z' }
+      case 'member::remove':
+        this.invites = this.invites.filter((i) => i.id !== p.who)
+        for (const person of this.people) if (person.name === p.who) person.active = false
+        return this.answer('kanban::member::list', {})
+      case 'team::join':
+        if (!/^(wss|https):/.test(String(p.invite))) fail('INVALID_INVITE: this is not an invite')
+        this.remote = remoteInfo()
+        return this.remote
+      case 'inbox::list':
+        return { notices: this.notices, unread: this.notices.filter((n) => !n.read).length }
+      case 'inbox::read':
+        for (const n of this.notices) if (p.ids ? p.ids.includes(n.id) : n.at <= p.up_to) n.read = true
+        return { unread: this.notices.filter((n) => !n.read).length }
       case 'project::list':
         return { projects: this.plan().projects }
       case 'release::list':
@@ -852,8 +1052,8 @@ export class FakeKanban {
         return { options: [{ value: 'any', label: any }, ...options].slice(0, 64) }
       }
       case 'overview::get':
-        if (this.overview) return this.overview(p)
-        throw new HostError('function_not_found', `Function ${fn} not found`)
+        if (!this.overview) throw new HostError('function_not_found', `Function ${fn} not found`)
+        return this.isTeam ? { ...(this.overview(p) as Payload), board: 'team' } : this.overview(p)
       default:
         throw new HostError('function_not_found', `Function ${fn} not found`)
     }
@@ -911,7 +1111,10 @@ export async function start(
     storage: { view: 'board', ...options.storage },
     now: options.now,
   })
-  if (options.live !== false) fake.host = host
+  if (options.live !== false) {
+    fake.host = host
+    if (fake.team) fake.team.host = host
+  }
   if (options.mount !== false) {
     await host.mount('root')
     await host.settle()
@@ -975,6 +1178,73 @@ export function sample(): FakeKanban {
     body: 'Looks good, **merging**.',
     parent_id: said.comment.id,
   })
+  return f
+}
+
+/** What the worker says of a team's board it is connected to, as Ana. */
+export const remoteInfo = (over: Payload = {}): Payload => ({
+  server: 'team.example.com',
+  host: 'team.example.com',
+  user: 'ana',
+  admin: true,
+  connected: true,
+  error: null,
+  code: null,
+  ...over,
+})
+
+const person = (id: string, name: string, over: Payload = {}): Payload => ({
+  id,
+  name,
+  display_name: name,
+  you: id === 'user',
+  host: false,
+  admin: false,
+  connected: true,
+  machines: 1,
+  active: true,
+  ...over,
+})
+
+/** The small board of a machine that is on a team, as Ana, with Clara, who has the board, and Bruno, who left. */
+export function onTeam(): FakeKanban {
+  const f = sample()
+  const team = new FakeKanban()
+  team.isTeam = true
+  team.prefix = 'TEAM'
+  team.agents = []
+  team.projects = []
+  team.releases = []
+  team.people = [
+    person('user', 'ana'),
+    person('clara', 'clara', { host: true, admin: true }),
+    person('duda', 'duda', { connected: false }),
+    person('bruno', 'bruno', { active: false, connected: false }),
+  ]
+  const ids = (t: FakeTicket) => {
+    // Of another board: its ids are not the local ones.
+    t.id = `team-${t.id}`
+    for (const a of t.activity) a.ticket_id = t.id
+    return t
+  }
+  const login = ids(team.add({ title: 'Login page', status: 'in_progress', assignee: 'tech-lead' }))
+  login.assignee_owner = 'clara'
+  login.claim = { by: 'tech-lead', owner: 'clara', status: 'in_progress', at: T(-3 * HOUR) }
+  login.created_by = 'clara'
+  login.activity[0].actor = 'clara'
+  login.activity.push({
+    id: 'ta1',
+    ticket_id: login.id,
+    seq: team.seq++,
+    type: 'ticket.updated',
+    actor: 'tech-lead',
+    owner: 'clara',
+    at: login.updated_at,
+    changes: [{ field: 'claim', from: null, to: 'tech-lead' }],
+  })
+  ids(team.add({ title: 'Sign-up form', status: 'todo', assignee: 'duda' }))
+  f.team = team
+  f.remote = remoteInfo()
   return f
 }
 

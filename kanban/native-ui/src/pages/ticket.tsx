@@ -50,7 +50,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { approve, sendBack, tell } from '../actions'
-import type { Brief, Summary, Ticket } from '../api'
+import type { Brief, Claim, Summary, Ticket } from '../api'
 import { restoreChoices, setOpened, sides, toggleSide } from '../choices'
 import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
@@ -65,7 +65,7 @@ import { createRowCache, planWords, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
 import { stateSentence } from '../says'
 import { squareOf } from '../stages'
-import { agentOf, columns, meta, named, nameOf, online, projectOf, summaryOf } from '../state'
+import { agentOf, columns, meta, named, online, projectOf, signed, summaryOf } from '../state'
 import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
 import { QuestionCard } from './question'
 
@@ -382,6 +382,14 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
         enabled={d().editable()}
         onPress={() => void d().change('release', null)}
       />
+      <Chip
+        testTag="add-after"
+        visible={!!props.ticket.waited_by}
+        icon="plus"
+        text="After"
+        enabled={d().editable()}
+        onPress={() => void d().addAfter()}
+      />
     </Row>
   )
 }
@@ -389,19 +397,25 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
 const STEP_STATES = { done: 'done', doing: 'active', waits: 'blocked', todo: 'pending' } as const
 
 /** What happened to it, and when, in the host's words and the person's timezone. */
-const When = (props: { said: string; at: string }) => (
-  <Row gap={12}>
+const When = (props: { said: string; at: string; testTag?: string }) => (
+  <Row gap={12} testTag={props.testTag}>
     <Text role="small" tone="muted" weight={1}>
       {props.said}
     </Text>
     <Timestamp at={Date.parse(props.at) || null} style="relative" role="small" tone="muted" />
   </Row>
 )
+const by = (id: string, owner?: string | null) => (id === 'user' ? 'you' : signed(id, owner))
 const Born = (props: { ticket: Ticket }) => (
-  <When
-    said={`Created by ${props.ticket.created_by === 'user' ? 'you' : nameOf(props.ticket.created_by)}`}
-    at={props.ticket.created_at}
-  />
+  <When said={`Created by ${by(props.ticket.created_by)}`} at={props.ticket.created_at} />
+)
+/** Who works on it now: they said so, for nobody else to start. */
+const Taken = (props: { ticket: Ticket }) => (
+  <Show when={props.ticket.claim}>
+    {(claim: () => Claim) => (
+      <When testTag="claim" said={`Taken by ${by(claim().by, claim().owner)}`} at={claim().at} />
+    )}
+  </Show>
 )
 
 function About(props: { desk: Desk }) {
@@ -452,9 +466,20 @@ function About(props: { desk: Desk }) {
                 <Text role="smallStrong">Labels</Text>
                 <Tags desk={props.desk} ticket={ticket()} />
               </Column>
-              <Show when={props.desk.links().length > 0}>
+              <Show when={props.desk.links().length + props.desk.ties().length > 0}>
                 <Column gap={6}>
                   <Text role="smallStrong">Tied to it</Text>
+                  <For each={props.desk.ties()}>
+                    {(tie) =>
+                      tie.isTie ? (
+                        <TieRow row={live(() => tie)} desk={props.desk} />
+                      ) : (
+                        <Text role="small" tone="faint">
+                          {tie.note}
+                        </Text>
+                      )
+                    }
+                  </For>
                   <For each={props.desk.links()}>
                     {(l) => (
                       <ListRow
@@ -521,7 +546,12 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
           contentPadding={[0, pad(), 20, pad()]}
           header={<Head desk={d} ticket={t()} aside={props.aside} />}
           templates={[
-            (row) => <Standing row={row} desk={d} />,
+            (row) => (
+              <Column gap={0}>
+                <Standing row={row} desk={d} />
+                <TieRow row={row} desk={d} />
+              </Column>
+            ),
             (row) => <CommentRow row={row} desk={d} />,
             (row) => (
               <Markdown
@@ -623,6 +653,7 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
         <State />
         <Questions />
       </Show>
+      <Taken ticket={t()} />
       <Show when={d().said()?.ready && !d().deleted()}>
         <Ready desk={d()} ticket={t()} />
       </Show>
@@ -729,6 +760,34 @@ function Standing(props: { row: Bound<Item>; desk: Desk }) {
         />
       </Card>
     </Column>
+  )
+}
+
+/** Template 0 too: a ticket this one comes after, which can be taken away, or one that waits for it. */
+function TieRow(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  /** Touched as a row of a list, or beside the ticket, where no item comes with it. */
+  const of = (field: 'open' | 'tie', run: (value: string) => unknown) => (item?: Item) => {
+    const value = item ? item[field] : (untrack(() => r[field]) as unknown)
+    if (typeof value === 'string' && value) void run(value)
+  }
+  const away = of('tie', (id) => props.desk.afterMenu(id))
+  return (
+    <ListRow
+      testTag="tie"
+      visible={r.isTie}
+      title={r.heading}
+      subtitle={r.text}
+      padding={[2, 0]}
+      onPress={of('open', (key) => props.desk.open(key))}
+      leading={<Icon name={r.metIcon} size={16} tone={r.metTone} a11yLabel={r.met} />}
+      trailing={
+        <Row gap={4}>
+          <Text role="small" tone="muted" text={r.note} />
+          <IconButton testTag="tie-away" icon="x" label="Take it away" visible={r.hasTie} onPress={away} />
+        </Row>
+      }
+    />
   )
 }
 

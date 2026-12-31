@@ -9,7 +9,7 @@ import { last } from './format'
 
 export type Stage = 'todo' | 'doing' | 'review' | 'done' | 'canceled'
 
-const STAGES: readonly string[] = ['todo', 'doing', 'review', 'done', 'canceled']
+export const STAGES: readonly Stage[] = ['todo', 'doing', 'review', 'done', 'canceled']
 
 /** The columns of a board and the two that close a ticket. */
 export interface Board {
@@ -30,7 +30,7 @@ export function stagesOf(board: Board): Map<string, Stage> {
   const under = open.filter((c, i) => !todo(c, i))
   for (const c of board.columns) {
     const i = open.indexOf(c)
-    if (c.stage && STAGES.includes(c.stage)) out.set(c.id, c.stage as Stage)
+    if (STAGES.some((s) => s === c.stage)) out.set(c.id, c.stage as Stage)
     else if (c.id === board.done) out.set(c.id, 'done')
     else if (c.id === board.canceled) out.set(c.id, 'canceled')
     else if (todo(c, i)) out.set(c.id, 'todo')

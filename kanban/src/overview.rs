@@ -11,6 +11,7 @@ use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::after::{Tied, after};
 use crate::board::{BoardContext, TicketRef, by_order, find_project, key_number, trimmed};
 use crate::config::KanbanConfig;
 use crate::days::{Calendar, Offset, instant};
@@ -96,6 +97,9 @@ pub struct Block {
     pub ask: bool,
     /// A session works on it now.
     pub live: bool,
+    /// The tickets it comes after, without the deleted ones: it waits while one is not `done`. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Tied>,
 }
 
 impl Block {
@@ -159,6 +163,9 @@ pub struct WorkingRow {
     pub session_id: String,
     /// Agent profile id; empty when nothing says who it is.
     pub who: String,
+    /// On a team board, the member on whose machine it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub ticket: TicketRef,
     pub project_id: Option<String>,
     /// The first open milestone the ticket is in.
@@ -190,6 +197,9 @@ pub struct Recent {
     pub at: i64,
     pub kind: RecentKind,
     pub who: String,
+    /// On a team board, the member whose agent that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// Null when the kind is milestone.
     pub ticket: Option<TicketRef>,
     /// Null for the other kinds.
@@ -353,6 +363,16 @@ impl<'a> Reading<'a> {
         }
     }
 
+    /// What a block comes after, its titles cut as the block's own.
+    fn after(&self, ticket: &Ticket) -> Vec<Tied> {
+        let after = after(self.board, ticket, &self.stages).into_iter();
+        let block = |before: Tied| Tied {
+            title: cut(&before.title, TITLE),
+            ..before.short()
+        };
+        after.map(block).collect()
+    }
+
     /// The tickets of a milestone as its blocks, a canceled one out.
     fn blocks(&self, entry: &Entry<'a>) -> Vec<Block> {
         let ask = |ticket: &Ticket| asked(ticket).next().is_some();
@@ -387,6 +407,7 @@ impl<'a> Reading<'a> {
                 stage: self.stages.of(&ticket.status),
                 ask: !quiet,
                 live: self.busy.contains(ticket.id.as_str()),
+                after: self.after(ticket),
             })
             .collect()
     }
@@ -486,6 +507,7 @@ impl<'a> Reading<'a> {
                     WorkingRow {
                         session_id: worker.session_id.clone(),
                         who: worker.who.clone(),
+                        owner: worker.owner.clone(),
                         ticket: TicketRef::of(ticket, &self.stages),
                         project_id: ticket.project_id.clone(),
                         milestone_id,
@@ -503,7 +525,7 @@ impl<'a> Reading<'a> {
     /// The last things that happened to these tickets and projects.
     fn recent(&self, tickets: &[&'a Ticket], in_scope: impl Fn(&str) -> bool) -> Vec<Recent> {
         enum What<'a> {
-            Ticket(&'a Ticket, RecentKind, &'a str),
+            Ticket(&'a Ticket, RecentKind, &'a str, Option<&'a String>),
             Milestone(&'a crate::store::Milestone),
         }
         let mut found: Vec<(&str, What<'_>)> = Vec::new();
@@ -528,7 +550,8 @@ impl<'a> Reading<'a> {
                         })
                 };
                 if let Some(kind) = kind {
-                    found.push((&entry.at, What::Ticket(ticket, kind, &entry.actor)));
+                    let owner = entry.owner.as_ref();
+                    found.push((&entry.at, What::Ticket(ticket, kind, &entry.actor, owner)));
                 }
             }
             let kind = |comment: &Comment| match comment {
@@ -540,9 +563,10 @@ impl<'a> Reading<'a> {
             };
             for comment in &ticket.comments {
                 if let Some(kind) = kind(comment) {
+                    let owner = comment.owner.as_ref();
                     found.push((
                         &comment.created_at,
-                        What::Ticket(ticket, kind, &comment.author),
+                        What::Ticket(ticket, kind, &comment.author, owner),
                     ));
                 }
             }
@@ -563,10 +587,11 @@ impl<'a> Reading<'a> {
             .map(|(at, what)| {
                 let at = millis(at).unwrap_or(0);
                 match what {
-                    What::Ticket(ticket, kind, who) => Recent {
+                    What::Ticket(ticket, kind, who, owner) => Recent {
                         at,
                         kind,
                         who: who.to_string(),
+                        owner: owner.cloned(),
                         ticket: Some(TicketRef::of(ticket, &self.stages)),
                         milestone: None,
                         project_id: ticket.project_id.clone(),
@@ -575,6 +600,7 @@ impl<'a> Reading<'a> {
                         at,
                         kind: RecentKind::Milestone,
                         who: milestone.completed_by.clone().unwrap_or_default(),
+                        owner: None,
                         ticket: None,
                         milestone: Some(MilestoneRef::from(milestone)),
                         project_id: Some(milestone.project_id.clone()),
@@ -710,8 +736,10 @@ fn reading<'a>(
         .values()
         .filter(|ticket| in_scope(ticket))
         .filter_map(|ticket| {
-            let count = match need(ticket, &stages, busy.contains(ticket.id.as_str()), today)? {
-                Need::Ask => asked(ticket).count() as u64,
+            let person = &moment.person;
+            let busy = busy.contains(ticket.id.as_str());
+            let count = match need(ticket, person, &stages, busy, today)? {
+                Need::Ask => person.asked(ticket).count() as u64,
                 Need::Ready | Need::Yours => 1,
             };
             Some((ticket.id.clone(), count))
@@ -813,7 +841,8 @@ pub fn overview(
         None => ticket.deleted_at.is_none(),
     });
     let busy = |id: &str| reading.busy.contains(id);
-    let mut waiting = for_you(board, asking, &reading.stages, busy, calendar);
+    let person = &moment.person;
+    let mut waiting = for_you(board, asking, person, &reading.stages, busy, calendar);
     left_out.for_you = waiting.len().saturating_sub(MAX_FOR_YOU) as u64;
     waiting.truncate(MAX_FOR_YOU);
 

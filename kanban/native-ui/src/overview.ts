@@ -8,6 +8,7 @@
 import type { OpenAsk } from './api'
 import { guessed, type Offsets, offsetsOf } from './days'
 import { again, arr, countOf, each, num, numOrNull, obj, type Raw, str, strOrNull } from './read'
+import { type Tie, tiesOf } from './ties'
 
 /** The state of a ticket, whatever its column is called. */
 export type Part = 'done' | 'review' | 'doing' | 'todo'
@@ -25,6 +26,8 @@ export interface Piece {
   ask: boolean
   /** Somebody works on it now. */
   live: boolean
+  /** The tickets it comes after. */
+  after: Tie[]
 }
 
 export type MilestoneState = 'planned' | 'active' | 'ready' | 'completed'
@@ -98,6 +101,8 @@ export interface Need {
   ticket: TicketRef
   project_id: string | null
   who: string
+  /** On a team's board, whose agent `who` is. */
+  owner: string | null
   /** Epoch ms. */
   at: number
   title: string
@@ -112,6 +117,7 @@ export interface Need {
 export interface Working {
   session_id: string
   who: string
+  owner: string | null
   ticket: TicketRef
   project_id: string | null
   milestone_id: string | null
@@ -131,6 +137,7 @@ export interface Recent {
   at: number
   kind: string
   who: string
+  owner: string | null
   ticket: TicketRef | null
   milestone: { id: string; name: string } | null
   project_id: string | null
@@ -147,6 +154,8 @@ export interface Burn {
 }
 
 export interface Overview {
+  /** Of a team's board: how many agents work on its projects is for the machine that has it. */
+  ofTeam?: true
   /** Epoch ms. */
   now: number
   offsets: Offsets
@@ -188,6 +197,7 @@ const pieceOf = (raw: Raw): Piece | null =>
         stage: stageOf(raw.stage) ?? 'todo',
         ask: raw.ask === true,
         live: raw.live === true,
+        after: tiesOf(raw.after),
       }
     : null
 
@@ -311,6 +321,7 @@ function needOf(v: unknown): Need | null {
     ticket,
     project_id: strOrNull(raw.project_id),
     who: str(raw.who),
+    owner: strOrNull(raw.owner),
     at,
     title: str(raw.title) || ticket.title,
     due: strOrNull(raw.due),
@@ -335,6 +346,7 @@ function workingOf(v: unknown): Working | null {
   return {
     session_id: str(raw.session_id),
     who: str(raw.who),
+    owner: strOrNull(raw.owner),
     ticket,
     project_id: strOrNull(raw.project_id),
     milestone_id: strOrNull(raw.milestone_id),
@@ -354,6 +366,7 @@ function recentOf(v: unknown): Recent | null {
     at: num(raw.at),
     kind: str(raw.kind),
     who: str(raw.who),
+    owner: strOrNull(raw.owner),
     ticket,
     milestone,
     project_id: strOrNull(raw.project_id),
@@ -391,6 +404,7 @@ export function overviewOf(v: unknown, before?: Overview): Overview | null {
   const edges = projects.flatMap((p) => [p.due, p.lands?.at ?? null, ...p.milestones.map((m) => m.start)])
   const edge = burn?.from ?? edges.find((at) => at !== null) ?? null
   return {
+    ...(raw.board === 'team' && { ofTeam: true as const }),
     now,
     offsets: offsetsOf(raw.offsets) ?? guessed(edge),
     projects,
