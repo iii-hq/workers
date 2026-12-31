@@ -58,6 +58,10 @@ describe('following a link to a message', () => {
     expect(window.location.hash).toBe('#/chat/s_1?message=e_2')
     leaveMessageAddress('s_1', 'e_2')
     expect(window.location.hash).toBe('#/chat/s_1')
+    // However the address was written.
+    address('#/chat/s_1?from=mail&message=e_2')
+    leaveMessageAddress('s_1', 'e_2')
+    expect(window.location.hash).toBe('#/chat/s_1')
   })
 
   it('does so again for the same link in the open chat', () => {

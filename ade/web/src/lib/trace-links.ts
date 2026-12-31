@@ -84,6 +84,15 @@ export function clearChatMessageFocus(id: number): void {
   emit()
 }
 
+/** The message asked for in a chat that another window shows, handed over to it
+ *  once: here nobody would consume it, and the next visit would jump. */
+export function takeChatMessage(sessionId: string): string | undefined {
+  const focus = chatMessageFocus
+  if (focus?.sessionId !== sessionId || !focus.entryId) return undefined
+  clearChatMessageFocus(focus.id)
+  return focus.entryId
+}
+
 /**
  * Completion writes the turn's last transcript rows AFTER the session's
  * status flips idle — dropping on the flip itself would eat a landing whose

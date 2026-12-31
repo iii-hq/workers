@@ -14,6 +14,7 @@ import {
   useChatWindowEntry,
   useChatWindowLeft,
 } from '@/lib/chat-windows-context'
+import { getChatMessageFocus, requestChatMessageFocus } from '@/lib/trace-links'
 import type { Conversation } from '@/types/chat'
 import { ChatUnlessInItsWindow, ChatWindowsNotice } from './ChatInItsWindow'
 
@@ -192,12 +193,20 @@ describe('where a chat in its own window would be', () => {
       new FakeChannel().postMessage({ type: 'start', id: 's_1', from: 'w2' }),
     )
     const focus = vi.fn()
+    const location = { hash: '#/chat/s_1' }
     vi.spyOn(window, 'open').mockReturnValue({
       focus,
-      location: { hash: '#/chat/s_1' },
+      location,
     } as unknown as Window)
     await act(async () => button('Show window').click())
     expect(focus).toHaveBeenCalledOnce()
+    expect(location.hash).toBe('#/chat/s_1')
+
+    // A link to a message brought the person here: that window goes to it.
+    requestChatMessageFocus({ sessionId: 's_1', entryId: 'e_2' })
+    await act(async () => button('Show window').click())
+    expect(location.hash).toBe('#/chat/s_1?message=e_2')
+    expect(getChatMessageFocus()).toBeUndefined()
   })
 })
 

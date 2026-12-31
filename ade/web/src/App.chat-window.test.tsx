@@ -15,6 +15,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
 import { usePaneActions } from '@/lib/pane-actions'
 import { requestScreenOpen } from '@/lib/panel-context'
+import { requestChatMessageFocus } from '@/lib/trace-links'
 import type { ConversationAdapter } from '@/lib/ui-loader'
 
 const mocks = vi.hoisted(() => ({
@@ -325,6 +326,16 @@ describe("the app in a chat's own window", () => {
     await press('link')
     expect(goTo).toHaveBeenLastCalledWith({ kind: 'chat', id: 'other' })
     expect(chats()).toEqual(['s_1'])
+    // One to a message takes it along, once.
+    requestChatMessageFocus({ sessionId: 'other', entryId: 'e_2' })
+    await press('link')
+    expect(goTo).toHaveBeenLastCalledWith({
+      kind: 'chat',
+      id: 'other',
+      entryId: 'e_2',
+    })
+    await press('link')
+    expect(goTo.mock.lastCall?.[0]).toEqual({ kind: 'chat', id: 'other' })
     await act(async () => {
       window.location.hash = '#/workers'
     })

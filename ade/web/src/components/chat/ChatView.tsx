@@ -4266,7 +4266,9 @@ export function ChatView({
     conversation.history?.hasMore,
     loadingOlderHistory,
   ])
-  const historyError = conversation.history?.error
+  const historyError =
+    conversation.history?.error ??
+    conversationsCtx?.conversationLoadErrors?.[conversation.id]
   const [messageMissing, setMessageMissing] = useState(false)
   useEffect(() => {
     if (!chatFocus) return

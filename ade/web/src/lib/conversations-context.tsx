@@ -68,7 +68,7 @@ import {
   retryXaiModels,
 } from '@/lib/models-catalog'
 import { loadLastModel } from '@/lib/storage'
-import { getChatMessageFocus } from '@/lib/trace-links'
+import { takeChatMessage } from '@/lib/trace-links'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
@@ -373,8 +373,7 @@ export function ConversationsProvider({
           if (id === own || startedHereRef.current.has(id))
             openConversationInPanel(id)
           else {
-            const focus = getChatMessageFocus()
-            const entryId = focus?.sessionId === id ? focus.entryId : undefined
+            const entryId = takeChatMessage(id)
             void chatWindows?.goTo({ kind: 'chat', id, entryId })
           }
           return

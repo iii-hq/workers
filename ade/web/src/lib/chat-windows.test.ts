@@ -645,7 +645,23 @@ describe('smaller things', () => {
     void other.windows.goTo({ kind: 'chat', id: ID })
     await settle(1_000)
     expect(popup.focus).toHaveBeenCalledOnce()
+    expect(popup.location.href).toBe(ADDRESS)
     expect(other.became).toEqual([])
+
+    // A link to a message of it goes to that message there.
+    void other.windows.goTo({ kind: 'chat', id: ID, entryId: 'e_2' })
+    await settle(1_000)
+    expect(popup.focus).toHaveBeenCalledTimes(2)
+    expect(popup.location.hash).toBe('#/chat/team%2Fa%3A%3A1?message=e_2')
+  })
+
+  it('opens a new window for the chat at its message', async () => {
+    const main = page(null)
+    const popup = new FakeWindow(`iii-chat-${ID}`)
+    main.window.open.mockReturnValue(popup)
+    main.windows.open(ID, 'e_2')
+    await settle()
+    expect(popup.location.href).toBe(`${ADDRESS}?message=e_2`)
   })
 
   it('leaves a chat to the window that took it again while it was read', async () => {

@@ -81,7 +81,11 @@ export function showsChat(popup: Window, id: string): boolean {
   }
 }
 
-export function chatWindowAddress(from: Window, id: string): string {
+export function chatWindowAddress(
+  from: Window,
+  id: string,
+  entryId?: string,
+): string {
   const { origin, pathname, search } = from.location
-  return `${origin}${pathname}${search}${hashForChatWindow(id)}`
+  return `${origin}${pathname}${search}${hashForChatWindow(id, entryId)}`
 }

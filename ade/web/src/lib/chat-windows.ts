@@ -152,10 +152,11 @@ export class ChatWindows extends ChatPlaces {
   }
 
   /**
-   * Open `id` in its own window, or bring that window to the front. Called
-   * from the click itself: later the browser would block the window.
+   * Open `id` in its own window, or bring that window to the front, at the
+   * message `entryId`. Called from the click itself: later the browser would
+   * block the window.
    */
-  open(id: string): void {
+  open(id: string, entryId?: string): void {
     const { window } = this.env
     if (this.place(id) === 'opening' || !this.host) return
     const popup = openNamedWindow(window, chatWindowName(id))
@@ -164,6 +165,8 @@ export class ChatWindows extends ChatPlaces {
       return
     }
     if (showsChat(popup, id)) {
+      // Its page follows its address, as for a link that is opened there.
+      if (entryId) popup.location.hash = hashForChatWindow(id, entryId)
       popup.focus()
       return
     }
@@ -178,7 +181,7 @@ export class ChatWindows extends ChatPlaces {
           popup.close()
           return
         }
-        popup.location.replace(chatWindowAddress(window, id))
+        popup.location.replace(chatWindowAddress(window, id, entryId))
         this.awaitWindow(id, popup)
       })
       .catch((error: unknown) => {
@@ -230,7 +233,7 @@ export class ChatWindows extends ChatPlaces {
    */
   async goTo(target: ChatWindowTarget): Promise<void> {
     if (target.kind === 'chat' && this.place(target.id) === 'away') {
-      this.open(target.id)
+      this.open(target.id, target.entryId)
       return
     }
     const main = await this.mains.find()

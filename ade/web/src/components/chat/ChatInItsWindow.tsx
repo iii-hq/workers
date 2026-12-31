@@ -12,6 +12,7 @@ import {
   useChatWindowNotice,
   useChatWindows,
 } from '@/lib/chat-windows-context'
+import { takeChatMessage } from '@/lib/trace-links'
 import type { Conversation } from '@/types/chat'
 import { ChatWindowNotice } from './ChatWindowNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
@@ -117,7 +118,9 @@ export function ChatUnlessInItsWindow({
             <Button
               variant="primary"
               disabled={place !== 'away'}
-              onClick={() => windows.open(conversation.id)}
+              onClick={() =>
+                windows.open(conversation.id, takeChatMessage(conversation.id))
+              }
             >
               Show window
             </Button>
