@@ -97,10 +97,10 @@ rule; point-in-time information belongs in memories.
 - The user asks you never to remember something — `memory::delete` what is
   already stored (find it via `memory::recall` or `memory::list`), and tell
   them that keeping it out for good takes a rule they add on the memory page.
-- Separate contexts deserve separate banks (`blog` vs `coding`): a session
-  selects its bank via session metadata `memory_bank` (`session::set-meta`)
-  or the console composer's bank picker. The user creates banks on the
-  console's memory page: bank writes are refused from inside a turn. Calls
+- Separate contexts deserve separate banks (`blog` vs `coding`): the user picks
+  a session's bank in the console composer's bank picker and creates banks on
+  the console's memory page. You do neither from inside a turn: tell them which
+  bank to pick. Calls
   without `bank` act on your session's bank (the one named in your `# Memory`
   header; a sub-agent shares its parent's). A save or an update acts only on
   that bank, so leave `bank` out of them; a read may name another bank.
