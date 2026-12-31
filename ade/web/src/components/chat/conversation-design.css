@@ -883,12 +883,13 @@
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
    choice stays in each trigger's accessible name. The widths are the row's
-   own, 20px less than the composer's 760 at most; with every control there
-   the name keeps some 70px at each of them. Order: the judge and memory
-   (from the start: unfolded they leave the name nothing at 760), the
-   permissions and the ACP agent's mode, the agent, then the effort. The
-   judge worker's own rule folds its picker at 36rem, too late for a row that
-   holds the harness as well. */
+   own, 20px less than the composer's 760 at most. Order: the judge and memory
+   (from the start: unfolded they leave the name nothing at 760), the ACP
+   agent's mode, the agent, then the effort. The judge worker's own rule folds
+   its picker at 36rem, too late for a row that holds the harness as well.
+   The permission mode drops its chevron and its shield, then Auto's gear (the
+   allowlist stays in Settings), never its word: Manual, Auto or Full decides
+   whether the agent asks, so it reads at a glance at any width. */
 @container (max-width: 48rem) {
   .composer-fold[data-fold="controls"]
     :is(
@@ -904,7 +905,7 @@
 
 @container (max-width: 44rem) {
   .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    :is([data-slot="select-leading"], [data-slot="select-chevron"]) {
     display: none;
   }
 
@@ -932,7 +933,8 @@
 @container (max-width: 36rem) {
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
+  .composer-desktop-toolbar .composer-model-effort,
+  .composer-fold[data-fold="permissions"] .composer-fold-extra {
     display: none;
   }
 }
@@ -945,8 +947,7 @@
   }
 
   .composer-desktop-toolbar
-    .composer-model
-    [aria-haspopup]
+    [data-model-trigger]
     > [data-iii-icon="chevron-down"] {
     display: none;
   }

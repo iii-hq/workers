@@ -59,6 +59,10 @@ for (const width of [760, 560, 430]) {
     expect(
       await cutOff(page, '.composer-desktop-toolbar .composer-model'),
     ).toBe(0)
+    // Whether the agent asks reads at a glance, however narrow it is.
+    await expect(
+      toolbar.locator('[data-fold="permissions"]').getByText('Manual').last(),
+    ).toBeVisible()
     // The harness is only its mark in this line.
     await expect(
       toolbar.locator('[data-harness-trigger] .composer-fold-label'),

@@ -21,6 +21,7 @@ import {
   useSheetNavigation,
 } from '@/components/ui/SheetNavigation'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
+import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import {
   type PermissionNote,
@@ -303,7 +304,12 @@ export function ChatSettingsSheet({
                 {agentOptions ? (
                   <SheetMenuRow
                     label="Mode"
-                    value={agentOptionsLabel(agentOptions.view)}
+                    value={[
+                      agentOptionsLabel(agentOptions.view),
+                      requestsRule(agentOptions.view),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                     icon={
                       <SlidersHorizontal className="size-4.5" aria-hidden />
                     }
@@ -467,6 +473,11 @@ export function ChatSettingsSheet({
               <AgentOptionsPanel
                 options={agentOptions}
                 running={running}
+                permissionMode={
+                  showPermissionMode && !permissionModeLoading
+                    ? permissionMode
+                    : null
+                }
                 disabled={agentOptionsDisabled}
               />
             ) : (
