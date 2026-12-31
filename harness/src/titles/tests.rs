@@ -738,11 +738,7 @@ async fn a_provisional_title_that_still_fits_is_settled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn why_there_is_no_new_title_is_said() {
     let fake = Fake::new(renamed()).await;
-    for code in [
-        "router/no_model",
-        "router/bad_answer",
-        "function_not_found",
-    ] {
+    for code in ["router/no_model", "router/bad_answer", "function_not_found"] {
         fake.data.lock().unwrap().written = Some(Err(code.into()));
         assert_eq!(again(&fake).await, Err("no_title".into()), "{code}");
         assert_eq!(fake.meta(), renamed(), "{code}");
