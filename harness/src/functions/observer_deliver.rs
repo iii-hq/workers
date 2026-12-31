@@ -761,6 +761,11 @@ pub(crate) async fn as_agents_call(
     let adds = crate::limits::also_calls(target, payload, None);
     if let Some(adds) = adds {
         let files_only = crate::limits::FILES_ONLY;
+        let namespace = crate::clients::engine::resolve_namespace(target, None);
+        if crate::limits::in_another_stack(target, &namespace) {
+            let reason = crate::limits::starts_elsewhere(target);
+            return Err(format!("{reason}. {files_only}"));
+        }
         crate::limits::still_runs(now, adds, payload)
             .map_err(|reason| format!("{reason}. {files_only}"))?;
     }
@@ -1310,12 +1315,17 @@ mod tests {
     async fn a_scaffold_that_starts_a_worker_is_judged_as_adding_it_too() {
         use crate::side_chat::tests::{Fake, MAIN, main_record};
         let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        let laptop = "laptop::coder::scaffold-worker";
         let fake = Fake::with_conversation().await;
         for (allow, start, runs) in [
             (vec![scaffold], true, false),
             (vec![scaffold], false, true),
             (vec![scaffold, "compose::add"], true, true),
+            // Another machine's, to a stack of its own.
+            (vec![laptop, "compose::add"], true, false),
+            (vec![laptop], false, true),
         ] {
+            let scaffold = allow[0];
             let policy = json!({ "allow": allow, "ask": ["*"] });
             let mut record = main_record();
             record.options.functions = serde_json::from_value(policy.clone()).unwrap();

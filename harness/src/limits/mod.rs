@@ -35,7 +35,7 @@ use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 use judged::{Asks, By, Called, Judged, Made, judged};
 
-pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack};
+pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, starts_elsewhere};
 
 pub mod check;
 mod judged;

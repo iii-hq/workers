@@ -295,10 +295,7 @@ pub(super) fn made(call: Called) -> Result<Vec<Made>, String> {
                 let (id, namespace) = (&inner.function_id, &inner.namespace);
                 let starts = also_calls(id, &inner.payload, landing).is_some();
                 if starts && in_another_stack(id, namespace) {
-                    return Err(format!(
-                        "{id} in another namespace can't start its worker from this \
-                         conversation. {FILES_ONLY}"
-                    ));
+                    return Err(format!("{}. {FILES_ONLY}", starts_elsewhere(id)));
                 }
                 found.push(Made { inner, by });
             }
@@ -414,6 +411,11 @@ pub(crate) fn also_calls(
 /// conversation's policy and grants of `compose::add` were not judged.
 pub(crate) fn in_another_stack(scaffold: &str, namespace: &str) -> bool {
     scaffold != SCAFFOLD_WORKER || namespace != resolve_namespace(scaffold, None)
+}
+
+/// Why no call that an agent set up is a scaffold that starts there.
+pub(crate) fn starts_elsewhere(scaffold: &str) -> String {
+    format!("{scaffold} in another namespace can't start its worker from this conversation")
 }
 
 /// Why a call inside another is refused that is a scaffold, for the call it

@@ -2062,6 +2062,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
              {adds}, and a delivered payload can set it. Call it from a turn instead"
         ));
     }
+    let namespace = crate::clients::engine::resolve_namespace(target, None);
+    if adds.is_some() && crate::limits::in_another_stack(target, &namespace) {
+        let reason = crate::limits::starts_elsewhere(target);
+        return Err(format!("{reason}. Call it from a turn instead"));
+    }
     Ok(())
 }
 
@@ -4331,6 +4336,10 @@ pub(crate) mod tests {
         assert!(validate_call_target("coder::read-file", &coder_only).is_ok());
         let with_add = policy_allowing(&["coder::*", "compose::add"]);
         assert!(validate_call_target("coder::scaffold-worker", &with_add).is_ok());
+        // Another machine's adds to a stack of its own, whatever the policy says.
+        let laptop = "laptop::coder::scaffold-worker";
+        let err = validate_call_target(laptop, &policy_allowing(&["*"])).unwrap_err();
+        assert!(err.contains("in another namespace can't start"), "{err}");
     }
 
     /// Prevents: a starting scaffold whose compose::add the approval gate
