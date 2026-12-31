@@ -50,6 +50,7 @@ import {
   saveCompletionBellEnabled,
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
+import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -170,6 +171,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const composer = useComposerChoice()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -552,6 +554,20 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.composer}
+            label="Rich text composer"
+            description="Try the new message box. It shows bold, headings, lists and code as you type. Unsent messages stay when you switch."
+            control={
+              <Switch
+                aria-label="Rich text composer"
+                checked={composer === 'rich'}
+                onCheckedChange={(on) =>
+                  saveComposerChoice(on ? 'rich' : 'classic')
+                }
+              />
             }
           />
         </SettingsList>

@@ -45,6 +45,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 futures = "0.3"
 sha2 = "0.10"
 hound = "3"
+# Recordings that are no WAV: M4A, MP3 and FLAC in Rust, Opus by libopus, which
+# is built from the source in the crate.
+symphonia = { version = "=0.6.1", default-features = false, features = ["aac", "alac", "flac", "id3v1", "id3v2", "isomp4", "mkv", "mp3", "ogg"] }
+symphonia-adapter-libopus = "=0.3.0"
 tempfile = "3"
 which = "8"
 # Free memory of the machine, for the note beside a model that takes more.

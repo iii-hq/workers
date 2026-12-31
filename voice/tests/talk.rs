@@ -402,8 +402,13 @@ async fn voice() -> (Engine, Worker, tempfile::TempDir) {
     (engine, worker, dir)
 }
 
+/// What the person speaks on.
+fn phone() -> Value {
+    json!({ "device": { "form": "phone" }, "system": "Android", "app": "iii Mobile" })
+}
+
 fn start() -> Value {
-    json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR",
+    json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR", "from": phone(),
         "agreed": { "talk": ["openai"], "consult": ["openai"] } })
 }
 
@@ -460,6 +465,7 @@ async fn a_question_is_heard_looked_up_and_answered_aloud() {
     );
     assert_eq!(options["consult"], json!({ "agreed": "openai" }));
     assert_eq!(options["require_existing_session"], true);
+    assert_eq!(options["from"], phone());
     // They said no more: it may act.
     let settled = engine
         .until("the settle", |seen| {
@@ -696,7 +702,9 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
     );
     assert_eq!(refused["message"], question["text"]);
 
-    let (talk, mut talker) = engine.start_a_talk_with(start_in_home()).await;
+    let mut start = start_in_home();
+    start["from"] = phone();
+    let (talk, mut talker) = engine.start_a_talk_with(start).await;
     assert_eq!(talk["session_id"], HOME);
     assert_eq!(talk["ends_after_silence_secs"], 180);
     let asked = &talker.talk["data"];
@@ -727,6 +735,7 @@ async fn a_conversation_of_the_persons_own_is_talked_in_itself() {
     let given = &sent["options"];
     assert_eq!(given["functions"], home()["send"]["options"]["functions"]);
     assert_eq!(given["voice"], json!({ "returnable": true }));
+    assert_eq!(given["from"], phone());
     assert!(given.get("consult").is_none(), "{given}");
 
     let answer = json!({ "entry_id": "e_t_1_0", "origin": { "turn_id": "t_1" }, "message": {

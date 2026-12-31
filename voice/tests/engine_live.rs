@@ -9,6 +9,10 @@ use voice::audio;
 use voice::config::{SttBackend, WorkerConfig};
 use voice::engine::Engine;
 
+/// One Whisper runs in a process at a time, and getting ready doesn't wait for
+/// another test's.
+static WHISPER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn models_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("VOICE_TEST_MODELS_DIR") {
         return Some(PathBuf::from(dir));
@@ -97,9 +101,61 @@ async fn the_local_engine_loads_and_transcribes() {
     }
 }
 
+#[tokio::test]
+async fn a_dictation_to_come_finds_its_models_in_memory() {
+    let Some(dir) = models_dir() else {
+        eprintln!("skipping: set VOICE_TEST_MODELS_DIR or VOICE_TEST_DOWNLOAD=1");
+        return;
+    };
+    let cfg = WorkerConfig {
+        models_dir: dir.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let engine = Engine::new();
+    assert!(engine.in_memory().await.is_empty());
+    engine.prepare(&cfg, None).await.expect("loads");
+    assert!(engine.look(&cfg).await.is_some());
+    let last = voice::models::find(&cfg.stt.final_model).expect("a known model");
+    assert_eq!(
+        engine.look_final(&cfg).await.is_some(),
+        last.is_installed(&cfg.models_path())
+    );
+}
+
+#[tokio::test]
+async fn a_dictation_to_come_finds_whisper_in_memory() {
+    let _alone = WHISPER.lock().await;
+    let mut cfg = WorkerConfig::default();
+    cfg.stt.backend = SttBackend::WhisperCpp;
+    cfg.stt.live_words = false;
+    cfg.stt.whisper_cpp.model = "whisper-tiny".into();
+    cfg.models_dir = models_dir()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let tiny = voice::models::find("whisper-tiny").expect("a known model");
+    if !tiny.is_installed(&cfg.models_path()) {
+        eprintln!("skipping: whisper-tiny is not in VOICE_TEST_MODELS_DIR");
+        return;
+    }
+    let engine = Engine::new();
+    engine.prepare(&cfg, None).await.expect("loads");
+    assert_eq!(engine.in_memory().await, ["whisper-tiny"]);
+    // What it loaded is what the dictation then works with.
+    let (transcript, ..) = engine
+        .transcribe(&cfg, sentence(), Some("en"))
+        .await
+        .expect("transcribes");
+    assert!(
+        transcript.text.to_lowercase().contains("tries"),
+        "{transcript:?}"
+    );
+}
+
 /// Test a custom model path and, if set, the external Whisper command.
 #[tokio::test]
 async fn whisper_cpp_transcribes_when_configured() {
+    let _alone = WHISPER.lock().await;
     let Some(model) = std::env::var_os("VOICE_TEST_WHISPER_CPP_MODEL") else {
         eprintln!("skipping: set VOICE_TEST_WHISPER_CPP_MODEL");
         return;
@@ -132,6 +188,7 @@ async fn whisper_cpp_transcribes_when_configured() {
 /// on PATH. Use VOICE_TEST_WHISPER_EXPECT to choose words from the recording.
 #[tokio::test]
 async fn embedded_whisper_transcribes_portuguese_without_cli() {
+    let _alone = WHISPER.lock().await;
     let Some(dir) = std::env::var_os("VOICE_TEST_WHISPER_MODELS_DIR") else {
         eprintln!("skipping: set VOICE_TEST_WHISPER_MODELS_DIR and VOICE_TEST_WAV");
         return;
@@ -164,6 +221,13 @@ async fn embedded_whisper_transcribes_portuguese_without_cli() {
             .await
             .expect("streaming recognizer and Whisper load in the same process");
     }
+    engine.prepare(&cfg, Some("pt")).await.expect("loads ahead");
+    assert!(
+        engine
+            .in_memory()
+            .await
+            .contains(&"whisper-tiny".to_string())
+    );
     for (hint, detected) in [(None, Some("pt")), (Some("pt"), None)] {
         if hint.is_some() {
             cfg.stt.whisper_cpp.language = "en".into();

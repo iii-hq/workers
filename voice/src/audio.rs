@@ -1,7 +1,7 @@
 //! Audio decoding for the bus: base64 PCM chunks from the mic capture, and WAV
-//! files (any sample rate, mono or multi-channel) for transcription. Everything
-//! comes out as 16 kHz mono `f32` samples in `[-1, 1]`, which is what the
-//! recognizer eats.
+//! files (any sample rate, mono or multi-channel); `sound_file` reads every
+//! other kind. Everything comes out as 16 kHz mono `f32` samples in `[-1, 1]`,
+//! which is what the recognizer eats.
 
 use std::io::Cursor;
 
@@ -114,12 +114,16 @@ pub fn resample(samples: &[f32], from_hz: u32, to_hz: u32) -> Result<Vec<f32>, S
     if from_hz == to_hz {
         return Ok(samples.to_vec());
     }
+    Ok(resampler(from_hz, to_hz)?.resample(samples, true))
+}
+
+/// What changes the rate of samples that come in pieces.
+pub fn resampler(from_hz: u32, to_hz: u32) -> Result<LinearResampler, String> {
     if from_hz == 0 {
         return Err("audio declares a zero sample rate".to_string());
     }
-    let resampler = LinearResampler::create(from_hz as i32, to_hz as i32)
-        .ok_or_else(|| format!("cannot resample {from_hz} Hz to {to_hz} Hz"))?;
-    Ok(resampler.resample(samples, true))
+    LinearResampler::create(from_hz as i32, to_hz as i32)
+        .ok_or_else(|| format!("cannot resample {from_hz} Hz to {to_hz} Hz"))
 }
 
 /// Encode 16 kHz mono samples as a WAV file (16-bit PCM), for handing audio

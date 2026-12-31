@@ -27,10 +27,12 @@ pub mod refusal;
 pub mod rewrite;
 pub mod router;
 pub mod screens;
+pub mod sent_from;
 pub mod session;
 #[cfg(voice_accelerator)]
 #[doc(hidden)]
 pub mod sherpa_accel;
+pub mod sound_file;
 pub mod speech_text;
 pub mod spoken_names;
 pub mod steps;

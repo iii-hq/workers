@@ -1,6 +1,6 @@
 /**
- * The Transcribe section: drop or choose a WAV file (read as base64, capped
- * at 10 MiB) or name a path on the worker's machine, run
+ * The Transcribe section: drop or choose a recording (sent as it is, capped at
+ * 10 MiB: see `../lib/transcribe-file`) or name a path on the worker's machine, run
  * `voice::transcribe`, and read the result with per-segment timestamps and
  * copy / send-to-chat actions.
  */
@@ -24,7 +24,9 @@ import { Copy, FileMusic, Send, Trash2, Upload } from '@iii-workers/icons'
 import type { ChangeEvent, DragEvent } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../lib/client'
-import { formatSeconds } from '../lib/format'
+import { formatSeconds, problemOf } from '../lib/format'
+import { ACCEPTED, PATH_INSTEAD } from '../lib/to-wav'
+import { transcribeFile } from '../lib/transcribe-file'
 import type { TranscribeResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import { formatDuration, PanelBody, SectionCard } from './shared'
@@ -37,7 +39,7 @@ type Result =
   | { phase: 'ready'; data: TranscribeResponse; source: string }
   | { phase: 'error'; message: string }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readAsBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -52,7 +54,7 @@ function readFileAsBase64(file: File): Promise<string> {
 
 export function TranscribeSection({ host, focusSignal }: { host: Host; focusSignal: number }) {
   const [path, setPath] = useState('')
-  const [file, setFile] = useState<{ name: string; size: number; base64: string } | null>(null)
+  const [file, setFile] = useState<{ sound: File; base64: string } | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -72,7 +74,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
     const generation = readGenerationRef.current
     if (candidate.size > MAX_BYTES) {
       setFileError(
-        `${candidate.name} is ${formatBytes(candidate.size)}; the inline limit is 10 MiB. Pass a path instead.`,
+        `${candidate.name} is ${formatBytes(candidate.size)}; up to 10 MiB go from the browser. ${PATH_INSTEAD}`,
       )
       setFile(null)
       setReading(false)
@@ -81,10 +83,10 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
     setFileError(null)
     setFile(null)
     setReading(true)
-    readFileAsBase64(candidate)
+    readAsBase64(candidate)
       .then((base64) => {
         if (generation !== readGenerationRef.current) return
-        setFile({ name: candidate.name, size: candidate.size, base64 })
+        setFile({ sound: candidate, base64 })
         setReading(false)
       })
       .catch((err: unknown) => {
@@ -108,15 +110,16 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
   const run = () => {
     if (reading) return
     if (!file && !path.trim()) {
-      setFileError('Choose a WAV file or enter a path.')
+      setFileError('Choose a recording or enter a path.')
       return
     }
     setFileError(null)
     setResult({ phase: 'loading' })
-    const source = file ? file.name : path.trim()
-    transcribe(host.iii, file ? { audio_base64: file.base64 } : { path: path.trim() })
+    const source = file ? file.sound.name : path.trim()
+    const text = file ? transcribeFile(host.iii, file, MAX_BYTES) : transcribe(host.iii, { path: path.trim() })
+    text
       .then((data) => setResult({ phase: 'ready', data, source }))
-      .catch((err: unknown) => setResult({ phase: 'error', message: errorMessage(err) }))
+      .catch((err: unknown) => setResult({ phase: 'error', message: problemOf(err).message }))
   }
 
   const sendToChat = () => {
@@ -125,15 +128,18 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
 
   return (
     <>
-      <SectionCard title="Audio" description="A WAV recording, from this browser or a path on the worker's machine.">
+      <SectionCard
+        title="Audio"
+        description="A recording from this device, or the path of one on the worker's machine."
+      >
         <PanelBody>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".wav,audio/wav"
+            accept={ACCEPTED}
             onChange={onInput}
             className="voice-file-input"
-            aria-label="choose a WAV file"
+            aria-label="choose a recording"
             tabIndex={-1}
           />
           <div className="voice-drop-row">
@@ -148,20 +154,20 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
               }}
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
-              aria-label="choose or drop a WAV file"
+              aria-label="choose or drop a recording"
             >
               {file ? (
                 <span className="voice-dropzone-file">
                   <FileMusic size={16} className="voice-dropzone-icon" />
-                  <span className="voice-dropzone-name">{file.name}</span>
-                  <span className="voice-row-hint">{formatBytes(file.size)}</span>
+                  <span className="voice-dropzone-name">{file.sound.name}</span>
+                  <span className="voice-row-hint">{formatBytes(file.sound.size)}</span>
                 </span>
               ) : (
                 <span className="voice-dropzone-file">
                   <Upload size={16} className="voice-dropzone-icon" />
                   <span className="voice-dropzone-copy">
-                    <span className="voice-row-label">Drop a WAV file or click to choose</span>
-                    <span className="voice-row-hint">Any sample rate or channel count, up to 10 MiB inline</span>
+                    <span className="voice-row-label">Drop a recording or click to choose</span>
+                    <span className="voice-row-hint">M4A, MP3, WAV, OGG or FLAC, up to 10 MiB</span>
                   </span>
                 </span>
               )}
@@ -187,7 +193,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
               <ShadcnInput
                 value={path}
                 onChange={(event) => setPath(event.target.value)}
-                placeholder="/recordings/meeting.wav"
+                placeholder="/recordings/meeting.m4a"
                 aria-label="audio file path"
               />
               <ShadcnButton onClick={run} disabled={result.phase === 'loading' || reading}>
