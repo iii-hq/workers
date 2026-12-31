@@ -63,5 +63,6 @@ pub mod service;
 pub mod snooze;
 pub mod store;
 pub mod surface;
+pub mod trim_timer;
 pub mod types;
 pub mod wakes;

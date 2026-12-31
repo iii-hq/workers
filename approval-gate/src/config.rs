@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::permissions::{
-    PatternList, Permissions, RuleSpec, default_rule_specs, parse_rules_from_config,
+    PatternList, Permissions, RuleSpec, auto_allow_patterns, default_rule_specs, parse_rule_spec,
+    parse_rules_from_config,
 };
 use crate::types::PermissionMode;
 
@@ -139,7 +140,7 @@ fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::s
 fn rules_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": "array",
-        "description": "Permission rules for the gate hook (first match wins). Each entry is a string or object.\n\nString shorthands: bare id/glob → allow; prefix ! → deny; no match → hold.\n\nPrefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace.\n\nStructured objects: { \"function\": \"shell::*\", \"action\": \"allow\" | \"deny\", \"modes\": [\"auto\"] } — optional modes scope the rule to manual, auto, or full (omit for all modes). Use modes: [\"auto\"] on allow rules to seed the auto-mode trust list.\n\nExamples:\n• \"state::get\" — allow reads\n• \"shell::*\" — allow any shell worker call\n• \"!approval::*\" — deny the approval decision plane (shipped default)\n• { \"function\": \"web::fetch\", \"action\": \"allow\", \"modes\": [\"auto\"] } — auto-mode trust",
+        "description": "Permission rules for the gate hook (first match wins). Each entry is a string or object.\n\nString shorthands: bare id/glob → allow; prefix ! → deny; no match → hold.\n\nPrefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace.\n\nStructured objects: { \"function\": \"shell::*\", \"action\": \"allow\" | \"deny\", \"modes\": [\"auto\"] } — optional modes scope the rule to manual, auto, or full (omit for all modes). An allow rule with modes: [\"auto\"] and no args seeds the auto-mode trust list; one with args stays a rule, checked on every call.\n\nExamples:\n• \"state::get\" — allow reads\n• \"shell::*\" — allow any shell worker call\n• \"!approval::*\" — deny the approval decision plane (shipped default)\n• { \"function\": \"web::fetch\", \"action\": \"allow\", \"modes\": [\"auto\"] } — auto-mode trust",
         "items": {
             "oneOf": [
                 {
@@ -216,7 +217,8 @@ pub struct WorkerConfig {
     /// wins; no match → the call is held for human approval). String
     /// shorthands: bare id/glob → allow, `!`-prefixed → deny. Structured
     /// objects may set `"modes": ["auto"]` on allow rules to seed the
-    /// per-session auto-mode trust list.
+    /// per-session auto-mode trust list; one that also has `args` seeds
+    /// nothing and is checked on every call.
     #[serde(default = "default_rules")]
     #[schemars(schema_with = "rules_schema")]
     pub rules: Vec<Value>,
@@ -394,13 +396,33 @@ impl WorkerConfig {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
     }
 
-    /// Auto-mode trust globs derived from allow rules scoped to `auto`.
-    /// None from a list that is not valid as a whole, which allows nothing.
+    /// Auto-mode trust globs derived from allow rules scoped to `auto` that
+    /// have no `args`. None from a list that is not valid as a whole, which
+    /// allows nothing.
     pub fn auto_allow_seed(&self) -> Vec<String> {
         if self.rules_check().is_err() {
             return Vec::new();
         }
-        crate::permissions::auto_allow_seed_from_specs(&self.rule_specs())
+        auto_allow_patterns(&self.rule_specs(), false)
+    }
+
+    /// Globs with an allow rule that has `args` and applies in auto mode, and
+    /// none scoped to `auto` without: a session's stored seed for one does not
+    /// count. An entry that cannot be read may be a rule with `args`, so it is
+    /// taken for one.
+    pub fn auto_allow_limited(&self) -> Vec<String> {
+        let specs = self.rule_specs();
+        let any_args = auto_allow_patterns(&specs, false);
+        let unreadable = self
+            .rules
+            .iter()
+            .filter(|entry| parse_rule_spec(entry).is_none())
+            .filter_map(|entry| Some(entry.get("function")?.as_str()?.to_string()));
+        auto_allow_patterns(&specs, true)
+            .into_iter()
+            .chain(unreadable)
+            .filter(|pattern| !any_args.contains(pattern))
+            .collect()
     }
 
     /// The JSON Schema registered with the `configuration` worker.
@@ -493,6 +515,24 @@ mod tests {
             panic!("the entry cannot be read");
         };
         assert!(!why.contains("sk_live_marker"), "{why}");
+    }
+
+    /// An auto-mode allow with `args` holds for those arguments only, so it
+    /// stays a rule. `args` null or empty is no limit.
+    #[test]
+    fn only_an_auto_allow_without_args_seeds_trust() {
+        let limit = json!({ "cmd": { "matches": "^ls" } });
+        let cfg = WorkerConfig {
+            rules: vec![
+                json!({ "function": "a::limited", "action": "allow", "modes": ["auto"], "args": limit }),
+                json!({ "function": "b::limited", "action": "allow", "modes": ["auto", "full"], "args": limit }),
+                json!({ "function": "c::any", "action": "allow", "modes": ["auto"] }),
+                json!({ "function": "d::any", "action": "allow", "modes": ["auto"], "args": null }),
+                json!({ "function": "e::any", "action": "allow", "modes": ["auto"], "args": {} }),
+            ],
+            ..WorkerConfig::default()
+        };
+        assert_eq!(cfg.auto_allow_seed(), ["c::any", "d::any", "e::any"]);
     }
 
     #[test]
