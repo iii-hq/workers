@@ -170,7 +170,6 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
-        sessionId: 'sess-a',
         running: true,
       },
     ])
@@ -193,7 +192,6 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
-        sessionId: 'sess-a',
         running: false,
       },
     ])
