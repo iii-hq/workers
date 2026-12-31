@@ -302,7 +302,6 @@ mod tests {
         // What an agent may read says nothing of it.
         let mut after = store.get("ACME_TOKEN").await.unwrap().unwrap();
         after.hint.clone_from(&before.hint);
-        after.fingerprint.clone_from(&before.fingerprint);
         after.updated_at.clone_from(&before.updated_at);
         assert_eq!(after, before);
         assert_eq!(

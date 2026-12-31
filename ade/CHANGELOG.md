@@ -60,10 +60,6 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
-  read once.
-- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
-  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -82,6 +78,10 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
+  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
+- The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
+  read once.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
