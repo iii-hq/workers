@@ -1096,10 +1096,15 @@ impl Worker {
         let waits_ms = own_settings
             .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
             .flatten();
-        let defaults = match own_settings {
-            true => self.call_defaults(id, &target, cwd_path).await,
-            false => String::new(),
-        };
+        let mut defaults = String::new();
+        if own_settings {
+            let asked = self.call_defaults(id, &target, cwd_path);
+            let (given, ended) = self.watching_stop(id, asking.as_deref(), asked).await;
+            if ended {
+                return Err(EnsureError::Stopped);
+            }
+            defaults = given;
+        }
         // Claude Code takes `--dangerously-skip-permissions`,
         // `--permission-mode` and the gate of a conversation with limits
         // only at its start, and its daemon resumes a

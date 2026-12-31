@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use iii_caller_session::{ENV as DEFAULTS, LIST, Takers, WITHIN, request};
+use iii_caller_session::{ENV as DEFAULTS, LIST, Takers, WITHIN, only_callers, request};
 use serde_json::{Value, json};
 
 use crate::cli::bg;
@@ -233,8 +233,14 @@ impl Worker {
             let now = std::fs::read(file).ok();
             let now = now.and_then(|now| serde_json::from_slice::<Value>(&now).ok());
             let now = now.unwrap_or_default();
-            let defaults = now["env"][DEFAULTS].as_str().unwrap_or_default();
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, defaults) {
+            let mut defaults = now["env"][DEFAULTS].as_str().map(str::to_string);
+            // It may have its limits since that start: of what the person's
+            // settings said then, nothing stays ([`Self::call_defaults`]).
+            if self.with(&id, |s| s.delegated || s.limited) != Some(false) {
+                defaults = defaults.and_then(|said| only_callers(&id, &said));
+            }
+            let defaults = defaults.unwrap_or_default();
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, &defaults) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -1107,6 +1113,19 @@ esac
         let _ = again.settings.set(json!({ "env": {} }));
         again.refresh_conversation_settings();
         assert_eq!(said("s_ana"), before);
+        let both = json!({ "default": {
+            "board::ticket::move": payload("shop"),
+            "board::ticket::get": { "board": "shop" },
+        } });
+        let wrote = again.write_conversation_settings("s_ana", None, &both.to_string());
+        wrote.unwrap();
+        again.refresh_conversation_settings();
+        assert_eq!(whole("s_ana"), both);
+        // With limits since then, only that it is the caller.
+        again.world().sessions.get_mut("s_ana").unwrap().limited = true;
+        again.refresh_conversation_settings();
+        let own = json!({ "default": { "board::ticket::move": { "session_id": "s_ana" } } });
+        assert_eq!(whole("s_ana"), own);
         again.stop();
     }
 
@@ -1184,6 +1203,11 @@ esac
         std::fs::create_dir_all(&inside).unwrap();
         let gitdir = main.join(".git/worktrees/gift-cards");
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        // The same, as `worktree.useRelativePaths` writes it.
+        let near = root.join("acme-web-orders");
+        std::fs::create_dir_all(near.join("shop")).unwrap();
+        let gitdir = "gitdir: ../acme-web/.git/worktrees/orders\n";
+        std::fs::write(near.join(".git"), gitdir).unwrap();
 
         assert_eq!(whose(&config, &tree), None);
         sets(&tree.join(".claude/settings.json"), "tree's project");
@@ -1193,9 +1217,11 @@ esac
         // Its root's isn't read from a folder inside it.
         assert_eq!(whose(&config, &inside), None);
         sets(&main.join(".claude/settings.local.json"), "main");
-        for cwd in [&tree, &inside, &main, &main.join("shop")] {
+        for cwd in [&tree, &inside, &near, &near.join("shop"), &main] {
             assert_eq!(whose(&config, cwd).as_deref(), Some("main"));
         }
+        assert_eq!(whose(&config, &main.join("shop")).as_deref(), Some("main"));
+        assert!(crate::cli::check::local_folders(&near).contains(&main));
     }
 
     // Prevents: a file of the folder that adds to a call what the card about

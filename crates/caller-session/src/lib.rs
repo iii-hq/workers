@@ -13,7 +13,7 @@
 //! says wins, and nothing here proves who calls. Over what [`ENV`] had before,
 //! that field wins: a settings file can't know which conversation it is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -57,10 +57,28 @@ struct Taker {
 }
 
 impl Takers {
-    /// Those in an answer of [`LIST`].
+    /// Those in an answer of [`LIST`]. A log says of which workers some are
+    /// past the limits.
     pub fn in_list(list: &Value) -> Self {
+        let (takers, left_out) = Self::within_limits(list);
+        for (worker, functions) in left_out {
+            tracing::warn!(
+                worker,
+                functions,
+                most_of_one = MOST_OF_ONE,
+                most = MOST,
+                "too many functions declare `{FIELD}`: these are not given the caller's conversation"
+            );
+        }
+        takers
+    }
+
+    /// With how many of each worker are left out.
+    fn within_limits(list: &Value) -> (Self, BTreeMap<String, usize>) {
         let rows = list["functions"].as_array().into_iter().flatten();
         let mut of = HashMap::new();
+        let mut takers = Vec::new();
+        let mut left_out = BTreeMap::new();
         let takes = rows.filter_map(|row| {
             let function_id = row["function_id"].as_str()?;
             let field = row["metadata"][FIELD].as_str()?;
@@ -69,15 +87,23 @@ impl Takers {
                 && field.len() <= MAX_FIELD_CHARS
                 && field.chars().all(named)
                 && !OF_ANY.iter().any(|of| function_id.starts_with(of));
-            let so_many = of.entry(row["worker_name"].as_str()).or_insert(0);
-            *so_many += usize::from(fine);
-            (fine && *so_many <= MOST_OF_ONE).then(|| Taker {
+            let taker = fine.then(|| Taker {
                 namespace: row["namespace"].as_str().unwrap_or("default").to_string(),
                 function_id: function_id.to_string(),
                 field: field.to_string(),
-            })
+            })?;
+            Some((row["worker_name"].as_str().unwrap_or_default(), taker))
         });
-        Self(takes.take(MOST).collect())
+        for (worker, taker) in takes {
+            let so_many = of.entry(worker).or_insert(0);
+            if *so_many < MOST_OF_ONE && takers.len() < MOST {
+                *so_many += 1;
+                takers.push(taker);
+            } else {
+                *left_out.entry(worker.to_string()).or_insert(0) += 1;
+            }
+        }
+        (Self(takers), left_out)
     }
 
     /// The value of [`ENV`] for the conversation `session_id`, with what is
@@ -130,11 +156,37 @@ impl Takers {
         }
         let said = Value::Object(all).to_string();
         if said.len() > MAX_CHARS {
+            tracing::warn!(
+                session = session_id,
+                chars = said.len(),
+                most = MAX_CHARS,
+                "{ENV} is too long with the caller's conversation in it: only what it said before stays"
+            );
             kept
         } else {
             Some(said)
         }
     }
+}
+
+/// Of `said`, a value of [`ENV`], only the fields that are the conversation
+/// `session_id`. `None` when none is.
+pub fn only_callers(session_id: &str, said: &str) -> Option<String> {
+    let mut all: Map<String, Value> = serde_json::from_str(said).ok()?;
+    all.retain(|_, functions| {
+        let Some(functions) = functions.as_object_mut() else {
+            return false;
+        };
+        functions.retain(|_, payload| {
+            let Some(payload) = payload.as_object_mut() else {
+                return false;
+            };
+            payload.retain(|_, said| said == session_id);
+            !payload.is_empty()
+        });
+        !functions.is_empty()
+    });
+    (!all.is_empty()).then(|| Value::Object(all).to_string())
 }
 
 #[cfg(test)]
@@ -247,6 +299,19 @@ mod tests {
     }
 
     #[test]
+    fn only_what_says_the_caller_stays() {
+        let said = r#"{"default":{"a::b":{"session_id":"s-1","x":1},"z::z":{"y":2}},"other":{"a::c":{"chat":"another"}},"odd":[]}"#;
+        let only = only_callers("s-1", said).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&only).unwrap(),
+            json!({ "default": { "a::b": { "session_id": "s-1" } } })
+        );
+        for none in ["", "{", "[]", r#"{"default":{"a::b":{"x":"s-2"}}}"#] {
+            assert_eq!(only_callers("s-1", none), None, "{none}");
+        }
+    }
+
+    #[test]
     fn it_fits_in_an_environment() {
         let of = |worker: usize, n: usize| {
             let id = format!("a{worker}::{n:0>40}");
@@ -268,8 +333,17 @@ mod tests {
         let there = json!({ "default": { "b::b": { "x": "y".repeat(MAX_CHARS) } } }).to_string();
         assert_eq!(many.defaults("s-1", Some(&there)), Some(there));
 
-        // One that declares it on everything leaves the others theirs.
-        let greedy = (0..1_000).map(|n| of(0, n)).chain([of(1, 0)]);
+        // One that declares it on everything leaves the others theirs, and
+        // what is left out is said.
+        let greedy: Vec<_> = (0..1_000).map(|n| of(0, n)).chain([of(1, 0)]).collect();
+        let (_, left_out) = Takers::within_limits(&json!({ "functions": greedy }));
+        assert_eq!(
+            left_out,
+            BTreeMap::from([("a0".to_string(), 1_000 - MOST_OF_ONE)])
+        );
+        let many: Vec<_> = (0..1_000).map(|n| of(n / 50, n)).collect();
+        let (_, left_out) = Takers::within_limits(&json!({ "functions": many }));
+        assert_eq!(left_out.values().sum::<usize>(), 1_000 - MOST);
         let shared = list(greedy);
         assert_eq!(shared.0.len(), MOST_OF_ONE + 1);
         assert_eq!(
