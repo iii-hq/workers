@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use iii_chat_protocol::Res;
 use iii_chat_protocol::codes;
 use iii_chat_protocol::conversation::{Conversation, Kind, Op};
-use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
+use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview, line};
 use iii_chat_protocol::keys::MachineKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -191,6 +191,8 @@ pub struct MessageView {
     pub doubt: Option<String>,
     /// An answer in a thread that is shown in the conversation, too.
     pub also: bool,
+    /// With `also`, the first words of what it answers. Empty when that was deleted.
+    pub about: Option<String>,
     /// What the person does, not what they say: show it after their name.
     pub me: bool,
     pub previews: Vec<PreviewView>,
@@ -463,7 +465,6 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         mine: m.person == me,
         seq: m.seq,
         at: m.at,
-        thread: m.thread,
         files: m.files.iter().map(FileView::from).collect(),
         mentions_me: names_me(core, &mentions),
         text,
@@ -493,11 +494,13 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         error: open.and_then(|out| out.error.clone()),
         outbox_id: open.map(|out| out.id.clone()),
         doubt: m.doubt,
+        about: about(core, m.thread.as_deref().filter(|_| m.also))?,
         also: m.also,
         me: m.more.me,
         previews: previews.iter().map(PreviewView::from).collect(),
         forward: from,
         app: m.more.app,
+        thread: m.thread,
         pinned: pinned
             .filter(|_| !m.deleted)
             .map(|name| person_ref(core, &name)),
@@ -506,6 +509,27 @@ fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageVi
         id: m.id,
         conversation: m.conversation,
     }))
+}
+
+/// The first words of what an answer is about, on one line.
+fn about(core: &Core, root: Option<&str>) -> Res<Option<String>> {
+    let Some(root) = root else {
+        return Ok(None);
+    };
+    let root = core.store.message(root)?;
+    Ok(Some(root.map_or_else(String::new, |m| opening(&m))))
+}
+
+/// What a message begins with, or the first file it brings, on one line.
+fn opening(m: &Message) -> String {
+    let text = match &m.more.forward {
+        Some(_) => crate::forward::split(&m.text).1,
+        None => m.text.clone(),
+    };
+    match m.files.as_slice() {
+        [file, ..] if text.trim().is_empty() => file_name(&file.name),
+        _ => line(&text, 120),
+    }
 }
 
 fn is_saved(core: &Core, message: &str) -> Res<bool> {
@@ -571,6 +595,7 @@ fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
         error: out.error.clone(),
         outbox_id: Some(out.id.clone()),
         doubt: None,
+        about: about(core, text.thread.as_deref().filter(|_| text.also)).unwrap_or_default(),
         also: text.also,
         me: text.me,
         previews: text.previews.iter().map(PreviewView::from).collect(),

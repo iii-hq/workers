@@ -350,6 +350,14 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+[data-iii-ui="chat-client"] .tc-forward__text[data-folded] {
+  max-height: 168px;
+  overflow: hidden;
+  mask-image: linear-gradient(var(--color-ink) 60%, transparent);
+}
+[data-iii-ui="chat-client"] .tc-forward > .tc-link {
+  justify-self: start;
+}
 [data-iii-ui="chat-client"] .tc-preview {
   position: relative;
   display: flex;
@@ -392,10 +400,11 @@
   overflow: hidden;
   border-radius: var(--radius-md);
 }
-[data-iii-ui="chat-client"] .tc-preview__picture svg {
+[data-iii-ui="chat-client"] .tc-preview__picture img {
   display: block;
   width: 64px;
   height: 64px;
+  object-fit: cover;
 }
 [data-iii-ui="chat-client"] .tc-preview__off {
   position: absolute;

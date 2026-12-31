@@ -2,6 +2,7 @@ import { Button, IconButton } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowUp, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
 import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AlsoToChannel } from './also'
 import type { Conversation, Message } from './api'
 import { Avatar } from './bits'
 import { addFile, type Draft, getDraft, sendDraft, setDraft, useDraft } from './drafts'
@@ -113,7 +114,7 @@ export function Composer({
 
   const broken = !editing && draft.files.some((f) => f.error)
   const ready = editing
-    ? editing.text.trim() !== '' && !saving
+    ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
     : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending
 
   const send = async () => {
@@ -348,6 +349,7 @@ export function Composer({
           rows={1}
           value={text}
         />
+        {thread && !editing ? <AlsoToChannel conversation={conversation} thread={thread} /> : null}
         <div className="tc-composer__bar">
           {editing ? null : (
             <>

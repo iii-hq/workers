@@ -132,6 +132,7 @@ export class ChatModel {
   #listeners = new Set<() => void>()
   #news = new Set<(event: News) => void>()
   #personal = new Set<(keys: readonly string[]) => void>()
+  #changed = new Set<(conversation: string) => void>()
   #stop: (() => void) | null = null
   #typed = new Map<string, number>()
   #focus = 0
@@ -179,6 +180,12 @@ export class ChatModel {
   onPersonal(listener: (keys: readonly string[]) => void): () => void {
     this.#personal.add(listener)
     return () => this.#personal.delete(listener)
+  }
+
+  /** Messages of a conversation are new or changed: for a view that shows some of them. */
+  onMessages(listener: (conversation: string) => void): () => void {
+    this.#changed.add(listener)
+    return () => this.#changed.delete(listener)
   }
 
   /** Says a pane shows this conversation; the return value says it no longer does. */
@@ -296,8 +303,10 @@ export class ChatModel {
         break
       case 'messages':
         this.#take(event)
+        for (const listener of this.#changed) listener(event.conversation)
         break
       case 'reload':
+        for (const listener of this.#changed) listener(event.conversation)
         void this.#reread(event.conversation)
         for (const [id, thread] of Object.entries(this.#state.threads)) {
           if (thread.root?.conversation === event.conversation) void this.openThread(id)
@@ -453,7 +462,20 @@ export class ChatModel {
     await this.#read(id, {})
   }
 
-  async #read(id: string, where: Record<string, unknown>, focus: Talk['focus'] = null): Promise<void> {
+  /** From a day on: at the first message since then, or at the last one when nothing came after it. */
+  since = async (id: string, at: number): Promise<void> => {
+    this.#talk(id, { newAfter: this.conversation(id)?.seen ?? 0 })
+    await this.#read(id, { at }, ({ messages }) => {
+      const first = messages.find((m) => m.at >= at) ?? messages.at(-1)
+      return first ? { id: first.id, n: ++this.#focus } : null
+    })
+  }
+
+  async #read(
+    id: string,
+    where: Record<string, unknown>,
+    focus: Talk['focus'] | ((page: MessagePage) => Talk['focus']) = null,
+  ): Promise<void> {
     const shown = () => this.#state.talks[id]?.messages ?? []
     const before = shown()
     const turn = this.#turn
@@ -461,14 +483,17 @@ export class ChatModel {
       const page = await this.call<MessagePage>('message::list', { conversation: id, limit: PAGE, ...where })
       if (turn !== this.#turn) return
       const toEnd = () =>
-        this.#withOutbox(withNewer(page.messages, before, shown()), (o) => o.conversation === id && !o.thread)
+        this.#withOutbox(
+          withNewer(page.messages, before, shown()),
+          (o) => o.conversation === id && (!o.thread || !!o.also),
+        )
       this.#talk(id, {
         messages: page.more_after ? page.messages : toEnd(),
         moreBefore: page.more_before,
         moreAfter: page.more_after,
         loading: false,
         error: null,
-        focus,
+        focus: typeof focus === 'function' ? focus(page) : focus,
       })
     } catch (error) {
       if (turn === this.#turn) this.#talk(id, { loading: false, error: say(error) })
@@ -614,7 +639,13 @@ export class ChatModel {
   }
 
   /** Takes a message in at once, whatever the connection does; it leaves in the order it was written. */
-  send(content: { conversation: string; thread: string | null; text: string; files: FileInfo[] }): void {
+  send(content: {
+    conversation: string
+    thread: string | null
+    also?: boolean
+    text: string
+    files: FileInfo[]
+  }): void {
     this.#put({ ...content, id: uuid(), as: this.#as(), at: Date.now() })
     void this.#send()
   }
@@ -640,7 +671,7 @@ export class ChatModel {
     for (;;) {
       const out = [...this.#outbox.values()].find((o) => !o.error && o.as === this.#as())
       if (!out) break
-      const { id, conversation, thread, text } = out
+      const { id, conversation, thread, also, text } = out
       const files = out.files.map((f) => f.id)
       try {
         const { message } = await this.call<{ message: Message | null }>('message::send', {
@@ -649,6 +680,7 @@ export class ChatModel {
           text,
           files,
           ...(thread ? { thread } : {}),
+          ...(also ? { also } : {}),
         })
         this.#taken(id)
         this.#take({ type: 'messages', conversation, messages: message ? [message] : [], gone: message ? [] : [id] })

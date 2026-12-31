@@ -21,7 +21,7 @@ type Panels = { [Is in Side['is']]: (side: Extract<Side, { is: Is }>, place: Pla
 
 /** To add one: its shape in `Side` (../screen.ts), its file here, and its line. */
 const PANELS: Panels = {
-  thread: ({ id }, { onClose, visible }) => <Thread id={id} key={id} onClose={onClose} visible={visible} />,
+  thread: (side, { onClose, visible }) => <Thread key={side.id} onClose={onClose} opened={side} visible={visible} />,
   threads: (_, { onClose }) => <Threads onClose={onClose} />,
   details: (_, { conversation, onClose }) =>
     conversation ? <Details conversation={conversation} onClose={onClose} /> : null,

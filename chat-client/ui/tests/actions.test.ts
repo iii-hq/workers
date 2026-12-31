@@ -1,26 +1,58 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Message } from '../src/api'
 import { conversationMenu, type OnConversation } from '../src/conversation-actions'
-import { barOf, type MessageActions, menuOf, type OnMessage } from '../src/message-actions'
+import { barOf, type MessageActions, menuOf, type OnMessage, wordsOf } from '../src/message-actions'
 import type { State } from '../src/model'
 import type { Screen } from '../src/screen'
 import { VIEWS } from '../src/views'
 
 const actions = { reply: () => {}, unread: () => {} } as unknown as MessageActions
 const onMessage = (message: Partial<Message>, on: Partial<OnMessage> = {}) =>
-  ({ message: { text: 'Hello', mine: false, ...message }, canWrite: true, actions, ...on }) as OnMessage
+  ({
+    message: { text: 'Hello', mine: false, deleted: false, saved: false, ...message },
+    canWrite: true,
+    touch: false,
+    actions,
+    screen: { outside: false, status: { can: { pins: true } } },
+    ...on,
+  }) as OnMessage
 const ids = (groups: { id: string }[][]) => groups.map((group) => group.map((a) => a.id).join(' '))
 
 describe('the menu of a message', () => {
   it('of somebody else and of one’s own', () => {
-    expect(ids(menuOf(onMessage({})))).toEqual(['react reply copy unread'])
-    expect(ids(menuOf(onMessage({ mine: true })))).toEqual(['react reply copy', 'edit delete'])
+    expect(ids(menuOf(onMessage({})))).toEqual(['quote forward copy link', 'pin unread'])
+    expect(ids(menuOf(onMessage({ mine: true })))).toEqual(['edit', 'quote forward copy link', 'pin', 'delete'])
     expect(barOf(onMessage({})).map((a) => a.id)).toEqual(['reply'])
   })
+  it('has what the buttons over it do, where a finger cannot reach them', () => {
+    expect(ids(menuOf(onMessage({}, { touch: true })))[0]).toBe('react reply')
+  })
   it('where nothing can be written, and in a thread', () => {
-    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['copy'])
+    expect(ids(menuOf(onMessage({ mine: true }, { canWrite: false })))).toEqual(['forward copy link'])
     expect(barOf(onMessage({}, { canWrite: false }))).toEqual([])
-    expect(ids(menuOf(onMessage({ text: '' }, { actions: {} as MessageActions })))).toEqual(['react'])
+    expect(ids(menuOf(onMessage({ text: '' }, { actions: {} as MessageActions })))).toEqual([
+      'quote forward link',
+      'pin',
+    ])
+  })
+  it('on a machine that was not let in, and with a server that takes no pins', () => {
+    const screen = { outside: true, status: { can: { pins: false } } } as Screen
+    expect(ids(menuOf(onMessage({}, { canWrite: false, screen })))).toEqual(['copy link', 'unread'])
+    const old = { outside: false, status: { can: { pins: false } } } as Screen
+    expect(ids(menuOf(onMessage({ mine: true }, { screen: old })))).toEqual([
+      'edit',
+      'quote forward copy link',
+      'delete',
+    ])
+  })
+  it('of a deleted one has only the link to what stands under it', () => {
+    expect(ids(menuOf(onMessage({ mine: true, deleted: true }, { touch: true })))).toEqual(['link'])
+    expect(barOf(onMessage({ deleted: true }))).toEqual([])
+  })
+  it('copies what was passed on without the marks of a quote', () => {
+    const forward = { note: 'Look', text: 'We start on Monday.' }
+    expect(wordsOf({ text: 'Look\n\n> We start on Monday.', forward } as Message)).toBe('Look\n\nWe start on Monday.')
+    expect(wordsOf({ text: '> Hi', forward: { note: '', text: 'Hi' } } as Message)).toBe('Hi')
   })
 })
 

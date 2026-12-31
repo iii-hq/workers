@@ -1,11 +1,13 @@
 import type { Host } from '@iii-dev/console-ui'
 import { createContext, useContext } from 'react'
 import type { Conversation, Person, Status } from './api'
+import type { LinkTo } from './links'
 import type { ChatModel } from './model'
 
 /** What is beside, or on a narrow screen in place of, the conversation. */
 export type Side =
-  | { is: 'thread'; id: string }
+  /** `message`: the answer to bring into view. */
+  | { is: 'thread'; id: string; message?: string }
   | { is: 'threads' }
   | { is: 'details' }
   | { is: 'team' }
@@ -29,7 +31,9 @@ export interface Screen {
   /** Shows every way to let this machine in. */
   letIn(): void
   openConversation(id: string, message?: string): void
-  openThread(id: string): void
+  openThread(id: string, message?: string): void
+  /** Where a link to a message or a conversation leads. False when that is not in this person's chat, which is said. */
+  openLink(to: LinkTo): Promise<boolean>
   openPerson(name: string): void
   openDirect(name: string): Promise<void>
   show(side: Side | null): void

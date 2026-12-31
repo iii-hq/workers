@@ -52,3 +52,8 @@
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
+[data-iii-ui="chat-client"] .tc-file-text {
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 76ch;
+}

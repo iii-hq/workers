@@ -1,5 +1,8 @@
 import { memo, type ReactNode, useMemo } from 'react'
-import { type Block, type Inline, type Names, onlyEmoji, parse } from './parse'
+import { CodeBlock } from './code'
+import { LinkChip } from './link-chip'
+import { readLink } from './links'
+import { type Block, type Inline, inline, type Names, onlyEmoji, parse } from './parse'
 import { useScreen } from './screen'
 
 export function useNames(): Names {
@@ -42,12 +45,15 @@ function Words({ parts }: { parts: Inline[] }): ReactNode {
             <Words parts={part.children} />
           </del>
         )
-      case 'link':
+      case 'link': {
+        const to = readLink(part.href)
+        if (to) return <LinkChip key={key} to={to} />
         return (
           <a href={part.href} key={key} rel="noopener noreferrer" target="_blank" title={part.href}>
             <Words parts={part.children} />
           </a>
         )
+      }
       case 'everyone':
         return (
           <span className="tc-mention" data-me="" key={key}>
@@ -110,11 +116,7 @@ function Blocks({ blocks }: { blocks: Block[] }): ReactNode {
           </blockquote>
         )
       case 'code':
-        return (
-          <pre key={key}>
-            <code>{block.text}</code>
-          </pre>
-        )
+        return <CodeBlock code={block.text} key={key} language={block.language} />
       case 'list': {
         const List = block.ordered ? 'ol' : 'ul'
         return (
@@ -141,3 +143,9 @@ export const Text = memo(function Text({ text }: { text: string }) {
     </div>
   )
 })
+
+/** The same on one line, after a name: for what somebody does. */
+export function Line({ text }: { text: string }) {
+  const names = useNames()
+  return <Words parts={useMemo(() => inline(text, names), [text, names])} />
+}

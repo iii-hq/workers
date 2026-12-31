@@ -171,7 +171,13 @@ async fn an_answer_that_is_also_in_the_channel_is_read_once() {
         ana.said(&general),
         ["ana: when do we start?", "bia: at ten"]
     );
-    assert!(shown(&ana, &answer).also);
+    let there = shown(&ana, &answer);
+    assert_eq!(
+        (there.also, there.about.as_deref()),
+        (true, Some("when do we start?"))
+    );
+    let to = ana.session.core().link_to_message(&answer).unwrap();
+    assert_eq!(to.thread, None, "it is found in the channel");
     for device in [&ana, &desktop] {
         assert_eq!((device.unread(&general).0, new_in(device, &root)), (1, 1));
     }

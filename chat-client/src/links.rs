@@ -25,7 +25,7 @@ pub struct Linked {
     pub kind: String,
     /// The four that follow are null when it leads to a conversation.
     pub message: Option<String>,
-    /// The message it answers, when it is in a thread.
+    /// The message it answers, when only its thread has it.
     pub thread: Option<String>,
     /// Who wrote it.
     pub person: Option<PersonRef>,
@@ -76,7 +76,8 @@ impl Core {
         if to.kind != "direct" {
             context["conversation"] = json!(message.conversation);
         }
-        if let Some(root) = message.thread.as_ref().filter(|_| !message.also) {
+        let thread = message.thread.filter(|_| !message.also);
+        if let Some(root) = &thread {
             context["thread"] = json!(root);
         }
         Ok(Linked {
@@ -84,7 +85,7 @@ impl Core {
             person: Some(view::person_ref(self, &message.person)),
             at: Some(message.at),
             message: Some(message.id),
-            thread: message.thread,
+            thread,
             ..to
         })
     }

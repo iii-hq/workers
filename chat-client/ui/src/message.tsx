@@ -4,6 +4,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   IconButton,
   Toggle,
@@ -11,17 +14,20 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@iii-dev/console-ui'
-import { Bot, Check, CircleAlert, Clock, Ellipsis, ShieldAlert } from '@iii-workers/icons'
+import { Bookmark, Bot, Check, CircleAlert, Clock, Ellipsis, Pin, ShieldAlert } from '@iii-workers/icons'
 import { Fragment, memo, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Message, Reaction } from './api'
-import { ActButton, Avatar, namesOf, useWhen } from './bits'
+import { ActButton, Avatar, firstName, namesOf, Tile, useWhen } from './bits'
 import { QUICK } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { Files } from './files'
+import { ForwardCard } from './forward'
 import { Smile } from './icons'
-import { barOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
-import { Text } from './rich'
+import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
+import { Previews } from './previews'
+import { Line, Text } from './rich'
 import { useScreen } from './screen'
+import { PickTime, WhenItems } from './when'
 
 const DOUBTS = {
   removed_machine: 'Signed by a machine this person had already removed. It may not be from them.',
@@ -43,10 +49,11 @@ export const MessageRow = memo(function MessageRow({
   actions: MessageActions
 }) {
   const screen = useScreen()
-  const { model, me, act, openPerson, openThread } = screen
+  const { model, me, people, conversations, act, openPerson, openThread } = screen
   const when = useWhen()
   const [menu, setMenu] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [reminding, setReminding] = useState(false)
   const press = useLongPress(() => setMenu(true))
   const doubt = m.doubt ? (
     <p className="tc-message__doubt">
@@ -66,14 +73,42 @@ export const MessageRow = memo(function MessageRow({
       </div>
     )
   }
-  const sent = m.seq > 0 && !m.deleted
+  // Of one that was deleted, what stands under it can still be linked.
+  const sent = m.seq > 0 && (!m.deleted || m.replies !== null)
   const waiting = m.sending === 'waiting'
   // Once the menu is away: it would take the focus back.
   const pick = () => setTimeout(() => setPicking(true))
-  const on: OnMessage = { message: m, canWrite, actions, pick, screen }
+  const touch = matchMedia('(pointer: coarse)').matches
+  const on: OnMessage = { message: m, canWrite, touch, actions, pick, screen }
+  const react = canWrite && !m.deleted
+  const inThread = !actions.reply
+  const { status } = people.find((p) => p.name === m.person.name) ?? {}
+  const who = m.app ? m.app.name : m.person.display_name
+  const name = (
+    <button
+      className="tc-message__name"
+      onClick={() => openPerson(m.person.name)}
+      title={m.app ? `Posted for ${m.person.display_name}` : undefined}
+      type="button"
+    >
+      {who}
+    </button>
+  )
+  const marks = (
+    <>
+      {m.saved ? <Bookmark aria-label="Saved for later" className="tc-message__mark" size={16} /> : null}
+      {m.reminder === null ? null : (
+        <span className="tc-message__due" title={when.full(m.reminder)}>
+          <Clock aria-label="Reminder" size={16} /> {when.short(m.reminder)}
+        </span>
+      )}
+    </>
+  )
+  const c = m.also ? conversations.find((c) => c.id === m.conversation) : undefined
+  const shownThere = c && c.kind !== 'direct' ? `#${c.title}` : 'the conversation'
   return (
     <article
-      aria-label={`${m.person.display_name}, ${when.time(m.at)}`}
+      aria-label={`${who}, ${when.time(m.at)}`}
       className="tc-message"
       data-grouped={grouped ? '' : undefined}
       data-highlighted={highlighted ? '' : undefined}
@@ -84,25 +119,48 @@ export const MessageRow = memo(function MessageRow({
       tabIndex={-1}
       {...(sent ? press : {})}
     >
+      {m.pinned && !m.deleted ? (
+        <div className="tc-message__pinned" title={`Pinned by ${m.pinned.display_name}`}>
+          <Pin size={16} />
+          <span>Pinned by {firstName(m.pinned, me?.name)}</span>
+        </div>
+      ) : null}
       <div className="tc-message__left">
-        {grouped ? (
+        {grouped || m.me ? (
           <time dateTime={new Date(m.at).toISOString()} title={when.full(m.at)}>
             {when.time(m.at).replace(/\s*[ap]\.?m\.?$/i, '')}
           </time>
         ) : (
           // The name beside it does the same: one stop for the keyboard, not two.
           <button aria-hidden onClick={() => openPerson(m.person.name)} tabIndex={-1} type="button">
-            <Avatar person={m.person} />
+            {m.app ? (
+              <Tile>
+                <span className="tc-tile__emoji">{m.app.icon}</span>
+              </Tile>
+            ) : (
+              <Avatar person={m.person} />
+            )}
           </button>
         )}
       </div>
       <div className="tc-message__main">
-        {grouped ? null : (
+        {grouped || (m.me && !m.deleted) ? null : (
           <header className="tc-message__head">
-            <button className="tc-message__name" onClick={() => openPerson(m.person.name)} type="button">
-              {m.person.display_name}
-            </button>
-            {m.agent ? (
+            {name}
+            {status?.emoji && !m.app ? (
+              <span className="tc-message__status" title={status.text}>
+                {status.emoji}
+              </span>
+            ) : null}
+            {m.app ? (
+              <>
+                <Badge title={`A program posted this for ${m.person.display_name}`}>app</Badge>
+                <span className="tc-message__for" title={m.person.display_name}>
+                  for {firstName(m.person, me?.name)}
+                </span>
+              </>
+            ) : null}
+            {m.agent && !m.app ? (
               <Badge title={`An agent wrote this for ${m.person.display_name}`}>
                 <Bot size={16} /> agent
               </Badge>
@@ -110,14 +168,30 @@ export const MessageRow = memo(function MessageRow({
             <time dateTime={new Date(m.at).toISOString()} title={when.full(m.at)}>
               {when.time(m.at)}
             </time>
+            {marks}
           </header>
         )}
+        {m.also && !inThread && !m.deleted ? (
+          <p className="tc-message__also">
+            answered in a thread:{' '}
+            <button className="tc-link" onClick={() => m.thread && openThread(m.thread, m.id)} type="button">
+              {m.about || (m.about === '' ? 'a message that was deleted' : 'open it')}
+            </button>
+          </p>
+        ) : null}
         {m.deleted ? (
           <p className="tc-message__gone">This message was deleted</p>
         ) : (
           <>
-            {m.text ? <Text text={m.text} /> : null}
-            <Files message={m} />
+            {m.me ? (
+              <div className="tc-text tc-text--me">
+                {name} <Line text={m.text} /> {marks}
+              </div>
+            ) : (m.forward?.note ?? m.text) ? (
+              <Text text={m.forward?.note ?? m.text} />
+            ) : null}
+            {m.forward ? <ForwardCard message={m} /> : <Files message={m} />}
+            <Previews canWrite={canWrite} message={m} />
           </>
         )}
         {doubt}
@@ -134,6 +208,7 @@ export const MessageRow = memo(function MessageRow({
           </div>
         ) : null}
         {m.edited && !m.deleted ? <span className="tc-message__note">(edited)</span> : null}
+        {m.also && inThread && !m.deleted ? <span className="tc-message__note">Also sent to {shownThere}</span> : null}
         {waiting ? (
           <Waiting key={m.id}>
             {m.seq === 0 ? (
@@ -182,7 +257,7 @@ export const MessageRow = memo(function MessageRow({
       </div>
       {sent ? (
         <div className="tc-message__tools">
-          {canWrite ? (
+          {react ? (
             <EmojiPicker
               onOpenChange={setPicking}
               onPick={(emoji) => actions.react(m, emoji, !m.reactions.some((r) => r.emoji === emoji && r.mine))}
@@ -199,11 +274,14 @@ export const MessageRow = memo(function MessageRow({
               }
             />
           ) : null}
-          {barOf(on).map((a) => (
-            <IconButton key={a.id} label={a.label} onClick={() => a.run(on)} size="sm">
-              <a.icon size={16} />
-            </IconButton>
-          ))}
+          {barOf(on).map((a) => {
+            const Icon = a.icon(m)
+            return (
+              <IconButton aria-pressed={a.on?.(m)} key={a.id} label={labelOf(a, m)} onClick={() => a.run(on)} size="sm">
+                <Icon size={16} />
+              </IconButton>
+            )
+          })}
           <DropdownMenu onOpenChange={setMenu} open={menu}>
             <DropdownMenuTrigger aria-label="More about this message" className="tc-tool tc-tool--more">
               <Ellipsis size={16} />
@@ -211,7 +289,7 @@ export const MessageRow = memo(function MessageRow({
             <DropdownMenuContent align="end" className="tc-menu">
               {/* A finger cannot rest on a message to see when it was written. */}
               <p className="tc-menu__when">{when.full(m.at)}</p>
-              {canWrite ? (
+              {react && touch ? (
                 <div className="tc-menu__quick">
                   {QUICK.map((emoji) => (
                     <DropdownMenuItem
@@ -228,7 +306,13 @@ export const MessageRow = memo(function MessageRow({
                 <Fragment key={group[0].group}>
                   {i > 0 ? <DropdownMenuSeparator /> : null}
                   {group.map((a) => (
-                    <Entry action={a} key={a.id} on={on} onDone={() => setMenu(false)} />
+                    <Entry
+                      action={a}
+                      key={a.id}
+                      on={on}
+                      onDone={() => setMenu(false)}
+                      onPickTime={() => setTimeout(() => setReminding(true))}
+                    />
                   ))}
                 </Fragment>
               ))}
@@ -236,17 +320,59 @@ export const MessageRow = memo(function MessageRow({
           </DropdownMenu>
         </div>
       ) : null}
+      {reminding ? (
+        <PickTime
+          button="Remind me"
+          busyButton="Setting…"
+          onChoose={({ at }) => model.call('reminder::add', { message: m.id, at })}
+          onClose={() => setReminding(false)}
+          purpose="remind"
+          says={(words) => `You are reminded ${words}.`}
+          title="Remind me of this message"
+        />
+      ) : null}
     </article>
   )
 })
 
-function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage; onDone: () => void }) {
+function Entry({
+  action: a,
+  on,
+  onDone,
+  onPickTime,
+}: {
+  action: MessageAction
+  on: OnMessage
+  onDone: () => void
+  onPickTime: () => void
+}) {
   const [done, setDone] = useState(false)
   const { done: said } = a
+  const { message: m, screen } = on
+  const Icon = a.icon(m)
+  const label = labelOf(a, m)
+  if (a.moments && m.reminder === null) {
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <Icon size={16} /> {label}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="tc-menu tc-menu--sub">
+          <WhenItems
+            onChoose={(moment) =>
+              moment && void screen.act(() => screen.model.call('reminder::add', { message: m.id, at: moment.at }))
+            }
+            onPick={onPickTime}
+            purpose="remind"
+          />
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    )
+  }
   if (!said) {
     return (
       <DropdownMenuItem onSelect={() => a.run(on)}>
-        <a.icon size={16} /> {a.label}
+        <Icon size={16} /> {label}
       </DropdownMenuItem>
     )
   }
@@ -262,7 +388,7 @@ function Entry({ action: a, on, onDone }: { action: MessageAction; on: OnMessage
         }, 900)
       }}
     >
-      {done ? <Check size={16} /> : <a.icon size={16} />} {done ? said : a.label}
+      {done ? <Check size={16} /> : <Icon size={16} />} {done ? said : label}
     </DropdownMenuItem>
   )
 }

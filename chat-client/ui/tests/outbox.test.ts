@@ -132,6 +132,30 @@ beforeEach(() => {
   })
 })
 
+describe('an answer that also goes to the conversation', () => {
+  it('waits in both, and says so to the worker', async () => {
+    const { model, sent, texts } = await started(() => new Promise(() => {}))
+    model.send({ conversation: 'c', thread: 'r', also: true, text: 'Both', files: [] })
+    model.send({ conversation: 'c', thread: 'r', also: false, text: 'Only there', files: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(texts()).toEqual(['Both (waiting)'])
+    expect(sent[0]).toMatchObject({ thread: 'r', also: true })
+  })
+})
+
+it('goes to the first message since a day, else to the last one', async () => {
+  const { model, answers } = await started(async () => ({ message: null }))
+  answers['message::list'] = {
+    messages: [message('a', { at: 10 }), message('b', { at: 20, seq: 2 }), message('d', { at: 40, seq: 3 })],
+    more_before: false,
+    more_after: false,
+  }
+  await model.since('c', 15)
+  expect(model.state.talks.c?.focus?.id).toBe('b')
+  await model.since('c', 50)
+  expect(model.state.talks.c?.focus?.id).toBe('d')
+})
+
 describe('what was sent and is not there yet', () => {
   it('shows at once, and is forgotten once the worker has it', async () => {
     let answer: (value: { message: Message }) => void = () => {}

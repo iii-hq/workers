@@ -25,10 +25,12 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Conversation as ConversationInfo } from './api'
-import { Avatar, namesOf, Tile, useWhen } from './bits'
+import type { Conversation as ConversationInfo, Message } from './api'
+import { Avatar, namesOf, Tile } from './bits'
 import { Composer, type ComposerHandle, editMessage } from './composer'
+import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
+import { ForwardDialog } from './forward'
 import { MessageRow } from './message'
 import type { MessageActions } from './message-actions'
 import { useChat } from './model'
@@ -44,10 +46,12 @@ const NEAR_END = 60
 export function useActions(thread: string | null, focus: () => void, onUnread?: () => void) {
   const { model, act, openThread } = useScreen()
   const { confirm, dialog } = useConfirm()
+  const [forwarding, setForwarding] = useState<Message | null>(null)
   const actions = useMemo((): MessageActions => {
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
-      edit: (m) => editMessage(thread ?? m.conversation, m),
+      // Of what was passed on only the note is one's own.
+      edit: (m) => editMessage(thread ?? m.conversation, m.forward ? { ...m, text: m.forward.note } : m),
       takeBack: async (m, again) => {
         const taken = await act(() => model.discard(m))
         if (!taken || !again) return
@@ -65,18 +69,48 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
         if (yes) await act(() => model.call('message::delete', { message: m.id }))
         focus()
       },
+      quote: async (m) => {
+        await act(async () => {
+          const { text } = await model.call<{ text: string }>('message::quote', { message: m.id })
+          const after = (words: string) => (words.trim() ? `${words.trimEnd()}\n\n${text}` : text)
+          setDraft(thread ?? m.conversation, (d) =>
+            d.editing
+              ? { ...d, editing: { ...d.editing, text: after(d.editing.text) } }
+              : { ...d, text: after(d.text) },
+          )
+        })
+        focus()
+      },
+      forward: setForwarding,
     }
     if (thread) return both
     return {
       ...both,
-      reply: (m) => openThread(m.id),
+      // An answer that stands here, too, is answered where it was given.
+      reply: (m) => (m.thread ? openThread(m.thread, m.id) : openThread(m.id)),
       unread: (m) => {
         onUnread?.()
         void act(() => model.unreadFrom(m))
       },
     }
   }, [model, act, openThread, confirm, focus, thread, onUnread])
-  return { actions, dialog }
+  return {
+    actions,
+    dialog: (
+      <>
+        {dialog}
+        {forwarding ? (
+          <ForwardDialog
+            message={forwarding}
+            onClose={() => {
+              setForwarding(null)
+              focus()
+            }}
+          />
+        ) : null}
+      </>
+    ),
+  }
 }
 
 /** Whether somebody looks at this tab now. */
@@ -192,7 +226,6 @@ export function Conversation({
   onBack?: () => void
 }) {
   const { model, me, people, status, show, act, openPerson } = useScreen()
-  const when = useWhen()
   const talk = useChat(
     model,
     useCallback((s) => s.talks[c.id], [c.id]),
@@ -378,11 +411,7 @@ export function Conversation({
           const day = !before || !sameDay(before.at, m.at)
           return (
             <Fragment key={m.id}>
-              {day ? (
-                <div className="tc-day">
-                  <span>{when.day(m.at)}</span>
-                </div>
-              ) : null}
+              {day ? <DayLine at={m.at} conversation={c.id} /> : null}
               {m === newLine ? <NewLine /> : null}
               <MessageRow
                 actions={actions}
@@ -616,7 +645,17 @@ function CannotWrite({
   )
 }
 
-export function Thread({ id, visible, onClose }: { id: string; visible: boolean; onClose: () => void }) {
+export function Thread({
+  opened,
+  visible,
+  onClose,
+}: {
+  /** Once for every time it is opened: with an answer it asks for that one to be shown. */
+  opened: { id: string; message?: string }
+  visible: boolean
+  onClose: () => void
+}) {
+  const { id } = opened
   const { model, conversations, narrow } = useScreen()
   const thread = useChat(
     model,
@@ -663,6 +702,18 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
     watch.observe(content)
     return () => watch.disconnect()
   }, [ready])
+
+  const [flash, setFlash] = useState<string | null>(null)
+  useEffect(() => {
+    if (!opened.message || !ready) return
+    const row = list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(opened.message)}"]`)
+    if (!row) return
+    stick.current = false
+    row.scrollIntoView({ block: 'center' })
+    setFlash(opened.message)
+    const timer = setTimeout(() => setFlash(null), 2_400)
+    return () => clearTimeout(timer)
+  }, [opened, ready])
 
   const root = thread?.root
   const replies = thread?.replies ?? []
@@ -726,7 +777,7 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
                 actions={actions}
                 canWrite={canWrite}
                 grouped={m !== newLine && follows(replies[i - 1], m)}
-                highlighted={editing?.message.id === m.id}
+                highlighted={flash === m.id || editing?.message.id === m.id}
                 message={m}
               />
             </Fragment>
