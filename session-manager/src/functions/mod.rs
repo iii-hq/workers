@@ -224,7 +224,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-draft",
-        "Park (or clear) the session's unsent composer input — text and attachment ids; event-silent, read back on SessionMeta.draft / draft_attachments.",
+        "Park (or clear) the session's unsent composer input — text and attachment ids (optimistic concurrency via expected_revision); event-silent, read back on SessionMeta.draft / draft_attachments / draft_revision.",
         true,
         |d, r| async move { set_draft::handle(&d, r).await },
     );

@@ -214,6 +214,8 @@ fn public_meta(meta: &SessionMeta) -> Option<Value> {
     if let Some(object) = value.as_object_mut() {
         object.remove("draft");
         object.remove("draft_attachments");
+        object.remove("draft_revision");
+        object.remove("draft_unchecked_revision");
     }
     Some(value)
 }
@@ -315,6 +317,8 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: 0,
             updated_at,
             message_count: 0,
@@ -407,6 +411,7 @@ mod tests {
         session.status = SessionStatus::Error;
         session.message_count = 3;
         session.draft = Some("unsent words".into());
+        session.count_draft(false);
         let view = view(&session);
         assert_eq!(view.label, "Untitled session");
         assert_eq!(view.hint.as_deref(), Some("sub-agent"));
@@ -430,7 +435,9 @@ mod tests {
             )
         );
         let data = view.data.expect("data");
-        assert!(data.get("draft").is_none());
+        for hidden in ["draft", "draft_revision", "draft_unchecked_revision"] {
+            assert!(data.get(hidden).is_none(), "{hidden}");
+        }
         assert_eq!(data["session_id"], json!("s_child"));
     }
 

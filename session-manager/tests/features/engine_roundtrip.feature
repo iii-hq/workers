@@ -111,6 +111,38 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
       """
     Then the engine response field "entry.kind" is "message"
 
+  # Prevents: two clients on one unsent message erasing each other's words
+  # over the bus.
+  Scenario: a draft save built on an older one is refused over the bus
+    Given the iii engine is reachable
+    And a fresh unique marker as "M1"
+    Given over the engine I call "session::create" with:
+      """
+      { "metadata": { "test_run": "${M1}" } }
+      """
+    And over the engine I alias the response field "session_id" as "S1"
+    When over the engine I call "session::set-draft" with:
+      """
+      { "session_id": "${S1}", "draft": "from the laptop", "expected_revision": 0 }
+      """
+    Then the engine response field "updated" is true
+    And the engine response field "revision" is 1
+    And the latest meta record for session "${S1}" has "draft_revision" = 1
+    When over the engine I call "session::set-draft" with:
+      """
+      { "session_id": "${S1}", "draft": "from the phone", "expected_revision": 0 }
+      """
+    Then the engine call succeeds
+    And the engine response field "updated" is false
+    And the engine response field "revision" is 1
+    And the engine response field "draft" is "from the laptop"
+    And the latest meta record for session "${S1}" has "draft" = "from the laptop"
+    When over the engine I call "session::get" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine response field "meta.draft_revision" is 1
+
   # Prevents: fork sharing a file with the source, and delete leaving
   # the session file (or any orphaned records) behind.
   Scenario: fork copies state and delete removes the file
