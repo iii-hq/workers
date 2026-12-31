@@ -386,11 +386,11 @@ async fn what_another_conversation_was_answered_is_no_event() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_hears_whether_an_app_that_draws_widgets_is_here() {
+async fn an_agent_hears_that_the_app_that_is_here_is_too_old() {
     let Some(stack) = stack().await else {
         return;
     };
-    let unseen = async || {
+    let too_old = async || {
         let written = stack.write(photos_widget()).await;
         call(
             &stack.iii,
@@ -399,9 +399,9 @@ async fn an_agent_hears_whether_an_app_that_draws_widgets_is_here() {
         )
         .await
         .unwrap();
-        written["warnings"].to_string().contains("no iii app")
+        written["warnings"].to_string().contains("iii app")
     };
-    assert!(unseen().await);
+    assert!(!too_old().await);
     // An app is another worker of the engine, and may go without a word.
     let app = connect(&stack.url, "some-app");
     let changes: Arc<Mutex<usize>> = Arc::default();
@@ -411,14 +411,14 @@ async fn an_agent_hears_whether_an_app_that_draws_widgets_is_here() {
         Ok::<_, Error>(json!({}))
     });
     app.register_function("some-app::on-change", changes_of_widgets);
-    let source = iii_sdk::Source::function("widgets::on-change").args(json!({ "draws": 10 }));
+    let source = iii_sdk::Source::function("widgets::on-change").args(json!({ "draws": 9 }));
     let options = iii_sdk::ObserverOptions::default();
     let watching = app.observe_with(source, "some-app::on-change", options);
     watching.ready().await.unwrap();
-    assert!(!unseen().await);
+    assert!(too_old().await);
     until("both changes", async || *changes.lock().unwrap() == 2).await;
     app.shutdown();
-    until("the app is gone", unseen).await;
+    until("the app is gone", async || !too_old().await).await;
 }
 
 /// Through a harness from before this worker an agent reaches it as the person.

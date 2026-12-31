@@ -159,11 +159,13 @@ yours: update it (`iii call compose::update worker=harness`)"
         self.apps().values().any(|draws| *draws >= TABLE.catalog)
     }
 
-    /// What an agent is told when nobody sees what it wrote.
-    fn unseen(&self) -> Option<String> {
-        (!self.is_seen()).then(|| {
-            "no iii app that draws widgets is connected to this engine now. Whoever reads the conversation gets \
-the `text` of the widget until one is: say in your answer what they need to know."
+    /// What an agent is told when the apps that are here can't draw what it wrote.
+    /// With none here it is told nothing: it would say so to the person, who reads
+    /// that in the app, with the widget drawn above it.
+    fn too_new(&self) -> Option<String> {
+        (!self.apps().is_empty() && !self.is_seen()).then(|| {
+            "the iii app that is connected is too old to draw this widget, and shows its `text`: say in your answer \
+what the person needs to know."
                 .to_string()
         })
     }
@@ -218,7 +220,7 @@ the `text` of the widget until one is: say in your answer what they need to know
         let warnings = warnings.iter().take(MISTAKES);
         let mut warnings: Vec<String> = warnings.map(|one| one.say(&draft.source)).collect();
         warnings.extend(self.heard(&draft).await?);
-        warnings.extend(self.unseen());
+        warnings.extend(self.too_new());
         let draft = Draft { code, ..draft };
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
         let Wrote { widget, gone } = wrote;

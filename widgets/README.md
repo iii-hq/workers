@@ -170,9 +170,10 @@ The iii app's are in [the wire contract](#the-wire-contract).
 `input.session_id`. It says nothing of what is in the widget: open it again.
 
 An app that draws widgets observes it for as long as it is connected, with args
-`{ draws }`, the catalogue it draws. That is how `widgets::write` knows whether
-anybody sees what an agent writes: with no such app, or only ones of before the
-widget's catalogue, its `warnings` say so.
+`{ draws }`, the catalogue it draws. When the only ones connected are of before the
+widget's catalogue, the `warnings` of `widgets::write` tell the agent that the
+person reads its `text`. With none connected they say nothing: the widget is drawn
+when an app opens.
 
 ## Limits
 

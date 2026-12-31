@@ -185,24 +185,23 @@ async fn a_request_has_limits() {
 }
 
 #[tokio::test]
-async fn an_agent_hears_when_nobody_sees_what_it_writes() {
+async fn an_agent_hears_when_the_app_is_too_old_for_what_it_writes() {
     let bench = bench();
-    let unseen = async || {
+    let too_old = async || {
         let written = bench.worker.write(writing(&[])).await.ok().unwrap();
-        written
-            .warnings
-            .iter()
-            .any(|one| one.contains("no iii app"))
+        written.warnings.iter().any(|one| one.contains("iii app"))
     };
-    assert!(!unseen().await);
+    assert!(!too_old().await);
     // One of before the catalogue of the widget draws its words.
     bench.worker.app_came(PHONE, 9);
-    assert!(unseen().await);
+    assert!(too_old().await);
     bench.worker.app_came("computer", 11);
-    assert!(!unseen().await);
+    assert!(!too_old().await);
     bench.worker.app_left("computer");
+    assert!(too_old().await);
+    // With none here nothing is said: it is drawn when one opens.
     bench.worker.app_left(PHONE);
-    assert!(unseen().await);
+    assert!(!too_old().await);
 }
 
 #[tokio::test]
