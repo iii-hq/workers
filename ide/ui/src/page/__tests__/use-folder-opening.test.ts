@@ -11,7 +11,7 @@ vi.mock('react', async (original) => ({
 
 /** The worker's answers, given when the test says so. */
 const { asked } = vi.hoisted(() => ({
-  asked: new Map<string, { found: (path?: string) => void; failed: (message: string) => void }>(),
+  asked: new Map<string, { found: (path?: string) => void; failed: (code: string, message: string) => void }>(),
 }))
 vi.mock('../coder', async (original) => ({
   ...(await original<typeof import('../coder')>()),
@@ -19,7 +19,8 @@ vi.mock('../coder', async (original) => ({
     new Promise((resolve, reject) => {
       asked.set(path, {
         found: (real = path) => resolve({ path: real }),
-        failed: (message) => reject(new Error(message)),
+        // As the worker's errors arrive.
+        failed: (code, message) => reject(new Error(`handler error: ${JSON.stringify({ code, message })}`)),
       })
     }),
 }))
@@ -50,7 +51,7 @@ describe('useFolderOpening', () => {
     for (const path of ['/repo/src', '/other', '/repo/run', '/repo/gone']) view.result.open(path)
     // Only the last one asked for counts.
     asked.get('/repo/src')?.found()
-    asked.get('/repo/gone')?.failed('S211: not found')
+    asked.get('/repo/gone')?.failed('S211', '/repo/S212/gone: not found')
     await settle()
     expect(did).toEqual(['notice'])
     expect(view.result.notice).toBe('/repo/gone: It is not there, or the IDE may not read it.')
@@ -64,7 +65,7 @@ describe('useFolderOpening', () => {
     asked.get('/other')?.found('/private/other')
     await settle()
     view.result.open('/repo/run')
-    asked.get('/repo/run')?.failed('S212: not a directory')
+    asked.get('/repo/run')?.failed('S212', 'not a directory')
     await settle()
     expect(did).toEqual(['reveal src', 'root /private/other', 'file /repo/run'])
   })
