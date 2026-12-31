@@ -1153,19 +1153,6 @@
     :is([data-model-picker-trigger], :has(> [data-model-picker-trigger])) {
     min-width: 2rem;
   }
-
-  /* Beside a level that stays this goes before the level is cut. */
-  .composer-desktop-toolbar:has([data-model-picker-level-stays])
-  [data-auto-allowlist] {
-    display: none;
-  }
-}
-
-/* The way to Auto's allowlist goes next: it is in Settings. */
-@container (max-width: 26rem) {
-  .composer-desktop-toolbar [data-auto-allowlist] {
-    display: none;
-  }
 }
 
 /* The buttons stand side by side without gaps, so that each has its place. */

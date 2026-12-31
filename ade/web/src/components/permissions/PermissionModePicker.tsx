@@ -33,7 +33,6 @@ export function PermissionModePicker({
 }: PermissionModePickerProps) {
   const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
-  // Alone in a narrow composer, it has to tell the modes apart.
   const ModeIcon = loading ? ShieldQuestion : PERMISSION_MODE_ICONS[value]
 
   function handleSelect(next: PermissionMode) {

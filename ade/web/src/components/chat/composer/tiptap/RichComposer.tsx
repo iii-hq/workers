@@ -505,6 +505,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               locked={false}
               // Out of sight it takes no request, now or once it is back.
               disabled={locked || folder.pending || !tray}
+              hidden={!tray}
               externalError={folder.error}
               openRequest={
                 folderRequest?.part === 'folder' ? folderRequest.seq : undefined

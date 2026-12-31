@@ -2344,7 +2344,8 @@ export function ChatView({
   const sideChatParent = useSideChatParent({
     conversation,
     conversations: listedConversations,
-    enabled: chatCaps.autocompact,
+    // The permissions' note reads its project, too.
+    enabled: chatCaps.autocompact || realBackend,
   })
   const resolvedAutocompact = chatCaps.autocompact
     ? conversationAutocompact({
@@ -2586,7 +2587,9 @@ export function ChatView({
   const main = sideOf
     ? (listedConversations?.find(({ id }) => id === sideOf) ?? sideChatParent)
     : null
-  const ruledBy = (main ?? conversation).projectId
+  // Not found yet: the copy may name another project than the one that counts.
+  const mainUnknown = sideOf !== null && main === null
+  const ruledBy = mainUnknown ? null : (main ?? conversation).projectId
   const rulingProject =
     chatProjects.projects.find((project) => project.id === ruledBy) ?? null
   const consultsAChat = sideChatConsults(conversation)
@@ -2598,9 +2601,10 @@ export function ChatView({
         ? null
         : settingSkips(
             // Not read yet, or not readable: its own setting may say "off".
-            inProject &&
-              !rulingProject &&
-              (!chatProjects.loaded || chatProjects.error !== null)
+            mainUnknown ||
+              (inProject &&
+                !rulingProject &&
+                (!chatProjects.loaded || chatProjects.error !== null))
               ? undefined
               : rulingProject,
             chatSettings.claudeCode?.skipPermissions ?? null,
@@ -2626,6 +2630,7 @@ export function ChatView({
     claude.mode,
     claude.limited,
     consultsAChat,
+    mainUnknown,
     rulingProject,
     chatProjects.loaded,
     chatProjects.error,

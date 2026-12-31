@@ -130,6 +130,9 @@ interface DirectoryPickerProps {
    * the trigger then reads the row's label.
    */
   noProject?: { selected: boolean; onSelect: () => void }
+  /** The row it stands in is hidden: what it has open closes. Its trigger stays
+   *  mounted, and what it has begun goes on. */
+  hidden?: boolean
   /** Increment to open the picker from outside (the palette). */
   openRequest?: number
 }
@@ -374,6 +377,7 @@ export function DirectoryPicker({
   onSelect,
   popoverAlign = 'end',
   noProject,
+  hidden = false,
   openRequest,
 }: DirectoryPickerProps) {
   const embedded = presentation === 'embedded'
@@ -417,6 +421,13 @@ export function DirectoryPicker({
     setOpen(true)
     void refreshProjects()
   }, [externalError, refreshProjects])
+
+  // Drawn elsewhere, it would stay where the row is gone.
+  useEffect(() => {
+    if (!hidden) return
+    setOpen(false)
+    setBrowseOpen(false)
+  }, [hidden])
 
   const handledOpenRequest = useRef(openRequest)
   useEffect(() => {

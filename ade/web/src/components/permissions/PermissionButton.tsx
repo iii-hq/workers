@@ -6,8 +6,8 @@ import {
   ShieldQuestion,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
-import { Button } from '@/components/shadcn/button'
 import { ComposerPill } from '@/components/ui/ComposerPill'
+import { IconButton } from '@/components/ui/IconButton'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { PermissionNote } from '@/lib/chat-permissions'
 import { cn } from '@/lib/utils'
@@ -67,14 +67,13 @@ export function PermissionButton({
       </ComposerPill>
     )
   return (
-    <Button
+    <IconButton
       variant="quiet"
-      size="icon"
       className="shrink-0"
       // Like "+" beside it: a tap leaves the caret, and the keyboard, alone.
       onMouseDown={(event) => event.preventDefault()}
       onClick={onOpen}
-      aria-label={`Permissions: ${label}`}
+      label={`Permissions: ${label}`}
       data-permission-button=""
     >
       {note ? (
@@ -85,6 +84,6 @@ export function PermissionButton({
           className={cn('size-4', mode === 'full' && 'text-warn')}
         />
       )}
-    </Button>
+    </IconButton>
   )
 }

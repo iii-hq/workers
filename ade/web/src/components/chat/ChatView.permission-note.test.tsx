@@ -21,6 +21,7 @@ const engine = vi.hoisted(() => ({
   skip: false,
   limited: false,
   asked: [] as unknown[],
+  parent: null as null | { metadata: Record<string, unknown> },
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -31,6 +32,7 @@ vi.mock('@/lib/iii-client', () => ({
         if (engine.mode === null) throw new Error('unknown conversation')
         return { groups: [], mode: engine.mode, directories: [] }
       }
+      if (id === 'session::get') return engine.parent && { meta: engine.parent }
       if (id === 'harness::limits::get')
         return { limited: engine.limited, always: [] }
       if (id === 'harness::chat-settings::get')
@@ -146,6 +148,7 @@ beforeEach(() => {
     skip: false,
     limited: false,
     asked: [],
+    parent: null,
   })
   ctx.value = { approvalGateAvailable: true, approvalGateMissing: false }
   ctx.conversations = []
@@ -274,6 +277,22 @@ it("follows its conversation's project of today in a side chat", async () => {
   }
   ctx.conversations = [{ ...chat, id: 's_main', projectId: 'p_skip' }]
   expect(await open(side)).toBe('Skips prompts')
+})
+
+// Prevents: "Skips prompts" from a project the conversation has left.
+it("doesn't go by its copied project while its conversation isn't found", async () => {
+  engine.mode = 'default'
+  const side = {
+    ...chat,
+    id: 's_side',
+    projectId: 'p_skip',
+    sessionMetadata: { side_chat_of: 's_main' },
+  }
+  expect(await open(side)).toBe('Claude Code asks')
+  expect(composer.props?.permissionNote?.opens).toHaveProperty('settings')
+  // Not in the list, but read by its id.
+  engine.parent = { metadata: { project_id: 'p_skip' } }
+  expect(await open({ ...side, status: 'idle' })).toBe('Skips prompts')
 })
 
 it('says at once what an answered card or a new message changed', async () => {

@@ -36,12 +36,23 @@
   the microphone while there is nothing to send, Send once there is. On a phone the box is one line
   until you tap it, with the permissions in sight when they let more through than asking. The "+" is
   a list on a desktop too: files, commands, dictation and what the chat's other choices are set to.
-  The palette opens it as "Chat options". Both message boxes have it.
+  The palette opens it as "Chat options". What is at its default is only its icon; Auto and Full
+  always say their word. Both message boxes have it.
 - **"Create repository" is in the folder's menu.** It stood beside the folder above the message box,
   where it took the room of the branch. In a started chat it is in the Context pane, under Project.
   A worker can put a row of its own there: `host.chat.registerFolderAction`.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  agent and the effort fold earlier than before, one after the other, and the permissions give up
+  everything but their word.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
@@ -70,26 +81,14 @@
 - **The models you use come first.** A harness with more than twelve models shows your starred ones,
   the ones you used last there, and then the newest of each line. All the others are one row below.
   A search goes over all.
-- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
-  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
-  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
-  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
-  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
-  the project's or the general one, or to the workers page, and the tooltip says which.
-- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
-  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own:
-  a shield for Manual, one with a check for Auto, a crossed-out one for Full.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder can't be reached. A chat keeps the folder it was
   started in; one that was started without gets a folder once, in the Context pane. The pane says
   which it is, under Project, and has the branch; "Change branch" in the palette leads there.
-- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
-  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
-  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
-  project". A folder that is back is noticed at the next message. A new chat still starts in the
-  default folder when the one it was given is gone, and now says so. Messages that were already
-  queued are the harness's and still run.
+- **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
+  beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own:
+  a shield for Manual, one with a check for Auto, a crossed-out one for Full.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where
@@ -103,9 +102,6 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- **The model's name stays readable in a narrow composer.** In the message box itself the harness
-  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -119,6 +115,12 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
+  "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
+  composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
+  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
+  the project's or the general one, or to the workers page, and the tooltip says which.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers

@@ -18,7 +18,7 @@ describe('PermissionModePicker', () => {
     expect(html).not.toContain(GEAR)
   })
 
-  it('shows the icon of the mode, which a narrow composer shows alone', () => {
+  it('shows the icon of the mode', () => {
     const icon = (props: Partial<Parameters<typeof PermissionModePicker>[0]>) =>
       renderToStaticMarkup(
         <PermissionModePicker value="manual" onChange={() => {}} {...props} />,
