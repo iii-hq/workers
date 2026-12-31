@@ -20,7 +20,12 @@ import { More, NoRows, paged } from '../paged'
 import { activity } from '../state'
 
 const TABS = [
-  { label: 'All', which: 'all', nothing: 'Who names you, answers you or reacts to what you wrote stands here.' },
+  {
+    label: 'All',
+    which: 'all',
+    nothing:
+      'When somebody names you, answers in your threads, reacts to what you wrote or writes one of your keywords, it stands here.',
+  },
   {
     label: 'Mentions',
     which: 'mentions',

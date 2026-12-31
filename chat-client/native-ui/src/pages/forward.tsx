@@ -23,8 +23,11 @@ import {
 import { MOST, matches, type Place, places } from '../../../ui/src/places'
 import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
+import { openConversation } from '../links'
+import { named } from '../names'
 import { LEAD, Section, Tile } from '../parts'
-import { conversation, conversations, people } from '../state'
+import { fromOf } from '../rows'
+import { conversation, conversations, openWith, people } from '../state'
 import { newId } from '../uuid'
 
 /** What is passed on. It is not in the page's parameters: the app may keep those, and the words may be private. */
@@ -54,10 +57,11 @@ export function ForwardPage() {
   const [busy, setBusy] = createSignal(false)
   const all = createMemo(() => places(conversations(), people()))
   const has = (p: Place) => chosen().includes(p.to)
-  /** While something is searched for, those chosen stand first. */
+  /** Those chosen stand first, in the order they were chosen in. */
   const listed = () => {
-    if (!query().trim()) return all().slice(0, LISTED)
-    return [...all().filter(has), ...all().filter((p) => !has(p) && matches(p, query()))].slice(0, LISTED)
+    const first = chosen().flatMap((to) => all().find((p) => p.to === to) ?? [])
+    const rest = all().filter((p) => !has(p) && (!query().trim() || matches(p, query())))
+    return [...first, ...rest].slice(0, LISTED)
   }
   const from = () => conversation(m?.conversation ?? null)
   const secret = () => !!from() && from()?.kind !== 'open'
@@ -77,7 +81,7 @@ export function ForwardPage() {
         120_000,
       )
       if (failed.length === 0) {
-        iii.ui.toast('Forwarded', 'success')
+        void told()
         page.pop()
         return
       }
@@ -88,16 +92,29 @@ export function ForwardPage() {
     })
     setBusy(false)
   }
+  /** Where it went, with the way there when it is one place. */
+  const told = async () => {
+    const to = chosen().flatMap((one) => all().find((p) => p.to === one) ?? [])
+    const names = to.map((p) => (p.person || p.kind === 'direct' ? p.title : `#${p.title}`))
+    const words = `Forwarded to ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}`
+    if (to.length > 1) iii.ui.toast(words, 'success')
+    else if (await iii.ui.toast(words, { action: 'Open', kind: 'success' })) {
+      const there = conversation(to[0].to)
+      if (there) openConversation(there.id)
+      else if (to[0].person && (await openWith([to[0].person.name]))) iii.nav.popToRoot()
+    }
+  }
   /** Where it was said first, for who passes on what was passed on. */
   const where = () => {
-    if (m?.forward) return m.forward.title === null ? 'from a private conversation' : `from ${m.forward.title}`
+    if (m?.forward) return fromOf(m.forward)
     const c = from()
-    if (!c || c.kind === 'direct') return 'from a private conversation'
+    if (!c) return 'from a private conversation'
+    if (c.kind === 'direct') return 'in a direct message'
     return c.kind === 'open' ? `from #${c.title}` : `from #${c.title}, private`
   }
   const words = () => {
     if (!m) return ''
-    return (m.forward?.text ?? m.text) || m.files.map((f) => f.name).join(', ')
+    return named(m.forward?.text ?? m.text) || m.files.map((f) => f.name).join(', ')
   }
   return (
     <Page

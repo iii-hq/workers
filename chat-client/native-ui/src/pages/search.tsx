@@ -129,11 +129,15 @@ export function SearchPage() {
   const filters = createMemo(() => standing(whole(), messages.first()?.filters ?? []))
   const bareWords = createMemo(() => without(whole(), filters()))
 
+  /** One of a few words, and it is written: nothing can follow that makes it another. */
+  const isWhole = (f: Filter) => HAS.some((h) => h.filter === f.text.toLowerCase())
   // A filter that was typed becomes a chip once the next word begins.
   createEffect(
     on(messages.first, (answer) => {
       if (!answer) return
-      const typed = standing(words(), answer.filters).filter((f) => !f.problem && f.end < words().length)
+      const typed = standing(words(), answer.filters).filter(
+        (f) => !f.problem && (f.end < words().length || isWhole(f)),
+      )
       if (typed.length === 0) return
       batch(() => {
         const rest = without(words(), typed)
