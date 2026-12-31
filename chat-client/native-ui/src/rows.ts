@@ -1,5 +1,6 @@
 import type { HostFile, IconName, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
+import { plain } from '../../ui/src/plain'
 import type { Day, Message, PersonRef } from './api'
 import { literal, withLinks } from './links'
 import { firstName } from './parts'
@@ -237,7 +238,7 @@ const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : 
 function also(m: Message, { inside, title }: Around): string {
   if (!m.also || m.deleted) return ''
   if (inside) return `Also sent to ${title}`
-  return `answered in a thread: ${m.about || 'a message that was deleted'}`
+  return `answered in a thread: ${plain(m.about ?? '') || 'a message that was deleted'}`
 }
 
 export function row(m: Message, before: Message | undefined, first: boolean, around: Around): Row {

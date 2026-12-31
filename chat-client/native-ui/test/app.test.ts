@@ -443,7 +443,7 @@ describe('what a message carries', () => {
       message('a', 1, 'pinned', { pinned: ana, saved: true, reminder: 1_798_000_900_000 }),
       message('b', 2, 'Build passed', { person: ana, app: { name: 'Release notes', icon: '🚀' }, agent: true }),
       message('c', 3, 'heads *out*', { me: true }),
-      message('d', 4, 'the one from today', { also: true, thread: 'z', about: 'Which build?' }),
+      message('d', 4, 'the one from today', { also: true, thread: 'z', about: 'Which **build**?' }),
       message('e', 5, '', { also: true, thread: 'y', about: '' }),
     ]
     const { host } = await general(w)

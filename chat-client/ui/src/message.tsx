@@ -25,6 +25,7 @@ import { ForwardCard } from './forward'
 import { Smile } from './icons'
 import { barOf, labelOf, type MessageAction, type MessageActions, menuOf, type OnMessage } from './message-actions'
 import { sameDay } from './order'
+import { plain } from './plain'
 import { Previews } from './previews'
 import { Line, Text } from './rich'
 import { useScreen } from './screen'
@@ -179,7 +180,7 @@ export const MessageRow = memo(function MessageRow({
           <p className="tc-message__also">
             answered in a thread:{' '}
             <button className="tc-link" onClick={() => m.thread && openThread(m.thread, m.id)} type="button">
-              {m.about || (m.about === '' ? 'a message that was deleted' : 'open it')}
+              {plain(m.about ?? '') || (m.about === '' ? 'a message that was deleted' : 'open it')}
             </button>
           </p>
         ) : null}

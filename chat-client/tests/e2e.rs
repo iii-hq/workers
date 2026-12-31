@@ -746,6 +746,154 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
     assert_eq!(server.files_with(&star), [""; 0]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, ana, desktop, bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    for (machine, name) in [(&ana, "ana"), (&bia, "bia")] {
+        machine.join(&server, name).await;
+        machine.stage("new_person").await;
+        machine.get("chat-client::setup::create", json!({})).await;
+        machine.stage("ready").await;
+    }
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    ana.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+    let list = async |machine: &Machine, conversation: &str| {
+        let list = json!({ "conversation": conversation });
+        let page = machine.get("chat-client::message::list", list).await;
+        page["messages"].as_array().unwrap().clone()
+    };
+    let find = async |machine: &Machine, id: &Value| {
+        let all = list(machine, "#general").await;
+        all.into_iter().find(|m| m["id"] == *id)
+    };
+
+    // A program posts for Ana: everyone sees its name, and whose machine it is on.
+    let post = json!({
+        "conversation": "#general", "text": "Build **0.9.3** passed all checks.",
+        "app": { "name": "Release notes", "icon": "🚀" },
+    });
+    let build = ana.get("chat-client::message::send", post).await["message"].take();
+    bia.sees("#general", &["Build **0.9.3** passed all checks."])
+        .await;
+    let there = find(&bia, &build["id"]).await.unwrap();
+    assert_eq!(there["app"]["name"], "Release notes");
+    assert_eq!(there["person"]["name"], "ana");
+
+    // Bia pins it, Ana's other machine takes it down.
+    let pins = async |machine: &Machine| {
+        let pins = json!({ "conversation": "#general" });
+        let pins = machine.get("chat-client::conversation::pins", pins).await;
+        pins["messages"].as_array().unwrap().clone()
+    };
+    let pin = json!({ "message": build["id"] });
+    bia.get("chat-client::message::pin", pin).await;
+    until("the pin is on Ana's other machine", async || {
+        let pins = pins(&desktop).await;
+        pins.len() == 1 && pins[0]["pinned"]["name"] == "bia"
+    })
+    .await;
+    let unpin = json!({ "message": build["id"], "on": false });
+    desktop.get("chat-client::message::pin", unpin).await;
+    until("no pin is left", async || {
+        pins(&ana).await.is_empty() && pins(&bia).await.is_empty()
+    })
+    .await;
+
+    // Bia answers in the thread and in the channel. Ana reads it in the channel, and the thread is not news either.
+    let answer = json!({
+        "conversation": "#general", "thread": build["id"], "text": "Então sai hoje", "also": true,
+    });
+    let answer = bia.get("chat-client::message::send", answer).await["message"].take();
+    until("the answer stands in the channel", async || {
+        find(&desktop, &answer["id"]).await.is_some_and(|m| {
+            m["thread"] == build["id"] && m["about"] == "Build **0.9.3** passed all checks."
+        })
+    })
+    .await;
+    let threads = async |machine: &Machine| {
+        let threads = machine.get("chat-client::thread::list", json!({})).await;
+        threads["threads"][0]["message"]["replies"]["unread"].clone()
+    };
+    until("the thread is news", async || threads(&desktop).await == 1).await;
+    let seq = find(&ana, &answer["id"]).await.unwrap()["seq"].clone();
+    let read = json!({ "conversation": "#general", "seq": seq });
+    ana.get("chat-client::conversation::read", read).await;
+    until("it was read on both machines", async || {
+        threads(&ana).await == 0 && threads(&desktop).await == 0
+    })
+    .await;
+
+    // What Ana keeps in a private channel is not Bia's to open, link or no link.
+    let private = json!({ "name": "contas", "private": true });
+    ana.get("chat-client::conversation::create", private).await;
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    let file = json!({
+        "conversation": "#contas", "name": "numeros.csv", "mime": "text/csv",
+        "data": base64.encode("mes;total\njan;12"),
+    });
+    let file = ana.get("chat-client::file::add", file).await["file"].take();
+    let send = json!({ "conversation": "#contas", "text": "Os números de janeiro", "files": [file["id"]] });
+    let secret = ana.get("chat-client::message::send", send).await["message"].take();
+    assert_eq!(secret["sending"], Value::Null, "{secret:#}");
+    assert_eq!(server.files_with("Os números de janeiro"), [""; 0]);
+    let link = json!({ "message": secret["id"] });
+    until("the link opens on Ana's other machine", async || {
+        let link = desktop.ask("chat-client::message::link", link.clone());
+        link.await.is_ok_and(|to| to["title"] == "#contas")
+    })
+    .await;
+    let asked = bia.ask("chat-client::message::link", link).await;
+    let refused = asked.unwrap_err().to_string();
+    assert!(refused.contains("not in your chat"), "{refused}");
+
+    // She passes it on to everyone only after she was warned. It goes with its file, and does not say where it was.
+    let mut on = json!({ "message": secret["id"], "to": ["#general"], "note": "Para todos" });
+    let asked = ana.ask("chat-client::message::forward", on.clone()).await;
+    let refused = asked.unwrap_err().to_string();
+    assert!(refused.contains("Everyone on the team"), "{refused}");
+    on["anyway"] = json!(true);
+    on["id"] = json!("7b0f6a52-90a9-4a11-9d3e-0d9f6f1c2b3a");
+    for _ in 0..2 {
+        let done = desktop.get("chat-client::message::forward", on.clone());
+        assert_eq!(done.await["failed"], json!([]));
+    }
+    until("it is there for Bia", async || {
+        let last = list(&bia, "#general").await.pop().unwrap();
+        last["forward"]["text"] == "Os números de janeiro"
+    })
+    .await;
+    let all = list(&bia, "#general").await;
+    let passed: Vec<_> = all.iter().filter(|m| !m["forward"].is_null()).collect();
+    assert_eq!(passed.len(), 1, "asked twice, sent once");
+    let forward = &passed[0]["forward"];
+    assert_eq!(forward["note"], "Para todos");
+    assert_eq!(forward["title"], Value::Null, "{forward:#}");
+    assert_eq!(forward["can_open"], false);
+    // Not even the id of the channel it is from: it would tell who tries.
+    let from = secret["conversation"].as_str().unwrap();
+    assert_eq!(bia.files_with(from), [""; 0]);
+    let get = json!({ "message": passed[0]["id"], "file": passed[0]["files"][0]["id"], "part": 0 });
+    let part = bia.get("chat-client::file::get", get).await;
+    let data = base64.decode(part["data"].as_str().unwrap()).unwrap();
+    assert_eq!(data, b"mes;total\njan;12");
+
+    // Bia quotes it, with a link that opens for Ana.
+    let quote = json!({ "message": passed[0]["id"] });
+    let quote = bia.get("chat-client::message::quote", quote).await;
+    let text = quote["text"].as_str().unwrap();
+    assert!(text.starts_with("> Os números de janeiro\nhttp"), "{text}");
+}
+
 /// Without a computer of its own, the team's chat can be on the machine of one of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_works_at_the_server_chats_from_it_once_that_is_turned_on() {
