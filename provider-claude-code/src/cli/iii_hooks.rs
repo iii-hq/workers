@@ -141,6 +141,8 @@ impl Known {
         let written = crate::cli::rules::write_atomic_private(&self.file, &text);
         if let Err(error) = &written {
             tracing::warn!(%error, "what the harness said of the chats' hooks could not be kept for the hook command");
+            // What stands there may let a chat go on that has to ask by now.
+            let _ = std::fs::remove_file(&self.file);
         }
         self.unwritten.store(written.is_err(), Ordering::SeqCst);
     }
@@ -381,7 +383,7 @@ impl Worker {
         // Where no hook has to agree, nobody waits for a harness that restarts.
         let waits = event[WAITS] == true && last.is_some();
         let back_by = if waits { now + BACK } else { now };
-        let agreed = last == Some(UNREACHABLE);
+        let agreed = waits && last == Some(UNREACHABLE);
         let report = self.report(request, now + timeout, back_by, agreed);
         let answer = tokio::select! {
             biased;
@@ -409,8 +411,9 @@ impl Worker {
     /// What the harness says of the call in `request`; `None` from a harness
     /// that runs and is older than the question. The engine says "not found"
     /// of a harness that is stopped, or still starting, just as well.
-    /// While it is away it is asked again until `back_by`, and a moment longer
-    /// until it is complete.
+    /// While it is away it is asked again until `back_by`. Where a hook had to
+    /// agree (`agreed`) and it names none now, a moment longer: it may just be
+    /// back, and the hook not yet.
     async fn report(
         &self,
         request: Value,
@@ -418,19 +421,13 @@ impl Worker {
         back_by: Instant,
         agreed: bool,
     ) -> anyhow::Result<Option<Value>> {
-        let (mut gone, mut hooks_by) = (false, None);
+        let mut hooks_by = None;
         loop {
             let said = self.report_once(&request, until).await;
             let again = match &said {
-                Err(error) if away(error) => {
-                    gone = true;
-                    Instant::now() + AGAIN < back_by
-                }
+                Err(error) if away(error) => Instant::now() + AGAIN < back_by,
                 Ok(Some(answer))
-                    if gone
-                        && agreed
-                        && answer["must_answer"] != true
-                        && answer["decision"] != "deny" =>
+                    if agreed && answer["must_answer"] != true && answer["decision"] != "deny" =>
                 {
                     let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
                     Instant::now() + AGAIN < by

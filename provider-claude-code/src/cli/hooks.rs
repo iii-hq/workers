@@ -149,18 +149,19 @@ pub const TURNED_OFF: &str =
 /// the folder's settings say (`disableAllHooks`): these settings come before
 /// theirs. Not when the person turned hooks off in their own settings, in
 /// Claude Code's folder `config_dir`: `false` here would run every other hook
-/// too, so theirs count as Claude Code reads them. Answers whether hooks are
-/// off for that.
-pub fn keep_on(settings: &mut Value, config_dir: &Path, cwd: &Path) -> bool {
+/// too, so theirs count as Claude Code reads them, with its `args`. Answers
+/// whether hooks are off for that.
+pub fn keep_on(settings: &mut Value, config_dir: &Path, cwd: &Path, args: &[String]) -> bool {
     if settings["hooks"].is_null() {
         return false;
     }
-    let off = |file: &Path| {
-        let read = std::fs::read(file).ok()?;
+    let off = |source: &str, file: &Path| {
+        let read =
+            crate::cli::settings::reads(args, source).then(|| std::fs::read(file).ok())??;
         let read: Value = serde_json::from_slice(&read).ok()?;
         read["disableAllHooks"].as_bool()
     };
-    if off(&config_dir.join("settings.json")) != Some(true) {
+    if off("user", &config_dir.join("settings.json")) != Some(true) {
         settings["disableAllHooks"] = json!(false);
         return false;
     }
@@ -169,8 +170,8 @@ pub fn keep_on(settings: &mut Value, config_dir: &Path, cwd: &Path) -> bool {
     // folder itself (tried with 2.1.358).
     let local = crate::cli::check::local_folders(cwd);
     let local = local.last().map_or(cwd, |folder| folder.as_path());
-    let folders = off(&local.join(".claude/settings.local.json"));
-    folders.or_else(|| off(&cwd.join(".claude/settings.json"))) != Some(false)
+    let folders = off("local", &local.join(".claude/settings.local.json"));
+    folders.or_else(|| off("project", &cwd.join(".claude/settings.json"))) != Some(false)
 }
 
 /// Writes a settings file, readable by its owner only, also when somebody
@@ -779,7 +780,7 @@ mod tests {
             }
             let mut settings = with_hooks();
             let case = format!("{person:?} {folder:?} {local:?}");
-            assert_eq!(keep_on(&mut settings, &config, &cwd), off, "{case}");
+            assert_eq!(keep_on(&mut settings, &config, &cwd, &[]), off, "{case}");
             assert_eq!(settings["disableAllHooks"] == false, kept_on, "{case}");
         }
         // In a worktree the local file is the main checkout's.
@@ -795,12 +796,23 @@ mod tests {
             std::fs::write(file, json!({ "disableAllHooks": off }).to_string()).unwrap();
         };
         says(config.join("settings.json"), true);
-        assert!(keep_on(&mut with_hooks(), &config, &tree));
+        assert!(keep_on(&mut with_hooks(), &config, &tree, &[]));
         says(main.join(".claude/settings.local.json"), false);
-        assert!(!keep_on(&mut with_hooks(), &config, &tree));
+        assert!(!keep_on(&mut with_hooks(), &config, &tree, &[]));
+        // A file that Claude Code is told not to read says nothing.
+        for (sources, off) in [("user", true), ("user,local", false), ("local", false)] {
+            let args = ["--setting-sources".to_string(), sources.to_string()];
+            let kept = keep_on(&mut with_hooks(), &config, &tree, &args);
+            assert_eq!(kept, off, "{sources}");
+        }
         // Without the worker's hooks there is nothing to keep on.
         let mut none = settings(Path::new("/w"), None, None, None);
-        assert!(!keep_on(&mut none, Path::new("/none"), Path::new("/none")));
+        assert!(!keep_on(
+            &mut none,
+            Path::new("/none"),
+            Path::new("/none"),
+            &[]
+        ));
         assert!(none.get("disableAllHooks").is_none());
     }
 

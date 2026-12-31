@@ -80,7 +80,7 @@ impl World {
 /// `project` or `local`) with these `harness.claude_args`: the last
 /// `--setting-sources` counts, and `--restricted` leaves all of them out
 /// (2.1.358).
-fn reads(claude_args: &[String], source: &str) -> bool {
+pub(crate) fn reads(claude_args: &[String], source: &str) -> bool {
     const FLAG: &str = "--setting-sources";
     let mut chosen = None;
     let mut args = claude_args.iter();
@@ -189,7 +189,9 @@ impl Worker {
         let mut off = false;
         if let Some((folder, cwd)) = self.with(id, |s| (s.config_dir.clone(), s.cwd.clone())) {
             let config = self.config.on(folder.as_deref());
-            off = hooks::keep_on(&mut settings, &config.config_dir, Path::new(&cwd));
+            // A delegated one reads all of them (`delegated::args`).
+            let args: &[String] = if delegated { &[] } else { &config.claude_args };
+            off = hooks::keep_on(&mut settings, &config.config_dir, Path::new(&cwd), args);
         } else {
             // A deleted one, whose folder nothing knows any more: as its file
             // had it.
