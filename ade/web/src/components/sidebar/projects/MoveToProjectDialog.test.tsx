@@ -47,11 +47,13 @@ let root: Root
 let host: HTMLElement
 let failure: string | null
 let setFolder: (path: string) => void
+let setStatus: (status: Conversation['status']) => void
 let dispose: (() => void) | undefined
 
 function List({ initial, shell }: { initial: Conversation; shell: boolean }) {
   const [record, set] = useState(initial)
   setFolder = (workingDir) => set((c) => ({ ...c, workingDir }))
+  setStatus = (status) => set((c) => ({ ...c, status }))
   failure = useListFailure()
   const moves = useProjectMoves({
     chats: [record],
@@ -207,6 +209,35 @@ it('leaves the folder alone when the chat moves on during an undo', async () => 
   expect(calls).not.toContain('change /old')
 })
 
+it('moves nothing when a turn starts while the folder is checked', async () => {
+  await open()
+  await click(box())
+  check.mockImplementationOnce(async (path: string) => {
+    calls.push(`check ${path}`)
+    act(() => setStatus('working'))
+    return { ok: true, path }
+  })
+  await choose()
+  expect(calls).not.toContain('move new')
+  expect(calls.some((call) => call.startsWith('change'))).toBe(false)
+  expect(dialog()?.querySelector('[role=alert]')?.textContent).toBe(
+    'The chat is working, so its folder stays.',
+  )
+})
+
+it('gives only the project back when the undo comes while a turn runs', async () => {
+  await open()
+  await click(box())
+  await choose()
+  await act(async () => setStatus('working'))
+  calls.length = 0
+  await undo()
+  expect(calls).toEqual(['move old'])
+  expect(failure).toBe(
+    'Project restored. Folder unchanged: The chat is working, so its folder stays.',
+  )
+})
+
 it('moves without changing a folder inside the second root', async () => {
   await open({ workingDir: '/second/sub' })
   await click(box())
@@ -254,7 +285,9 @@ it.each([
   { sessionMetadata: { read_only: true } },
   { sessionMetadata: { held_to_folder: {} } },
   { harness: 'unlisted' },
-])('hides the checkbox for %o', async (extra) => {
+  { status: 'working' },
+  { status: 'working', started: false },
+] as Partial<Conversation>[])('hides the checkbox for %o', async (extra) => {
   await open(extra)
   expect(dialog()).toBeTruthy()
   expect(box()).toBeNull()

@@ -10,6 +10,9 @@ import { getSession } from '@/lib/sessions/api'
 import { validateWorkspaceDir } from '@/lib/working-dir'
 import type { Conversation } from '@/types/chat'
 
+/** What a move says when the folder has to wait for the turn. */
+export const FOLDER_WAITS = 'The chat is working, so its folder stays.'
+
 const held = (meta?: Record<string, unknown>) =>
   meta?.read_only === true || Object.hasOwn(meta ?? {}, 'held_to_folder')
 
@@ -18,11 +21,13 @@ export function canChangeProjectFolder(
   harnesses: HarnessCatalog,
 ): boolean {
   const metadata = chat?.sessionMetadata
+  // Locked while a turn runs, like the folder picker. One that waits for an
+  // approval runs too.
+  if (chat?.status === 'working') return false
   if (!chat?.workingDir || held(metadata)) return false
   if (
     chat.draft ||
     (chat.started === false &&
-      chat.status !== 'working' &&
       !metadata?.external_source &&
       chat.messages.every((message) => message.role === 'system'))
   )
@@ -42,6 +47,7 @@ export async function checkedFolder(
   chat: Conversation | undefined,
   now: string,
 ) {
+  if (chat?.status === 'working') throw new Error(FOLDER_WAITS)
   if (!chat || !canChangeProjectFolder(chat, getHarnessCatalog()))
     throw new Error("This chat can't change folders.")
   const result = await validateWorkspaceDir(folder)

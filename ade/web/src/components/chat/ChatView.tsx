@@ -1212,6 +1212,9 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  // Until the turn has really ended, a stopped one too: it works in the folder
+  // it began in.
+  const turnRunning = isStreaming || serverWorking
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -4467,12 +4470,16 @@ export function ChatView({
     () =>
       onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {
         if (!workingDirEnabled || sessionId !== conversation.id) return false
-        if (from && (!canMoveFolder || workingDirRef.current !== from))
+        // Asked by a move or its undo: a turn may have started since.
+        if (
+          from &&
+          (!canMoveFolder || turnRunning || workingDirRef.current !== from)
+        )
           return false
         handleWorkingDirChange(path)
         return true
       }),
-    [conversation.id, handleWorkingDirChange, workingDirEnabled, canMoveFolder],
+    [conversation.id, handleWorkingDirChange, workingDirEnabled, canMoveFolder, turnRunning],
   )
 
   /* Same shape as the working-directory request above: the page asks, the

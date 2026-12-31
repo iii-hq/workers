@@ -8,7 +8,11 @@ import {
 import { errText } from '@/lib/errors'
 import type { HarnessCatalog } from '@/lib/harnesses'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
-import { canChangeProjectFolder, checkedFolder } from '@/lib/project-folder'
+import {
+  canChangeProjectFolder,
+  checkedFolder,
+  FOLDER_WAITS,
+} from '@/lib/project-folder'
 import { offerUndo } from '@/lib/undo-offers'
 import { requestFolderOnOpen } from '@/lib/working-directory-request'
 import type { Conversation } from '@/types/chat'
@@ -121,6 +125,8 @@ export function useProjectMoves({
           } catch (error) {
             return { error: errText(error) }
           }
+          // A turn may have started while the folder was checked.
+          if (chatOf(id)?.status === 'working') return { error: FOLDER_WAITS }
           if (
             !isLast() ||
             of(id) !== from ||
