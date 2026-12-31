@@ -24,7 +24,15 @@ export function toldOf(ticket: Ticket | null, whole = true): Told | null {
   if (!ticket) return null
   const { id, key, title, status, assignee, deleted_at } = ticket
   const criteria = ticket.criteria.map((c) => ({ id: c.id, text: c.text, met: c.met }))
-  return { id, key, title, status, assignee: assignee ?? null, criteria: whole ? criteria : null, deleted: !!deleted_at }
+  return {
+    id,
+    key,
+    title,
+    status,
+    assignee: assignee ?? null,
+    criteria: whole ? criteria : null,
+    deleted: !!deleted_at,
+  }
 }
 
 /** Of the answer of `ticket::create` or `ticket::move`; a compact one has no criteria. */

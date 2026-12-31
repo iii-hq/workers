@@ -26,7 +26,16 @@ const FOLDS = [
   ['past the most calls of one, another begins', [FILE], Array.from({ length: 201 }, () => put())],
 ]
 
-const at = (more) => ({ height: 300, since: 10_000, wants: 420, most: 480, held: false, told: false, now: 11_000, ...more })
+const at = (more) => ({
+  height: 300,
+  since: 10_000,
+  wants: 420,
+  most: 480,
+  held: false,
+  told: false,
+  now: 11_000,
+  ...more,
+})
 
 /** [name, asked] */
 const HEIGHTS = [
@@ -80,10 +89,16 @@ const DESCRIPTORS = [
   ['an app and what it draws in the Chat', { v: 1, catalog: 10, app: true, messages: 1 }],
   ['no app: its messages', { v: 1, catalog: 10, app: false, messages: 1 }],
   ['a newer app is there, and says so', { v: 1, catalog: 11, app: true, messages: 1 }],
-  ['a newer one in the place of a built-in: that one stays', { v: 2, replaces: 'storage', catalog: 11, app: true, messages: 1 }],
+  [
+    'a newer one in the place of a built-in: that one stays',
+    { v: 2, replaces: 'storage', catalog: 11, app: true, messages: 1 },
+  ],
   ['and with no messages there is nothing of it', { v: 2, replaces: 'storage', catalog: 11, app: true, messages: 0 }],
   ['one the host can draw is there', { v: 2, replaces: 'storage', catalog: 10, app: true, messages: 1 }],
-  ['a newer one in the place of what the host has not', { v: 2, replaces: 'ledger', catalog: 11, app: true, messages: 1 }],
+  [
+    'a newer one in the place of what the host has not',
+    { v: 2, replaces: 'ledger', catalog: 11, app: true, messages: 1 },
+  ],
   ['v 2 that replaces nothing', { v: 2, catalog: 11, app: true, messages: 1 }],
   ['v 1 replaces nothing, whatever it says', { v: 1, replaces: 'storage', catalog: 11, app: true, messages: 1 }],
   ['a replaces that is no key', { v: 2, replaces: 7, catalog: 10, app: true, messages: 1 }],
@@ -91,8 +106,18 @@ const DESCRIPTORS = [
 ]
 
 export const messageVectors = () => ({
-  descriptors: DESCRIPTORS.map(([name, descriptor]) => ({ name, ...HOST, descriptor, has: descriptorHas(descriptor, HOST) })),
-  folds: FOLDS.map(([name, declarations, calls]) => ({ name, declarations, calls, messages: foldMessages(declarations, calls) })),
+  descriptors: DESCRIPTORS.map(([name, descriptor]) => ({
+    name,
+    ...HOST,
+    descriptor,
+    has: descriptorHas(descriptor, HOST),
+  })),
+  folds: FOLDS.map(([name, declarations, calls]) => ({
+    name,
+    declarations,
+    calls,
+    messages: foldMessages(declarations, calls),
+  })),
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
   pips: PIPS.map(([name, done, all]) => ({ name, done, all, most: 12, is: pipSquares(done, all, 12) })),

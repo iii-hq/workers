@@ -133,9 +133,7 @@ function One(props: { told: Schedule; width: number }) {
           </Text>
         </Column>
         <Show when={line()}>
-          {(l) => (
-            <Crew label="Its runs" items={l().items} axis={l().axis} size={l().axis ? 20 : 24} testTag="runs" />
-          )}
+          {(l) => <Crew label="Its runs" items={l().items} axis={l().axis} size={l().axis ? 20 : 24} testTag="runs" />}
         </Show>
       </Column>
     </Band>

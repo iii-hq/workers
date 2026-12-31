@@ -48,7 +48,8 @@ describe('what was put', () => {
     )
     expect(uriOf('b', 'notes.')).toBe('iii://storage/b/notes%2E')
     expect(placeOf(uriOf('b', 'a/ç/%2F.txt'))).toEqual({ bucket: 'b', key: 'a/ç/%2F.txt' })
-    for (const bad of ['iii://kanban/KAN-1', 'iii://storage/b', 'iii://storage/b/%zz', 7]) expect(placeOf(bad)).toBeNull()
+    for (const bad of ['iii://kanban/KAN-1', 'iii://storage/b', 'iii://storage/b/%zz', 7])
+      expect(placeOf(bad)).toBeNull()
   })
 
   it('is a picture or a video by its type, else by its name', () => {

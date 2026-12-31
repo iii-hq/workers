@@ -15,9 +15,9 @@ import {
   Column,
   createMemo,
   createSignal,
+  Divider,
   defineApp,
   defineMessage,
-  Divider,
   For,
   Head,
   iii,
@@ -83,7 +83,7 @@ function Value(props: { cell: Cell; veiled: boolean; personal: boolean; lines?: 
       tone={veiled() || props.cell === null ? 'faint' : 'default'}
       still={props.personal && props.cell ? HIDDEN : undefined}
     >
-      {veiled() ? HIDDEN : (props.cell || '–')}
+      {veiled() ? HIDDEN : props.cell || '–'}
     </Text>
   )
 }
@@ -150,9 +150,7 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
                       <Column gap={0}>
                         <Divider />
                         <Row gap={14} padding={[8, 0]}>
-                          <For each={seen()}>
-                            {(i) => cell(row, i, { end: a().columns[i].number })}
-                          </For>
+                          <For each={seen()}>{(i) => cell(row, i, { end: a().columns[i].number })}</For>
                         </Row>
                       </Column>
                     )}

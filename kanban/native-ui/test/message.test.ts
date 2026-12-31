@@ -1,4 +1,5 @@
 /** What the Chat shows for tickets that were made or moved: from what the calls said, then from the board. */
+import type { JsonValue } from '@iii-dev/native-ui'
 import { createTestHost, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, inject, it } from 'vitest'
 import { placesOf, words } from '../src/told'
@@ -18,7 +19,7 @@ const CRITERIA = ['Card number checked', 'Balance on the receipt', 'Works on a p
   met: i === 0,
 }))
 
-const ticket = (n: number, status: string, more: object = {}) => ({
+const ticket = (n: number, status: string, more: Record<string, JsonValue> = {}) => ({
   id: `id-${n}`,
   key: `ACME-${n}`,
   title: n === 23 ? 'Gift cards at checkout' : `Ticket ${n}`,
@@ -32,7 +33,7 @@ const ticket = (n: number, status: string, more: object = {}) => ({
   ...more,
 })
 
-const call = (fn: 'create' | 'move', output: unknown) => ({ fn: `kanban::ticket::${fn}`, input: {}, output })
+const call = (fn: 'create' | 'move', output: JsonValue) => ({ fn: `kanban::ticket::${fn}`, input: {}, output })
 
 type Asked = [string, Record<string, unknown>]
 
@@ -133,7 +134,7 @@ describe('a ticket', () => {
     const { h, asked, set } = await chat(ticket(23, 'todo'))
     await h.mountMessage('ticket', [call('create', ticket(23, 'todo'))])
     const before = asked.length
-    const heard = (t: object) =>
+    const heard = (t: JsonValue) =>
       h.emitObserved('kanban::on-change', { event: 'ticket.moved', ticket: t, activity: null, comment: null })
     await heard(ticket(9, 'done'))
     expect(asked.length).toBe(before)

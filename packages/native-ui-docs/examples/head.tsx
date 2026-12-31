@@ -3,7 +3,18 @@
  * a name: the worker's glyph and name, the thing's own name as a link, and
  * one small control.
  */
-import { Button, Column, createSignal, defineApp, defineMessage, Head, iii, Page, Text, useMessage } from '@iii-dev/native-ui'
+import {
+  Button,
+  Column,
+  createSignal,
+  defineApp,
+  defineMessage,
+  Head,
+  iii,
+  Page,
+  Text,
+  useMessage,
+} from '@iii-dev/native-ui'
 
 const order = defineMessage({
   id: 'order',
