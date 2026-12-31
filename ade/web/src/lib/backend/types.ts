@@ -342,6 +342,12 @@ export interface QueuedMessagePreview {
   /** Held because the agent did not say whether it took it: only the person sends it
    *  again. */
   unconfirmed?: boolean
+  /** What its own turn runs on. Absent when it joins another, and when its harness picks. */
+  model?: ModelId
+  /** The effort it names; `null` for a command, which has none. */
+  effort?: string | null
+  /** `model` and `effort` are the conversation's: another pick changes them. */
+  follows?: boolean
 }
 
 /** What became of a queued message that was sent at once (`harness::send_queued`). */
@@ -387,12 +393,16 @@ export interface ResumeState {
   passing: boolean
 }
 
-export interface ResumeOptions {
-  turnId: string | null
-  /** What was picked in the composer; absent leaves the last turn's. */
+/** What was picked in the composer. */
+export interface PickedModel {
   model?: ModelId
   thinkingLevel?: ChatStreamOptions['thinkingLevel']
   speed?: ChatStreamOptions['speed']
+}
+
+/** With nothing picked it goes on as the last turn did. */
+export interface ResumeOptions extends PickedModel {
+  turnId: string | null
 }
 
 export interface ChatBackend {
@@ -536,6 +546,15 @@ export interface ChatBackend {
     held: boolean,
     editor?: string,
   ): Promise<boolean>
+  /**
+   * Put what the person picked since into the waiting messages that follow the
+   * conversation's model (`harness::repick_queued`). Resolves to how many changed; rejects
+   * when it is refused, and then none did.
+   */
+  repickQueued?(
+    sessionId: string,
+    picked: PickedModel & { harness?: string },
+  ): Promise<number>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves

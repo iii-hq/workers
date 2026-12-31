@@ -17,6 +17,7 @@
  * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
  * | `sendQueued`     | `harness::send_queued`      | no Queue or Steer setting; a waiting message can only be moved to the front |
  * | `holdQueued`     | `harness::hold_queued`      | a queued message is taken out of the queue while it is edited |
+ * | `repickQueued`   | `harness::repick_queued`    | a queued message keeps the model it was sent with |
  * | `resume`         | `harness::resume`           | no Resume in the send button; held messages keep theirs |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
@@ -72,6 +73,8 @@ export interface ChatCapabilities {
   sendQueued: boolean
   /** `harness::hold_queued`: a queued message stays in the queue while it is edited. */
   holdQueued: boolean
+  /** `harness::repick_queued`: a queued message runs on the model picked since. */
+  repickQueued: boolean
   /** `harness::resume`: a chat that stopped can go on, in every harness. */
   resume: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -139,6 +142,7 @@ export const CAPABILITY_FUNCTIONS = {
   stopAndHold: 'harness::stop_and_hold',
   sendQueued: 'harness::send_queued',
   holdQueued: 'harness::hold_queued',
+  repickQueued: 'harness::repick_queued',
   resume: 'harness::resume',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
@@ -163,6 +167,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   stopAndHold: false,
   sendQueued: false,
   holdQueued: false,
+  repickQueued: false,
   resume: false,
   harnessRetry: false,
   tmuxAccounts: false,
@@ -258,6 +263,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
     sendQueued: ids.has(CAPABILITY_FUNCTIONS.sendQueued),
     holdQueued: ids.has(CAPABILITY_FUNCTIONS.holdQueued),
+    repickQueued: ids.has(CAPABILITY_FUNCTIONS.repickQueued),
     resume: ids.has(CAPABILITY_FUNCTIONS.resume),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
