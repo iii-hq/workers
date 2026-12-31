@@ -56,7 +56,7 @@ export function SetStatus({
         onClose={() => setPicking(false)}
         purpose="status"
         says={(words) => `Your status goes away ${words}.`}
-        title="Clear status"
+        title="Clear after"
       />
     )
   }
@@ -118,6 +118,7 @@ export function SetStatus({
             id={id}
             onChange={(label) => (label === PICK ? setPicking(true) : setAfter(label))}
             options={options.map((label) => ({ value: label, label }))}
+            sheetTitle="Clear after"
             value={after}
           />
         )}

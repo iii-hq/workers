@@ -230,6 +230,8 @@
   gap: 8px;
 }
 [data-iii-ui="chat-client"] .tc-status__emoji {
+  display: inline-grid;
+  place-items: center;
   width: 36px;
   height: 36px;
   padding: 0;
@@ -239,6 +241,15 @@
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+}
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-status {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  [data-iii-ui="chat-client"] .tc-status__emoji {
+    width: 44px;
+    height: 44px;
+  }
 }
 [data-iii-ui="chat-client"] .tc-suggest {
   margin: -6px -8px 0;

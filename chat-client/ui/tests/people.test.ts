@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation, Person, Prefs } from '../src/api'
+import { twelveHours } from '../src/clock'
 import { inCommon, keywordsIn, overNight, pausedWords, presence, quietOf, withDay } from '../src/people'
 
 const person = (display_name: string, more: Partial<Person> = {}): Person => ({
@@ -217,6 +218,14 @@ describe('the page', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(model.state.prefs?.level).toBe('nothing')
   })
+})
+
+it('times are written as the person chose, else as the browser does', () => {
+  // The console says `system` for who never chose; it is not empty.
+  expect(twelveHours('system', true)).toBe(true)
+  expect(twelveHours('system', false)).toBe(false)
+  expect(twelveHours('24h', true)).toBe(false)
+  expect(twelveHours('12h', false)).toBe(true)
 })
 
 it('a notice is heard in one tab, and many at once are one sound', async () => {

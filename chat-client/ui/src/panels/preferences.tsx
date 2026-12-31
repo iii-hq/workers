@@ -90,6 +90,7 @@ function Settings({ prefs }: { prefs: Prefs }) {
           aria-label="Notify me about"
           onChange={(value) => void level.keep({ level: value })}
           options={LEVELS}
+          sheetTitle="Notify me about"
           value={prefs.level}
         />
         {level.wrong}
@@ -127,7 +128,9 @@ function Settings({ prefs }: { prefs: Prefs }) {
         </SettingsList>
         {rest.wrong}
       </div>
-      <p className="tc-panel__faint tc-small">{SERVER_SEES}</p>
+      <div>
+        <p className="tc-panel__faint tc-small">{SERVER_SEES}</p>
+      </div>
     </>
   )
 }

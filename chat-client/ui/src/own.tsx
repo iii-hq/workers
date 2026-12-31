@@ -49,6 +49,9 @@ export function useAbout(person: Person | undefined): AboutPerson | null {
   return name ? about : null
 }
 
+/** Closer to the window's edge the menu would turn to the row's other end. The kit takes it, its types do not say so. */
+const INSET = { alignOffset: 4 }
+
 export function OwnRow({ me }: { me: Person }) {
   const { model, status, show, act } = useScreen()
   const away = useChat(model, (s) => s.prefs?.away ?? false)
@@ -77,7 +80,7 @@ export function OwnRow({ me }: { me: Person }) {
             trailing={me.status && paused ? <Moon aria-label={paused} size={16} /> : null}
           />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="tc-menu" side="top">
+        <DropdownMenuContent align="start" className="tc-menu" side="top" {...INSET}>
           {me.paused ? (
             <DropdownMenuItem onClick={() => void act(() => pause(0))}>
               <Bell size={16} /> Resume notifications
