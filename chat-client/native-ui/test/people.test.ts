@@ -41,7 +41,8 @@ describe('who is named', () => {
     ])
     expect(await words('@channel and @here', '@Ana Souzada', '@nobody')).toEqual([
       '**@channel** and **@here**',
-      `${ANA} Souzada`,
+      // Nor does the worker take it for one of them.
+      '@Ana Souzada',
       '@nobody',
     ])
   })

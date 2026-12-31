@@ -374,7 +374,12 @@ export async function open(
         return { messages: w.messages.filter((m) => m.conversation === p.conversation && m.pinned) }
       }),
       does('message::pin'),
-      does('message::forward', () => ({ sent: [], failed: w.unsent })),
+      does('message::forward', (p) => ({
+        sent: (p.to as string[])
+          .filter((to) => !w.unsent.some((f) => f.to === to))
+          .map((to) => ({ to, conversation: to })),
+        failed: w.unsent,
+      })),
       does('conversation::read'),
       does('thread::read'),
       does('machine::seen'),

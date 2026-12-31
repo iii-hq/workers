@@ -1,14 +1,13 @@
 /**
  * What the person writes, beside the conversations: their drafts, which are the same on all their machines, what goes
- * out later, and the emoji of the team. The worker has it. Only words that it did not take are kept on the device,
- * until it does.
+ * out later, and the emoji of the team. The worker has it. Only words that it does not have are kept on the device.
  */
 import { createSignal } from '@iii-dev/native-ui'
 import { DraftSync } from '../../ui/src/draft-sync'
 import { oneAtATime } from '../../ui/src/reads'
 import type { Command, DraftItem, Place, Scheduled, TeamEmoji } from './api'
 import { call, hear, inside, touches } from './api'
-import { forgetKept, joined, keep, leftOver } from './kept'
+import { drop, forgetKept, keep, leftOver } from './kept'
 import { status } from './state'
 import { place } from './when'
 
@@ -23,22 +22,17 @@ const [texts, setTexts] = createSignal<ReadonlyMap<string, string>>(new Map())
 export const textIn = (key: string) => texts().get(key) ?? ''
 const put = (key: string, text: string) => setTexts((all) => new Map(all).set(key, text))
 
-/** What was typed here so long ago gives way to what another machine wrote since. */
-const TYPING = 60_000
-/** When the person last typed in a field here. */
-const typed = new Map<string, number>()
-
-/** Another machine wrote it. What is being typed here stays, unless it goes on there. */
-function follow(key: string, text: string) {
-  const isTyping = Date.now() - (typed.get(key) ?? 0) < TYPING
-  if (!isTyping || text.startsWith(textIn(key))) put(key, text)
+/** What another machine's words did not replace here is only here, as long as they are the worker's. */
+function saved(key: string) {
+  const at = begun().find((d) => keyOf(d) === key)
+  if (at && drafts.isApart(key)) keep(at, textIn(key))
+  else drop(key)
 }
 
-export const drafts = new DraftSync({ text: textIn, put: follow })
+export const drafts: DraftSync = new DraftSync({ text: textIn, put, saved })
 drafts.saves(async (draft) => {
   try {
     await call('draft::set', draft)
-    keep(draft, null)
   } catch (error) {
     keep(draft, draft.text)
     throw error
@@ -47,7 +41,6 @@ drafts.saves(async (draft) => {
 
 /** The person wrote it here. */
 export function write(key: string, text: string) {
-  typed.set(key, Date.now())
   put(key, text)
   drafts.changed(key)
 }
@@ -71,7 +64,6 @@ export function forgetWriting() {
   turn += 1
   drafts.forget()
   forgetKept()
-  typed.clear()
   commands.clear()
   setTexts(new Map())
   setBegun([])
@@ -100,8 +92,8 @@ const readDrafts = beside<{ drafts: DraftItem[] }>(
     return {}
   },
   (found) => {
-    drafts.take(found.drafts, since)
     setBegun(found.drafts)
+    drafts.take(found.drafts, since)
   },
 )
 const readScheduled = beside<{ scheduled: Scheduled[] }>('schedule::list', place, (found) =>
@@ -113,25 +105,32 @@ const readEmoji = beside<{ emoji: TeamEmoji[] }>(
   (found) => setEmoji(found.emoji),
 )
 
-/** Puts back what was written before the app was closed, when nobody took it then. */
+/** Puts back what was here when the app was closed, and that the worker did not have. */
 async function putBack() {
   const team = status()?.team?.id
   if (!team || !inside(status())) return
   for (const one of await leftOver(team)) {
     const key = keyOf({ conversation: one.conversation, thread: one.thread ?? null })
-    const there = begun().find((d) => keyOf(d) === key)
+    const there = begun().find((d) => keyOf(d) === key)?.text ?? ''
     // Who is faster than this has begun something else.
-    if (typed.has(key)) continue
+    if (textIn(key) !== there) continue
     drafts.place(key, one.conversation, one.thread)
-    put(key, joined(one, there))
+    // They went on elsewhere with these words.
+    if (there.startsWith(one.text)) drop(key)
+    else {
+      put(key, one.text)
+      // Another machine wrote other words: those stay in the worker until somebody goes on here.
+      if (one.text.startsWith(there)) void drafts.save(key)
+      else drafts.known(key, there, true)
+    }
   }
 }
 
 /** Reads it all, and sends what was written while nobody took it. */
 export async function readWriting() {
   await Promise.all([readDrafts(), readScheduled(), readEmoji()])
-  await putBack()
   drafts.saveAll()
+  await putBack()
 }
 
 hear((event) => {

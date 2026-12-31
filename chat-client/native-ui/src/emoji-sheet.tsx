@@ -5,6 +5,7 @@ import {
   Column,
   createEffect,
   createList,
+  createMemo,
   createSignal,
   For,
   Image,
@@ -17,8 +18,8 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { findTeamEmoji } from '../../ui/src/emoji'
-import { askEmoji, findEmoji, groups, type Known, standing } from './emoji'
+import { type Emoji, FEW, findEmoji, findTeamEmoji } from '../../ui/src/emoji'
+import { askEmoji, known, standing } from './emoji'
 import { emojiFile } from './rows'
 import { emoji } from './writing'
 
@@ -29,7 +30,7 @@ const EIGHT = [0, 1, 2, 3, 4, 5, 6, 7]
 
 /** Eight in a line. A row is drawn from a template, which has no loop: each has its place in it. */
 type Line = { key: string } & Record<`e${number}`, string>
-const linesOf = (name: string, all: readonly Known[]): Line[] =>
+const linesOf = (name: string, all: readonly Emoji[]): Line[] =>
   all.flatMap((_, at) =>
     at % 8
       ? []
@@ -53,10 +54,13 @@ export function EmojiChoice(props: {
   void askEmoji()
   const words = () => query().trim()
   const team = () => (words() ? findTeamEmoji(emoji(), words()) : emoji())
+  const found = createMemo(() => (words() ? findEmoji(words(), known()) : []))
+  /** Those used often stand over them already. */
+  const groups = () => (known() === FEW ? FEW.groups : known().groups.slice(1))
   const list = createList<Line>({ key: 'key' })
   createEffect(() => {
     const of = groups().find((g) => g.name === group()) ?? groups()[0]
-    list.set(words() ? linesOf('found', findEmoji(words()).slice(0, FOUND)) : linesOf(of.name, of.emoji))
+    list.set(words() ? linesOf('found', found().slice(0, FOUND)) : of ? linesOf(of.name, of.emoji) : [])
   })
   return (
     <Column gap={12} padding={[0, 0, 16, 0]}>
@@ -158,7 +162,7 @@ export function EmojiChoice(props: {
       />
       <Text
         testTag="no-emoji"
-        visible={!!words() && team().length === 0 && findEmoji(words()).length === 0}
+        visible={!!words() && team().length === 0 && found().length === 0}
         role="small"
         tone="muted"
         text={`No emoji for “${words()}”`}

@@ -140,6 +140,30 @@ describe('when the chat on this machine is not running', () => {
     expect(JSON.stringify(Object.fromEntries(host.storage))).not.toContain('half a thought')
   })
 
+  test('so are words that another machine did not replace, and those stay in the worker', async () => {
+    const w = world()
+    const first = await open(w)
+    await into(first.host)
+    await type(first.host, 'said here')
+    await first.host.tick(3_000)
+    w.drafts = [{ conversation: 'general', title: 'general', kind: 'open', thread: null, text: 'said there', at: 1 }]
+    await first.say({ type: 'personal', keys: ['draft:general'] })
+    expect(first.host.prop('message', 'value')).toBe('said here')
+    const kept = Object.fromEntries(first.host.storage)
+
+    const { host, did } = await open(w, {}, {}, kept)
+    const before = did('draft::set').length
+    await into(host)
+    expect(host.prop('message', 'value')).toBe('said here')
+    await host.tick(3_000)
+    expect(did('draft::set')).toHaveLength(before)
+    // Going on with them makes them the ones of all machines.
+    await type(host, 'said here, too')
+    await host.tick(3_000)
+    expect(did('draft::set').at(-1)).toMatchObject({ text: 'said here, too' })
+    expect(JSON.stringify(Object.fromEntries(host.storage))).not.toContain('said here')
+  })
+
   test('of another team nothing is put back', async () => {
     const w = world()
     const kept = { unsaved: { team: 'team:other', kept: [{ conversation: 'general', text: 'not here', at: 1 }] } }
@@ -164,6 +188,25 @@ test('what is typed here is not replaced by another machine for a minute, unless
   expect(await after(3_000, 'Something else')).toBe('I think')
   expect(await after(3_000, 'I think we ship')).toBe('I think we ship')
   expect(await after(61_000, 'Something else')).toBe('Something else')
+})
+
+test('nobody is told that somebody writes while it may be a command', async () => {
+  const { host, did } = await open(world())
+  await into(host)
+  for (const text of ['/', '/pau', '/pause 1h']) await type(host, text)
+  expect(did('typing')).toHaveLength(0)
+  await type(host, 'hello')
+  expect(did('typing')).toHaveLength(1)
+})
+
+test('in an open channel no private one is offered, in a private one they are', async () => {
+  const { host } = await open(world())
+  await into(host)
+  await type(host, '#se')
+  expect(host.findAll('choice-secret')).toHaveLength(0)
+  await into(host, 'secret')
+  await type(host, '#se')
+  expect(host.findAll('choice-secret')).toHaveLength(1)
 })
 
 describe('marks', () => {

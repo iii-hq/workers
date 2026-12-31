@@ -20,14 +20,14 @@ import {
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
-import { MOST, matches, type Place, places } from '../../../ui/src/places'
+import { MOST, matches, type Place, places, wentTo } from '../../../ui/src/places'
 import type { Forwarded, Message } from '../api'
 import { act, call } from '../api'
 import { openConversation } from '../links'
 import { named } from '../names'
 import { LEAD, Section, Tile } from '../parts'
 import { fromOf } from '../rows'
-import { conversation, conversations, openWith, people } from '../state'
+import { conversation, conversations, people } from '../state'
 import { newId } from '../uuid'
 
 /** What is passed on. It is not in the page's parameters: the app may keep those, and the words may be private. */
@@ -75,11 +75,14 @@ export function ForwardPage() {
     if (!m || busy() || chosen().length === 0) return
     setBusy(true)
     await act(async () => {
-      const { failed } = await call<Forwarded>(
+      const done = await call<Forwarded>(
         'message::forward',
         { message: m.id, to: [...chosen()], note: note().trim(), anyway: warn(), id },
         120_000,
       )
+      const { failed } = done
+      const went = chosen().filter((to) => !failed.some((f) => f.to === to))
+      sent.push(...went.map((to, i) => ({ to, conversation: done.sent[i]?.conversation ?? to })))
       if (failed.length === 0) {
         void told()
         page.pop()
@@ -92,17 +95,14 @@ export function ForwardPage() {
     })
     setBusy(false)
   }
-  /** Where it went, with the way there when it is one place. */
+  /** Where it is already, also when another try was needed for the rest. */
+  const sent: { to: string; conversation: string }[] = []
   const told = async () => {
-    const to = chosen().flatMap((one) => all().find((p) => p.to === one) ?? [])
-    const names = to.map((p) => (p.person || p.kind === 'direct' ? p.title : `#${p.title}`))
-    const words = `Forwarded to ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}`
-    if (to.length > 1) iii.ui.toast(words, 'success')
-    else if (await iii.ui.toast(words, { action: 'Open', kind: 'success' })) {
-      const there = conversation(to[0].to)
-      if (there) openConversation(there.id)
-      else if (to[0].person && (await openWith([to[0].person.name]))) iii.nav.popToRoot()
-    }
+    const went = m && wentTo(all(), sent, m.conversation)
+    if (!went) return
+    const words = `Forwarded to ${went.names}`
+    if (!went.open) iii.ui.toast(words, 'success')
+    else if (await iii.ui.toast(words, { action: 'Open', kind: 'success' })) openConversation(went.open)
   }
   /** Where it was said first, for who passes on what was passed on. */
   const where = () => {

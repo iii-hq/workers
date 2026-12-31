@@ -3,6 +3,7 @@
  * typed.
  */
 import { iii } from '@iii-dev/native-ui'
+import { calledBy, namedAt } from '../../ui/src/names'
 import { plain } from '../../ui/src/plain'
 import type { Message, PersonRef } from './api'
 import { CODE, literal } from './links'
@@ -19,22 +20,18 @@ const EVERYONE = ['channel', 'everyone', 'all', 'here']
 /** Puts something in the place of each name. `put` gets the person, or none and the word that means everyone. */
 function eachName(text: string, all: readonly Named[], put: (person: Named | null, word: string) => string): string {
   if (!text.includes('@')) return text
-  // The longest first: "@Ana Souza Lima" is not Ana Souza.
-  const whole = [...all].sort((a, b) => b.display_name.length - a.display_name.length)
+  const called = calledBy(all)
   let [out, from] = ['', 0]
   AT.lastIndex = 0
   for (let found = AT.exec(text); found; found = AT.exec(text)) {
     if (!found[2]) continue
     const at = found.index + 1
-    const isHere = ({ display_name: name }: Named) =>
-      text.slice(at, at + name.length).toLowerCase() === name.toLowerCase() &&
-      !/^[\p{L}\p{N}]/u.test(text.slice(at + name.length))
+    const who = namedAt(text, at, called)
+    const person = (who && all.find((p) => p.name === who.name)) ?? null
     const word = found[2].replace(/[.-]+$/u, '')
-    const full = whole.find((p) => p.display_name && isHere(p))
-    const person = full ?? all.find((p) => p.name.toLowerCase() === word.toLowerCase()) ?? null
     if (!person && !EVERYONE.includes(word.toLowerCase())) continue
     out += text.slice(from, found.index) + put(person, word)
-    from = AT.lastIndex = at + (full?.display_name.length ?? word.length)
+    from = AT.lastIndex = at + (who?.length ?? word.length)
   }
   return out + text.slice(from)
 }

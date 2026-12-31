@@ -22,7 +22,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { commandLine, readCommand } from '../../../ui/src/commands'
+import { beginsCommand, commandLine, readCommand } from '../../../ui/src/commands'
 import { asksBefore, type Choice, choicesFor, peopleWords, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
@@ -32,7 +32,7 @@ import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say, silent } from '../api'
 import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
-import { askEmoji, findEmoji, type Known } from '../emoji'
+import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLeft, discards } from '../half-done'
 import { closed, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
@@ -51,15 +51,6 @@ const chip = (c: Choice) => {
   if (c.emoji) return `${c.emoji} ${c.label.replace(/:/g, '')}`
   return c.command ? c.label.split(' ')[0] : c.label
 }
-
-/** Under the name that was begun, for one has several. */
-const emojiChoice = ({ emoji, names }: Known, begun: string): Choice => ({
-  key: emoji,
-  insert: `${emoji} `,
-  label: names.find((name) => name.startsWith(begun)) ?? names[0],
-  hint: '',
-  emoji,
-})
 
 /** A file on its way into the message. */
 function Waiting(props: { of: Attached; onOut: () => void }) {
@@ -152,7 +143,8 @@ export function Composer(props: {
       return
     }
     write(key, value)
-    if (value.trim() && Date.now() - told > 4000) {
+    // What may become a command is not written to anybody.
+    if (value.trim() && !beginsCommand(value) && Date.now() - told > 4000) {
       told = Date.now()
       void call('typing', { conversation: props.conversation.id, thread: props.thread }).catch(() => {})
     }
@@ -167,7 +159,7 @@ export function Composer(props: {
 
   /* commands */
 
-  const mayBeCommand = () => !props.editing && /^\s*\/[a-z-]*(?:\s|$)/i.test(text())
+  const mayBeCommand = () => !props.editing && beginsCommand(text())
   const [commands, setCommands] = createSignal<Command[] | null>(null)
   createEffect((asked: boolean) => {
     if (asked || !mayBeCommand()) return asked
@@ -191,32 +183,24 @@ export function Composer(props: {
   /* what completes the last word: the field does not say where its caret is */
 
   const word = () => (props.editing && text().startsWith('/') ? null : wordAt(text(), text().length))
-  /** The name of an emoji that is being written. */
-  const named = () => {
-    const now = word()
-    return now?.mark === ':' && now.query.length > 1 ? now.query : null
-  }
   createEffect(() => {
-    if (named()) void askEmoji()
+    if (word()?.mark === ':' && word()?.query) void askEmoji()
   })
   const choices = createMemo(() => {
     if (!word()) return []
-    const found = choicesFor(
+    return choicesFor(
       {
         conversation: props.conversation,
         people: people(),
         conversations: conversations(),
         emoji: emoji(),
+        known: known(),
         commands: commands(),
         presence: !!status()?.can.people,
       },
       text(),
       text().length,
     )
-    const name = named()
-    return name
-      ? [...found.filter((c) => c.team), ...findEmoji(name).map((e) => emojiChoice(e, name))].slice(0, 8)
-      : found
   })
   const choose = (choice: Choice) => {
     const from = word()?.start

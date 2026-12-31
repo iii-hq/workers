@@ -83,7 +83,7 @@ test('a message is passed on: those chosen stand first, and it says where it wen
     return [first, host.toasts.at(-1)?.text]
   }
   await into(host)
-  expect(await forward('dm', 'secret')).toEqual([['to-dm', 'to-secret'], 'Forwarded to Bia and #secret'])
+  expect(await forward('dm', 'secret')).toEqual([['to-dm', 'to-secret'], 'Forwarded to #secret and Bia'])
   expect(await forward('dm')).toEqual([['to-dm'], 'Forwarded to Bia'])
   // Open leads there.
   expect(host.prop('conversation', 'title')).toBe('Bia')
