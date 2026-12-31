@@ -22,7 +22,8 @@ export const NOTES: Record<string, string> = {
 - \`role\` picks one of the app's type styles; \`micro\` is the app's small uppercase label, faint unless a tone says otherwise.
 - \`overflow="middle"\` cuts a path or an address in the middle, on one line.
 - Text that isn't inside a \`Text\` (or one of the components whose children are their text) is not shown.
-- \`size\` (catalogue 6) is for a figure larger than \`display\`: 16 to 120 dp, in the face and weight of \`role\`. It grows with the person's text size, wraps, and never shrinks to fit: leave it room.
+- \`size\` (catalogue 6) is for a figure larger than \`display\`: 16 to 120 dp, in the face and weight of \`role\`. It grows with the person's text size, wraps, and never shrinks to fit: leave it room. From catalogue 13 on it goes down to 10.
+- \`fontWeight\` (catalogue 13) is \`regular\`, \`medium\` or \`semibold\` in place of the role's. (\`weight\` is a share of the room, as everywhere.)
 `,
   Icon: `
 - \`name\` is one of the [catalogue's icons](/icons); another name draws a neutral square and logs once.
@@ -42,6 +43,7 @@ export const NOTES: Record<string, string> = {
 - **A link never opens by itself.** A tap is \`onLink(href)\`, with the href as the text wrote it (worker data, so \`javascript:\` too). Route your own scheme to \`iii.nav.push\` and hand the rest to \`iii.openUrl\`, which takes only http, https and mailto and asks first. Without \`onLink\`, links do nothing.
 - Past 200,000 characters the host draws the start and a note.
 - **Pictures** (catalogue 6): \`images\` gives one per address, exactly as the text writes it: \`{ src }\` or \`{ file }\`, with \`w\` and \`h\` for its shape before it is there, \`play\` for a video's still. An address with no entry is its alt text, and nothing is fetched from it. \`onOpen(address)\` makes each a button.
+- \`names="person:"\` (catalogue 13) draws a link whose address begins so as a name, as in a [MessageField](/message-field): \`[@Ana](person:ana)\`. Its tap is \`onLink\` too. \`size\` is the running text's, 12 to 20, with all the rest in its measure.
 `,
   CodeView: `
 - The host colours the code in the app's editor theme for the \`language\` given (unknown or null: plain), and draws \`diff\` itself.
@@ -56,6 +58,7 @@ export const NOTES: Record<string, string> = {
 `,
   Avatar: `
 - With no \`hue\`, the colour comes from the name: the same name is always the same colour, on every host.
+- \`solid\` (catalogue 13) fills the face with the whole hue, under dark initials in both themes.
 `,
   TextField: `
 **The text belongs to the host.** Each edit of the person reaches \`onChange(text)\`; \`value\` is only a write, sent with the count of edits the field had seen, and the host drops it when the person typed again meanwhile (and never writes during IME composition). Keep \`value\` in a signal that \`onChange\` updates:
@@ -69,6 +72,28 @@ const [url, setUrl] = createSignal('')
 - \`iii.ui.focus(ref)\` gives it the focus; \`autofocus\` takes it once, when it first shows on the top card.
 - A TextField can't sit in a List template.
 - \`role\` (catalogue 6) writes the text in that role, over a plain line, with no box: a name edited in place. Label, hint and error stay.
+`,
+  MessageField: `
+**The text belongs to the host, and so does the caret.** Each edit is \`onChange(text, [from, to])\`, and a caret that moves alone is one too, with the same text. Places count as a string's \`length\` does. \`value\` is a write, as [TextField](/text-field)'s: a string, or \`{ text, caret }\`. \`replaceRange(text, range, by)\` gives one with the caret after what came:
+
+\`\`\`tsx
+const [text, setText] = createSignal<string | MessageText>('')
+const [caret, setCaret] = createSignal<TextRange>([0, 0])
+
+const take = (name: string) => {
+  const next = replaceRange(words(), asked().range, \`@\${name} \`)
+  setText(next)
+  setCaret(next.caret) // a write is never told back
+}
+\`\`\`
+
+- **It is the words alone**, with no box, no line and nothing that shows its focus: put it in a [Card](/card), \`kind="raised"\`, with its buttons below it. A button pressed there leaves it its focus and what is selected.
+- One line tall at rest, it grows to \`maxLines\` (8) and then scrolls.
+- \`look\` says how parts of the text you were given look: \`mark\` (the signs themselves), \`strong\`, \`em\`, \`strike\`, \`code\`, \`link\`, \`name\`, \`quote\`. No app reads the text to find them. Until your next ones come, the app moves the ones it has with what is typed, so work them out from the text and nothing else. At most ${catalog.limits.maxFieldRuns}.
+- \`keys\` are yours only while you ask for them: \`arrowup\`, \`arrowdown\`, \`enter\`, \`tab\` and \`escape\` while a list is open, each as \`onKey(key)\`. The person's own way with the arrows is back as soon as it is null.
+- **Enter submits on a keyboard with keys, and Return makes a new line on one drawn on the screen**, so keep a button that sends. Shift and Enter is always a new line. \`onSubmit(text)\` comes for an empty text too, and empties nothing: write \`''\`.
+- \`takesFiles\` takes what is pasted or dropped on its card, by the rules of [\`iii.files.pick\`](/api#the-persons-files), as \`onFiles(files, refused)\`. Send each with \`sendTo\`.
+- A MessageField can't sit in a List template or in a widget. At most ${catalog.limits.maxFieldChars.toLocaleString('en-US')} characters: more is cut.
 `,
   Switch: `
 - The person's change shows at once; if the app doesn't take it (\`checked\` stays), the SDK sends the app's value back.
@@ -110,11 +135,13 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
 - \`subtitleTone\` (catalogue 6) gives the subtitle a colour, for the reason under a name: "1 check failed" in danger. The words say it too, never the colour alone.
 - \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
+- \`compact\` (catalogue 13) makes it 36 tall on a wide window, 48 with a subtitle, with round corners 8 from the sides: a list beside something. In a narrow one a row is touched, and stays as it is. \`titleWeight\` is \`semibold\` for the ones with news.
 - \`titleLines\` (catalogue 6) lets a title that is a sentence take up to three lines before it is cut.
 `,
   Card: `
 - \`tone\` (catalogue 3) draws the edge and a faint fill in that tone: attention for a question waiting, danger for a failure, success, accent.
 - With \`onPress\` the whole card is a button.
+- \`kind\` (catalogue 13): \`quiet\` has no edge and a soft fill, for a quote or a thing inside of a thing; \`raised\` stands over the page with a shadow and no padding of its own, for a [MessageField](/message-field) or a list over it.
 `,
   Lanes: `
 - **The host decides the layout.** Columns side by side when at least two of \`laneWidth\` fit its width (sharing it when all fit), else one lane per page under tabs. Don't pick it from \`iii.env.windowClass\`: a ListDetail's list column is narrower than the window.
@@ -156,7 +183,14 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - With \`onSelect\`, a tap or a drag moves the playhead; letting go sends \`select [fraction]\`, 0 to 1.
 - \`source="mic"\` (catalogue 6) draws the app's own recording while it runs ([iii.mic](/api#the-microphone)): \`peaks\`, \`progress\`, \`markers\` and \`onSelect\` are ignored, and with no recording it is a row of dots.
 `,
+  Badge: `
+- \`solid\` (catalogue 13) with a \`hue\` fills it with the whole hue, under a dark number in both themes: how many are new. Without a hue it changes nothing.
+`,
+  Chip: `
+- \`count\` (catalogue 13) stands after the text, in the code face: how many chose it. A screen reader hears it after the text.
+`,
   Page: `
+- \`onPress\` (catalogue 13) is a press on the title with its subtitle: what the page is about.
 - A Page is a page as a card's root (or a ListDetail's detail): the top bar has the chevron on a pushed page, an X on a modal one, nothing at the root.
 - \`top\` and \`bottom\` stay put while the body scrolls: a search field, a composer.
 - Elsewhere a Page draws only its body.

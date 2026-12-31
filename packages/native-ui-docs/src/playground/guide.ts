@@ -37,7 +37,7 @@ function typeWord(p: PropSpec): string {
 /** `Button { kind: buttonKind, icon: icon, … } onPress() onHold(phase)`: a component on a line. */
 function signature(t: TypeSpec): string {
   const props = t.props.map((p) => `${p.name}: ${typeWord(p)}`)
-  const events = t.events.map((e) => `${handlerName(e)}(${eventArgs(t.name, e).join(', ')})`)
+  const events = t.events.map((e) => `${handlerName(e, t)}(${eventArgs(t.name, e).join(', ')})`)
   const slots = t.slots.map((s) => slotProp(s)).filter((s) => s !== 'children')
   return [
     `- ${t.name}${props.length ? ` { ${props.join(', ')} }` : ''}`,

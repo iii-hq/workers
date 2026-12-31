@@ -131,7 +131,7 @@ export function SpecCard({ type, compact }: { type: TypeSpec; compact?: boolean 
           )}
           <footer className="spec-foot">
             <span>
-              <b>Events</b> {type.events.length ? type.events.map(handlerName).join(', ') : 'none'}
+              <b>Events</b> {type.events.length ? type.events.map((e) => handlerName(e, type)).join(', ') : 'none'}
             </span>
             {slots.length ? (
               <span>
