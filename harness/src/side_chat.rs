@@ -13,6 +13,8 @@
 //!   the side chat after its first message.
 //! - `close`, `keep` and `summarize`; a summary reply's entry id joins
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
+//! - Its agent is told that it is in a side chat, and when it no longer is:
+//!   [`place`].
 //! - A side chat may be spoken: [`voice`]. Its summary may name, for each
 //!   conclusion, the message it was said in: [`summary`].
 //! - The side chat of a conversation another harness runs is no fork when that
@@ -26,6 +28,7 @@
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
 pub mod consult;
+pub mod place;
 pub mod summary;
 pub mod voice;
 
@@ -521,6 +524,8 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     // The account was the conversation's turn's: the side chat's first turn
     // takes its lock's (D80).
     record.account = None;
+    record.side_chat = None;
+    record.told_side_chat = false;
     record.validation_retries = 0;
     record.transient_resumes = 0;
     record.transient_resumes_total = 0;

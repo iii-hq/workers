@@ -1231,6 +1231,46 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_knows_what_its_session_is_and_what_was_told_there() {
+    let fake = Fake::with_conversation().await;
+    let mut main = main_record();
+    main.told_side_chat = true;
+    fake.put_turn(&main).await;
+    let sid = fake.open().await.session_id;
+    let session = fake.deps.session().await;
+    let is_side_chat = async |id: &str| {
+        let mut record = main_record();
+        record.session_id = id.into();
+        record.parent = None;
+        crate::autocompact::for_turn(&fake.deps, &session, &record)
+            .await
+            .1
+    };
+    assert_eq!(is_side_chat(MAIN).await, Some(false));
+    assert_eq!(is_side_chat(&sid).await, Some(true));
+    assert_eq!(is_side_chat("s_gone").await, None);
+
+    // Told in a turn before; then kept, and written to again.
+    let mut record = fake.turn(&sid).await.unwrap();
+    assert!(!record.told_side_chat, "not what its conversation was told");
+    record.side_chat = Some(true);
+    record.told_side_chat = true;
+    fake.put_turn(&record).await;
+    keep_and_finish(&fake, &sid).await;
+    let next = fake.turn(&sid).await.unwrap();
+    assert_ne!(next.turn_id, record.turn_id);
+    assert_eq!((next.side_chat, next.told_side_chat), (None, true));
+    assert_eq!(is_side_chat(&sid).await, Some(false));
+
+    // A copy of a pending decision names a conversation too.
+    for (key, value) in [(SIDE_CHAT_OF, MAIN), (DECISION_KEY, "s_main/q_1")] {
+        let patch = MetaPatch::set(key, json!(value));
+        session.patch_meta(&sid, &patch).await.unwrap();
+    }
+    assert_eq!(is_side_chat(&sid).await, None);
+}
+
 /// The text a session gets from one read.
 async fn read(fake: &Fake, session_id: &str, path: &str) -> String {
     let request = serde_json::from_value(json!({ "session_id": session_id,

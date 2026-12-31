@@ -1941,6 +1941,15 @@ conversation's turn record when it has none of its own. The first send names
 the side chat after its message (whitespace collapsed, cut at 60 characters
 with `…`), unless `title_manual` is set.
 
+**What its agent is told.** The side chat has the whole conversation up to the
+fork, so its agent can take that conversation's task for its own. A `side-chat`
+notice says that it is in a side chat and should answer what is asked there. It
+is told once while it stays in the window, and again after a compaction. When
+the side chat is kept (below), one more notice says so. It is a hint to the
+model and changes no permission. The side chat of a conversation another harness
+runs has it in its system prompt instead, and a decision side chat
+(`side_chat_question`) is told what it is for by its first message.
+
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
 answers `deleted: true`; one with messages, or with a draft in it
