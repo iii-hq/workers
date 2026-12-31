@@ -5,6 +5,9 @@ vi.mock('@iii-workers/terminal-font', () => ({
   useTerminalFontSize: () => [13, () => undefined],
 }))
 
+// This console publishes no shared terminal, so the pane keeps its own xterm.
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
+
 // The ide/xterm.js module asset, as far as the mount effect uses it.
 const built: Array<{ focused: boolean }> = []
 const disposable = () => ({ dispose: () => undefined })
@@ -21,6 +24,7 @@ class Terminal {
     built.push(this)
   }
   loadAddon() {}
+  attachCustomKeyEventHandler() {}
   open() {}
   write() {}
   focus() {
@@ -128,6 +132,8 @@ function mountPane(importModule?: () => Promise<unknown>) {
 describe('the lazily loaded terminal emulator', () => {
   it('shows a failed import and mounts xterm when the retry lands', async () => {
     const importModule = vi.fn().mockRejectedValueOnce(new Error('404')).mockResolvedValueOnce(xterm)
+    const { terminalOpenedByHand } = await import('../terminal-view')
+    terminalOpenedByHand()
     const pane = mountPane(importModule)
 
     await vi.advanceTimersByTimeAsync(0)

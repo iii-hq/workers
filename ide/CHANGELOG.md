@@ -4,6 +4,41 @@
 
 ### Added
 
+- **A terminal button in a chat's header.** It opens the chat's terminals beside it, without the rest of
+  the IDE, in the chat's folder; ⌘J (Ctrl+` too) does the same from anywhere in the chat. Closing
+  it leaves the programs running, and it comes back with its splits and its output. A chat without
+  a folder asks for one first. In a second window with the same chat it asks before it takes the
+  terminal over. Side chats and chats you can only read have no button.
+- **Click a file in the terminal.** A path in a test failure or a compiler's error opens in the editor,
+  at its line. From the chat's terminal the IDE opens beside the chat. Only files in the folder the
+  terminal was opened in are links, and paths without a leading `/` start there, also after a `cd`.
+- A click on a link in one of several terminals side by side makes that terminal the active one.
+- **Find in the terminal.** ⌘F (Ctrl+Shift+F off a Mac) searches the screen and everything the
+  terminal still has above it, the newest match first; Enter, Shift+Enter and the arrows step
+  through them, also to one that is printed later. Text that wraps over two rows isn't found.
+- **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
+  with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
+  Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
+- The line between the editor and the panel docked at it, the terminal or Git, is easier to see.
+- **Terminals belong to their chat.** A terminal remembers the chat it was
+  opened from: the one the harness made the call for, else `conversation_id` on
+  `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
+  shell). Close the IDE pane, and when the terminal dock of that chat opens
+  again with no terminals of its own, in any pane or browser, those no pane
+  shows come back with their output instead of a new shell starting, ended ones
+  with their exit. One on screen in another pane or another browser stays there.
+  `shell::pty::sessions` returns `conversation_id`, `opened_at_ms` and
+  `exited`, and lists one chat's terminals with `{ conversation_id }`; a call
+  from a chat gets no other chat's id. The chat decides what is shown, never
+  what is allowed. At the limit of 16, the oldest ended terminal nobody shows
+  makes room; without one, the message says how many terminals there are in
+  this chat, in others and in none.
+- **A terminal whose browser crashed can be taken back.** It read as attached
+  for ever. The worker now lets go of it a minute after the engine sees the
+  browser's connection end, unless the page is back by then. Only the IDE
+  page's terminals: other workers' pages may not attach again after a drop.
+  `shell::pty::adopt` takes a `request_id`, and a refused adoption no longer
+  resizes the terminal of whoever has it on screen.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
@@ -211,6 +246,11 @@
 
 ### Changed
 
+- **The terminal runs on the console's shared terminal,** which draws with Ghostty's engine. Shells,
+  panes, replay and keys work as before. On a console from before the shared terminal, or where it
+  can't be drawn, the page keeps its own xterm.
+- **A terminal takes the keyboard only when you open it.** One that came back with a reload or with
+  its chat took it too, and what was meant for the message box went into a shell.
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
@@ -366,9 +406,27 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
+- **Umlauts and accents in a terminal where the worker has no language setting.** Under a service or
+  in a container without `LANG` or `LC_*`, a shell took `ü` for two characters and its line got
+  garbled. A terminal now starts with a UTF-8 `LC_CTYPE` there: `en_US.UTF-8` on a Mac, `C.UTF-8` on
+  Linux where it is installed.
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A program left behind by a command that ended at once is found again.** The
+  worker asked the terminal for its process group right after the start. A
+  command that had ended by then has none in front, so what it left running in
+  its group was forgotten: closing the terminal didn't end it. A number the
+  system has given to another program since is left alone.
+- **Ctrl+C shows within seconds on a slow line.** After a flood of output, a
+  terminal on a phone or a distant machine ran seconds or minutes behind,
+  because everything printed was already on its way. Now the program waits when
+  the line is slower than it is, as in any terminal.
+- **A terminal on a slow line no longer starts over again and again.** When a
+  piece of output came later than the one after it, the page asked for all of
+  it again after a quarter of a second, over the same slow line, and what was
+  typed meanwhile was lost. Now it waits: 5 seconds when nothing comes any
+  more, 10 at most.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

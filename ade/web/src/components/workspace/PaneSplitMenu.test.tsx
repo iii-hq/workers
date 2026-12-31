@@ -30,6 +30,7 @@ function actions(overrides: Partial<PaneActions> = {}): PaneActions {
   return {
     split: vi.fn(),
     openScreens: ['ext:ide'],
+    togglePage: vi.fn(),
     busy: false,
     ...overrides,
   }
@@ -107,6 +108,19 @@ describe('the pane split control', () => {
     await openMenu()
     await act(async () => item('Close other panes')?.click())
     expect(closeOthers).toHaveBeenCalled()
+  })
+
+  it('expands the panel, and offers the way back while it is', async () => {
+    const toggleFull = vi.fn()
+    await renderHeader(actions({ toggleFull }))
+    await openMenu()
+    await act(async () => item('Expand panel')?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(1)
+    await renderHeader(actions({ toggleFull, full: true }))
+    await openMenu()
+    expect(item('Expand panel')).toBeUndefined()
+    await act(async () => item('Show all panels')?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(2)
   })
 
   it('holds still while a pane is moving', async () => {

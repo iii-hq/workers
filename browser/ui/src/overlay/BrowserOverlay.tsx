@@ -1,4 +1,11 @@
-import { Button, Card, type Host, IconButton } from '@iii-dev/console-ui'
+import {
+  Badge,
+  Button,
+  Card,
+  type Host,
+  IconButton,
+  type OverlayRenderProps,
+} from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { ExternalLink, Hand, Maximize, X } from '@iii-workers/icons'
 import {
@@ -6,6 +13,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -14,11 +22,14 @@ import {
   BROWSER_ON_SESSION_STARTED_FUNCTION_ID,
   BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
 } from '../lib/browser'
+import { useChatPaths } from '../lib/chat-paths'
 import { cn } from '../lib/cn'
 import { useBrowserEvent } from '../lib/events'
-import { useWaitingHandoffs } from '../lib/handoffs'
+import { handoffKey, useWaitingHandoffs } from '../lib/handoffs'
 import { shouldOpenBrowserSession } from '../lib/session-open'
+import { forgetTabChat, noteTabChats, subscribeTabChats, tabChats } from '../lib/tab-chats'
 import { useLiveFrames } from '../page/useLiveFrames'
+import { asksAnew, deckOrder, isOtherChats } from './overlay-chat'
 import {
   type Bounds,
   boundsFor,
@@ -69,6 +80,9 @@ import {
  * The deck shows only while no browser page is on screen. A tab that waits
  * for a person comes to the front, with a button to the page, where the
  * request and its answer are.
+ *
+ * The chat on screen comes first: a card of another chat's tab waits behind
+ * its cards and says whose it is.
  */
 
 const WIDTH_KEY = 'browser-ui:overlay:width'
@@ -125,10 +139,35 @@ interface Drag {
   moved: boolean
 }
 
-export function BrowserOverlay({ host }: { host: Host }) {
-  const sessions = useSyncExternalStore(
+export function BrowserOverlay({
+  host,
+  conversationId: chat = null,
+}: { host: Host } & OverlayRenderProps) {
+  const order = useSyncExternalStore(
     subscribeBrowserOverlay,
     browserOverlaySessions,
+  )
+  const chats = useSyncExternalStore(subscribeTabChats, tabChats)
+  const from = useMemo(
+    () => [...chats.values()].map((conversation_id) => ({ conversation_id })),
+    [chats],
+  )
+  const paths = useChatPaths(host.iii, chat, from)
+  // The card the person brought to the front, in the chat they did it in.
+  const [raised, setRaised] = useState<{ id: string; chat: string | null } | null>(null)
+  const raisedId = raised?.chat === chat ? raised.id : null
+  const waiting = useWaitingHandoffs(host)
+  const askingTabs = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
+  // A new request comes before a card brought to the front earlier.
+  const requestsRef = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    const requests = waiting.map(handoffKey)
+    if (asksAnew(requestsRef.current, requests)) setRaised(null)
+    requestsRef.current = new Set(requests)
+  }, [waiting])
+  const sessions = useMemo(
+    () => deckOrder(order, chats, chat, paths, raisedId, askingTabs),
+    [order, chats, chat, paths, raisedId, askingTabs],
   )
 
   useBrowserEvent({
@@ -139,16 +178,22 @@ export function BrowserOverlay({ host }: { host: Host }) {
     onEvent: (payload) => {
       const event = payload as {
         session_id?: unknown
+        conversation_id?: unknown
         url?: unknown
         preview?: unknown
       } | null
       if (typeof event?.session_id !== 'string' || !event.session_id) return
+      const { session_id: id, conversation_id: from } = event
+      noteTabChats([
+        { session_id: id, conversation_id: typeof from === 'string' ? from : undefined },
+      ])
       // Opened by a surface that shows it (the page's new-tab button,
       // "Open in browser"), in this window or another: nothing to preview.
       if (event.preview === false) return
       const url = typeof event.url === 'string' ? event.url : undefined
       if (!shouldOpenBrowserSession(url, window.location.origin)) return
-      showBrowserOverlay(event.session_id)
+      setRaised(null)
+      showBrowserOverlay(id)
     },
   })
   useBrowserEvent({
@@ -158,11 +203,11 @@ export function BrowserOverlay({ host }: { host: Host }) {
     fnId: 'iii::browser-ui::overlay-stopped',
     onEvent: (payload) => {
       const id = (payload as { session_id?: unknown } | null)?.session_id
-      if (typeof id === 'string') hideBrowserOverlay(id)
+      if (typeof id !== 'string') return
+      hideBrowserOverlay(id)
+      forgetTabChat(id)
     },
   })
-
-  const askingTabs = new Set(useWaitingHandoffs(host).map((h) => h.session_id))
 
   // The cards outlive an emptied deck by one exit transition.
   const [shown, setShown] = useState<readonly string[]>([])
@@ -424,9 +469,12 @@ export function BrowserOverlay({ host }: { host: Host }) {
       gesturedRef.current = false
       return
     }
-    if (!isFront) bringBrowserOverlayToFront(sessionId)
+    if (!isFront) {
+      bringBrowserOverlayToFront(sessionId)
+      setRaised({ id: sessionId, chat })
+    }
     setExpanded((value) => (isFront ? !value : false))
-  }, [])
+  }, [chat])
 
   // With a mouse there is no pinch: a double-click on a card alternates
   // the default width and twice it (the width transition animates it).
@@ -499,6 +547,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
               expanded={expanded}
               asking={askingTabs.has(sessionId)}
               width={width}
+              otherChat={isOtherChats(sessionId, chats, chat, paths)}
               onReady={onReady}
               onClick={onCardClick}
               onExpand={() => {
@@ -533,6 +582,8 @@ interface CardProps {
   asking: boolean
   /** The deck's pinched width; a card may be narrower to respect the height cap. */
   width: number
+  /** The tab was opened from a chat that is not on screen. */
+  otherChat: boolean
   onReady: (sessionId: string, hasFrame: boolean) => void
   onClick: (sessionId: string, isFront: boolean) => void
   onExpand: () => void
@@ -549,6 +600,7 @@ function PreviewCard({
   expanded,
   asking,
   width,
+  otherChat,
   onReady,
   onClick,
   onExpand,
@@ -598,6 +650,11 @@ function PreviewCard({
       >
         {frame ? <img src={frame.dataUrl} alt="" draggable={false} /> : null}
       </button>
+      {otherChat && frame ? (
+        <span className="br-ui-pip-chat">
+          <Badge>Another chat</Badge>
+        </span>
+      ) : null}
       {isFront && asking ? (
         <div className="br-ui-pip-asking">
           <Button

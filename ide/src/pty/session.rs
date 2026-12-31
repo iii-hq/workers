@@ -29,6 +29,7 @@ pub struct SessionControl {
     status: SessionStatus,
     last_attach_request_id: Option<String>,
     last_attach_reconnect_token: Option<String>,
+    last_adopt_request_id: Option<String>,
 }
 
 impl SessionControl {
@@ -42,6 +43,7 @@ impl SessionControl {
             status: SessionStatus::Attached,
             last_attach_request_id: None,
             last_attach_reconnect_token: None,
+            last_adopt_request_id: None,
         }
     }
 
@@ -82,6 +84,7 @@ impl SessionControl {
         self.status = SessionStatus::Attached;
         self.last_attach_request_id = request_id.map(str::to_string);
         self.last_attach_reconnect_token = Some(previous_reconnect_token);
+        self.last_adopt_request_id = None;
 
         Ok(SessionCredentials {
             access_key: self.access_key.clone(),
@@ -95,13 +98,22 @@ impl SessionControl {
     /// its owner, so this can never take a terminal away from a live viewer.
     /// The caller still has to pass the page-family check outside this type —
     /// here the rule is simply that unattached is the only adoptable state.
+    ///
+    /// The answer can get lost on its way. The same caller asking again with
+    /// the same `request_id` gets it once more, instead of being refused its
+    /// own terminal.
     pub fn adopt(
         &mut self,
         owner_worker_id: &str,
         output_function_id: &str,
+        request_id: Option<&str>,
     ) -> Result<SessionCredentials, String> {
+        self.can_adopt(owner_worker_id, output_function_id, request_id)?;
         if self.status == SessionStatus::Attached {
-            return Err("terminal session is attached; detach it before adopting".to_string());
+            return Ok(SessionCredentials {
+                access_key: self.access_key.clone(),
+                reconnect_token: self.reconnect_token.clone(),
+            });
         }
         let (access_key, reconnect_token) = new_credential_pair(new_credential);
         self.owner_worker_id = owner_worker_id.to_string();
@@ -113,10 +125,29 @@ impl SessionControl {
         // and an in-flight retry of the old attach must not resurrect it.
         self.last_attach_request_id = None;
         self.last_attach_reconnect_token = None;
+        self.last_adopt_request_id = request_id.map(str::to_string);
         Ok(SessionCredentials {
             access_key: self.access_key.clone(),
             reconnect_token: self.reconnect_token.clone(),
         })
+    }
+
+    /// Whether [`Self::adopt`] would succeed: unattached, or the retry of the
+    /// adoption that attached it.
+    pub fn can_adopt(
+        &self,
+        owner_worker_id: &str,
+        output_function_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<(), String> {
+        let is_retry = request_id.is_some()
+            && self.last_adopt_request_id.as_deref() == request_id
+            && self.owner_worker_id == owner_worker_id
+            && self.output_function_id == output_function_id;
+        if self.status == SessionStatus::Attached && !is_retry {
+            return Err("terminal session is attached; detach it before adopting".to_string());
+        }
+        Ok(())
     }
 
     pub fn detach(&mut self, access_key: &str, caller_worker_id: &str) -> Result<(), String> {
@@ -147,6 +178,10 @@ impl SessionControl {
 
     pub fn can_attach(&self, reconnect_token: &str, request_id: Option<&str>) -> bool {
         self.reconnect_token == reconnect_token || self.is_attach_retry(reconnect_token, request_id)
+    }
+
+    pub fn owner_worker_id(&self) -> &str {
+        &self.owner_worker_id
     }
 
     pub fn output_function_id(&self) -> &str {
@@ -226,7 +261,7 @@ mod tests {
         let reconnect = control.reconnect_token().to_string();
         control.detach(&access, "owner-1").unwrap();
 
-        let adopted = control.adopt("owner-2", "output-2").unwrap();
+        let adopted = control.adopt("owner-2", "output-2", None).unwrap();
 
         assert_ne!(adopted.access_key, access);
         assert_ne!(adopted.reconnect_token, reconnect);
@@ -242,7 +277,7 @@ mod tests {
         let mut control = SessionControl::new("owner-1", "output-1");
         let access = control.access_key().to_string();
 
-        assert!(control.adopt("owner-2", "output-2").is_err());
+        assert!(control.adopt("owner-2", "output-2", None).is_err());
 
         // The live viewer keeps working, untouched.
         assert_eq!(control.status(), SessionStatus::Attached);
@@ -260,9 +295,40 @@ mod tests {
             .unwrap();
         control.detach(&rotated.access_key, "owner-1").unwrap();
 
-        control.adopt("owner-2", "output-2").unwrap();
+        control.adopt("owner-2", "output-2", None).unwrap();
 
         assert!(!control.can_attach(&reconnect, Some("request-1")));
+    }
+
+    #[test]
+    fn a_lost_adoption_is_answered_again_to_its_caller_only() {
+        let mut control = SessionControl::new("owner-1", "output-1");
+        let access = control.access_key().to_string();
+        control.detach(&access, "owner-1").unwrap();
+        let first = control
+            .adopt("owner-2", "output-2", Some("request-1"))
+            .unwrap();
+
+        let again = control.adopt("owner-2", "output-2", Some("request-1"));
+        assert_eq!(again.unwrap(), first);
+        for (owner, output, request) in [
+            ("owner-3", "output-2", Some("request-1")),
+            ("owner-2", "output-3", Some("request-1")),
+            ("owner-2", "output-2", Some("request-2")),
+            ("owner-2", "output-2", None),
+        ] {
+            assert!(control.adopt(owner, output, request).is_err());
+        }
+
+        // Once somebody attached, the old request is over.
+        control
+            .attach(&first.reconnect_token, None, "owner-2", "output-2")
+            .unwrap();
+        assert!(
+            control
+                .adopt("owner-2", "output-2", Some("request-1"))
+                .is_err()
+        );
     }
 
     #[test]
