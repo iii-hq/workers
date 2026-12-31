@@ -16,7 +16,7 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Either } from 'solid-js'
 import { missing } from '../api'
-import { buckets, bucketsFailed, readBuckets, useWall } from '../latest'
+import { buckets, bucketsFailed, readBuckets, rememberBuckets, useWall } from '../latest'
 import { problemOf } from '../problem'
 import { Notice, Trouble } from '../ui'
 import { CoversView } from './covers'
@@ -28,6 +28,7 @@ const [reading, setReading] = createSignal<'latest' | 'buckets'>('latest')
 export function RootPage() {
   const wall = useWall()
   const faces = useWall({ per: 6 })
+  void rememberBuckets()
   createEffect(() => {
     if (iii.env.visible && iii.env.online) void readBuckets()
   })

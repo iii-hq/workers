@@ -70,11 +70,28 @@ describe('Latest', () => {
     expect(piece(h, 0, 'p1')).toMatchObject({ plain: true, ending: 'MD', name: 'notes.md', file: null })
   })
 
+  it('opens on what it showed last until the engine answers, and then keeps nothing of it', async () => {
+    const was = { files: [file('reports', 'gone.png', 500)], buckets: [] }
+    let answer: () => void = () => {}
+    const { h } = await shop(
+      { after: new Promise<void>((r) => (answer = r)) },
+      { storage: { latest: was as never, buckets: [bucket('reports')] as never } },
+    )
+    await h.mount('root')
+    expect(h.items('wall')[0]).toMatchObject({ title: 'gone.png' })
+    answer()
+    await h.settle()
+    expect(h.items('wall')[0]).toMatchObject({ title: 'kyoto.png' })
+    expect(JSON.stringify(h.items('wall'))).not.toContain('gone.png')
+  })
+
   it('asks for more at its end, and only while there is more', async () => {
     const { h, s } = await shop({ files: many(450) })
     await h.mount('root')
     const asks = () =>
-      s.asked.filter((a) => a.fn === 'latestObjects' && !a.ask.per_bucket).map((a) => a.ask.before ?? null)
+      s.asked
+        .filter((a) => a.fn === 'latestObjects' && !a.ask.per_bucket && a.ask.limit !== 1)
+        .map((a) => a.ask.before ?? null)
     expect(asks()).toEqual([null])
     for (let i = 0; i < 4; i++) await h.emit('wall', 'endReached')
     expect(asks()).toEqual([null, '200', '400'])
@@ -89,7 +106,7 @@ describe('Latest', () => {
     s.asked.length = 0
     s.files = [file('acme-media', 'new.png', 0), ...s.files]
     await h.emitObserved('storage::on-latest-changed', { event_id: '1', bucket: 'acme-media' })
-    expect(s.asked.filter((a) => !a.ask.per_bucket)).toHaveLength(1)
+    expect(s.asked.filter((a) => a.fn === 'latestObjects' && !a.ask.per_bucket)).toHaveLength(1)
     expect(h.items('wall')[0]).toMatchObject({ title: 'new.png' })
   })
 

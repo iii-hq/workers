@@ -37,6 +37,8 @@ export interface Shop {
   asked: { fn: string; ask: Record<string, unknown> }[]
   /** A function that fails: its worker's words, as it says them. */
   fails: Record<string, { code: string; message?: string; stage?: string }>
+  /** Until then no answer comes. */
+  after?: Promise<void>
 }
 
 /** A part of a text, as the worker's own (src/handlers/read_for_message.rs). */
@@ -134,7 +136,7 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
           s.asked.push({ fn, ask: (ask ?? {}) as Record<string, unknown> })
           const failure = s.fails[fn]
           if (failure) throw new HostError('invocation_failed', `handler error: ${JSON.stringify(failure)}`)
-          return answer(ask ?? {})
+          return s.after ? s.after.then(() => answer(ask ?? {})) : answer(ask ?? {})
         },
       ]),
     ),

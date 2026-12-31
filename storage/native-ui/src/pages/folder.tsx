@@ -166,7 +166,7 @@ export function FolderPage(props: { page: PageRef }) {
   const end = (row: Bound<Entry>) => (
     <Row gap={16} align="center" visible={!picked()}>
       <Text role="small" tone="muted" text={row.size} width={72} align="end" />
-      <Row width={56} justify="end">
+      <Row width={88} justify="end">
         <Timestamp role="small" tone="muted" at={row.at} style="short" />
       </Row>
     </Row>

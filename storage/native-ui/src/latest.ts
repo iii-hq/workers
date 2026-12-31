@@ -28,6 +28,16 @@ export interface Wall {
   hold(still: boolean): void
 }
 
+/**
+ * What the page opened with last, for the time until the engine answers: 100 files, because a kept value holds 64 KiB.
+ * The device keeps it by environment and forgets it with the environment. The files' pictures the host keeps itself.
+ */
+interface Kept {
+  files: Latest[]
+  buckets: LatestBucket[]
+}
+const KEPT = 100
+
 const placeOf = (f: Latest) => `${f.bucket}/${f.key}`
 const idOf = (f: Latest) => `${placeOf(f)}/${f.etag}`
 const written = (f: Latest) => Date.parse(f.last_modified)
@@ -46,13 +56,31 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
   let live = true
   let turn = 0
   let paging = false
+  /** What is shown is what was kept: nothing of it stays once the engine answered. */
+  let remembered = false
+  /** Only the two first readings: one value for each bucket would fill what a worker may keep. */
+  const kept = bucket ? null : per ? 'covers' : 'latest'
+  if (kept)
+    void iii.storage
+      .get(kept)
+      .then((value) => {
+        const was = value as unknown as Kept | null
+        if (!was || !live || !loading()) return
+        batch(() => {
+          remembered = true
+          setFiles(was.files)
+          setBuckets(was.buckets)
+          setLoading(false)
+        })
+      })
+      .catch(iii.reportError)
   onCleanup(() => {
     live = false
   })
 
-  const ask = (before?: string, refresh = false) =>
+  const ask = (before?: string, refresh = false, limit = PAGE) =>
     storage.latest({
-      limit: PAGE,
+      limit,
       ...(bucket ? { buckets: [bucket] } : {}),
       ...(per ? { per_bucket: per } : {}),
       ...(before ? { before } : {}),
@@ -70,15 +98,22 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
       const end = first.objects[first.objects.length - 1]
       const has = new Set(first.objects.map(placeOf))
       const older =
-        over || !first.next_cursor ? [] : files().filter((f) => !has.has(placeOf(f)) && written(f) <= written(end))
+        over || remembered || !first.next_cursor
+          ? []
+          : files().filter((f) => !has.has(placeOf(f)) && written(f) <= written(end))
       const all = [...first.objects, ...older]
       const cursor = older.length ? next : first.next_cursor
       if (!live || mine !== turn) return
       batch(() => {
+        remembered = false
         setBuckets(first.buckets)
         setLoading(false)
         setFailure(null)
         setOlder(false)
+        if (kept && !over)
+          void iii.storage
+            .set(kept, { files: first.objects.slice(0, KEPT), buckets: first.buckets } satisfies Kept as never)
+            .catch(() => iii.storage.remove(kept))
         const known = new Set(files().map(idOf))
         if (still && files().length && all.some((f) => !known.has(idOf(f)))) {
           nextHeld = cursor
@@ -121,11 +156,18 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
     if (!iii.env.visible || !iii.env.online) return
     const off = iii.on(CHANGED, bucket ? { filters: { 'input.bucket': { $eq: bucket } } } : {}, () => void read())
     onCleanup(off)
-    // An older worker has no such function to observe: the read says so itself.
-    void off.ready.then(
-      () => read(),
-      () => read(),
-    )
+    // Read at once, and once more only if something changed before the worker was listening: a question for one file
+    // tells. An older worker has no such function to observe: the read says so itself.
+    const first = read()
+    void off.ready
+      .then(() => first)
+      .then(async () => {
+        if (!live || failure() || older()) return
+        const now = await ask(undefined, false, 1)
+        const count = (all: readonly LatestBucket[]) => all.reduce((n, b) => n + (b.files ?? 0), 0)
+        if (now.objects.map(idOf)[0] !== files().map(idOf)[0] || count(now.buckets) !== count(buckets())) void read()
+      })
+      .catch(() => {})
   })
 
   return {
@@ -162,9 +204,17 @@ const [bucketsFailed, setBucketsFailed] = createSignal<Failure | null>(null)
 
 export { buckets, bucketsFailed }
 
+/** The buckets there were last, for the time until the engine answers. Their addresses and faults aren't kept. */
+export async function rememberBuckets(): Promise<void> {
+  const was = (await iii.storage.get('buckets').catch(() => null)) as unknown as Bucket[] | null
+  if (was && buckets() === null && !bucketsFailed()) setBuckets(was)
+}
+
 export async function readBuckets(): Promise<void> {
   try {
     const answer = await storage.buckets()
+    const kept = answer.buckets.map(({ endpoint_url: _, error: _e, error_stage: _s, ...b }) => b)
+    void iii.storage.set('buckets', kept as never).catch(() => iii.storage.remove('buckets'))
     batch(() => {
       setBuckets(answer.buckets)
       setBucketsFailed(null)
