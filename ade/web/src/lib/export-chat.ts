@@ -45,7 +45,15 @@ let refused: {
   updatedAt: number
   text: string
   caution: string
+  /** What the workers' pages said when it was written. */
+  said: readonly unknown[]
 } | null = null
+
+const saidNow = (): readonly unknown[] => [
+  getExtRenderers(),
+  getExtObserverActivityRenderers(),
+  cautionNow(),
+]
 const listeners = new Set<() => void>()
 
 const subscribe = (listener: () => void) => {
@@ -110,10 +118,19 @@ function redactMessages(messages: Message[]): Message[] {
       const functionId =
         registrations?.get(message.id)?.activity.functionId ??
         observed.get(message.observerId ?? '')
+      const parsed = parseNotification(message.content)
+      // The record that names the observed function comes after its event, and
+      // can be missing: then nobody can say what a worker would keep out.
+      if (!functionId && registrations && parsed) {
+        const name = parsed.name ? `${parsed.name}: ` : ''
+        return {
+          ...message,
+          content: `[notification] ${name}(left out: this chat doesn’t say yet what sent it)`,
+        }
+      }
       const redact =
         functionId && observerActivityRawRedactor(observers, functionId)
       if (!redact) return message
-      const parsed = parseNotification(message.content)
       const shown = redact(parsed ? parsed.payload : message.content)
       const text = typeof shown === 'string' ? shown : formatJson(shown)
       const name = parsed?.name ? `${parsed.name}: ` : ''
@@ -144,9 +161,11 @@ function cautionNow(): string {
 async function run(what: ChatExport, conversation: Conversation) {
   // Before a worker's page is loaded nobody knows what it keeps out.
   let caution = ''
+  let said: readonly unknown[] = []
   const redact = async (): Promise<RedactMessages> => {
     await whenUiAssetsSettled(WORKER_PAGES_TIMEOUT_MS)
     caution = cautionNow()
+    said = saidNow()
     return redactMessages
   }
   if (what === 'download') {
@@ -166,16 +185,23 @@ async function run(what: ChatExport, conversation: Conversation) {
   }
   const { id, updatedAt } = conversation
   const kept =
-    refused?.id === id && refused.updatedAt === updatedAt ? refused : null
+    refused?.id === id &&
+    refused.updatedAt === updatedAt &&
+    saidNow().every((one, index) => one === refused?.said[index])
+      ? refused
+      : null
   refused = null
-  if (kept) caution = kept.caution
+  if (kept) {
+    caution = kept.caution
+    said = kept.said
+  }
   const text =
     kept === null
       ? redact().then((known) => exportAsMarkdown(conversation, known))
       : Promise.resolve(kept.text)
   // Not after an await: the browser asks for the click.
   if (!(await copyTextWhenReady(text))) {
-    refused = { id, updatedAt, text: await text, caution }
+    refused = { id, updatedAt, text: await text, caution, said }
     throw new Error('The browser refused the clipboard.')
   }
   return `Chat copied.${caution}`

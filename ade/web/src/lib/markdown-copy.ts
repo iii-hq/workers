@@ -159,7 +159,9 @@ function linkMarkdown(link: Element, place: Place): string {
   const label = inlineMarkdown(link.childNodes, { ...place, inLink: true })
   if (!href || !label) return label
   const shown = label.replace(ESCAPED, '$1')
-  if (linksBare(link, shown, href)) return shown
+  // A label with something bold or in code in it says more than its address.
+  const isPlain = link.querySelector('strong, em, del, code') === null
+  if (isPlain && linksBare(link, shown, href)) return shown
   return `[${label}](${escapePipes(destination(href), place)})`
 }
 
@@ -198,8 +200,16 @@ function nodeMarkdown(
     case 'BUTTON':
       return linkMarkdown(node, place)
   }
-  const content = inlineMarkdown(node.childNodes, place)
-  const marker = EMPHASIS[node.tagName]
+  return emphasized(node.tagName, node.childNodes, place)
+}
+
+function emphasized(
+  tagName: string,
+  nodes: Iterable<Node>,
+  place: Place,
+): string {
+  const content = inlineMarkdown(nodes, place)
+  const marker = EMPHASIS[tagName]
   const words = content.trim()
   if (!marker || !words) return content
   // A space inside the markers, left by a cut, would end the emphasis.
@@ -212,14 +222,31 @@ export function inlineMarkdown(
   place: Place = {},
 ): string {
   let out = ''
+  const line = [...nodes]
   // Asked at the first "~", once for the line: its pair can be in another node.
   let pair: boolean | undefined
   const strikes = () => {
-    pair ??= hasTildePair([...nodes].map((node) => node.textContent).join(''))
+    pair ??= hasTildePair(line.map((node) => node.textContent).join(''))
     return pair
   }
-  for (const node of nodes) {
-    const next = nodeMarkdown(node, place, strikes)
+  for (let at = 0; at < line.length; at++) {
+    const node = line[at]
+    // `__a__**b**`: the markers between two alike would run together.
+    const alike = [node]
+    while (
+      node.nodeName in EMPHASIS &&
+      line[at + 1]?.nodeName === node.nodeName
+    ) {
+      alike.push(line[++at])
+    }
+    const next =
+      alike.length > 1
+        ? emphasized(
+            node.nodeName,
+            alike.flatMap((one) => [...one.childNodes]),
+            place,
+          )
+        : nodeMarkdown(node, place, strikes)
     // "!" right before a link would turn it into a picture.
     if (next.startsWith('[') && out.endsWith('!')) {
       const backslashes = /\\*$/.exec(out.slice(-9, -1))?.[0].length ?? 0

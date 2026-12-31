@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
 } from '@/components/shadcn/dropdown-menu'
+import { setUiAssetsStatus } from '@/lib/ui-slots'
 import type { Conversation } from '@/types/chat'
 import { ExportMenu, ExportToast } from './ExportMenu'
 
@@ -30,12 +31,14 @@ let root: Root
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  setUiAssetsStatus('ready')
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  setUiAssetsStatus('unavailable')
   read.mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()

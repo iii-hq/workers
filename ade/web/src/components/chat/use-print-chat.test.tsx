@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { applyThemePreference } from '@/hooks/use-theme'
 import { usePrintChat } from './use-print-chat'
 
@@ -238,6 +238,23 @@ it('is light on paper, and leaves the page as it was', async () => {
   expect(host.dataset.printWay).toBe('')
   fire('afterprint')
   expect(document.documentElement.outerHTML).toBe(before)
+})
+
+it('gives back a theme that the browser could not store', async () => {
+  await show(<Chat id="a" />)
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('full')
+  })
+  applyThemePreference('light')
+  fire('beforeprint')
+  fire('afterprint')
+  expect(document.documentElement.dataset.theme).toBe('light')
+  full.mockRestore()
+  // Stored again, that one counts.
+  applyThemePreference('dark')
+  fire('beforeprint')
+  fire('afterprint')
+  expect(document.documentElement.dataset.theme).toBe('dark')
 })
 
 it('lets go of a chat that is emptied while it prints', async () => {

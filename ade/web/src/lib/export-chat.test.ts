@@ -69,6 +69,19 @@ const hideCalls = (functionId: string) =>
       },
     }),
   )
+const hideEvents = () =>
+  offs.push(
+    registerExtObserverActivityRenderer({
+      scope: 'mail',
+      path: 'mail/page.js',
+      renderer: {
+        id: 'mail',
+        isMatch: (id) => id === 'mail::on-new',
+        tryRender: () => null,
+        redactRaw: () => '[hidden]',
+      },
+    }),
+  )
 const reads = () =>
   mockCall.mock.calls.filter(([id]) => id === 'session::messages').length
 const store = (messages: unknown[]) =>
@@ -162,11 +175,45 @@ it('names a worker whose page did not load, also when the browser refused first'
   setWorkerScriptFailed('cloud/page.js', true)
   takes = false
   await exportChat('copy', chat)
-  setWorkerScriptFailed('cloud/page.js', false)
   takes = true
   await exportChat('copy', chat)
+  expect(reads()).toBe(1)
   expect(copied).toHaveLength(1)
   expect(noticeShown()).toContain('Chat copied. It can hold values that cloud')
+})
+
+it('writes a refused text anew once a worker says what to leave out', async () => {
+  store(login)
+  takes = false
+  await exportChat('copy', chat)
+  hideCalls('cloud::login')
+  takes = true
+  await exportChat('copy', chat)
+  expect(reads()).toBe(2)
+  expect(copied[0]).toContain('[hidden]')
+  expect(copied[0]).not.toContain('TOPSECRET')
+})
+
+it('leaves out an event while nothing says which observer it came from', async () => {
+  store([
+    {
+      entry_id: 'e_fire_o1_1',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[notification] mail: {"body":"TOPSECRET"}' },
+        ],
+        timestamp: 2,
+      },
+    },
+  ])
+  await exportChat('copy', chat)
+  // No worker hides anything of an event: it is as the screen shows it.
+  expect(copied[0]).toContain('TOPSECRET')
+  hideEvents()
+  await exportChat('copy', chat)
+  expect(copied[1]).toContain('[notification] mail: (left out')
+  expect(copied[1]).not.toContain('TOPSECRET')
 })
 
 it('goes on where the engine is set to serve no pages, and says so', async () => {
@@ -192,18 +239,7 @@ it('keeps out what a worker keeps out of what its observers report', async () =>
       },
     },
   ])
-  offs.push(
-    registerExtObserverActivityRenderer({
-      scope: 'mail',
-      path: 'mail/page.js',
-      renderer: {
-        id: 'mail',
-        isMatch: (id) => id === 'mail::on-new',
-        tryRender: () => null,
-        redactRaw: () => '[hidden]',
-      },
-    }),
-  )
+  hideEvents()
   await exportChat('copy', chat)
   expect(copied[0]).toContain('[notification] mail: [hidden]')
   expect(copied[0]).not.toContain('TOPSECRET')

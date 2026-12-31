@@ -181,6 +181,31 @@ describe('copying a table', () => {
     expect(alert()).toBeNull()
   })
 
+  it('says nothing of a copy that a later one took the place of', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let fail = () => {}
+    renderTablePng.mockReset().mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('dropped'))
+        }),
+    )
+    write.mockImplementation(([item]) => item.data['image/png'])
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    await pick('Copy as picture')
+    await open()
+    await pick('Copy as CSV')
+    expect(container.querySelector('[aria-label="Copied"]')).not.toBeNull()
+    await act(async () => {
+      fail()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(alert()).toBeNull()
+    expect(container.querySelector('[aria-label="Copied"]')).not.toBeNull()
+    error.mockRestore()
+  })
+
   it('says so too when the table cannot be read', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     await render(<Markdown>{TABLE}</Markdown>)

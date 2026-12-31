@@ -116,6 +116,39 @@ it('keeps the name of a picture that stands in a sentence', async () => {
   expect(flavors.get('text/html')).toContain('b.png')
 })
 
+it('takes a picture only where something of it is marked', async () => {
+  await render(reply('Before\n\n![Sales](https://stranger.example/a.png)'))
+  const [start] = find('Before')
+  const chip = container.querySelector('[data-image-chip]') as Element
+  const first = document
+    .createTreeWalker(chip, NodeFilter.SHOW_TEXT)
+    .nextNode() as Text
+  const select = document.getSelection()
+  select?.setBaseAndExtent(start, 0, first, 0)
+  expect(marked()?.text).toBe('Before')
+  select?.setBaseAndExtent(start, 0, first, 1)
+  expect(marked()?.text).toBe(
+    'Before\n\n![Sales](https://stranger.example/a.png)',
+  )
+})
+
+it.each([
+  ['x __a__**b** y', 'x **ab** y'],
+  ['x _a_*b* y', 'x *ab* y'],
+  ['x **a**_b_ y', 'x **a***b* y'],
+  [
+    'x [https://e.com/a*b*c](https://e.com/a*b*c) y',
+    'x [https://e.com/a*b*c](https://e.com/a*b*c) y',
+  ],
+])('copies %s so that it reads the same again', async (text, copied) => {
+  await render(reply(text))
+  const shown = container.querySelector('p')?.textContent
+  mark('x', 'y')
+  expect(marked()?.text).toBe(copied)
+  await render(reply(copied))
+  expect(container.querySelector('p')?.textContent).toBe(shown)
+})
+
 describe('a marked part of a reply', () => {
   // T3 Code's cases, with what iii shows for them.
   it.each([

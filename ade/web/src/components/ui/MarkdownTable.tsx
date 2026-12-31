@@ -158,10 +158,12 @@ function CopyTableButton({
   const [copied, setCopied] = useState(false)
   const [failed, setFailed] = useState<Format | null>(null)
   const copiedTimer = useRef<number>(undefined)
+  const attempts = useRef(0)
   const label = copied ? 'Copied' : 'Copy table'
 
   const run = async (format: Format) => {
     const { copy, saves } = format
+    const own = ++attempts.current
     window.clearTimeout(copiedTimer.current)
     const attempt = async () =>
       table.current !== null && (await copy(table.current))
@@ -171,6 +173,8 @@ function CopyTableButton({
       console.error('a table could not be read', cause)
       return false
     })
+    // A later choice takes over: a browser drops the write that still waited.
+    if (own !== attempts.current) return
     setCopied(ok && !saves)
     if (ok) {
       copiedTimer.current = window.setTimeout(() => setCopied(false), 1200)

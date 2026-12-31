@@ -54,13 +54,28 @@ const wordsOf = (text: Node, range: Range): string =>
     text === range.endContainer ? range.endOffset : undefined,
   )
 
+/** Whether anything of an atom is marked. A mark that ends at its start, or
+    begins at its end, touches it and holds nothing of it. */
+function isMarked(atom: Element, range: Range): boolean {
+  const starts = atom.contains(range.startContainer)
+  const ends = atom.contains(range.endContainer)
+  if (!starts && !ends) return true
+  const inside = range.cloneRange()
+  if (!starts) inside.setStart(atom, 0)
+  if (!ends) inside.setEnd(atom, atom.childNodes.length)
+  return (
+    inside.toString() !== '' ||
+    inside.cloneContents().querySelector('img') !== null
+  )
+}
+
 /** The marked words and atoms. A mark often runs on to the start of the next
     block, or over a button: neither counts. */
 function markedLeaves(parent: Node, range: Range): Node[] {
   return [...parent.childNodes].flatMap((node) => {
     if (!range.intersectsNode(node)) return []
     if (isElement(node)) {
-      if (node.matches(ATOMS)) return [node]
+      if (node.matches(ATOMS)) return isMarked(node, range) ? [node] : []
       return node.matches(CHROME) ? [] : markedLeaves(node, range)
     }
     const words = wordsOf(node, range)
