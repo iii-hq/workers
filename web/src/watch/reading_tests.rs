@@ -63,6 +63,45 @@ fn a_line_break_empties_no_element_around_it() {
     }
 }
 
+// Prevents: the rest of a page lost behind a `<` that is only text in an
+// attribute, or what is hidden in a template told as a change.
+#[test]
+fn a_tag_ends_where_a_browser_ends_it() {
+    for (page, reads) in [
+        (
+            r#"<div title="<script>">Stock</div><p>Sold out</p>"#,
+            vec!["Stock", "Sold out"],
+        ),
+        (
+            "<p data-x = 'a > b </p>'>Stock</p><p>Sold out</p>",
+            vec!["Stock", "Sold out"],
+        ),
+        (
+            "<p class=it's>Stock</p><p>Sold out</p>",
+            vec!["Stock", "Sold out"],
+        ),
+        (
+            "<template><template>inner</template>noise</template><p>Stock</p>",
+            vec!["Stock"],
+        ),
+        (
+            "<svg><svg/><svg><text>a</text></svg>noise</svg><p>Stock</p>",
+            vec!["Stock"],
+        ),
+        (
+            "<script>if (a<b) x = '<script>'</script><p>Stock</p>",
+            vec!["Stock"],
+        ),
+        (
+            "<svg-chart>Stock</svg-chart ><p>Sold out</p\n>",
+            vec!["Stock", "Sold out"],
+        ),
+        ("<p>Stock</p><template><p>never closed", vec!["Stock"]),
+    ] {
+        assert_eq!(lines(page), reads, "{page}");
+    }
+}
+
 #[test]
 fn the_clock_and_the_counter_of_a_page_make_no_difference() {
     for (a, b) in [
@@ -164,6 +203,16 @@ fn listings_with_the_class_of_an_advertisement_are_there_with_a_selector() {
     assert_eq!(seen(Some("#results")), ["Bike", "Boat"]);
     assert_eq!(seen(Some(".ad")), ["Bike", "Boat"]);
     assert_eq!(seen(Some("body")), ["Bike", "Boat", "Contact"]);
+}
+
+#[test]
+fn an_unfinished_tag_ends_the_reading() {
+    let start = std::time::Instant::now();
+    for end in ["", "/", "/>", ">"] {
+        let page = format!("<p>Stock</p><svg>{}{end}", "<svg ".repeat(200_000));
+        assert_eq!(lines(&page), ["Stock"], "{end}");
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[test]

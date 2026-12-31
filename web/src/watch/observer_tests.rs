@@ -148,6 +148,13 @@ async fn an_observer_hears_of_the_watch_in_its_args_or_filters() {
             Others,
             Nobody,
         ),
+        // It takes every watch there is, so it names none.
+        (
+            json!({}),
+            json!({ "input.watch_id": { "$ne": "" } }),
+            Others,
+            Others,
+        ),
     ] {
         let what = format!("{args} {filters}");
         let observer = json!({

@@ -227,7 +227,16 @@ async fn whoever_named_the_watch_is_told_and_nobody_else_can_make_an_event_up() 
     let (other_filter, mut of_other_filter) =
         observe(&chat, "other-filter", by_filter("other")).await;
 
-    let forged = call(&chat, ON_EVENT, json!({ "watch_id": id })).await;
+    // Complete, so that only its sender can be what is wrong with it.
+    let made_up = json!({
+        "event_id": "made-up:1",
+        "watch_id": id,
+        "url": site.uri(),
+        "items": [],
+        "notice": "made up",
+        "final_event": false,
+    });
+    let forged = call(&chat, ON_EVENT, made_up).await;
     assert!(forged.is_err(), "{forged:?}");
 
     // It expires within seconds, which is the soonest thing a watch tells.

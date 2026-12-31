@@ -278,11 +278,12 @@ impl<B: Bus> Watches<B> {
     async fn look_at(&self, url: &str, clock: &(impl Fn() -> DateTime<Utc> + Sync)) {
         let now = clock();
         let mut checking = false;
-        let mut parts: Vec<(String, Part)> = Vec::new();
+        let mut parts: Vec<(String, DateTime<Utc>, Part)> = Vec::new();
         for watch in lock(&self.watches).values() {
             if watch.looks() && watch.spec.part.url == url && !watch.too_early(now) {
                 checking |= watch.checking();
-                parts.push((watch.spec.watch_id.clone(), watch.spec.part.clone()));
+                let (id, part) = (watch.spec.watch_id.clone(), watch.spec.part.clone());
+                parts.push((id, watch.started_at, part));
             }
         }
         // Close looks are asked for without conditions: "not modified" would
@@ -295,8 +296,10 @@ impl<B: Bus> Watches<B> {
         let config = self.config.load_full();
         let look = Arc::new(look(url, &since, &config, now).await);
         let now = clock();
-        let mut seen: HashMap<String, Look<Reading>> = HashMap::new();
-        for (id, part) in parts {
+        // By the start too: a watch that was stopped and started again during
+        // this look has a newer page already.
+        let mut seen: HashMap<(String, DateTime<Utc>), Look<Reading>> = HashMap::new();
+        for (id, started_at, part) in parts {
             let page = Arc::clone(&look);
             let read = || {
                 blocking(move || match &*page {
@@ -304,7 +307,7 @@ impl<B: Bus> Watches<B> {
                     _ => Err("no page".into()),
                 })
             };
-            seen.insert(id, look.read_by(read).await);
+            seen.insert((id, started_at), look.read_by(read).await);
         }
 
         let _work = self.work.lock().await;
@@ -312,7 +315,7 @@ impl<B: Bus> Watches<B> {
         for watch in lock(&self.watches).values_mut() {
             if watch.looks() && watch.spec.part.url == url {
                 // `None`: too early for it, or started during this look.
-                let own = seen.remove(&watch.spec.watch_id);
+                let own = seen.remove(&(watch.spec.watch_id.clone(), watch.started_at));
                 nothing_new &= own.is_some_and(|own| watch.saw(own, now));
             }
         }

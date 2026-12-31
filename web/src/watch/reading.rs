@@ -204,6 +204,74 @@ fn spread_json(text: &str) -> Option<String> {
     serde_json::to_string_pretty(&value).ok()
 }
 
+/// The name of the tag `tag` begins with; empty when it is no tag, as in
+/// `a < b`.
+fn tag_name(tag: &str) -> &str {
+    if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return "";
+    }
+    let ends = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>' | '<');
+    &tag[..tag.find(ends).unwrap_or(tag.len())]
+}
+
+/// Where the `>` of this tag is, or the end of the page. One in a quoted
+/// attribute ends nothing.
+fn tag_end(tag: &str) -> usize {
+    let mut quote = None;
+    let mut value_begins = false;
+    for (at, byte) in tag.bytes().enumerate() {
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None if byte == b'>' => return at,
+            None if value_begins && matches!(byte, b'"' | b'\'') => {
+                quote = Some(byte);
+                value_begins = false;
+            }
+            None if byte.is_ascii_whitespace() => {}
+            None => value_begins = byte == b'=',
+        }
+    }
+    tag.len()
+}
+
+/// Where the [`UNREAD`] element ends whose tag `rest` begins with, after its
+/// `<`. A template or an svg may have others of its kind in it. A tag without
+/// its `>` is the end of the page.
+fn element_end(rest: &str, name: &str) -> usize {
+    // Behind a tag, and whether that tag closes itself.
+    let read_tag = |tag: usize| {
+        let end = tag + tag_end(&rest[tag..]);
+        let closes_itself = name == "svg" && rest[tag..end].ends_with('/');
+        ((end + 1).min(rest.len()), closes_itself)
+    };
+    let (mut at, closes_itself) = read_tag(0);
+    if closes_itself {
+        return at;
+    }
+    let mut open = 1;
+    while let Some(tag) = rest[at..].find('<').map(|n| at + n + 1) {
+        at = tag;
+        if let Some(closing) = rest[tag..].strip_prefix('/') {
+            if tag_name(closing) == name {
+                at = read_tag(tag).0;
+                open -= 1;
+                if open == 0 {
+                    return at;
+                }
+            }
+        } else if matches!(name, "svg" | "template") && tag_name(&rest[tag..]) == name {
+            let (behind, closes_itself) = read_tag(tag);
+            at = behind;
+            open += usize::from(!closes_itself);
+        }
+    }
+    rest.len()
+}
+
 /// The page without its comments and [`UNREAD`] elements, and with its line
 /// breaks where a browser shows them instead of where its source has them.
 fn prepare(html: &str) -> String {
@@ -233,19 +301,14 @@ fn prepare(html: &str) -> String {
             continue;
         }
         let closes = rest.starts_with('/');
-        let name = &rest[usize::from(closes)..];
-        let name = &name[..name
-            .find(|c: char| !c.is_ascii_alphanumeric())
-            .unwrap_or(name.len())];
+        let name = tag_name(&rest[usize::from(closes)..]);
         if !closes && UNREAD.contains(&name) {
-            let tag_end = rest.find('>').unwrap_or(rest.len());
-            let end = if name == "svg" && rest[..tag_end].ends_with('/') {
-                Some(tag_end + 1)
-            } else {
-                rest.find(&format!("</{name}"))
-                    .and_then(|n| Some(n + rest[n..].find('>')? + 1))
-            };
-            at = end.map_or(html.len(), |n| inside + n);
+            at = inside + element_end(rest, name);
+            continue;
+        }
+        if name.is_empty() {
+            out.push('<');
+            at = inside;
             continue;
         }
         if name == "pre" {
@@ -253,17 +316,25 @@ fn prepare(html: &str) -> String {
         }
         if name == "td" || name == "th" {
             out.push(' ');
-        } else if !name.is_empty() && !INLINE.contains(&name) {
+        } else if !INLINE.contains(&name) {
             out.push('\n');
         }
         out.push_str(if closes { "</" } else { "<" });
         out.push_str(name);
-        at = inside + usize::from(closes) + name.len();
-        // The parser takes `br/` and `BR` for names of their own and waits for
-        // their end: every element around such a line break would look empty.
-        if !closes && lower[at..].starts_with('/') {
-            out.push(' ');
+        let attributes = inside + usize::from(closes) + name.len();
+        let end = attributes + tag_end(&lower[attributes..]);
+        if !closes {
+            // The parser takes `br/` and `BR` for names of their own and waits
+            // for their end: every element around such a line break would look
+            // empty.
+            if lower[attributes..].starts_with('/') {
+                out.push(' ');
+            }
+            // A `<` in an attribute opens no tag.
+            let attributes = html[attributes..end].replace(['<', '>'], " ");
+            copy(&mut out, &attributes, keep_breaks);
         }
+        at = end;
     }
     copy(&mut out, &html[at..], keep_breaks);
     out

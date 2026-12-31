@@ -406,7 +406,7 @@ observer.ready().await?;
   "selector": "#availability",          // optional: only this part
   "ignore": [".recommendations"],       // optional: without these parts
   "every_minutes": 15,                  // 5 to 10080
-  "expires_at": "2026-02-01T00:00:00Z"  // required, at most 90 days away
+  "expires_at": "<a week from now>"     // required: a time like 2027-03-01T00:00:00Z, at most 90 days away
 }
 ```
 
@@ -422,7 +422,8 @@ knows the id of a watch can read its status and stop it.
 
 **What counts as a change.** The readable text is compared, not the HTML, and
 lines in another order are the same page. A change is told when three looks
-within two minutes all saw it. Dates, prices and all other numbers count. Left
+in a row all saw it, 30 and 90 seconds apart unless the worker or the website
+is slow or stood still in between. Dates, prices and all other numbers count. Left
 out is only this:
 
 | Left out | Unless |
@@ -489,7 +490,7 @@ a log, is told whatever is told, but never in place of the chat.
 | `expired` | `expires_at` has passed |
 | `unreadable` | The website answered eight looks in a row with something that can't be read, such as a 403, a PDF, or a redirect to an address the guard refuses |
 | `no_progress` | The page changed at every look, ten times in a row and less than six hours apart: narrow it with `selector` or `ignore` |
-| `no_observer`, `unwatched` | Nobody observed for an hour in which the worker ran, or `unwatch` was called. No event |
+| `no_observer`, `unwatched` | Nobody observed for an hour in which the worker ran (minutes it spent waiting for slow websites don't count), or `unwatch` was called. No event |
 
 A website that is down doesn't end a watch: no answer, a failed DNS lookup, a
 429, a 5xx, or any error with `Retry-After`. It is asked less and less often,

@@ -37,8 +37,10 @@ pub enum Audience {
 /// Who of `observers` hears of this watch. One with the watch in its args
 /// does, however its filters narrow it. For the others the filters are asked
 /// about every event it can have, and they name the watch when they
-/// would refuse the same event of another one.
+/// would refuse the same event of another one, which has an id like any other:
+/// filters may well refuse an empty one.
 pub fn audience(observers: &[Observer], watch: &Watch) -> Audience {
+    let another = format!("{}.another", watch.spec.watch_id);
     let mut found = Audience::Nobody;
     for observer in observers {
         let named = watch_named(observer.args_value());
@@ -54,7 +56,7 @@ pub fn audience(observers: &[Observer], watch: &Watch) -> Audience {
                 .any(|(kinds, last)| observer.matches(&example(watch, watch_id, kinds, *last)))
         };
         if takes(&watch.spec.watch_id) {
-            if !takes(EVERY_WATCH) {
+            if !takes(&another) {
                 return Audience::Own;
             }
             found = Audience::Others;

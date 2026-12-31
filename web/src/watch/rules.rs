@@ -309,7 +309,9 @@ impl Watch {
     /// Whatever time and observers bring: put the next event in the outbox,
     /// hold it while nobody observes, or end.
     pub fn settle(&mut self, observed: bool, now: DateTime<Utc>) {
-        // A gap longer than a tick is time in which this worker stood still.
+        // A gap longer than a tick is time in which this worker stood still, or
+        // was busy with slow websites. Neither counts: a watch that waits
+        // longer for its observer loses nothing.
         let passed = self
             .settled_at
             .replace(now)

@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::TimeDelta;
 use serde_json::json;
@@ -111,6 +112,30 @@ async fn a_slow_website_does_not_bunch_the_looks() {
     let after = *clock.lock().unwrap();
     assert_eq!(after, t.now + TimeDelta::minutes(2), "one look");
     assert_eq!(health.next_look_at, Some(after + TimeDelta::seconds(30)));
+}
+
+// Prevents: a page that was asked for before a watch was stopped and started
+// again, taken for a look of the new one.
+#[tokio::test]
+async fn a_look_that_was_under_way_is_not_the_new_watchs() {
+    let mut t = Try::new().await;
+    let slow = page("<p>Sold out</p>").set_delay(Duration::from_secs(1));
+    t.shows("<p>Sold out</p>").await;
+    t.watch(json!({})).await.unwrap();
+    t.now += TimeDelta::seconds(30);
+    t.answers(slow).await;
+    let started_again = async {
+        while t.requests().await == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        t.watches.unwatch("w1", t.now).await.unwrap();
+        t.shows("<p>On sale</p>").await;
+        t.watch(json!({})).await.unwrap()
+    };
+    let (_, started) = tokio::join!(t.watches.tick(|| t.now), started_again);
+    assert_eq!(started.snapshot.beginning, "On sale");
+    let now = t.watches.status("w1").await.unwrap();
+    assert_eq!(now.snapshot.beginning, "On sale");
 }
 
 /// A message to `state` or from it takes 16 MiB. A write carries a watch twice,
