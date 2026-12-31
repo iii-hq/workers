@@ -35,10 +35,10 @@ it('keeps renaming in the title menu with the list a screen away', async () => {
   await click(title(), 0)
   expect(entries().map((entry) => entry.textContent)).toEqual([
     'Conversation details',
-    'Pin',
+    'Pinalt+shift+P',
     'Snooze',
     'Settle',
-    'Archive',
+    'Archivealt+shift+S',
   ])
   await click(item('Conversation details'))
   expect(
@@ -141,7 +141,7 @@ it('takes a chat out of the engine archive', async () => {
   await click(title(), 0)
   expect(entries().map((entry) => entry.textContent)).toEqual([
     'Conversation details',
-    'Unarchive',
+    'Unarchivealt+shift+S',
   ])
   await click(item('Unarchive'))
   expect(archive).toHaveBeenCalledExactlyOnceWith('Parser', false)
@@ -173,8 +173,8 @@ it('omits unsupported actions and still pins in the browser', async () => {
   await click(title(), 0)
   expect(entries().map((entry) => entry.textContent)).toEqual([
     'Conversation details',
-    'Pin',
-    'Archive',
+    'Pinalt+shift+P',
+    'Archivealt+shift+S',
   ])
   await click(item('Pin'))
   expect(currentUndo()?.text).toBe('Chat pinned')

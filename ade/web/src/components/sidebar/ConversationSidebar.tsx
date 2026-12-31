@@ -144,7 +144,7 @@ import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
 import { UnreadPinned } from './UnreadPinned'
-import { useArchiveSweep } from './use-archive-sweep'
+import { useSweep } from './use-archive-sweep'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useListCommands } from './use-list-commands'
 import { useHeldOrder, useIsPicking } from './use-steady-order'
@@ -1482,9 +1482,9 @@ export function ConversationSidebar({
     return true
   }
   const pickedIds = new Set(picked.map((c) => c.id))
-  const sweep = useArchiveSweep({
+  const sweep = useSweep({
     listRef,
-    takes: (from, to) => {
+    takes: (kind, from, to) => {
       const roots = new Set(
         sections
           .find(({ group }) =>
@@ -1501,19 +1501,27 @@ export function ConversationSidebar({
         rows.findIndex((c) => c.id === id),
       )
       if (start === -1 || end === -1) return []
-      // Its own section only, and no chat that works or waits for the person.
+      // Its own section only, and no chat that waits for the person. One at work
+      // isn't archived either, but settles once it is done.
       return rows
         .slice(Math.min(start, end), Math.max(start, end) + 1)
         .filter(
-          (c) => roots.has(c.id) && pickable.includes(c) && !holds.has(c.id),
+          (c) =>
+            roots.has(c.id) &&
+            pickable.includes(c) &&
+            (kind === 'settle'
+              ? settleOf(c).state === 'open'
+              : !holds.has(c.id)),
         )
         .map((c) => c.id)
     },
-    archive: (ids) =>
-      archiveSeveral(
-        ids.flatMap((id) => byId.get(id) ?? []),
-        howToArchive,
-      ),
+    run: (kind, ids) =>
+      kind === 'settle'
+        ? settle?.settle(ids, { order: awakeOrder(), group: true })
+        : archiveSeveral(
+            ids.flatMap((id) => byId.get(id) ?? []),
+            howToArchive,
+          ),
   })
   // One alone is where the next click starts from, if the open chat isn't.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another chat was opened.

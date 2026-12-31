@@ -15,6 +15,7 @@ import {
 import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import type { SettleView } from '@/lib/chat-settled'
+import { SWEEP_HANDLE } from './use-archive-sweep'
 
 export interface RowSettleActions extends SettleView {
   /** `keyboard`: what was used is gone with the row, focus goes to Undo. */
@@ -44,6 +45,7 @@ export function RowSettleButton({
         render={
           <TreeItemAction
             data-pointer="fine"
+            {...(state === 'open' ? { [SWEEP_HANDLE]: 'settle' } : {})}
             aria-label={`${label.toLowerCase()} ${title}`}
             onClick={(event) => onToggle(event.detail === 0)}
           >

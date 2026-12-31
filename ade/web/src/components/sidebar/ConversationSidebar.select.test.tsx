@@ -384,7 +384,7 @@ describe('deleting several', () => {
   })
 })
 
-describe('dragging down from an archive button', () => {
+describe('dragging down from a button of a row', () => {
   const HEIGHT = 40
   const pointer = (
     type: string,
@@ -436,6 +436,32 @@ describe('dragging down from an archive button', () => {
     expect(selected()).toBe('')
     expect(archived().sort()).toEqual(['b', 'c'])
     expect(currentUndo()?.text).toBe('2 chats archived')
+  })
+
+  it('settles them, where the rows have that button', async () => {
+    const settle = {
+      available: true,
+      settle: vi.fn(),
+      reopen: vi.fn(),
+      isSettled: () => false,
+      again: vi.fn(),
+    }
+    const list = five()
+    list[1] = { ...list[1], needsYou: 'question' }
+    list[2] = { ...list[2], status: 'working' }
+    await render(list, { settle })
+    layOut()
+    expect(button('archive a')).toBeFalsy()
+    await pointer('pointerdown', button('settle a'), 0)
+    await pointer('pointermove', document, 3)
+    // One at work settles once it is done; one that waits stays.
+    expect(selected()).toBe('acd')
+    await pointer('pointerup', document, 3)
+    expect(settle.settle).toHaveBeenCalledExactlyOnceWith(
+      ['a', 'c', 'd'],
+      expect.objectContaining({ group: true }),
+    )
+    expect(archived()).toEqual([])
   })
 
   it('leaves out one that works, and one that waits for the person', async () => {
