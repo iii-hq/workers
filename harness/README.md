@@ -1617,6 +1617,8 @@ setting at the moment it is delivered.
 - It holds the calls an agent makes, and those it names plainly inside another
   one: a pipe's or a batch's steps, a queued call, an `iii call` in a shell.
   Reading other chats is not covered.
+- A schedule with a prompt still starts its chat, also while the switch is off.
+- A scheduled or queued call is judged when it is made, not when it runs.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its

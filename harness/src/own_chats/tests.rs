@@ -150,8 +150,7 @@ async fn an_agent_reaches_its_own_chat_and_its_sub_agents() {
     assert!(refused.unwrap().contains("s_other is another chat"));
 }
 
-/// Any caller can patch a chat's metadata, and the turn record is an ordinary
-/// row: neither makes a chat an agent's own.
+/// Neither a chat's metadata nor its turn record makes it an agent's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_an_agent_can_write_makes_no_chat_its_own() {
     let fake = Fake::with_conversation().await;
@@ -168,7 +167,6 @@ async fn what_an_agent_can_write_makes_no_chat_its_own() {
         .sessions
         .insert("s_other".into(), session);
     assert!(!stops(&fake, MAIN, "s_other").await);
-    // The state worker keeps the row it goes by from everybody else.
     assert!(crate::state::is_binding_scope(SCOPE));
 }
 
