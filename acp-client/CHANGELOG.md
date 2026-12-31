@@ -76,8 +76,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   waits at the first card. If you saved `iii-approval.ts`, delete it, or each
   call asks twice.
 - **The chat's permission mode sets Kiro's Autopilot and fx's mode too,** by the same rules. Where Kiro has Autopilot, on its version 3
-  engine, it is off on Manual and Auto, so Kiro
-  asks more often; on Full it is as it started. fx asks on Manual, and on Auto keeps
+  engine, it is off on Manual and Auto, where Kiro should
+  ask more often; on Full it is as it started. Not checked with the real Kiro:
+  its documentation says so, and the tests use a scripted agent. fx asks on Manual, and on Auto keeps
   `ask` or `code` (its automatic review), whichever it started in. **If nobody
   watches such a Kiro chat, it can wait at a card.** An agent of any other
   name with a switch like Autopilot follows the chat with it as well. fx from
@@ -129,14 +130,24 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   be in such a mode in spite of the one it was started in.
 - **fx is found when it is installed,** as `fx acp`. Its chats show its models,
   and the service they come from as an option of its own.
-- **Nine more agents are found when they are installed:** Amp, Bob, Cortex
-  Code, fast-agent, GitLab Duo, Minion Code, Poolside, siGit Code and VT Code,
-  each with the command its entry in the ACP registry names (siGit with the
-  `--acp` its documentation asks for).
-- **Muse Code is found when it is installed.** The worker starts it as
-  `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
-  Other programs are called `muse` too, so it shows only once the program has
-  answered as an ACP agent.
+- **Ten more agents can be turned on when they are installed:** Amp, Bob, Cortex
+  Code, fast-agent, GitLab Duo, Minion Code, Muse Code, Poolside, siGit Code and
+  VT Code, each with the command its entry in the ACP registry names (siGit with
+  the `--acp` its documentation asks for). They stay off by themselves, because
+  nobody has seen yet that they ask before they act. `acp-client::agents::list`
+  names the ones it found under `off`, and
+  `"agents": {"<key>": {"disabled": false}}` turns one on.
+- **A chat says when its agent wasn't checked for asking first.** On Manual and
+  Auto it gets one line, once, for each known agent whose real program we haven't
+  seen ask, and for omp, which asks before only some of what it does. The
+  README's table of agents says it for each.
+- **An `iii call` from an agent's shell says whose conversation it is for.** Some
+  functions take the caller's own conversation and say so in their metadata
+  (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
+  to remember to give it. The worker puts it in `III_CALL_DEFAULTS`, which `iii
+  call` reads since iii 0.27, with the defaults in the entry's own `env`. A
+  call that says another conversation still says that one. An entry with
+  `"III_CALL_DEFAULTS": ""` in its `env` gets none.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

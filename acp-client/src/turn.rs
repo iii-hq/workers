@@ -261,6 +261,9 @@ struct Turn {
     option_notices: Vec<String>,
     /// What stays out of the chat's folder, still to be said.
     folder_notice: Option<String>,
+    /// This turn has settled whether to say what is known of the agent's
+    /// asking: a chat on Full is asked for its mode once, not at each end.
+    looked_at_asks: bool,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -340,6 +343,7 @@ pub(crate) async fn run(
         placed: Default::default(),
         fallback_notice: None,
         folder_notice: None,
+        looked_at_asks: false,
         failure: None,
         manager,
         entry,
@@ -579,6 +583,29 @@ impl Turn {
         self.row.left_out = Some(self.row.cwd.clone());
     }
 
+    /// Says once, in a chat that should ask, when nobody has seen the agent do
+    /// so: the chat's mode promises more than is known then.
+    async fn write_asks(&mut self) {
+        if self.row.told_asks || self.looked_at_asks {
+            return;
+        }
+        let table = self.manager.options.builtins;
+        let known = crate::builtin::asks(table, &self.entry);
+        let Some(message) = known.and_then(|asks| asks.notice(&self.entry.name)) else {
+            return;
+        };
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        let allowed = self.manager.level_now(session_id, key).await == AutoAllow::All;
+        self.looked_at_asks = true;
+        if allowed {
+            return;
+        }
+        let data = json!({"reason": "asking_unchecked", "message": message, "tone": "info"});
+        let writes = self.mapper.notice("asking_unchecked", data);
+        self.writer.apply(writes).await;
+        self.row.told_asks = true;
+    }
+
     /// A stale turn writes and saves nothing more.
     fn note(&mut self, event: &TurnEvent) {
         if let TurnEvent::Stale = event {
@@ -703,6 +730,35 @@ impl Turn {
         Live::stop(slot, self.timings().stop_grace).await;
     }
 
+    /// Puts the conversation in what `iii call` sends to the functions that
+    /// take the caller's own (`iii_caller_session`), with the entry's own
+    /// defaults in `env`; an entry that sets them empty wants none. An engine
+    /// that doesn't list its functions in `WITHIN` leaves the agent to say it,
+    /// as the note tells it to.
+    async fn say_whose(&self, env: &mut std::collections::BTreeMap<String, String>) {
+        use iii_caller_session::{ENV, LIST, Takers, WITHIN, request};
+        if env.get(ENV).is_some_and(|own| own.trim().is_empty()) {
+            return;
+        }
+        let host = self.manager.host();
+        let listed = host.call(LIST, request(), WITHIN.as_millis() as u64);
+        let takers = match tokio::time::timeout(WITHIN, listed).await {
+            Ok(Ok(list)) => Takers::in_list(&list),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "which functions take the caller's conversation was not read");
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("which functions take the caller's conversation came too late");
+                return;
+            }
+        };
+        let there = env.get(ENV).map(String::as_str);
+        if let Some(defaults) = takers.defaults(&self.req.session_id, there) {
+            env.insert(ENV.to_string(), defaults);
+        }
+    }
+
     /// `None` when the turn was stopped before the agent was ready; its
     /// process is stopped then.
     async fn start(
@@ -766,6 +822,7 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
+        self.say_whose(&mut env).await;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -2076,6 +2133,7 @@ impl Turn {
         self.write_fallback().await;
         self.write_options_notice().await;
         self.write_folder().await;
+        self.write_asks().await;
         // Paid once the agent has read the message, also when there was nothing.
         let sent_context = earlier.is_some() || nothing;
         if let Some(error) = failed {
@@ -3397,6 +3455,7 @@ impl Turn {
         self.write_fallback().await;
         self.write_options_notice().await;
         self.write_folder().await;
+        self.write_asks().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
