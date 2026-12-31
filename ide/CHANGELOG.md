@@ -44,6 +44,10 @@
   `stash` are new in the `writing` settings of `llm-router`, brought by
   `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
   `llm-router` that has `router::draft`.
+- **`shell::scm::repository` tells every remote of a folder**, not only `origin`:
+  `remotes: [{ name, repository, host }]`. In a fork that has the repository its
+  pull requests are in. Never an address, as before.
+
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the

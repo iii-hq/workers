@@ -1,6 +1,7 @@
-//! `shell::scm::repository` — which repository a folder belongs to, as
-//! `owner/name` and the host it is on. The address of a remote can hold a
-//! password or a token, so it stays in here: no answer, error or log has it.
+//! `shell::scm::repository` — which repository a folder belongs to, and where
+//! its other remotes lead, as `owner/name` and the host. The address of a remote
+//! can hold a password or a token, so it stays in here: no answer, error or log
+//! has it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -32,28 +33,69 @@ pub struct RepositoryResponse {
     /// Where it is, in small letters and without a port, like `github.com`. An
     /// alias from the ssh settings stays the alias. Null when `repository` is.
     pub host: Option<String>,
+    /// Every remote that leads to a repository on a host, `origin` among them,
+    /// by name: a fork has the one it comes from as `upstream`. One that is a
+    /// folder, or whose name isn't made of letters, digits, `.`, `_` and `-`, is
+    /// left out.
+    pub remotes: Vec<Remote>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct Remote {
+    /// Such as `origin` or `upstream`.
+    pub name: String,
+    /// As `repository` of the answer.
+    pub repository: String,
+    /// As `host` of the answer.
+    pub host: String,
 }
 
 pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
-    let address = tokio::time::timeout(TIMEOUT, address(folder))
+    let remotes = tokio::time::timeout(TIMEOUT, remotes(folder))
         .await
         .map_err(|_| fail(CODE_GIT_FAILED, "git took too long"))??;
-    let (host, repository) = address.as_deref().and_then(repository_of).unzip();
-    Ok(RepositoryResponse { repository, host })
+    let origin = remotes.iter().find(|remote| remote.name == "origin");
+    Ok(RepositoryResponse {
+        repository: origin.map(|remote| remote.repository.clone()),
+        host: origin.map(|remote| remote.host.clone()),
+        remotes,
+    })
 }
 
-/// The address of `origin`, with a short form from `url.<base>.insteadOf`
-/// written out. None when there is no such remote.
-async fn address(folder: &Path) -> Result<Option<String>, Error> {
-    // This one tells apart that there is no remote and that git failed, also
-    // for a folder that is in no repository.
-    if git(folder, &["config", "--get", "remote.origin.url"], 1)
-        .await?
-        .is_none()
-    {
-        return Ok(None);
+/// Empty when there is none, also for a folder that is in no repository.
+async fn remotes(folder: &Path) -> Result<Vec<Remote>, Error> {
+    // This one tells apart that there is no remote and that git failed.
+    let names = ["config", "--name-only", "--get-regexp", r"^remote\."];
+    if git(folder, &names, 1).await?.is_none() {
+        return Ok(Vec::new());
     }
-    git(folder, &["remote", "get-url", "origin"], 2).await
+    // Git writes out a short form from `url.<base>.insteadOf` by itself.
+    let listed = git(folder, &["remote", "-v"], 1).await?;
+    Ok(listed
+        .iter()
+        .flat_map(|all| all.lines())
+        .filter_map(remote_of)
+        .collect())
+}
+
+/// One line of `git remote -v`: the name, a tab, the address and ` (fetch)`,
+/// with the filter of a partial clone behind it. Git takes any text for a name,
+/// an address too, so only a plain one leaves this worker.
+fn remote_of(line: &str) -> Option<Remote> {
+    let (name, rest) = line.split_once('\t')?;
+    let (address, _) = rest.rsplit_once(" (fetch)")?;
+    let is_plain = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if name.is_empty() || !is_plain {
+        return None;
+    }
+    let (host, repository) = repository_of(address)?;
+    Some(Remote {
+        name: name.to_string(),
+        repository,
+        host,
+    })
 }
 
 /// What git prints, or None when it ends with the code that means "not there".
@@ -131,6 +173,8 @@ fn behind_login(server: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -207,31 +251,82 @@ mod tests {
         }
     }
 
+    fn git_in(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    async fn answer(dir: &Path) -> serde_json::Value {
+        serde_json::to_value(repository(dir).await.unwrap()).unwrap()
+    }
+
     #[tokio::test]
     async fn a_checkout_says_its_repository_and_never_the_address() {
         let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let done = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(done.success());
-        };
+        let git = |args: &[&str]| git_in(dir.path(), args);
+        let none = json!({ "repository": null, "host": null, "remotes": [] });
+        // In no repository at all, then in one without a remote.
+        assert_eq!(answer(dir.path()).await, none);
         git(&["init", "-q"]);
-        let none = repository(dir.path()).await.unwrap();
-        assert_eq!((none.repository, none.host), (None, None));
+        assert_eq!(answer(dir.path()).await, none);
+        let origin = |repository: &str| {
+            json!({
+                "repository": repository,
+                "host": "github.com",
+                "remotes": [
+                    { "name": "origin", "repository": repository, "host": "github.com" },
+                ],
+            })
+        };
         let address = "https://ada:made-up-password@github.com/ada/app.git";
         git(&["remote", "add", "origin", address]);
-        let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
-        assert_eq!(answer, r#"{"repository":"ada/app","host":"github.com"}"#);
+        assert_eq!(answer(dir.path()).await, origin("ada/app"));
         // A short form is written out, as git itself does it before it connects.
         git(&["remote", "set-url", "origin", "gh:ada/shop"]);
         let base = "url.https://ada:made-up-password@github.com/.insteadOf";
         git(&["config", base, "gh:"]);
-        let answer = serde_json::to_string(&repository(dir.path()).await.unwrap()).unwrap();
-        assert_eq!(answer, r#"{"repository":"ada/shop","host":"github.com"}"#);
+        assert_eq!(answer(dir.path()).await, origin("ada/shop"));
+        // The one it is fetched from, whatever else it is pushed to.
+        let push = "https://ada:made-up-password@example.com/ada/copy";
+        git(&["remote", "set-url", "--add", "--push", "origin", push]);
+        git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
+        assert_eq!(answer(dir.path()).await, origin("ada/shop"));
+    }
+
+    #[tokio::test]
+    async fn every_remote_with_a_plain_name_and_a_repository_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| git_in(dir.path(), args);
+        git(&["init", "-q"]);
+        let up = "https://ada:made-up-password@GitHub.com/acme/App.git";
+        git(&["remote", "add", "upstream", up]);
+        git(&["remote", "add", "backup", "/srv/git/made-up-password/app"]);
+        git(&["remote", "add", "team_2.x", "git@work:group/team/app"]);
+        // Git lists an address as a name once something is set for it, and a
+        // remote without an address by its name.
+        let named = "remote.https://ada:made-up-password@example.com/x/y.git";
+        git(&["config", &format!("{named}.promisor"), "true"]);
+        git(&["config", &format!("{named}.url"), up]);
+        git(&["config", "remote.made-up/password.url", up]);
+        git(&["config", "remote.empty.prune", "true"]);
+        let told = answer(dir.path()).await;
+        assert_eq!(
+            told,
+            json!({
+                "repository": null,
+                "host": null,
+                "remotes": [
+                    { "name": "team_2.x", "repository": "group/team/app", "host": "work" },
+                    { "name": "upstream", "repository": "acme/App", "host": "github.com" },
+                ],
+            })
+        );
+        assert!(!told.to_string().contains("password"));
     }
 
     #[tokio::test]
