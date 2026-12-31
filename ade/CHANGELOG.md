@@ -12,6 +12,13 @@
   stories before, clear the browser's cache once after the update: files it kept can leave a preview
   empty. Behind a proxy that signs people in with a cookie or HTTP login a preview can stay empty,
   and clearing the cache does not help there.
+- **Claude Code installs from the ADE.** Ticking Claude Code in setup on a computer where it is
+  neither installed nor signed in installs its CLI, with no terminal and no Node.js, and signing in
+  to a Claude account installs it first when it is missing. The Claude Code provider's own screen
+  (the model picker's Claude Code page) has an "Install Claude Code" button in its Sign-in card, and
+  once the CLI is there it shows the command that signs in, by the CLI's path. All three need a
+  `provider-claude-code` that can install it; with an older one, or when the install fails, the ADE
+  shows the command, now Anthropic's own installer instead of npm.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
@@ -81,23 +88,30 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
+  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
+  goes along in both directions, and a message still on its way out is waited for. A draft written in
+  one window of the browser shows in the others that have the same chat open. Links to other
+  chats, a new chat and pages open in the main window, or in this one when there is no main window.
+  It opens at 1080 × 800 or the last size used. Not offered on a phone.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
-- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
-  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
-  next key saved that over the newer text.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
-- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
-  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
-  The X on its row discards it, with five seconds to undo.
-- **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -108,31 +122,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
-  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
-  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
-  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
-  "Return to main window" is in the chat's header menu. The page changes only once a message on its
-  way out, a file and the draft have arrived, and says so when they don't.
-- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
-  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
-  or "attach it again", with the reason on hover. A page that is about to change waits until such a
-  file is removed. Before, the draft went on without it and the chip looked as if it were there.
-- **Notices about chats.** With a harness that has `harness::notices`, the ADE says when a chat is done,
-  has failed, has reached its limit or needs you: as a toast while it is in front, as a system notice
-  while it isn't. The harness decides once for all your devices, so one of them rings, and what you
-  settle on one goes away on the others. The chat you are looking at gets no toast. Settings ›
-  Notifications has sound, notifications, both or off for each device, **Only when a chat needs me**, and
-  **Show chat names in system notifications**, which is off at first. Where the harness knows a function that reaches
-  your phone, **Phone** and **Quiet hours** are there too. With an older harness every browser rings its
-  own bell, as before.
-- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
-  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
-  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
-  goes along in both directions, and a message still on its way out is waited for. A draft written in
-  one window of the browser shows in the others that have the same chat open. Links to other
-  chats, a new chat and pages open in the main window, or in this one when there is no main window.
-  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -151,10 +140,28 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
-  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
+  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
+  next key saved that over the newer text.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
+- **Notices about chats.** With a harness that has `harness::notices`, the ADE says when a chat is done,
+  has failed, has reached its limit or needs you: as a toast while it is in front, as a system notice
+  while it isn't. The harness decides once for all your devices, so one of them rings, and what you
+  settle on one goes away on the others. The chat you are looking at gets no toast. Settings ›
+  Notifications has sound, notifications, both or off for each device, **Only when a chat needs me**, and
+  **Show chat names in system notifications**, which is off at first. Where the harness knows a function that reaches
+  your phone, **Phone** and **Quiet hours** are there too. With an older harness every browser rings its
+  own bell, as before.
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -178,7 +185,9 @@
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
-  before. The ADE sees to it for every page, on this computer's engine and on a saved one.
+  before. The ADE sees to it for every page, on this computer's engine and on a saved one. A saved
+  engine needs iii 0.26 or later: an older one does not register these functions, so the page's
+  updates do not arrive there.
 - **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
   approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
   trust, and saving the default mode or the allowlist leaves it as it was written.
@@ -199,6 +208,9 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
   can't be stored, the chat says so: the call was approved, and the function asks again.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **An answer to an approval is for the request on the card.** The console sends which request it
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
@@ -229,14 +241,13 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
-  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
-  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
 - **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
   that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
   it was.
@@ -283,16 +294,14 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
-- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
-  had read, so a pinned chat left it once 200 newer ones were there.
-- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
-  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
+- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
+  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

@@ -4,6 +4,20 @@
 
 ### Added
 
+- **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
+  the caller's own conversation and say so in their metadata (`caller_session_field`), such
+  as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
+  in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
+  yourself. A call that says another conversation still says that one. A sub-agent's
+  conversation and one with limits get it without your defaults.
+- **Claude Code installs from the apps.** `provider::claude-code::install` runs
+  Anthropic's own installer (`https://claude.ai/install.sh`) in the background, with
+  no terminal, no Node.js and no `sudo`, and `provider::claude-code::install::status`
+  says how it is going. `provider::claude-code::install::on-changed` is called with that
+  status each time it changes: observe it to follow an install. A `claude` that is already
+  on `PATH` or in the usual folders, where the tmux worker looks too, is the answer, and
+  nothing is downloaded. Stopping the worker stops an install that runs. The functions take
+  no input, and the harness and `code-runner` refuse an agent's call to any of them.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
@@ -163,6 +177,15 @@
 
 ### Fixed
 
+- **A worker that runs for long doesn't end up asking about every call.** What a
+  conversation runs reaches the internet through the worker's proxy. When a program
+  was gone and the server it had talked to never closed its side, the proxy kept both
+  sockets for good. At 1024 open files, the usual limit on Linux, the worker could no
+  longer read its permission rules, and Claude Code asked the person about every
+  call, in every conversation, even with Skip permission prompts on. Such a
+  connection now ends after a minute without a byte.
+- **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
+  macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
   signed in from the app and nobody had opened it yet, the yes on the folder card
   led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
