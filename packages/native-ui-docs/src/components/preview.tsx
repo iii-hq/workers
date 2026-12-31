@@ -126,6 +126,7 @@ export function Preview({ id, title, bundle, height, wide, widget }: PreviewProp
               widget={widget ? { id: widget.id, size, w: cellWidth, h: cell.h } : undefined}
               calls={calls}
               observers={observers}
+              hostOptions={{ ownPages: true }}
               onHost={(h) => {
                 host.current = h
               }}
