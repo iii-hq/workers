@@ -99,7 +99,10 @@ describe('the one word of a row', () => {
       { review: { state: 'waiting' } },
       { checks: passed },
       { review: { state: 'approved' } },
-      { review: { state: 'none' } },
+      { merge: { state: 'waiting', queue: { position: 2, state: 'queued' } } },
+      { merge: { state: 'waiting' } },
+      { merge: { state: 'ready' } },
+      { merge: null, review: { state: 'none' } },
       { checks: null },
       { state: { category: 'merged' }, checks: failed },
     ]
@@ -116,6 +119,10 @@ describe('the one word of a row', () => {
       'Your review',
       'Checks running',
       'Review required',
+      // Nobody knows yet whether it can go in.
+      'Approved',
+      'Waits its turn',
+      'Waits for its checks',
       'Ready to merge',
       'Checks passing',
       null,
@@ -136,6 +143,30 @@ describe('the one word of a row', () => {
   })
 })
 
+it.each<[string, Partial<ItemRow>, string | undefined]>([
+  ['where no review is asked for', { checks: passed }, 'Ready to merge'],
+  ['without any checks', {}, 'Ready to merge'],
+  [
+    'although an optional check has failed',
+    { checks: failed },
+    'Checks failing',
+  ],
+  ['while an optional check runs', { checks: running }, 'Checks running'],
+])('takes the service’s word for ready %s', (_, more, label) => {
+  const one = row('1', { merge: { state: 'ready' }, ...more })
+  expect(rowStatus(one)?.label).toBe(label)
+})
+
+it('goes by checks and reviews where the service says nothing about merging', () => {
+  const review = { state: 'approved' } as const
+  const words = [
+    { checks: passed, review },
+    { checks: passed },
+    { review },
+  ].map((more) => rowStatus(row('1', more))?.label)
+  expect(words).toEqual(['Ready to merge', 'Checks passing', 'Approved'])
+})
+
 describe('order', () => {
   const size = (additions: number) => ({ additions, deletions: 0, files: 1 })
 
@@ -154,6 +185,18 @@ describe('order', () => {
       '5',
       '1',
     ])
+  })
+
+  it('goes by the service’s word, and leaves one in the queue to it', () => {
+    const queue = { position: 1, state: 'queued' }
+    const rows = [
+      row('1', { checks: passed, merge: { state: 'waiting', queue } }),
+      row('2', { checks: passed, merge: { state: 'ready' } }),
+      row('3', { checks: passed, merge: { state: 'blocked' } }),
+    ]
+    expect(keys(sortRows(rows, 'ready', false))[0]).toBe('2')
+    // Mine: what waits for me comes before what goes in by itself.
+    expect(keys(sortRows(rows, 'blocked', true))[0]).toBe('3')
   })
 
   it('puts a row of unknown size last, whichever way it goes', () => {
