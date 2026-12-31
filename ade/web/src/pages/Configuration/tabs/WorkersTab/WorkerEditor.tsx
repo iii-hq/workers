@@ -38,6 +38,7 @@ import {
   useSetConfiguration,
 } from './hooks'
 import { mergeDraft, openConflicts, takeStored } from './merge'
+import { describeReplaced, replacedValue, takeInReplaced } from './replaced'
 import { SaveBar, type SaveStatus } from './SaveBar'
 import { wt } from './typography'
 
@@ -211,6 +212,14 @@ export function WorkerEditor({
   const rootError = displayErrors.get('')
   const fullForm = formOverride?.layout === 'full'
 
+  // Nothing unsaved any more: a word about unsaved changes is over for good.
+  useEffect(() => {
+    if (dirty) return
+    setStatus((cur) =>
+      cur.kind === 'warning' && cur.onlyWhileDirty ? { kind: 'idle' } : cur,
+    )
+  }, [dirty])
+
   // Bubble dirty changes up so the page shell can gate navigation.
   useEffect(() => {
     onDirtyChange(dirty)
@@ -325,10 +334,11 @@ export function WorkerEditor({
     setStatus({ kind: 'saving' })
     setErrors(new Map())
     try {
+      let read: JsonValue
       let merged: ReturnType<typeof rebase>
       let response: SetResponse
       for (let attempt = 1; ; attempt++) {
-        const read = await readForSave(entry.id)
+        read = await readForSave(entry.id)
         merged = rebase(read)
         if (merged.conflicts.length > 0) {
           setStatus({ kind: 'idle' })
@@ -366,7 +376,24 @@ export function WorkerEditor({
       // stays, on top of it.
       latestStored.current = merged.value
       rebase(response.new_value)
-      setStatus({ kind: 'saved', savedAtMs: Date.now() })
+      // This engine saved over somebody: what they changed goes into the
+      // form, and the operator is told.
+      let warning: SaveStatus | undefined
+      const replaced = replacedValue(response, read)
+      const current = latestDraft.current
+      if (replaced !== undefined && current) {
+        const written = response.new_value
+        const form = takeInReplaced(read, written, replaced, current.value)
+        setDraft(form)
+        warning = describeReplaced({
+          read,
+          written,
+          replaced,
+          form,
+          schema: isObjectSchema(entry.schema) ? entry.schema : null,
+        })
+      }
+      setStatus(warning ?? { kind: 'saved', savedAtMs: Date.now() })
       onSaved?.(response.new_value)
     } catch (err) {
       setFailedWrites((count) => count + 1)
@@ -384,6 +411,7 @@ export function WorkerEditor({
     entry.schema,
     rebase,
     readForSave,
+    setDraft,
     setMutation,
     onSaved,
   ])

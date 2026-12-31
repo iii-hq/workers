@@ -3,10 +3,19 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { settingsEnter, settingsFade } from '../../components/motion'
 
+/** Saved, and there is something to know about it. */
+export interface SaveWarning {
+  kind: 'warning'
+  message: string
+  /** It is about what is unsaved in the form, and goes with that. */
+  onlyWhileDirty: boolean
+}
+
 export type SaveStatus =
   | { kind: 'idle' }
   | { kind: 'saving' }
   | { kind: 'saved'; savedAtMs: number }
+  | SaveWarning
   | { kind: 'error'; message: string }
 
 interface SaveBarProps {
@@ -47,7 +56,11 @@ export function SaveBar({
 }: SaveBarProps) {
   const reduceMotion = useReducedMotion()
   const inFlight = status.kind === 'saving'
-  const shouldShow = dirty || inFlight || status.kind === 'error'
+  const shouldShow =
+    dirty ||
+    inFlight ||
+    status.kind === 'error' ||
+    (status.kind === 'warning' && !status.onlyWhileDirty)
   const hidden = reduceMotion
     ? { opacity: 0 }
     : { opacity: 0, transform: 'translateY(8px)' }
@@ -109,6 +122,16 @@ function SaveStatusText({
         title={status.message}
       >
         Error: {status.message}
+      </p>
+    )
+  }
+  if (status.kind === 'warning') {
+    return (
+      <p
+        className="max-h-32 min-w-0 overflow-y-auto text-sm leading-5 break-words text-foreground"
+        role="alert"
+      >
+        {status.message}
       </p>
     )
   }

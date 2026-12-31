@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { secretRef } from '@/lib/secrets'
 import { registerExtProviderConfigForm } from '@/lib/ui-slots'
 import type {
   JsonSchema,
@@ -43,6 +44,13 @@ const conversationContext = vi.hoisted(() => ({
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtxOptional: () => conversationContext.current,
+}))
+
+// The secrets worker runs and holds nothing.
+vi.mock('@/lib/secrets', async (original) => ({
+  ...(await original<object>()),
+  getSecret: async () => null,
+  detectKeys: async () => [],
 }))
 
 vi.mock('@/lib/iii-client', () => ({
@@ -661,6 +669,88 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     })
     // The bar fades out with its last text; a save that hangs keeps it.
     await vi.waitFor(() => expect(view.textContent).not.toContain('Saving'))
+  })
+
+  it('says what it replaced on an engine that does not compare', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: {
+          'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+          other: { api_key: 'theirs', api_url: 'https://other.example' },
+        },
+      })
+    }
+    await clickButton('save')
+    // This provider's setting is in the form, the other provider is named.
+    await waitForText('Part of it is back in the form')
+    expect(view.textContent).toContain('providers.other (')
+    expect(view.textContent).toContain('https://other.example')
+    expect(view.textContent).not.toContain('theirs')
+    await clickButton('save changes')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+      },
+    })
+  })
+
+  it('says what storing a key alone replaced', async () => {
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { max_tokens: 3, api_key: secretRef('KEY') },
+      },
+    })
+    conversationContext.current = {
+      presentProviders: [
+        { id: 'openai-codex', credential_env_var: 'KEY', configured: true },
+      ],
+      modelOptions: [],
+      refreshModels: async () => {},
+    }
+    const view = mount()
+    await waitForText('Remove')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: {
+          'openai-codex': { max_tokens: 3, api_key: secretRef('KEY') },
+          other: { api_key: 'theirs', api_url: 'https://other.example' },
+        },
+      })
+    }
+    await clickButton('remove')
+    await waitForText('over a change from somewhere else')
+    expect(view.textContent).toContain('Replaced: providers.other (')
+    expect(view.textContent).not.toContain('theirs')
+    expect(view.textContent).not.toContain('back in the form')
+  })
+
+  it('names the settings one by one when the provider had none before', async () => {
+    transport.values.set('team-blue-router', { providers: {} })
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: { 'openai-codex': { max_tokens: 9 } },
+      })
+    }
+    await clickButton('save')
+    await waitForText('It is back in the form')
+    expect(view.textContent).not.toContain('Replaced:')
+    expect(
+      view.querySelector<HTMLInputElement>('input[inputmode="numeric"]')?.value,
+    ).toBe('9')
   })
 
   it('writes nothing until one of two values is chosen', async () => {

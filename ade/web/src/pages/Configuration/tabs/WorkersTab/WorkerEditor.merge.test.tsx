@@ -470,6 +470,87 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(notice()?.textContent).toContain('9')
   })
 
+  describe.each([
+    ['ignores the comparison', false],
+    ['cannot pass it on', true],
+  ])('on an engine that %s', (_, unsupported) => {
+    /** Somebody saves right before this form writes. */
+    const otherSaves = (patch: Record<string, unknown>) => {
+      engine.beforeWrite = () => {
+        engine.beforeWrite = undefined
+        engine.value = { ...engine.value, ...patch }
+      }
+    }
+    beforeEach(() => {
+      engine.unsupported = unsupported
+    })
+
+    it('says so and has the other change in the form again', async () => {
+      edit({ limit: 5 })
+      otherSaves({ mode: 'slow' })
+      await press('Save changes')
+      await readAgain()
+      expect(container.textContent).toContain(
+        'over a change from somewhere else. It is back in the form',
+      )
+      expect(container.textContent).not.toContain('Replaced:')
+      expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+      await press('Save changes')
+      expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+      expect(engine.writes).toHaveLength(2)
+    })
+
+    it('names the setting it replaced, without a secret', async () => {
+      edit({ limit: 5, api_key: 'mine' })
+      otherSaves({ limit: 9, api_key: 'theirs' })
+      await press('Save changes')
+      await readAgain()
+      expect(container.textContent).toContain(
+        'Replaced: limit (9), api_key (Hidden).',
+      )
+      expect(container.textContent).not.toContain('back in the form')
+      expect(form.value).toMatchObject({ limit: 5, api_key: 'mine' })
+    })
+
+    it('keeps what was typed while the save ran on top of it', async () => {
+      edit({ limit: 5 })
+      engine.beforeWrite = () => {
+        engine.beforeWrite = undefined
+        engine.value = { ...engine.value, limit: 9, mode: 'slow' }
+        // Back to what it was when the save read it.
+        editNow({ limit: 3 })
+      }
+      await press('Save changes')
+      expect(form.value).toMatchObject({ limit: 3, mode: 'slow' })
+      expect(container.textContent).toContain(
+        'Part of it is back in the form: save again to keep it. Replaced: limit (9).',
+      )
+    })
+
+    it('stops saying so once the change is taken out of the form', async () => {
+      edit({ limit: 5 })
+      otherSaves({ mode: 'slow' })
+      await press('Save changes')
+      expect(container.textContent).toContain('back in the form')
+      edit({ mode: 'fast' })
+      await vi.waitFor(() =>
+        expect(container.textContent).not.toContain('back in the form'),
+      )
+      edit({ limit: 6 })
+      await settle()
+      expect(container.textContent).toContain('Unsaved changes')
+      expect(container.textContent).not.toContain('back in the form')
+    })
+
+    it('says nothing when both saved the same', async () => {
+      edit({ limit: 5 })
+      otherSaves({ limit: 5 })
+      await press('Save changes')
+      expect(container.textContent).not.toContain('somewhere else')
+      expect(form.value).toMatchObject({ limit: 5 })
+    })
+  })
+
   it('saves without the comparison where the engine cannot pass it on', async () => {
     engine.unsupported = true
     edit({ limit: 5 })

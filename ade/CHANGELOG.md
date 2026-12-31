@@ -213,8 +213,9 @@
   as it was when it opened, so a value an agent, a terminal or another device had changed since was
   put back without a word. Save now reads the entry again and writes only what was edited in the
   form. A setting changed on both sides shows both values, and nothing is written until one is
-  chosen. In Settings an open form also takes in such a change at once, and keeps the edits in it.
-  The provider settings beside the model picker save the same way.
+  chosen. If another save lands in the very same moment and yours replaces it, the save bar says
+  what was replaced. In Settings an open form also takes in such a change at once, and keeps the
+  edits in it. The provider settings beside the model picker save the same way.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
