@@ -9,6 +9,14 @@
       "session_id"
     ],
     "properties": {
+      "preview": {
+        "description": "Asks for the tab's thumbnail, as the viewer of a start with `preview` and `max_width` or `every_ms`. Known without it once that start arrived; with it, a call that overtakes the start waits for it.",
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },
@@ -56,6 +64,10 @@
     "properties": {
       "active": {
         "description": "False when no screencast is running, or the `viewer_id` holds no lease (call screencast::start first).",
+        "type": "boolean"
+      },
+      "asleep": {
+        "description": "The tab is asleep, and a thumbnail shows its last picture (or none was kept). Absent otherwise.",
         "type": "boolean"
       },
       "frame": {

@@ -5,19 +5,19 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::json;
 
-fn resolve_payload(
-    session_id: &str,
-    function_call_id: &str,
-    allow: bool,
-    namespace: Option<&str>,
-) -> serde_json::Value {
+use crate::types::ApprovalCallback;
+
+fn resolve_payload(cb: &ApprovalCallback, allow: bool) -> serde_json::Value {
     let mut payload = json!({
-        "session_id": session_id,
-        "function_call_id": function_call_id,
+        "session_id": cb.session_id,
+        "function_call_id": cb.function_call_id,
         "decision": if allow { "allow" } else { "deny" },
     });
-    if let Some(ns) = namespace {
+    if let Some(ns) = &cb.namespace {
         payload["namespace"] = json!(ns);
+    }
+    if let Some(pending_at) = cb.pending_at {
+        payload["pending_at"] = json!(pending_at);
     }
     payload
 }
@@ -35,16 +35,14 @@ fn approve_always_payload(
 }
 
 /// Whether the call was there to decide: not when it was decided elsewhere, or its
-/// turn ended.
+/// turn ended, or it is held again since the card was sent.
 pub async fn resolve(
     iii: &IIIClient,
-    session_id: &str,
-    function_call_id: &str,
+    cb: &ApprovalCallback,
     allow: bool,
-    namespace: Option<&str>,
     timeout_ms: u64,
 ) -> Result<bool, Error> {
-    let payload = resolve_payload(session_id, function_call_id, allow, namespace);
+    let payload = resolve_payload(cb, allow);
     let answer = iii
         .call(CallRequest {
             function_id: "approval::resolve".into(),
@@ -62,22 +60,25 @@ pub struct Held {
     pub approved: bool,
 }
 
-/// The held call, `None` once it is decided or its turn ended.
+/// The hold the card is for, `None` once it is decided or its turn ended, also
+/// when the same call is held again.
 pub async fn held(
     iii: &IIIClient,
-    session_id: &str,
-    function_call_id: &str,
+    cb: &ApprovalCallback,
     timeout_ms: u64,
 ) -> Result<Option<Held>, Error> {
     let answer = iii
         .call(CallRequest {
             function_id: "approval::get-pending".into(),
-            payload: json!({ "session_id": session_id, "function_call_id": function_call_id }),
+            payload: json!({ "session_id": cb.session_id,
+                "function_call_id": cb.function_call_id }),
             action: None,
             timeout_ms: Some(timeout_ms),
         })
         .await?;
-    let held = answer.get("pending").filter(|held| !held.is_null());
+    let held = answer
+        .get("pending")
+        .filter(|held| !held.is_null() && cb.pending_at.is_none_or(|at| held["pending_at"] == at));
     Ok(held.map(|held| Held {
         approved: held["approved"] == true,
     }))
@@ -104,15 +105,23 @@ pub async fn approve_always(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ApprovalCallback;
+
+    /// A card, with `more` than a card of the first version kept.
+    fn card(more: serde_json::Value) -> ApprovalCallback {
+        let mut card = json!({
+            "session_id": "s", "function_call_id": "c", "function_id": "f",
+            "channel": "C1", "message_ts": "1.2",
+        });
+        let more = more.as_object().unwrap().clone();
+        card.as_object_mut().unwrap().extend(more);
+        serde_json::from_value(card).unwrap()
+    }
 
     #[test]
-    fn requests_omit_namespace_when_none() {
-        assert!(
-            resolve_payload("s", "c", true, None)
-                .get("namespace")
-                .is_none()
-        );
+    fn requests_omit_namespace_and_hold_when_none() {
+        let payload = resolve_payload(&card(json!({})), true);
+        assert!(payload.get("namespace").is_none());
+        assert!(payload.get("pending_at").is_none());
         assert!(
             approve_always_payload("s", "f", None)
                 .get("namespace")
@@ -121,11 +130,11 @@ mod tests {
     }
 
     #[test]
-    fn requests_carry_namespace_when_set() {
-        assert_eq!(
-            resolve_payload("s", "c", false, Some("laptop"))["namespace"],
-            "laptop"
-        );
+    fn requests_carry_namespace_and_hold_when_set() {
+        let held = card(json!({ "namespace": "laptop", "pending_at": 7 }));
+        let payload = resolve_payload(&held, false);
+        assert_eq!(payload["namespace"], "laptop");
+        assert_eq!(payload["pending_at"], 7);
         assert_eq!(
             approve_always_payload("s", "f", Some("laptop"))["namespace"],
             "laptop"
@@ -133,18 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn old_callback_without_namespace_still_parses() {
-        let old = json!({
-            "session_id": "s", "function_call_id": "c", "function_id": "f",
-            "channel": "C1", "message_ts": "1.2",
-        });
-        let cb: ApprovalCallback = serde_json::from_value(old).unwrap();
-        assert!(cb.namespace.is_none());
-        assert!(
-            serde_json::to_value(&cb)
-                .unwrap()
-                .get("namespace")
-                .is_none()
-        );
+    fn old_callback_without_namespace_or_hold_still_parses() {
+        let cb = card(json!({}));
+        assert!(cb.namespace.is_none() && cb.pending_at.is_none());
+        let stored = serde_json::to_value(&cb).unwrap();
+        assert!(stored.get("namespace").is_none());
+        assert!(stored.get("pending_at").is_none());
     }
 }

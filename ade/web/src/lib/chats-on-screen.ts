@@ -37,10 +37,7 @@ function changed(): void {
 }
 
 /** Say which chat the column `paneKey` shows. */
-export function setPaneChatShown(
-  paneKey: string,
-  chatId: string | null,
-): void {
+export function setPaneChatShown(paneKey: string, chatId: string | null): void {
   if (chatByPane.get(paneKey) === chatId) return
   chatByPane.set(paneKey, chatId)
   changed()
