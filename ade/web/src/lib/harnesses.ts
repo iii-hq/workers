@@ -61,6 +61,12 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /**
+   * Its conversations can have side chats (`harness::side-chat::open`): one
+   * that consults the conversation (`side_chats`), or a copy that goes on in
+   * the same agent (`fork`). iii's own always can.
+   */
+  side_chats?: boolean
 }
 
 export interface HarnessEntry {
@@ -155,6 +161,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    ...(row.side_chats === true || row.fork === true
+      ? { side_chats: true }
+      : {}),
   }
 }
 

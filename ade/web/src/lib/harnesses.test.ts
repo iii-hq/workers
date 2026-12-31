@@ -102,6 +102,18 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(catalog.harnesses[4].description).toBe('')
   })
 
+  it('allows side chats where the harness consults the chat or copies it', () => {
+    const rows = [{ side_chats: true }, { fork: true }, { stop: true }]
+    const { harnesses } = parseHarnessCatalog({
+      harnesses: rows.map((capabilities, i) => ({ id: `h${i}`, capabilities })),
+    })
+    expect(harnesses.map((h) => h.capabilities.side_chats === true)).toEqual([
+      true,
+      true,
+      false,
+    ])
+  })
+
   it('reads the two switch flags, false when absent, and never for iii', () => {
     const catalog = parseHarnessCatalog({
       harnesses: [
