@@ -40,7 +40,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
-import { type Conversation, lockedWords } from './api'
+import { type Conversation, lockedWords, type Person } from './api'
 import { Avatar } from './bits'
 import { KindGlyph } from './conversation'
 import { ConversationMenu, SectionName, useConversationMenu } from './conversation-menu'
@@ -332,6 +332,39 @@ function SectionMenu({ section, onRename }: { section: ListPart; onRename: () =>
 }
 
 /** The row of a conversation: what it is, who is there, and what waits in it. */
+/** What stands beside the name of somebody. `known`: the server says who is there. */
+function besideName(person: Person | null | undefined, known: boolean) {
+  const here = person?.active && known ? (person.active_now ? 'active' : 'away') : null
+  return {
+    dot: here ? <span className="tc-presence" data-is={here} /> : null,
+    after: person?.status?.emoji ? <Glyph emoji={person.status.emoji} /> : null,
+    moon: person?.paused ? <Moon aria-hidden size={16} /> : null,
+    said: [here, person?.status?.text, person?.paused && 'notifications paused'],
+  }
+}
+
+/** Somebody they have not written to. */
+function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {
+  const { dot, after, moon, said } = besideName(p.in_chat ? p : null, useScreen().status.can.people)
+  return (
+    <Row
+      after={after}
+      dim={!p.in_chat}
+      glyph={
+        <span className="tc-face" data-size="sm">
+          <Avatar person={p} size="sm" />
+          {dot}
+        </span>
+      }
+      label={p.display_name}
+      onOpen={onOpen}
+      said={said}
+      selected={false}
+      trailing={p.in_chat ? moon : <span className={uiClasses.treeItemMeta}>not here yet</span>}
+    />
+  )
+}
+
 function TalkRow({
   conversation: c,
   selected,
@@ -345,10 +378,10 @@ function TalkRow({
   const other = c.kind === 'direct' && c.people.length <= 2 ? (c.people.find((p) => p.name !== me?.name) ?? null) : null
   const alone = c.kind === 'direct' && c.people.length <= 1
   const person = other && people.find((p) => p.name === other.name)
-  const here = person?.active && status.can.people ? (person.active_now ? 'active' : 'away') : null
+  const { dot, moon, ...beside } = besideName(person, status.can.people)
   return (
     <Row
-      after={person?.status?.emoji ? <Glyph emoji={person.status.emoji} /> : null}
+      after={beside.after}
       badge={calls(c) || undefined}
       dim={c.muted || !c.member}
       draft={!selected && (c.draft || hasDraft(c.id))}
@@ -356,7 +389,7 @@ function TalkRow({
         other || alone ? (
           <span className="tc-face" data-size="sm">
             <Avatar person={other ?? c.people[0]} size="sm" />
-            {here ? <span className="tc-presence" data-is={here} /> : null}
+            {dot}
           </span>
         ) : (
           <KindGlyph conversation={c} />
@@ -365,13 +398,13 @@ function TalkRow({
       label={c.title}
       menu={menu}
       onOpen={() => openConversation(c.id)}
-      said={[here, person?.status?.text, c.muted && 'muted', person?.paused && 'notifications paused']}
+      said={[...beside.said, c.muted && 'muted']}
       selected={selected}
       strong={isNew(c)}
       trailing={
         <>
           {c.muted ? <VolumeX aria-hidden size={16} /> : null}
-          {person?.paused ? <Moon aria-hidden size={16} /> : null}
+          {moon}
           {c.archived ? <span className={uiClasses.treeItemMeta}>archived</span> : null}
         </>
       }
@@ -509,14 +542,10 @@ export function Sidebar({
         {folded
           ? null
           : others.map((p) => (
-              <Row
-                dim={!p.in_chat}
-                glyph={<Avatar person={p} size="sm" />}
+              <PersonRow
                 key={p.name}
-                label={p.display_name}
                 onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
-                selected={false}
-                trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
+                person={p}
               />
             ))}
         {!folded && people.filter((p) => p.active).length === 1 ? (
