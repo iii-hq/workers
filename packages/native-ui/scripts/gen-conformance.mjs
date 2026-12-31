@@ -759,7 +759,7 @@ export const FLOWS = [
     name: 'catalog13-field',
     app: 'catalog13-field',
     description:
-      'Catalogue 13, where a message is written. A MessageField (60) says each change as the text entry with the caret, [4, node, count, text, [from, to]], and a move of the caret alone with the count it had. The script answers with the look for that text, [runs, count] (19), and with the keys that are its own while a list of names is open (20): arrowdown and enter come as shortcut (24), and the name goes in as a write with its caret, [text, count, [from, to]] (16), before the look that is for it. A word is composed: its letters are told; a draft that the script writes meanwhile is dropped (host.droppedWrites) with the look that is for it (host.droppedLooks), and the host says its text again when the composing ends. Then the person types while the script is busy: the look for the count before is dropped, and the runs the host has move along. Shift and Enter is a new line, Enter submits (4) with the text, and the script empties the field. Two files are pasted: drop (15) with [files, refused], as filesPick answers. In tree, value, caret and look of the field are what the host has at the end. The page has press on its title, a Card of kind raised (19), rows that are compact (33) with a title of another weight (34), Markdown with size (20) and names (21), and Text with fontWeight (25).',
+      'Catalogue 13, where a message is written. A MessageField (60) says each change as the text entry with the caret, [4, node, count, text, [from, to]], and a move of the caret alone with the count it had. The script answers with the look for that text, [runs, count] (19), and with the keys that are its own while a list of names is open (20): arrowdown and enter come as shortcut (24), and the name goes in as a write with its caret, [text, count, [from, to]] (16), before the look that is for it. The person types while the script is busy: the look for the count before is dropped (host.droppedLooks), and the runs the host has move along. To replay the text entries: one with the count the host has moves the caret, one with a higher count is an edit to its text. Shift and Enter is a new line, Enter submits (4) with the text, and the script empties the field. Two files are pasted: drop (15) with [files, refused], as filesPick answers. In tree, value, caret and look of the field are what the host has at the end. The page has press on its title, a Card of kind raised (19), rows that are compact (33) with a title of another weight (34), Markdown with size (20) and names (21), and Text with fontWeight (25).',
     host: { ns: 'demo', ...HOST },
     async run(h) {
       await h.mount('root')
@@ -771,10 +771,7 @@ export const FLOWS = [
       await field.type(', and')
       await field.key('enter', { shift: true })
       await field.type('@')
-      await field.compose('c')
-      await field.compose('ca')
-      await h.tick(5000)
-      await field.composed()
+      await field.type('ca')
       await field.key('tab')
       h.typeWhileBusy('field', `so ${field.text} and \`x\``)
       await field.type(' 😀')

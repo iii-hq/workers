@@ -82,8 +82,6 @@ function Root() {
     else if (k === 'escape') setCaret([-1, -1])
     else choose(people[at()])
   }
-  // A draft that comes late: the person writes already, and may be composing a word.
-  setTimeout(() => setValue('a draft'), 5000)
   const send = () => {
     setSent((all) => [...all, [text(), ...files().map((f) => f.name)].join(' + ')])
     setFiles([])
