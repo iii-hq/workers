@@ -170,12 +170,14 @@ export function createKeptChoice<V extends ChoiceValue, More extends object>({
     },
     /** Hears of every change, another tab's too. */
     subscribe(listener: () => void) {
-      if (listeners.size === 0) window.addEventListener('storage', onStorage)
+      // A style listens while the modules load, where there may be no window.
+      const page = typeof window === 'undefined' ? undefined : window
+      if (listeners.size === 0) page?.addEventListener('storage', onStorage)
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0)
-          window.removeEventListener('storage', onStorage)
+          page?.removeEventListener('storage', onStorage)
       }
     },
     tell() {

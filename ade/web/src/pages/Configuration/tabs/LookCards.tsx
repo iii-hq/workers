@@ -43,10 +43,7 @@ export function LookCards({
     ]
     // From the card with the focus: one that couldn't be chosen has it all the
     // same.
-    const from = Math.max(
-      0,
-      cards.findIndex((card) => card === event.target),
-    )
+    const from = Math.max(0, cards.indexOf(event.target as HTMLElement))
     const next = (from + (forward ? 1 : -1) + looks.length) % looks.length
     onChoose(next)
     cards[next]?.focus()
