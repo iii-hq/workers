@@ -11,6 +11,7 @@ await buildWorkerUi({
       'src/page/BranchName.tsx',
       'src/page/RepoSetup.tsx',
       'src/page/WorktreeForms.tsx',
+      'src/page/WrittenText.tsx',
       'src/page/branch-actions.ts',
       'src/page/coder.ts',
       'src/page/git-actions.ts',
