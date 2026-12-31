@@ -134,7 +134,11 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
-import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import {
+  claimDraftSend,
+  draftSendIsMessage,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -153,6 +157,13 @@ import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { loadFollowUp, useFollowUp, waitsForTurn } from '@/lib/follow-up'
 import { formatStopReason } from '@/lib/format-stop-reason'
+import {
+  armFreshSession,
+  type SendInOrder,
+  saidSinceFresh,
+  sendInOrder,
+  useFreshSession,
+} from '@/lib/fresh-session'
 import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
@@ -198,7 +209,10 @@ import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import { heldCall } from '@/lib/sessions/stored-records'
 import {
+  CLEAR_COMMAND,
+  COMPACT_COMMAND,
   expandSlashInvocations,
+  isClearCommand,
   loadedSkillIds,
   parseCompactCommand,
   slashChip,
@@ -318,6 +332,7 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FreshSessionBanner } from './FreshSession'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import {
@@ -377,6 +392,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { useChatCommands } from './use-chat-commands'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useHeldQueue } from './use-held-queue'
 import {
@@ -1549,6 +1565,7 @@ export function ChatView({
     ),
     releasing: heldQueue.releasing,
   })
+  const queuedStripRef = useRef<ReturnType<typeof queuedStripRows>>([])
   const {
     rows: serverQueued,
     setRows: setServerQueued,
@@ -1967,6 +1984,7 @@ export function ChatView({
       ),
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
+  queuedStripRef.current = queuedStrip
 
   const orderedQueue = useMemo(() => {
     if (queueOrder.length === 0) return queuedStrip
@@ -2055,8 +2073,22 @@ export function ChatView({
           setQueueOrder([...others.slice(0, at), id, ...others.slice(at)])
         return
       }
+      // One the person removed meanwhile starts nothing.
+      const clear = queuedStripRef.current.find(
+        (row) => behind.includes(row.id) && isClearCommand(row.text),
+      )
+      if (!clear || (await backend.hasMessage?.(from, clear.id)) === false) {
+        return
+      }
+      onAppendMessage(
+        from,
+        makeSystemNotice(
+          'that message is behind /clear now, so the fresh session gets it',
+          'warn',
+        ),
+      )
     },
-    [backend],
+    [backend, onAppendMessage],
   )
   const [cancelEditRequest, setCancelEditRequest] = useState(0)
   const sendKey = useSendKey()
@@ -3145,17 +3177,23 @@ export function ChatView({
       !conversationsCtx?.getDraftAttachments(id)?.length
     if (empty) composerEmptied(id)
   }, [conversationsCtx, conversation.id])
+  // The claimed words that are a message even when they read like a command.
+  const messageRef = useRef<string | null>(null)
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      // Edited, the words are the person's again and can be a command.
+      messageRef.current = null
       conversationsCtx?.setDraftText(conversation.id, text)
       onDraftChange()
     },
     [conversationsCtx, conversation.id, onDraftChange],
   )
-  const claimComposerSend = useCallback(
-    () => claimDraftSend(conversation.id),
-    [conversation.id],
-  )
+  const claimComposerSend = useCallback(() => {
+    const message = draftSendIsMessage(conversation.id)
+    const text = claimDraftSend(conversation.id)
+    messageRef.current = message ? (text ?? null) : null
+    return text
+  }, [conversation.id])
   // The chips follow the same route as the text. The composer is remounted
   // per conversation (ChatPanel keys this view), so without the seed every
   // switch dropped them — the reported bug. `getDraftAttachments` falls back
@@ -3239,27 +3277,118 @@ export function ChatView({
     sendingQuoteRef.current = null
     quote?.sent()
   }, [])
+  // A message as it was typed, without the side chat's quote.
+  const asTyped = useCallback((payload: ComposerSubmitPayload) => {
+    const prefix = sendingQuoteRef.current?.prefix
+    const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
+    return {
+      text: payload.text.slice(lead),
+      attachments: shiftOffsets(payload.attachments, -lead),
+    }
+  }, [])
   const putDraftBack = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
       flushSync(() => {})
-      const prefix = sendingQuoteRef.current?.prefix
-      const lead = prefix && payload.text.startsWith(prefix) ? prefix.length : 0
       // Added to what is there: the composer may hold newer text, and a
       // message the side panel sends never was its draft.
-      const copy = {
-        id: 'not-sent',
-        text: payload.text.slice(lead),
-        attachments: shiftOffsets(payload.attachments, -lead),
-      }
+      const copy = { id: 'not-sent', ...asTyped(payload) }
       putBack(conversation.id, [copy])
       refillComposers(conversation.id)
       return copy
     },
-    [conversationsCtx, putBack, conversation.id],
+    [conversationsCtx, putBack, asTyped, conversation.id],
   )
+  const freshSession = useFreshSession(conversation.id)
+  const armThisChat = useCallback(() => {
+    armFreshSession(conversation.id)
+    announcer.announce('Your next message starts a fresh session.')
+  }, [conversation.id, announcer])
+  const keepThisSession = () => {
+    armFreshSession(conversation.id, false)
+    announcer.announce('Your next message goes on in the current session.')
+    // The button goes away with the focus on it. A side chat's composer is
+    // not on the bus.
+    if (!side) requestComposerFocus(composerId)
+    else {
+      viewRef.current
+        ?.querySelector<HTMLElement>('[contenteditable="true"]')
+        ?.focus()
+    }
+  }
+  // A side chat runs on its conversation's harness, whose controls it hides.
+  const clearCatalog = useHarnessCatalog(
+    chatCaps.harnesses && conversationsCtx !== null,
+  )
+  const clearHarness = harnessEntry(
+    clearCatalog,
+    side ? (conversation.harness ?? DEFAULT_HARNESS_ID) : harnessId,
+  )
+  const cannotClear = clearHarness.capabilities.clear
+    ? null
+    : clearHarness.id === DEFAULT_HARNESS_ID
+      ? 'Needs a newer harness worker.'
+      : `${clearHarness.name} can't start a fresh session in this chat.`
+  const cannotClearRef = useRef(cannotClear)
+  cannotClearRef.current = cannotClear
+  // Whether this view is still there when something it started answers.
+  const onScreenRef = useRef(false)
+  useEffect(() => {
+    onScreenRef.current = true
+    return () => {
+      onScreenRef.current = false
+    }
+  }, [])
+  const chatCommands = useChatCommands({
+    conversationId: conversation.id,
+    harness: harnessUi ? harnessId : undefined,
+    enabled: backend.id === 'real' && !readOnly,
+    loading: !chatCaps.loaded,
+    inSideChat: Boolean(side),
+    sideChats: chatCaps.sideChats,
+    hasReply: conversation.messages.some((m) => m.role === 'assistant'),
+    modelFixed: side
+      ? "A side chat keeps its conversation's model."
+      : !harnessControls.model
+        ? `${harness.name} chooses its model itself.`
+        : modelLocked
+          ? "This chat's agent sets its model."
+          : streamingIndicator
+            ? 'The model can be changed once this reply has ended.'
+            : modelSwitch.pending || harnessSwitch.pending
+              ? 'This chat is changing its model or harness right now.'
+              : null,
+    modelIsTheAgents: !side && !harnessControls.model,
+    openModelPicker: handleOpenModelPicker,
+    clearFixed:
+      cannotClear ??
+      (conversation.parentId && !side
+        ? 'This chat belongs to a sub-agent. Clear the chat that started it.'
+        : saidSinceFresh(conversation.messages)
+          ? null
+          : 'This session is fresh already.'),
+    armFreshSession: armThisChat,
+    showSideChat: (id) => {
+      if (onScreenRef.current) openSideChat(id)
+      return onScreenRef.current
+    },
+    addToDraft: (id, typed) => {
+      putBack(id, [{ id: 'side-chat', ...typed }])
+      return conversationsCtx?.getDraftText(id)
+    },
+    giveBack: async (typed) => {
+      await composerCleared()
+      putDraftBack(typed)
+    },
+    stopCount: () => stops.get(conversation.id) ?? 0,
+    warn: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
+  })
+  const runChatCommandRef = useRef(chatCommands.run)
+  runChatCommandRef.current = chatCommands.run
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -3273,6 +3402,7 @@ export function ChatView({
       messageId: string,
       kept: Kept,
       isBack: () => void,
+      order: SendInOrder,
     ) => {
       const restoreDraft = (back: ComposerSubmitPayload) => {
         const copy = putDraftBack(back)
@@ -3446,6 +3576,92 @@ export function ChatView({
         ? parseCompactCommand(trimmed)
         : null
       const isCompact = compact !== null
+      if (isCompact && payload.attachments.length > 0) {
+        await composerCleared()
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            '/compact takes no files. Remove them, or write a message to send with them.',
+            'warn',
+          ),
+        )
+        return
+      }
+      // `/clear` goes out right before the message, so one that was turned
+      // away until here leaves the chat waiting for the next.
+      if (order.startsFresh) {
+        await composerCleared()
+        if (cannotClearRef.current) {
+          // The chat moved to a harness that can't since.
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `Nothing was sent, because it was to start a fresh session. ${cannotClearRef.current} Send it again to go on in this one.`,
+              'warn',
+            ),
+          )
+          // Used up: the next message is not to start one.
+          await order.start(async () => {})
+          return
+        }
+        try {
+          await order.start(async () => {
+            if ((stops.get(conversationId) ?? 0) !== stopsBefore) {
+              // Stopped while it waited for the messages before it.
+              return false
+            }
+            // Nothing to put away: the session is fresh as it is.
+            if (
+              conversation.hydrated &&
+              !saidSinceFresh(messagesRef.current) &&
+              queuedStripRef.current.length === 0
+            ) {
+              return
+            }
+            const key = `${messageId}_clear`
+            const id = predictedUserEntryId(key)
+            // A Stop meanwhile names it, and the harness holds it.
+            const answered = beginSend(conversationId, id)
+            const queued = await backend
+              .clearSession?.(sessionId, key)
+              .finally(answered)
+            if (!queued) return
+            if (
+              stopAndHold ||
+              (stops.get(conversationId) ?? 0) === stopsBefore
+            ) {
+              setServerQueued((rows) => [
+                ...rows.filter((row) => row.id !== id),
+                {
+                  id,
+                  text: CLEAR_COMMAND,
+                  queuedAt: Date.now(),
+                  canHold: true,
+                },
+              ])
+              return
+            }
+            // A Stop came before the row was there for it to take back.
+            const removed = await backend
+              .removeQueued?.(conversationId, id)
+              .catch(() => true)
+            return !removed
+          })
+          if (stopped()) return
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `Nothing was sent, because no fresh session could start. ${errText(err)}`,
+              'warn',
+            ),
+          )
+          return
+        }
+      }
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
         role: 'user',
@@ -3551,6 +3767,7 @@ export function ChatView({
           handedOver()
           await queued
           kept.done()
+          order.arrived()
           markQuoteSent()
           if (payload.before) {
             await keepPlace(conversationId, userMsg.id, payload.before)
@@ -3593,7 +3810,13 @@ export function ChatView({
         if (backend.sendCompactCommand) {
           const { sendCompactCommand } = backend
           const sendIt = () =>
-            sendCompactCommand(sessionId, model, trimmed, messageId)
+            sendCompactCommand(
+              sessionId,
+              model,
+              // The harness knows the command in lower case only.
+              trimmed.replace(/^\S+/, COMPACT_COMMAND),
+              messageId,
+            )
           // It takes no files, here or in the queue.
           if (willQueue) {
             // Also a Stop pressed while this send was prepared.
@@ -3840,7 +4063,12 @@ export function ChatView({
         backend.id === 'real'
           ? await expandSlashInvocations(
               trimmed,
-              loadedSkillIds(messagesRef.current),
+              // A fresh session has not read any yet, also while its
+              // `/clear` still waits in the queue.
+              order.startsFresh ||
+                queuedStripRef.current.some((row) => isClearCommand(row.text))
+                ? undefined
+                : loadedSkillIds(messagesRef.current),
             )
           : []
       const slashChips: Attachment[] = []
@@ -4158,10 +4386,14 @@ export function ChatView({
               break
             }
             case 'turn-status': {
+              order.arrived()
               // The harness has the message. Any turn of the chat can have started.
               if (event.phase !== 'started') kept.done()
               // `queued` renders in the queued-messages strip, not the waiting indicator.
               setTurnPhase(event.phase === 'queued' ? null : event.phase)
+              if (event.phase === 'queued' || event.phase === 'accepted') {
+                void keepPlace(conversationId, userMsg.id, payload.before ?? [])
+              }
               // The harness resolved a `lowest` request: show what it chose,
               // and later turns send it like any picked effort.
               if (event.reasoningEffort) {
@@ -4299,6 +4531,7 @@ export function ChatView({
       putDraftBack,
       conversation.id,
       conversation.agentProfile,
+      conversation.hydrated,
       conversation.model,
       conversation.skills,
       conversation.workingDir,
@@ -4326,10 +4559,12 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       keepPlace,
+      setServerQueued,
+      stopAndHold,
     ],
   )
-  const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+  const submitOne = useCallback(
+    async (payload: ComposerSubmitPayload, order: SendInOrder) => {
       const conversationId = conversation.id
       const messageId = newMessageId()
       // The composer is empty from here on, and files can upload for long: a reload
@@ -4353,7 +4588,7 @@ export function ChatView({
         )
       }
       try {
-        await sendKept(payload, messageId, kept, isBack)
+        await sendKept(payload, messageId, kept, isBack, order)
       } finally {
         if (!back && kept.open) {
           void askWhetherArrived(
@@ -4364,6 +4599,19 @@ export function ChatView({
       }
     },
     [sendKept, conversation.id, isNewChat, backend, saveDraftWhole],
+  )
+  const submit = useCallback(
+    (payload: ComposerSubmitPayload) => {
+      const compacts =
+        harnessSendRef.current.compact &&
+        parseCompactCommand(payload.text.trim()) !== null
+      // One that waited in the queue before goes back to its place there.
+      const isAsked = payload.before === undefined && !compacts
+      return sendInOrder(conversation.id, isAsked, (order) =>
+        submitOne(payload, order),
+      )
+    },
+    [submitOne, conversation.id],
   )
   useKeptEdit({
     conversationId:
@@ -4456,10 +4704,31 @@ export function ChatView({
   // A side chat's pending quote goes out ahead of the question, in the
   // blockquote its transcript later shows as a card.
   const sideQuote = side?.quote ?? null
+  // What a command was asked for may take a moment: then the chat is sent to
+  // as it is by then.
+  const submitRef = useRef(submit)
+  submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (!sideQuote) return submit(payload)
+      const stopsBefore = stops.get(conversation.id) ?? 0
+      const message = messageRef.current?.trim() === payload.text
+      messageRef.current = null
+      const command = message ? null : runChatCommandRef.current(payload)
+      if (command) {
+        if (await command) return
+        // A Stop while it was looked up holds this back too.
+        if ((stops.get(conversation.id) ?? 0) !== stopsBefore) {
+          await composerCleared()
+          putDraftBack(payload)
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(pulledBackNotice(1)),
+          )
+          return
+        }
+      }
+      if (!sideQuote) return submitRef.current(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -4467,7 +4736,7 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submit({
+        await submitRef.current({
           ...payload,
           text: prefix + payload.text,
           attachments: shiftOffsets(payload.attachments, prefix.length),
@@ -4477,7 +4746,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [sideQuote, onQuoteSent, conversation.id, putDraftBack, onAppendMessage],
   )
   const handleSubmit = useMemo(
     () =>
@@ -4519,7 +4788,7 @@ export function ChatView({
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
   // Editing a queued message (`useQueuedEdits`) sends through here.
   sendQueuedEditRef.current = (payload, reason, id) => {
-    const before = placesRef.current.get(id)
+    const before = placesRef.current.get(id) ?? []
     placesRef.current.delete(id)
     void (reason === 'original' ? resendOriginal : handleSubmit)({
       ...payload,
@@ -4654,7 +4923,10 @@ export function ChatView({
       // the page can go away at any moment. After an outage it reloads.
       taking.push(
         ...rows.filter(
-          (row) => !backInComposer.has(row.id) && !unsureCopies.has(row.id),
+          (row) =>
+            !backInComposer.has(row.id) &&
+            !unsureCopies.has(row.id) &&
+            !isClearCommand(row.text),
         ),
       )
       if (rows.length > 0) {
@@ -4719,7 +4991,14 @@ export function ChatView({
           kept: parts.flatMap((part) => part.kept),
           unsure: parts.flatMap((part) => part.unsure),
         }
-        const isBack = (row: QueuedRow) => backInComposer.has(row.id)
+        // `/clear` is no words of the person's: the chat waits for the next
+        // message again instead.
+        const isClear = (row: QueuedRow) => isClearCommand(row.text)
+        if ([...outcome.restored, ...outcome.unsure].some(isClear)) {
+          armFreshSession(conversationId)
+        }
+        const isBack = (row: QueuedRow) =>
+          backInComposer.has(row.id) || isClear(row)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),
         )
@@ -5669,23 +5948,32 @@ export function ChatView({
     !harnessBlocked &&
     !sessionHydrating &&
     (conversation.started === true || conversation.messages.length > 0)
+  // Right after `/clear` there is nothing to hand over: the new chat is empty.
+  const startsEmpty =
+    conversation.messages.some((m) => m.role === 'system' && m.cleared) &&
+    !saidSinceFresh(conversation.messages)
   const startHandoff = async () => {
     const profile = handoffProfile
     if (!profile || !onStartNewChat) return
-    const summary = await summarizeForHandoff(await getIiiClient(), {
-      sessionId: conversation.id,
-      model: conversation.model ?? null,
-      messages: conversation.messages,
-    })
+    const summary = startsEmpty
+      ? null
+      : await summarizeForHandoff(await getIiiClient(), {
+          sessionId: conversation.id,
+          model: conversation.model ?? null,
+          messages: conversation.messages,
+        })
     onStartNewChat({
       // Sent as the new chat's first message once it can send; it names
       // this chat so the new agent can read it when the summary falls short.
-      text: handoffMessage(summary, {
-        title: conversation.title,
-        sessionId: conversation.id,
-      }),
+      text:
+        summary === null
+          ? ''
+          : handoffMessage(summary, {
+              title: conversation.title,
+              sessionId: conversation.id,
+            }),
       // It carries on this chat's work, under this chat's name.
-      title: conversation.title,
+      ...(summary === null ? {} : { title: conversation.title }),
       // The profile brings its own model and effort; without them the new
       // chat keeps this one's.
       model: profile.model ?? conversation.model ?? null,
@@ -5704,7 +5992,11 @@ export function ChatView({
         if (!open) setHandoffProfile(null)
       }}
       title="Start a new chat?"
-      description="An agent can't change mid-chat. The new chat starts with the agent you picked and sends it a summary of this one right away."
+      description={
+        startsEmpty
+          ? "An agent can't change mid-chat. The new chat starts with the agent you picked."
+          : "An agent can't change mid-chat. The new chat starts with the agent you picked and sends it a summary of this one right away."
+      }
       confirmLabel="Start new chat"
       busyLabel="Writing summary"
       cancelLabel="Keep this chat"
@@ -6526,6 +6818,7 @@ export function ChatView({
                 dropHeldSubmit={heldSendDrops}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
+                slashCommands={chatCommands.commands}
                 autoFocus={
                   (caret === 'box' ||
                     (caret === 'free' &&
@@ -6539,12 +6832,22 @@ export function ChatView({
                 sessionId={conversation.id}
                 compact={side?.compact}
                 header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
+                  freshSession || side?.quote ? (
+                    <>
+                      {freshSession ? (
+                        <FreshSessionBanner
+                          starting={freshSession === 'starting'}
+                          onUndo={keepThisSession}
+                        />
+                      ) : null}
+                      {side?.quote ? (
+                        <QuoteChip
+                          quote={side.quote}
+                          onRemove={side.onRemoveQuote}
+                          compact={side.compact}
+                        />
+                      ) : null}
+                    </>
                   ) : undefined
                 }
                 inputLabel={side?.placeholder}

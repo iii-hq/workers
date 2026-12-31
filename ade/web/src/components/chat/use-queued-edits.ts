@@ -55,7 +55,8 @@ export interface QueuedEditsOptions {
   setQueuedDrafts: Dispatch<SetStateAction<UserMessage[]>>
   /**
    * Send a message the usual way (queued if the turn is still running).
-   * `reason` says whether it is the person's edit or the untouched original.
+   * `reason` says whether it is the person's edit or the untouched original
+   * of the message `id`.
    */
   send: (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   /** False while the chat cannot send (no model, setup missing, switching), or

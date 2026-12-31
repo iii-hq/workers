@@ -81,6 +81,13 @@ it('an order arranged here gives way to the one the queue has', () => {
   ).toEqual(['x', 'b', 'a'])
 })
 
+// Prevents: a strip that shows a message behind the `/clear` it stands before,
+// and so in the wrong session.
+it('a `/clear` puts the rows in the order of the queue, held or not', () => {
+  const rows = [server('a'), { ...server('clear'), text: '/clear' }]
+  expect(orderAfterRead([], rows)).toEqual(['a', 'clear'])
+})
+
 it.each([
   ['words only', 'plums', 'red plums', true],
   ['emptied', 'plums', '', false],
@@ -98,6 +105,7 @@ it('drafts can be edited, and held rows that are text alone', () => {
     { ...server('file', true), plain: false },
     { ...server('skill', true), plain: true, text: '/skill:plan it' },
     { ...server('waits'), plain: true },
+    { ...server('clear', true), plain: true, text: '/clear' },
     server('mine', true),
   ]
   const strip = queuedStripRows([draft('mine')], stored, [], ids(stored))

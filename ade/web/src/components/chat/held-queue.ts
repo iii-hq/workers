@@ -5,6 +5,7 @@
 
 import type { QueuedMessagePreview, SentNow } from '@/lib/backend/types'
 import { parseFileMentions } from '@/lib/file-mentions'
+import { isClearCommand } from '@/lib/slash-commands'
 import type { Attachment, Message, UserMessage } from '@/types/chat'
 import type { QueuedStripRow } from './QueuedStrip'
 import { isPersonQueuedRow } from './queued-strip'
@@ -36,7 +37,8 @@ export function editsInPlace(
  * What the composer can take in from the strip, in its order: this tab's
  * drafts, and the rows it knows only from the harness (after a reload, or from
  * another device) when they are text alone and can be edited in their place:
- * held ones, and in an `idle` chat those that wait for the end of a turn.
+ * held ones, and in an `idle` chat those that wait for the end of a turn. A
+ * `/clear` has no words to change.
  */
 export function editableRows(
   strip: readonly QueuedStripRow[],
@@ -53,6 +55,7 @@ export function editableRows(
     }
     const row = others.get(id)
     if (!row?.plain || !(row.held || (idle && row.afterTurn))) return []
+    if (isClearCommand(row.text)) return []
     const { text } = row
     return editsInPlace({ content: text }, { text, attachments: [] })
       ? [{ id, text, attachments: [] }]
@@ -113,14 +116,16 @@ export function queuedStripRows(
 /**
  * The order the strip keeps once messages were held: the harness's, as long
  * as it holds any. After that a row keeps its place until it is gone, also
- * while the harness has delivered it and the chat does not show it yet.
+ * while the harness has delivered it and the chat does not show it yet. A
+ * `/clear` counts like a held one: what stands behind it is for the fresh
+ * session.
  */
 export function orderAfterRead(
   order: readonly string[],
   read: readonly QueuedMessagePreview[],
 ): readonly string[] {
   const ids = read.map((row) => row.id)
-  if (read.some((row) => row.held)) return ids
+  if (read.some((row) => row.held || isClearCommand(row.text))) return ids
   return order.length === 0 ? order : [...new Set([...order, ...ids])]
 }
 

@@ -24,9 +24,12 @@ import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { CLEAR_COMMAND } from '@/lib/slash-commands'
+import { SKILL_PREFIX } from '@/lib/slash-search'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
@@ -45,6 +48,7 @@ import {
   type HarnessImageBlock,
   type HarnessQueuedMessage,
   type HarnessSendRequest,
+  type HarnessSendResponse,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
@@ -218,6 +222,7 @@ export function buildMessageInput(
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
   marks = false,
+  harness: string = DEFAULT_HARNESS_ID,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -234,13 +239,21 @@ export function buildMessageInput(
     ? writeMarks(prompt, attachedFiles, attachedImages)
     : { prompt, files: attachedFiles, rest: attachedImages }
   const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
+  const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
+  // Another harness's agent reads a message that starts with `/` as a command
+  // of its own, and `/skill:` is none: the skill's text goes first there. In
+  // iii's own chats the words stay first, for the chat is named after them.
+  const skillLeads =
+    harness !== DEFAULT_HARNESS_ID &&
+    prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
+      ...(skillLeads ? blocks : []),
       // The sentence stays together, then what was read from its files. What
       // has no place goes last.
       ...lead,
-      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...(skillLeads ? [] : blocks),
       ...rest,
     ],
     timestamp: Date.now(),
@@ -289,6 +302,7 @@ async function buildSendRequest(
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
     readsMarks(opts?.harness),
+    opts?.harness,
   )
 
   return {
@@ -334,6 +348,7 @@ export function buildLockedSendRequest(
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
       readsMarks(opts?.harness),
+      opts?.harness,
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
@@ -1489,6 +1504,31 @@ async function realSendCompactCommand(
   return { queued: waits }
 }
 
+async function realClearSession(
+  sessionId: string,
+  key: string,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  try {
+    const { queued } = await client.call<HarnessSendResponse>(
+      'harness::send',
+      {
+        session_id: sessionId,
+        message: CLEAR_COMMAND,
+        idempotency_key: key,
+        options: { hold_on_restart: true },
+      },
+      // The agent's worker lets go of its session first, as in a switch.
+      { timeoutMs: 60_000 },
+    )
+    return queued === true
+  } catch (err) {
+    // The harness wrote its refusal (`clear_refused`) for the person.
+    const reason = parseProjectError(err)?.message
+    throw reason ? new Error(reason) : toHarnessSendError(err)
+  }
+}
+
 export const realBackend: ChatBackend = {
   id: 'real',
   stream: realStream,
@@ -1524,6 +1564,7 @@ export const realBackend: ChatBackend = {
   stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  clearSession: realClearSession,
   switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

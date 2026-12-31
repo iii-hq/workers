@@ -683,6 +683,13 @@ export interface ChatBackend {
     messageId: string,
   ): Promise<{ queued: boolean }>
   /**
+   * Sends a plain `/clear` (`capabilities.clear`): the agent sees nothing that
+   * was said before it. Resolves to whether it waits in the queue, and rejects
+   * with the harness's reason when it is refused. `key` is its idempotency
+   * key: asked again with the same one, it does nothing.
+   */
+  clearSession?(sessionId: string, key: string): Promise<boolean>
+  /**
    * `harness::switch` between turns. A refusal carries the harness's
    * sentence, shown as is.
    */

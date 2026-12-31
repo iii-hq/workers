@@ -469,6 +469,9 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
+  /** A `compaction` record that draws the line of a fresh session (`/clear`)
+   *  instead of summing up. */
+  cleared?: boolean
   /**
    * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
    * context before and after, chat-projects contract C). Absent from older

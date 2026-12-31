@@ -227,13 +227,13 @@ async function write(text: string) {
   await act(async () => loadEditorText(__lexicalEditor, text))
   await pass()
 }
-const enter = async () => {
+const press = async (key: string, keyCode: number) => {
   await act(async () => {
     host.querySelector('[contenteditable="true"]')?.dispatchEvent(
       new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
+        key,
+        code: key,
+        keyCode,
         bubbles: true,
         cancelable: true,
       }),
@@ -241,6 +241,7 @@ const enter = async () => {
   })
   await pass()
 }
+const enter = () => press('Enter', 13)
 /** The person writes `text` while the agent works; the row the harness has. */
 async function queueDraft(text: string): Promise<Row> {
   await show('working')
@@ -736,6 +737,82 @@ it('the order of the queue is the one it has, also after it was arranged here', 
   await act(async () => ring())
   await pass()
   expect(rows()).toEqual(['Plums', 'Pears'])
+})
+
+describe('a paused `/clear`', () => {
+  const clear = (more: Partial<Row> = {}): Row => ({
+    id: `e_idem_m-${count}_clear`,
+    text: '/clear',
+    plain: true,
+    canHold: true,
+    ...more,
+  })
+  const pears = (more: Partial<Row> = {}): Row => ({
+    id: `e_idem_pears-${count}`,
+    text: 'The pears',
+    plain: true,
+    canHold: true,
+    ...more,
+  })
+
+  // Prevents: a message for the old session read by the fresh one, because the
+  // person edited it or only looked at it.
+  it('keeps a message before it that is edited or looked at', async () => {
+    const own = await queueDraft('And the plums')
+    queue = [own, clear(), pears()].map((row) => ({ ...row, held: true }))
+    await show('idle')
+    queueMessage.mockClear()
+    const editor = () =>
+      host.querySelector('[contenteditable="true"]')?.textContent
+    // Past the `/clear`, which has no words to change.
+    await press('ArrowUp', 38)
+    expect(editor()).toBe('The pears')
+    await press('ArrowUp', 38)
+    expect(editor()).toBe('And the plums')
+    await press('ArrowDown', 40)
+    await press('ArrowDown', 40)
+    expect(editor()).toBe('')
+    expect(rows()).toEqual(['And the plums', '/clear', 'The pears'])
+
+    await click(strip()?.querySelector<HTMLElement>('[aria-label="Edit"]'))
+    await write('And the red plums')
+    await enter()
+    expect(editQueued).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      own.id,
+      'And the red plums',
+    )
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['And the red plums', '/clear', 'The pears'])
+  })
+
+  // Prevents: a `/clear` lost by a Stop, or asked for a second time, with the
+  // messages behind it sent into the old session on Resume.
+  it('stays where it is after a Stop, and goes on with Resume', async () => {
+    setChatCapabilitiesForTests({ stopAndHold: true })
+    const own = await queueDraft('And the plums')
+    queue = [own, clear(), pears()]
+    await act(async () => ring())
+    await pass()
+    stopAndHold.mockImplementation(async () => {
+      queue = (queue ?? []).map((row) => ({ ...row, held: true }))
+      return true
+    })
+    mocks.draft = ''
+    await click(
+      host.querySelector<HTMLElement>('[aria-label="stop generating"]'),
+    )
+    await show('idle')
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['And the plums', '/clear', 'The pears'])
+    expect(mocks.draft).toBe('')
+    expect(host.querySelector('[data-fresh-session]')).toBeNull()
+    queue = []
+    await click(resume())
+    expect(resumeQueued).toHaveBeenCalledExactlyOnceWith('s-1')
+    expect(strip()).toBeNull()
+  })
 })
 
 describe('Stop with a harness that holds the queue', () => {
