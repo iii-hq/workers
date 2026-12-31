@@ -120,11 +120,11 @@ async fn a_sub_agents_commands_get_the_environment_of_the_chats() {
     let (_dir, s) = start(true, "2.6.7").await;
     support::sessions_echo(&s.host);
     support::messages_echo(&s.host);
-    let given = |session: &str| -> Vec<Value> {
-        let path = format!("/api/session/{session}/environment");
-        let calls = calls(&s, &path).into_iter();
-        calls.map(|call| call["variables"].clone()).collect()
-    };
+    // One that takes the caller's conversation, so that there is one to tell.
+    let takes = json!({"functions": [{"function_id": "board::ticket::move", "namespace": "default",
+        "metadata": {"caller_session_field": "session_id"}}]});
+    s.host.answer("engine::functions::list", takes);
+    let given = |session: &str| calls(&s, &format!("/api/session/{session}/environment"));
     for (turn, times) in [("t1", 1), ("t2", 3)] {
         s.turn("s", turn, json!({"message":message("child")}))
             .await
@@ -133,10 +133,10 @@ async fn a_sub_agents_commands_get_the_environment_of_the_chats() {
         // Once it is created, and for a new server once more as it is found.
         let child = given("ses_child");
         assert_eq!(child.len(), times);
-        for variables in &child {
-            assert_eq!(variables, given("ses_chat").last().unwrap());
-            assert!(variables["PATH"].is_string());
-            assert!(!variables.to_string().contains("OPENCODE_PASSWORD"));
+        for told in &child {
+            assert_eq!(told, given("ses_chat").last().unwrap());
+            assert!(told["names"].as_array().unwrap().contains(&json!("PATH")));
+            assert!(told["whose"].is_string());
         }
         eventually("the server's idle stop", || async {
             s.manager.list().await.agents[0].live_sessions == 0

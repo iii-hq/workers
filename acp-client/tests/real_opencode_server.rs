@@ -314,16 +314,21 @@ async fn a_real_sub_agents_commands_never_have_the_servers_password() {
     s.host.answer("approval::get-settings", full);
     // The second round resumes the session on a new server.
     for round in ["first", "resumed"] {
-        for how in ["sub-agent", "nested sub-agent"] {
-            let turn = format!("{round}-{how}").replace(' ', "-");
+        for (depth, how) in ["sub-agent", "nested sub-agent"].iter().enumerate() {
+            // The made-up model goes by the word itself, so no file has it.
+            let turn = format!("{round}-{depth}");
             let words = format!("as a {how}, run: env > {turn}.part && mv {turn}.part {turn}");
             send(&s, &turn, &words).await;
             completed(&s, &turn).await;
             // It works in the background: its command can come after the turn.
-            eventually("the sub-agent's command", || async {
-                s.folder.path().join(&turn).exists()
-            })
-            .await;
+            let file = s.folder.path().join(&turn);
+            let ran = tokio::time::timeout(Duration::from_secs(60), async {
+                while !file.exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            let ran = ran.await.is_ok();
+            assert!(ran, "{turn} ran nothing: {:#?}", s.host.transcript("s"));
             assert!(
                 s.manager.cache("fake").await.unwrap().direct,
                 "not over ACP"

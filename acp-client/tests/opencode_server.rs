@@ -101,6 +101,23 @@ async fn a_web_page_is_not_a_server_handshake() {
     s.manager.shutdown().await;
 }
 
+/// Prevents an OpenCode 2 that doesn't know `--stdio` from running a server
+/// that keeps its password in the environment, or no chat at all.
+#[tokio::test]
+async fn one_that_refuses_the_start_runs_over_acp() {
+    let (_dir, mut entry) = as_program("opencode");
+    entry["args"] = json!(["acp"]);
+    entry["env"] = json!({"FAKE_NO_STDIO":"1"});
+    let script = json!({"prints":{"--version":"2.1.0"},"prompts":[{}]});
+    let top = json!({"opencode_server":true});
+    let s = boot_with(script, entry, top, fast_run(), None).await;
+    s.turn("s", "t", json!({})).await.unwrap();
+    assert_eq!(s.completed("s", "t").await["status"], "completed");
+    assert!(calls(&s, "/api/info").is_empty());
+    assert_eq!(calls(&s, "session/prompt").len(), 1);
+    s.manager.shutdown().await;
+}
+
 /// Prevents a late end swallowing the new turn, and a snapshot repeating
 /// streamed text. A fresh process and a fresh manager both keep the session.
 #[tokio::test]

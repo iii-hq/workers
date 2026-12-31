@@ -39,7 +39,14 @@ fn request(stream: &TcpStream, auth: &str) -> (String, Value) {
     };
     let log = std::env::var("FAKE_ACP_LOG").unwrap();
     if path.ends_with("/environment") {
-        assert!(data["variables"].get("OPENCODE_PASSWORD").is_none());
+        let variables = data["variables"].as_object().unwrap();
+        assert!(!variables.contains_key("OPENCODE_PASSWORD"));
+        // Of the environment only its names are written down, and whose
+        // conversation `iii call` is told.
+        let names: Vec<&String> = variables.keys().collect();
+        let whose = &data["variables"]["III_CALL_DEFAULTS"];
+        let told = json!({"names": names, "whose": whose});
+        super::append(&log, &json!({"method": path, "params": told}));
     } else {
         super::append(&log, &json!({"method":path,"params":data}));
     }
@@ -61,6 +68,10 @@ fn send(stream: &mut TcpStream, name: &str, mut data: Value) {
 
 pub(super) fn serve() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if std::env::var_os("FAKE_NO_STDIO").is_some() {
+        eprintln!("Unknown flag: --stdio");
+        std::process::exit(2);
+    }
     assert!(args.len() == 4 && args[1] == "--stdio" && args[2] == "--hostname=127.0.0.1");
     let port: u16 = args[3].strip_prefix("--port=").unwrap().parse().unwrap();
     assert_ne!(port, 0);
