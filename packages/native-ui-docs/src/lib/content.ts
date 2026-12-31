@@ -200,6 +200,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session, { text? })\`: the app's Chat (catalogue 6; the \`text\` of \`open\`, 9). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
+| \`iii.files\` | \`pick({ accept?, max?, maxBytes?, preview? })\`: the person's own photos and files, each sent in pieces to a function of the worker (catalogue 11). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
 | \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. \`iii.env.catalog\`: the catalogue the app draws, for an app that also runs on older ones. |
 | \`iii.clipboard\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard (\`writeText\`; \`writeFile\` from catalogue 7), browser, share sheet and files. From a [widget](/widget) all but \`writeText\` are \`forbidden\`. |
@@ -294,6 +295,30 @@ const { reason, seconds } = await recording.done // resolves however it ended, o
 \`\`\`example
 api-mic
 \`\`\`
+
+## The person's files
+
+Catalogue 11, for an app that declares any: ask \`iii.env.catalog >= 11\`. \`iii.files.pick\` lets the person choose photos, videos and files in the system's own way, and **a file goes from the app to a function of the worker, never to the script**, which hears its name, its type and its size:
+
+\`\`\`tsx
+const { files, refused } = await iii.files.pick({ accept: ['image/*', '.pdf'], max: 10, preview: true })
+for (const file of files) {
+  await file.sendTo(
+    {
+      fn: 'notes::file::add',
+      args: { upload, name: '$name', size: '$size', data: '$data', offset: '$offset', more: '$more' },
+    },
+    { onProgress: (part) => setPart(file.id, part) }, // 0 to 1
+  )
+}
+\`\`\`
+
+- It needs a touch of the person of the last 5 s on a page, by the rule of \`iii.mic.start\` above, and uses it up. From a [widget](/widget) it is \`forbidden\`; with a choice open already \`busy\`; in an iii app of an older catalogue \`unsupported\`, with nothing asked.
+- \`accept\` has types (\`image/png\`), kinds (\`image/*\`) and endings (\`.pdf\`). \`max\` is 1 by default and at most ${catalog.limits.maxFilesPicked}; \`maxBytes\` ${catalog.limits.maxFileBytes / 1024 / 1024} MiB by default and at most. With \`preview\`, a picture has a small JPEG for an [Image](/image)'s \`src\`.
+- Nothing chosen is no error: both lists are empty. \`refused\` says of each file that can't be taken \`why\`: \`too_many\`, \`type\`, \`too_big\` or \`unreadable\`.
+- In \`args\`, \`$data\` is the piece (base64 of at most ${catalog.limits.fileChunkBytes / 1024} KiB), \`$offset\` where it begins, \`$more\` whether another follows, \`$last\` whether it is the last, and \`$name\`, \`$mime\`, \`$size\`, \`$width\` and \`$height\` the file's. \`sendTo\` resolves with what the function answered to the last piece.
+- After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
+- \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
 
 ## Storage
 

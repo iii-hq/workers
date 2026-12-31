@@ -153,7 +153,7 @@ impl From<No> for Called {
     }
 }
 
-/// Nothing is changed for a conversation that was put away, and nothing told.
+/// Nothing runs for a conversation that was put away, and nothing is told.
 pub async fn not_put_away(others: &dyn Others, session_id: &str) -> Result<(), No> {
     let gone = "The conversation of this widget is not here any more.";
     match others.talk(session_id).await {
@@ -319,7 +319,6 @@ impl Broker {
         let ran = started
             .get_or_try_init(async || {
                 let _running = self.change_begins(pass, &key)?;
-                not_put_away(self.others.as_ref(), &made.session_id).await?;
                 let called = self.make(&made).await;
                 match called.outcome {
                     Outcome::Done | Outcome::Failed => Ok(called),
@@ -420,6 +419,9 @@ impl Broker {
     /// By the rules of the conversation, which the harness knows. Without it
     /// nothing runs.
     async fn make(&self, made: &Made) -> Called {
+        if let Err(refused) = not_put_away(self.others.as_ref(), &made.session_id).await {
+            return refused.into();
+        }
         match self.others.call(made).await {
             Ok(called) => called,
             Err(refusal) => {
