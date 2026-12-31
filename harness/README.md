@@ -2270,7 +2270,9 @@ with `wait: null`.
 `check` says whether a message sent now would meet a limit the harness knows of,
 so that a schedule doesn't run into it. While a chat waits, its own wait says
 so. Any other goes by the limits met with the same model, harness and account,
-in this chat or another one, as long as the time the provider named is ahead.
+in this chat or another one, as long as the time the provider named is ahead. A
+limit of five hours is the whole account's: it counts for every model there. A
+weekly one can be a single model's, so it counts for that model.
 `provider` and `model` (with `harness` and `account`) say what the message would
 run on, `model` alone also as `provider::model`; a chat that failed at a limit
 is taken to run on the same as then where they are left out, any other chat
@@ -2341,7 +2343,7 @@ come between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
 
 A chat looks before its time when there is room again: another chat's turn on the
-same model, harness and account, begun after the limit was met here, got an
+same model (at a limit of five hours: on any), harness and account, begun after the limit was met here, got an
 answer (one to a `/name` or a `!` command says nothing). That happens where several
 accounts stand behind one. It does so every 30 minutes at most, and refused, it
 goes back to the time it waited for: no `step` is used up, and no refusal counted
@@ -2418,7 +2420,8 @@ counts as such a message too, and nobody needs to say so. News that joins the tu
 message goes by that message.
 
 Where a usage limit is known, such a message isn't sent into it. This chat or another one
-met it on the same model, harness and account, the provider named the time and nobody has
+met it on the same model, harness and account (a limit of five hours: on any model there),
+the provider named the time and nobody has
 had an answer there since: then the turn fails with `llm.usage_limit` and that time,
 without a call to the provider, and waits. That is no refusal and uses up no try. What a
 person writes, or asks for again (`harness::retry`), always goes to the provider at once,

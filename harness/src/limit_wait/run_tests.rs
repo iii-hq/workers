@@ -1061,7 +1061,7 @@ async fn what_an_agent_says_of_its_failure_is_no_work() {
 }
 
 // Prevents: a chat that stands for hours while others on its account get answers; and one
-// started by an answer of another model, account or harness.
+// started by an answer that says nothing about its limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
     let stack = agent().await;
@@ -1070,6 +1070,8 @@ async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
     store::update(&stack.deps, "s1", |wait| {
         let mut wait = wait.cloned().unwrap();
         (wait.shown.provider, wait.shown.model) = (named("p"), named("m"));
+        // One that can be of this model alone.
+        wait.shown.window = named("week");
         Ok(Some(wait))
     })
     .await
@@ -1095,6 +1097,22 @@ async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
 
     foreign_turn_ended(&stack.deps, &other).await;
     assert!(ready().await, "a schedule need not wait either");
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: a chat that stands for hours though its account answers another model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_of_another_model_ends_the_limit_of_five_hours() {
+    let stack = one_at_its_limit_and_one_idle().await;
+    set_carry_on(&stack.deps, true).await;
+    assert!(round(&stack).await.is_some());
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let mut other = stack.record("s2").await;
+    other.model = Some("another".into());
+    other.user_entry_id = None;
+    other.started_at = AgentMessage::now_ms() + 1;
+    foreign_turn_ended(&stack.deps, &other).await;
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
 }

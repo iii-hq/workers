@@ -40,6 +40,7 @@
   of its own, or a send with `options.carry_on`, waits for the time this chat or another
   one on the same model and account was told, without asking the provider, and starts then by
   itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
+  A limit of five hours counts for every model of the account, a weekly one for its model.
 - **A chat at its usage limit follows your account rule.** When the rule switches to an
   account with room, the chat carries on there within a minute instead of waiting for the
   old one, and says so in one line. A pin keeps its account.
