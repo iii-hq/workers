@@ -49,7 +49,7 @@ fn ticket() -> Thing {
         title: "Pictures for the launch page".into(),
         state: "In progress".into(),
         tone: Tone::Info,
-        url: "https://iii.dev/web-31".into(),
+        url: "https://example.com/web-31".into(),
         lanes: people(&["To do", "In progress"]),
         ..Thing::default()
     }
@@ -401,7 +401,7 @@ async fn an_edit_changes_the_words_and_leaves_the_question_and_the_cards() {
                 assert!(
                     shown
                         .text
-                        .ends_with("Ship it :rocket: · In progress\nhttps://iii.dev/web-31")
+                        .ends_with("Ship it :rocket: · In progress\nhttps://example.com/web-31")
                 );
                 assert_eq!(shown.things, before.things);
                 assert_eq!(chosen(&shown.ask.unwrap()), ["bia", ""]);
@@ -502,7 +502,7 @@ async fn what_is_passed_on_keeps_its_words_cards_and_voice_and_leaves_the_questi
     assert_eq!(
         shown.text,
         "See:\n\n> Two things.\n>\n> Lunch?\n> 1️⃣ yes\n> 2️⃣ no\n>\n\
-         > WEB-31 Pictures for the launch page · In progress\n> https://iii.dev/web-31"
+         > WEB-31 Pictures for the launch page · In progress\n> https://example.com/web-31"
     );
     assert_eq!(
         shown.said,

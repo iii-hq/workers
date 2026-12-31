@@ -25,7 +25,7 @@ fn ticket() -> Thing {
         text: "Three of them, 1440 wide".into(),
         state: "In progress".into(),
         tone: Tone::Info,
-        url: "https://iii.dev/web-31".into(),
+        url: "https://example.com/web-31".into(),
         lanes: vec!["To do".into(), "In progress".into(), "Done".into()],
         ..Thing::default()
     }
@@ -112,7 +112,7 @@ fn the_text_says_what_every_part_says() {
         "Two things.\n\n\
          🎤 1:08\nhello there\n\n\
          When do we record the demo?\n1️⃣ Thu 15:00\n2️⃣ Fri 10:00\n\n\
-         WEB-31 Pictures for the launch page · In progress\nhttps://iii.dev/web-31\n\n\
+         WEB-31 Pictures for the launch page · In progress\nhttps://example.com/web-31\n\n\
          Orders by day\nMon: 1,842.50\nTue"
     );
     assert_eq!(full("Two things.").said(), "Two things.");
