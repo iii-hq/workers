@@ -57,6 +57,9 @@ import type { Talk } from '../talk'
 import { emoji } from '../writing'
 import { openFile, pickFile } from './files'
 
+/** As many as stand beside each other on a small phone, with the button for the others. */
+const FEW = QUICK.slice(0, 5)
+
 /** Where the words of a message begin: under the name, beside the picture of who wrote it. */
 const GAP = 10
 const INDENT = LEAD + GAP
@@ -515,7 +518,7 @@ export function Messages(props: {
           <Show when={toReact()}>
             {(m) => (
               <Row gap={6} padding={[0, 0, 8, 0]} align="center">
-                <For each={QUICK}>
+                <For each={FEW}>
                   {(emoji) => (
                     <Chip
                       testTag={`quick-${emoji}`}
