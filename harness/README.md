@@ -1837,7 +1837,8 @@ quotes, `$'…'`, escaped newlines, `{a,b}`, patterns, assignments, `eval`, `sh 
 `env -S`, here-documents. `iii call x::y …` alone on its line, every special character inside
 quotes, is that function and is judged as one, the calls its payload names included;
 `harness::spawn`, `harness::send` and the harness's other controls ask every time, since from
-a shell they carry none of these limits. A call written any other way (a pipe, `&&`, a
+a shell they carry none of these limits, and `harness::link-card` is denied, since only an
+agent's own call has its own chat written into it. A call written any other way (a pipe, `&&`, a
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
 how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
 `III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,

@@ -82,6 +82,9 @@ pub(super) fn itself(
     if never_called(id) {
         return Err(never(id));
     }
+    if from_outside && let Some(reason) = links_a_card(id) {
+        return Err(reason);
+    }
     match policy.verdict(namespace, id) {
         Verdict::Refuse => Err(format!(
             "{id} is not allowed in this conversation. Tell the person if you need it; do not \
@@ -196,10 +199,8 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         if agents_never_call(id) {
             return Some(never(id));
         }
-        if function_of("harness::", id) == Some("link-card") {
-            return Some(format!(
-                "{id} was not called: only a call of your own links a card, to your own chat."
-            ));
+        if let Some(reason) = links_a_card(id) {
+            return Some(reason);
         }
         let landing = inner.landing.as_deref();
         if writes_state(id) && landing.is_some_and(|landing| hides(id, landing)) {
@@ -211,6 +212,18 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
             payload: &inner.payload,
         };
         persons_only(call, in_folder, depth + 1)
+    })
+}
+
+/// Why `id` is refused to a call that reaches it through another program, when
+/// it links a card: the harness writes the agent's own chat only into the
+/// agent's own call.
+pub(super) fn links_a_card(id: &str) -> Option<String> {
+    (function_of("harness::", id) == Some("link-card")).then(|| {
+        format!(
+            "{id} was not called: only a direct call of your own links a card, to your own chat, \
+             not a shell command or a call inside another."
+        )
     })
 }
 
