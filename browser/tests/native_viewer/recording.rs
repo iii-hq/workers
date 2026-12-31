@@ -48,16 +48,23 @@ impl Film {
     }
 
     fn mark(&self, picture: &[u8]) -> Option<(usize, usize)> {
+        let height = picture.len() / self.width;
         let dark = picture.iter().enumerate().filter(|(_, grey)| **grey < 140);
-        // The bar beside a page that scrolls is no mark.
         let dark = dark.map(|(at, _)| (at % self.width, at / self.width));
-        let dark: Vec<_> = dark.filter(|(x, _)| x + 12 < self.width).collect();
-        let middle = |side: fn(&(usize, usize)) -> usize| {
-            let (from, to) = (dark.iter().map(side).min()?, dark.iter().map(side).max()?);
-            assert!((30..=44).contains(&(to - from)), "{from} to {to} is dark");
-            Some((from + to) / 2)
+        // The bars at the edges of a page that scrolls are no mark.
+        let is_inside = |(x, y): &(usize, usize)| x + 12 < self.width && y + 12 < height;
+        let dark: Vec<_> = dark.filter(is_inside).collect();
+        let from_to = |side: fn(&(usize, usize)) -> usize| {
+            Some((dark.iter().map(side).min()?, dark.iter().map(side).max()?))
         };
-        Some((middle(|at| at.0)?, middle(|at| at.1)?))
+        let (across, down) = (from_to(|at| at.0)?, from_to(|at| at.1)?);
+        for (from, to) in [across, down] {
+            assert!(
+                (30..=44).contains(&(to - from)),
+                "{across:?} by {down:?} is dark"
+            );
+        }
+        Some(((across.0 + across.1) / 2, (down.0 + down.1) / 2))
     }
 
     /// Whether a mark, and one alone, shows there for more than half a second.
