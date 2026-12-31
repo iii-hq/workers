@@ -195,6 +195,7 @@ impl Worker {
             s.offset = saved.offset;
             s.started = saved.started;
             s.launch = saved.launch;
+            s.went = saved.went;
             s.picks = saved.picks;
             s.last_ts = saved.last_ts;
             s.account = saved.account;
@@ -414,6 +415,7 @@ impl Worker {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
                 launch: s.launch.clone(),
+                went: s.went.clone(),
                 picks: s.picks.clone(),
                 last_ts: s.last_ts.clone(),
                 account: s.account.clone(),
@@ -1855,9 +1857,15 @@ mod tests {
         let work = dir.path().join("accounts/work");
         add(&w, "pinned", Some(("work", "project")));
         add(&w, "global", None);
+        // Claude Code goes on with that model while the worker restarts.
+        let went = crate::cli::moved_model::Went {
+            from: "a".into(),
+            to: "b".into(),
+        };
         w.with("pinned", |s| {
             s.config_dir = Some(work.clone());
             s.bg = Some("ab12cd34".into());
+            s.went = Some(went.clone());
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks: true,
@@ -1888,6 +1896,10 @@ mod tests {
         // A restart finds each session in its folder's daemon again.
         let again = worker(dir.path());
         again.load_state().await;
+        assert_eq!(
+            again.with("pinned", |s| s.went.clone()).flatten(),
+            Some(went)
+        );
         assert_eq!(
             again.with("pinned", |s| s.config_dir.clone()).flatten(),
             Some(work.clone())

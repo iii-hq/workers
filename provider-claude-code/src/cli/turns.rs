@@ -345,6 +345,7 @@ impl Worker {
         restart: Option<&SignInRestart>,
     ) -> Result<bool, EnsureError> {
         let sign_in = restart.is_some();
+        let want = &self.want_after_move(id, want).await;
         // Before anything starts or is typed: a pinned account without the
         // stream proxy, or a boot that wrote no settings (worker.rs).
         if let Some(reason) = self.launch_refusal(id) {
@@ -501,17 +502,20 @@ impl Worker {
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
-        let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
-            (
-                s.bg.clone(),
-                s.claude_session_id.clone(),
-                s.started,
-                s.launch.clone(),
-                s.cwd.clone(),
-                s.config_dir.clone(),
-                s.delegated,
-            )
-        }) else {
+        let Some((bg_id, claude, started, launch, now_on, cwd, folder, delegated)) =
+            self.with(id, |s| {
+                (
+                    s.bg.clone(),
+                    s.claude_session_id.clone(),
+                    s.started,
+                    s.launch.clone(),
+                    s.went.clone().map(|went| went.to),
+                    s.cwd.clone(),
+                    s.config_dir.clone(),
+                    s.delegated,
+                )
+            })
+        else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
         let limited = self.with(id, |s| s.limited) == Some(true);
@@ -578,14 +582,19 @@ impl Worker {
         let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
         // A launch whose daemon forgot the session since fits none
         // (`Launch::forget`): it starts with every flag.
-        let fits_flags = launch.as_ref().is_some_and(|l| {
-            l.version == LAUNCH_VERSION
-                && want
-                    .model
-                    .as_ref()
-                    .is_none_or(|m| Some(m) == l.model.as_ref())
-                && effort::runs_at(want.effort.as_deref(), l.effort.as_deref())
-        });
+        let fits_with = |model: Option<&String>| {
+            launch.as_ref().is_some_and(|l| {
+                l.version == LAUNCH_VERSION
+                    && want
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| Some(m) == model.or(l.model.as_ref()))
+                    && effort::runs_at(want.effort.as_deref(), l.effort.as_deref())
+            })
+        };
+        // One that moved to another model by itself runs on that; started
+        // again with its saved options it would run on the first.
+        let fits_flags = now_on.is_none() && fits_with(None);
         // The switches picked for the model, which its settings file has: it
         // resumes with no new flag, as the same session.
         let options = want
@@ -617,8 +626,12 @@ impl Worker {
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
-        let fits =
-            fits_flags && fits_options && fits_setup && fits_folder && fits_start && !sign_in;
+        let fits = fits_with(now_on.as_ref())
+            && fits_options
+            && fits_setup
+            && fits_folder
+            && fits_start
+            && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -1204,6 +1217,7 @@ impl Worker {
                 },
                 limited,
             });
+            s.went = None;
             s.restart_held_told = false;
             s.move_held_told = None;
             if copy {

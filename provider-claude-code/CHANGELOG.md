@@ -28,6 +28,10 @@
   option the model does not have is ignored and an effort it does not have is
   lowered, and the conversation says so; any other wrong value fails the turn.
   An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **The conversation says when fast mode does not run, and why.** Claude Code
+  answers at normal speed without a word when there are no usage credits, the
+  organization does not allow it, or it pauses after a rate limit. The worker
+  asks it for the reason, without a request to a model.
 - **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
   settings, for that conversation. Before, Claude Code ran at the variable's.
 
@@ -201,6 +205,13 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **The conversation follows when Claude Code moves to another model by
+  itself:** a model's safeguards refuse a message and another one takes over,
+  or the organization doesn't allow the one picked. The picker kept the old
+  model while another one answered. A line now says what happened, and the
+  picker shows the model that runs, unless you picked another one meanwhile.
+  Claude Code goes on as it runs, with its background commands, unless the
+  model it moved to lacks an effort or an option you had picked.
 - **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
   think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
   Sonnet 5, which accept it. The provider now runs them at the lowest effort
