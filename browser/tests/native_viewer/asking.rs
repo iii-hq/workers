@@ -114,7 +114,8 @@ impl Asking {
     }
 
     async fn tap_at(&self, x: f64, y: f64) {
-        let tap = json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "ghost_cursor": false });
+        let tap =
+            json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "by": "person" });
         call(&self.client, "browser::act", tap).await;
     }
 
@@ -152,7 +153,12 @@ impl Asking {
     }
 
     async fn try_answer(&self, ask: &Value, answer: Value) -> Result<Value, String> {
-        let answer = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_answer": answer });
+        let answer = json!({
+            "session_id": self.id,
+            "ask_id": ask["id"],
+            "secret_answer": answer,
+            "by": "person",
+        });
         try_call(&self.client, "browser::ask::answer", answer).await
     }
 
@@ -162,7 +168,8 @@ impl Asking {
     }
 
     async fn piece(&self, ask: &Value, file: Value) -> Result<Value, String> {
-        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_file": file });
+        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_file": file,
+            "by": "person" });
         try_call(&self.client, "browser::ask::file", file).await
     }
 
@@ -647,7 +654,7 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.tap("own").await;
     // The next field of the page is one to choose from, too.
     on.page("country.focus(), log.splice(0), true").await;
-    let step = json!({ "session_id": on.id, "step": 1 });
+    let step = json!({ "session_id": on.id, "step": 1, "by": "person" });
     call(&on.client, "browser::field::step", step).await;
     let ask = on.ask("list").await;
     assert_eq!(ask["label"], "Toppings", "{ask}");

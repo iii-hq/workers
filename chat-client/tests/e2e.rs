@@ -124,6 +124,8 @@ impl Process {
             .env("III_CHAT_MACHINE_NAME", home.file_name().unwrap())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
+            // Whether the proxy listens is read in its log.
+            .env("RUST_LOG", "info")
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
@@ -282,20 +284,41 @@ impl Machine {
     /// `rules` are more lines for the proxy's `rbac`.
     async fn server_with(binaries: &Arc<Binaries>, rules: &str) -> Self {
         let mut machine = Self::boot(binaries, "clara").await;
-        let port = free_port();
-        let proxy = format!(
-            "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
-            machine.url
-        );
-        std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
-        let args = ["--url", &machine.url, "--config", "proxy.yaml"];
-        let proxy = Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
-        machine.others.push(proxy);
-        until("the proxy listens", async || {
-            let at = ("127.0.0.1", port);
-            tokio::net::TcpStream::connect(at).await.is_ok()
-        })
-        .await;
+        let mut tries = 0;
+        let port = loop {
+            tries += 1;
+            let port = free_port();
+            let proxy = format!(
+                "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n{rules}",
+                machine.url
+            );
+            std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
+            // A try of its own: the settings of the one before stay with the engine, with the port that was taken.
+            let instance = format!("try-{tries}");
+            let args = [
+                "--url",
+                &machine.url,
+                "--config",
+                "proxy.yaml",
+                "--instance",
+                &instance,
+            ];
+            let mut proxy =
+                Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
+            // Somebody else may take the port first: they answer at it, and the proxy leaves.
+            let mut left = false;
+            until("the proxy listens", async || {
+                left = proxy.0.try_wait().unwrap().is_some();
+                let log = std::fs::read_to_string(machine.home.join("proxy.log")).unwrap();
+                left || log.contains("rbac-proxy ready")
+            })
+            .await;
+            if !left {
+                machine.others.push(proxy);
+                break port;
+            }
+            assert!(tries < 5, "the proxy does not start: see proxy.log");
+        };
         let team = json!({ "name": "clara", "url": format!("ws://127.0.0.1:{port}") });
         machine.get("identity::team::setup", team).await;
         machine.start_chat_server();
@@ -385,6 +408,27 @@ impl Machine {
         value["provider"] = "acme".into();
         let set = json!({ "id": "identity", "value": value });
         self.get("configuration::set", set).await;
+    }
+
+    /// The computers that the account of this machine opens.
+    async fn opens(&self, url: &str) {
+        let servers = json!({ "servers": [{ "url": url, "name": "team-box" }] });
+        self.iii.register_function(
+            "identity-acme::servers",
+            RegisterFunction::new(move |_: Value| Ok::<_, Error>(servers.clone())),
+        );
+    }
+
+    /// What Team chat finds when it is opened, once this machine's account is known.
+    async fn finds(&self) -> Value {
+        let mut found = Value::Null;
+        until("the account leads to a team", async || {
+            let answer = self.ask("chat-client::team::find", json!({})).await;
+            found = answer.unwrap_or_default();
+            found["opened"] == 1 || !found["teams"][0].is_null()
+        })
+        .await;
+        found
     }
 
     /// Joins by the address alone, with the account that is signed in here.
@@ -795,4 +839,96 @@ async fn who_has_an_account_joins_by_the_address_on_each_machine() {
     bia.lets_in(&desktop, "bia-desktop").await;
     desktop.stage("ready").await;
     desktop.sees("@ana", &["Entrei com a minha conta"]).await;
+}
+
+/// Nobody is told an address: the account leads to the team, and on another machine to the chats of before.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_another_machine_the_chats_are_there_without_an_invite() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, bia, desktop, ana) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "bia-laptop"),
+        Machine::person(&binaries, "bia-desktop"),
+        Machine::person(&binaries, "ana-laptop"),
+    );
+    // The door is the engine's own, as on a computer of iii cloud.
+    let setup = json!({ "name": "clara", "url": server.url });
+    server.get("identity::team::setup", setup).await;
+    let found = bia.get("chat-client::team::find", json!({})).await;
+    assert_eq!(
+        found,
+        json!({ "teams": [], "opened": 0, "sign_in": false }),
+        "no account"
+    );
+    tokio::join!(
+        server.accounts("nobody-here"),
+        ana.accounts("ana-laptop"),
+        bia.accounts("bia-laptop"),
+        desktop.accounts("bia-desktop"),
+    );
+    server.takes_accounts().await;
+    for person in [&ana, &bia, &desktop] {
+        person.opens(&server.url).await;
+    }
+
+    for (person, name) in [(&ana, "ana"), (&bia, "bia")] {
+        let found = person.finds().await;
+        let team = &found["teams"][0];
+        assert_eq!(
+            (&team["computer"], &team["name"], &found["opened"]),
+            (&json!("team-box"), &Value::Null, &json!(0)),
+            "{name} is asked first"
+        );
+        person.stage("no_team").await;
+        let join = json!({ "invite": team["address"] });
+        person.get("chat-client::team::join", join).await;
+        person.stage("new_person").await;
+        person.get("chat-client::setup::create", json!({})).await;
+        person.stage("ready").await;
+    }
+    until("Bia knows Ana", async || {
+        let direct = json!({ "people": ["ana"] });
+        bia.ask("chat-client::conversation::open-direct", direct)
+            .await
+            .is_ok()
+    })
+    .await;
+    ana.say("#general", "Bom dia").await;
+    ana.sees("#general", &["Bom dia"]).await;
+    bia.say("@ana", "Só entre nós").await;
+    ana.sees("@bia", &["Só entre nós"]).await;
+
+    assert_eq!(desktop.finds().await["opened"], 1);
+    desktop.stage("new_machine").await;
+    desktop.sees("#general", &["Bom dia"]).await;
+    assert_eq!(desktop.status().await["locked"], 1);
+    ana.say("#general", "Chegou alguém?").await;
+    desktop
+        .sees("#general", &["Bom dia", "Chegou alguém?"])
+        .await;
+    assert!(desktop.said("@ana").await.is_empty());
+    bia.lets_in(&desktop, "bia-desktop").await;
+    desktop.stage("ready").await;
+    desktop.sees("@ana", &["Só entre nós"]).await;
+    assert_eq!(desktop.status().await["locked"], Value::Null);
+
+    let link = bia.get("chat-client::team::link", json!({})).await;
+    let link = link["link"].as_str().unwrap();
+    assert!(link.contains("chat-client?context=%7B%22join%22"), "{link}");
+
+    // Who leaves on a machine is not brought back to it.
+    desktop.get("chat-client::team::leave", json!({})).await;
+    desktop.stage("no_team").await;
+    let found = desktop.finds().await;
+    assert_eq!(
+        (&found["opened"], &found["teams"][0]["name"]),
+        (&json!(0), &json!("bia"))
+    );
+    let join = json!({ "invite": link });
+    desktop.get("chat-client::team::join", join).await;
+    desktop.stage("new_machine").await;
+    let all = ["Bom dia", "Chegou alguém?"];
+    desktop.sees("#general", &all).await;
 }
