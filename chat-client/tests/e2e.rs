@@ -9,6 +9,8 @@
 //! `III_CHAT_SERVER_BIN`, and skips without them; `III_E2E_REQUIRE=1` makes
 //! that a failure.
 
+mod support;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -655,6 +657,93 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
         bia.said("#general").await,
         ["Bom dia, time!", "Resumo do dia"]
     );
+}
+
+/// The folder of the only team this machine is on, while its chat does not run.
+fn data(machine: &Machine) -> PathBuf {
+    let mut folders = vec![machine.home.join("chat-client")];
+    while let Some(folder) = folders.pop() {
+        if folder.join("chat.db").is_file() {
+            return folder;
+        }
+        let inside = std::fs::read_dir(&folder).unwrap().flatten();
+        folders.extend(inside.map(|e| e.path()).filter(|p| p.is_dir()));
+    }
+    panic!("no data in {}", machine.home.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, mut ana, desktop) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+    );
+    ana.join(&server, "ana").await;
+    ana.stage("new_person").await;
+    ana.get("chat-client::setup::create", json!({})).await;
+    ana.stage("ready").await;
+    // What the server takes is offered, and nothing more.
+    let can = json!({ "pins": true, "bookmarks": true, "emoji": true, "people": false });
+    until("the server said what it takes", async || {
+        ana.status().await["can"] == can
+    })
+    .await;
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    ana.lets_in(&desktop, "ana-desktop").await;
+    desktop.stage("ready").await;
+    ana.say("#general", "Antes").await;
+    desktop.sees("#general", &["Antes"]).await;
+
+    // The release before wrote this machine's data; the update finds everything where it was, and says nothing of it.
+    ana.chat = None;
+    let folder = data(&ana);
+    support::as_the_first_release(&folder);
+    ana.heard.lock().unwrap().clear();
+    ana.start_chat();
+    ana.stage("ready").await;
+    let db = rusqlite::Connection::open(folder.join("chat.db")).unwrap();
+    until("everything was read once more", async || {
+        let left = db.query_row("SELECT count(*) FROM again", [], |r| r.get(0));
+        left.unwrap_or(1) == 0
+    })
+    .await;
+    assert_eq!(ana.said("#general").await, ["Antes"]);
+    let told = |machine: &Machine, kind: &str| {
+        let heard = machine.heard.lock().unwrap();
+        let mut kinds = heard.iter().map(|e| e["type"].as_str().unwrap().to_owned());
+        kinds.any(|k| k == kind)
+    };
+    assert!(!told(&ana, "arrived"));
+
+    // She stars a channel while the worker is away: it goes out when it is back, and the other machine shows it.
+    let list = async |machine: &Machine| {
+        let list = machine.get("chat-client::conversation::list", json!({}));
+        list.await["conversations"].as_array().unwrap().clone()
+    };
+    let before = list(&desktop).await;
+    assert_eq!(before.len(), 1, "{before:#?}");
+    assert_eq!(before[0]["starred"], false);
+    ana.chat = None;
+    let star = format!("star:{}", before[0]["id"].as_str().unwrap());
+    db.execute(
+        "INSERT INTO personal (key, mine, out, due) VALUES (?1, 'true', ?2, 0)",
+        [&star, &uuid::Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    ana.start_chat();
+    until("the star is on the other machine", async || {
+        list(&desktop).await[0]["starred"] == true
+    })
+    .await;
+    assert!(told(&desktop, "personal"));
+    // It makes no conversation appear, and the server does not know what it is.
+    assert_eq!(list(&desktop).await.len(), 1);
+    assert_eq!(server.files_with(&star), [""; 0]);
 }
 
 /// Without a computer of its own, the team's chat can be on the machine of one of them.

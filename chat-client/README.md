@@ -84,6 +84,29 @@ nobody is in between, not even the server. If somebody's key changes, private
 messages to them stop until you accept the new one: ask them first, in person or
 on a call.
 
+### When not everybody has updated
+
+People update when they like, and what a newer version writes may be unknown to
+an older one:
+
+- This worker keeps what it does not know and shows nothing of it. Once you
+  update, it stands in its place in the conversation, without a notice.
+- When the people of a private channel changed in a way it does not know, nobody
+  can write there from this machine until you update: a message could go to the
+  wrong people.
+- 0.1 dropped what it did not know. The first start after an update from it reads
+  your conversations once more, in the background, and brings that back.
+- What the team's server does not take yet is not offered.
+
+After an update the data on this machine is of the new version, and an older
+chat-client may not open it.
+
+### What is only yours
+
+What you keep for yourself, such as a star, is on all your machines, and the
+recovery code brings it back. It travels encrypted, in the conversation you have
+with yourself, so the server sees that and when it changed, not what it is.
+
 ## Configuration
 
 ```yaml
@@ -108,6 +131,7 @@ to hear only some:
 | `messages` | Messages are new or changed; `gone` lists the ones that were taken away |
 | `reload` | Many changed at once: read the conversation again (`*`: all of them) |
 | `lists` | Conversations, unread counts, people or waiting machines changed |
+| `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
 | `status` | The connection, or where this machine stands, changed |

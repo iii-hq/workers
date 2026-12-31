@@ -80,6 +80,10 @@ host_can_chat: false          # let who works at this machine chat from this sam
 
 - **Back `data_path` up.** It is the only complete copy. A person's machines
   keep what they have read, not everybody's messages.
+- The data has a version: an older chat-server may not open that of a newer
+  one.
+- Update the server before the people if you can: what a newer chat-client can
+  write in an open channel is not offered while the server would refuse it.
 - Leave `host_can_chat` off on a computer several people reach directly: any
   of them could be the host. It takes effect at once; the other two are read when
   the worker starts.
@@ -90,6 +94,7 @@ host_can_chat: false          # let who works at this machine chat from this sam
 |---|---|---|
 | Text, file names and contents | Yes | No |
 | Who talks to whom, when, how much, and what each has read | Yes | Yes |
+| What a person keeps for themselves, such as a star | – | Only that it changed, and when |
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 
