@@ -96,5 +96,17 @@ export function useContextSnapshot(
   }, [enabled, id])
   const harness = conversationHarnessId(conversation)
   const agent = harness === DEFAULT_HARNESS_ID ? undefined : harness
-  return read?.id === id && read.snapshot.agent === agent ? read.snapshot : null
+  // A harness the chat comes back to begins anew: its count from before says
+  // nothing, also when the one in between never counted.
+  const [turn, setTurn] = useState({ id, agent, after: -1 })
+  if (turn.id !== id) setTurn({ id, agent, after: -1 })
+  else if (turn.agent !== agent) {
+    const last = read?.id === id ? read.snapshot : null
+    // One of the new harness's own may be there before the chat says so.
+    const after = last?.agent === turn.agent ? last?.timestamp : undefined
+    setTurn({ id, agent, after: Math.max(turn.after, after ?? -1) })
+  }
+  const snapshot = read?.id === id ? read.snapshot : null
+  if (!snapshot || snapshot.agent !== agent) return null
+  return snapshot.timestamp > turn.after ? snapshot : null
 }

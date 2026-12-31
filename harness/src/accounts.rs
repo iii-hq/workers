@@ -547,7 +547,9 @@ async fn side_chat_account(
     parent: &str,
     metadata: &Map<String, Value>,
 ) -> Result<Resolved, HarnessError> {
-    let (resolved, unset) = side_chat_choice(deps, session, session_id, parent, metadata).await?;
+    let lock = crate::side_chat::load_lock(deps, session_id).await?;
+    let (resolved, unset) =
+        side_chat_choice(deps, session, session_id, parent, metadata, lock).await?;
     if let (Resolved::Account(account), Some(mut lock)) = (&resolved, unset) {
         lock.account = Some(account.clone());
         set_account_option(&mut lock.provider_options, &account.id);
@@ -556,13 +558,14 @@ async fn side_chat_account(
     Ok(resolved)
 }
 
-/// The account of a side chat, and its lock when that names none yet.
+/// The account of a side chat with `lock`, and that lock when it names none yet.
 async fn side_chat_choice(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
     parent: &str,
     metadata: &Map<String, Value>,
+    lock: Option<crate::side_chat::SideChatLock>,
 ) -> Result<(Resolved, Option<crate::side_chat::SideChatLock>), HarnessError> {
     if crate::side_chat::consult::record(deps, session_id)
         .await?
@@ -573,7 +576,7 @@ async fn side_chat_choice(
         let parent = session.metadata_of(parent).await?.unwrap_or_default();
         return Ok((resolve_session(deps, &parent).await, None));
     }
-    let Some(lock) = crate::side_chat::load_lock(deps, session_id).await? else {
+    let Some(lock) = lock else {
         // Unlocked (its conversation had no turn), it runs as a conversation.
         return Ok((resolve_session(deps, metadata).await, None));
     };

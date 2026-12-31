@@ -12,7 +12,8 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::family_of;
 use crate::functions::harnesses::{III, describe_all, session_harness, targets};
-use crate::side_chat::{load_lock, side_chat_parent};
+use crate::functions::send::session_model_key;
+use crate::side_chat::{next_lock, side_chat_parent};
 use crate::types::turn::TurnRecord;
 
 /// The account `session_id` runs on, as `(family, account id)`. `None` when it
@@ -53,11 +54,13 @@ async fn resolve(deps: &Deps, session_id: &str) -> Result<Resolved, HarnessError
     let record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
     let metadata = stored.metadata;
     let side_chat_of = side_chat_parent(&metadata).map(str::to_string);
-    let lock = match side_chat_of {
-        Some(_) => load_lock(deps, session_id).await?,
+    let lock = match &side_chat_of {
+        Some(parent) => next_lock(deps, session_id, parent).await?,
         None => None,
     };
-    let locked = lock.map(|lock| (lock.provider, lock.model));
+    let locked = lock
+        .as_ref()
+        .map(|lock| (lock.provider.clone(), lock.model.clone()));
     let Some((provider, model)) = locked.or_else(|| next_model(&metadata, record.as_ref())) else {
         return Ok(Resolved::None);
     };
@@ -78,7 +81,7 @@ async fn resolve(deps: &Deps, session_id: &str) -> Result<Resolved, HarnessError
         .await;
     }
     match side_chat_of {
-        Some(parent) => side_chat_choice(deps, &session, session_id, &parent, &metadata)
+        Some(parent) => side_chat_choice(deps, &session, session_id, &parent, &metadata, lock)
             .await
             .map(|(resolved, _)| resolved),
         None => Ok(resolve_session(deps, &metadata).await),
@@ -94,6 +97,13 @@ fn next_model(
 ) -> Option<(Option<String>, String)> {
     let named = metadata.get("model").and_then(Value::as_str);
     if let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) {
+        // As the last turn named it: whether a provider was given apart from
+        // the model isn't in the text.
+        if let Some(options) = record.map(|record| &record.options)
+            && session_model_key(&options.model, options.provider.as_deref()) == named
+        {
+            return Some((options.provider.clone(), options.model.clone()));
+        }
         return Some(match named.split_once("::") {
             Some((provider, model)) => (Some(provider.to_string()), model.to_string()),
             None => (None, named.to_string()),
