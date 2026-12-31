@@ -194,7 +194,9 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
-    olderConversations,
+    conversationsHasMore,
+    loadMoreConversations,
+    singleConversations,
     archivedConversations,
     settling = NO_SETTLING,
     snoozing = NO_SNOOZING,
@@ -972,7 +974,6 @@ export function ChatPanel({
             <ConversationSidebar
               conversations={listedConversations}
               modelOptions={modelOptions}
-              older={olderConversations}
               archive={archive}
               snooze={snooze}
               settle={settle}
@@ -1002,6 +1003,10 @@ export function ChatPanel({
                 // here would not.
                 if (!attachToChat(id, files)) handleSelect(id)
               }}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
+              single={singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}
