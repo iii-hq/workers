@@ -263,7 +263,8 @@ drops copies older than `HELD_MAX_AGE_MS` (a day) and, past `HELD_LIMIT`
 (`HeldCalls::get`). A copy is forgotten once `resolve` settles the call (after
 the harness answers), with the record `gate::retire_held` removes, and on the
 same purges as receipts, and when the inbox shows another record under its ids
-(`HeldCalls::shown`). A call without a copy gets no receipt.
+(`HeldCalls::shown`), when the record's write fails or loses a race, and when a
+folder request is held under its ids. A call without a copy gets no receipt.
 
 `functions::register` registers `approval::gate`, `approval::get-pending` and
 `approval::receipt::consume` unobservable (`UNOBSERVABLE_IDS`), since their
