@@ -1346,6 +1346,12 @@ mod tests {
         let steps = json!({ "through": [{ "function": tool, "payload": {} }] });
         let (_, outcome) = call_target(&fake.deps, &binding, "fp::pipe", steps).await;
         assert!(outcome.unwrap_err().contains("only for its app's page"));
+        // A queue would call it later, where nobody looks at the mark.
+        const QUEUE: &str = "engine::queue::enqueue";
+        let message = json!({ "queue": "later", "function_id": tool, "data": {} });
+        let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        assert!(fake.calls_to(QUEUE).is_empty());
         let skipped = conditions::evaluate(&fake.deps, &binding, json!({})).await;
         assert!(skipped.is_err());
         assert!(fake.calls_to(tool).is_empty() && fake.calls_to("fp::pipe").is_empty());
