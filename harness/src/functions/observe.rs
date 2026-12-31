@@ -1891,6 +1891,10 @@ async fn observe_post_turn(
     if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
         return Err(HarnessError::InvalidRequest(reason));
     }
+    if let Some(refusal) = crate::own_chats::refusal(deps, &validator, &template, session_id).await
+    {
+        return Err(HarnessError::InvalidRequest(refusal));
+    }
     crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
         let why = e.trim_end_matches('.');
         HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
@@ -3850,6 +3854,24 @@ pub(crate) mod tests {
         ] {
             assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
         }
+    }
+
+    /// A validator is asked the same as an observer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_validator_of_another_chat_is_refused_when_it_is_made() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        let policy = policy_allowing(&["*"]);
+        let validator = req(json!({
+            "function_id": crate::hooks::ON_POST_TURN_FN,
+            "args": { "payload": { "session_id": "s_other" } },
+            "target": { "function_id": "session::archive" }
+        }));
+        let made = observe_post_turn(&fake.deps, validator, MAIN, &policy, None).await;
+        let Err(HarnessError::InvalidRequest(reason)) = made else {
+            panic!("not refused");
+        };
+        assert!(reason.contains("s_other is another chat"), "{reason}");
     }
 
     /// The agent reads why at once, not from each fire that fails.

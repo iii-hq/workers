@@ -32,6 +32,8 @@ pub(crate) struct Data {
     pub(crate) unread_lists: usize,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The saved schedules cron has, by their ids.
+    pub(crate) schedules: BTreeMap<String, Value>,
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
@@ -285,6 +287,13 @@ impl Data {
                 }
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
+            "cron::schedules::get" => {
+                let id = p["id"].as_str().unwrap_or_default();
+                match self.schedules.get(id) {
+                    Some(schedule) => json!({ "schedule": schedule }),
+                    None => return Err(("NOT_FOUND".into(), format!("no schedule {id}"))),
+                }
+            }
             READ => read_as_the_ide(p)?,
             // Its default mode, where the person left the asking to the limits.
             "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),

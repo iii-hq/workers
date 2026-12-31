@@ -625,18 +625,9 @@ async fn fire(
 /// functions that do not exist yet. Returns the best-known delivered
 /// payload alongside the outcome so the fired record can carry it.
 async fn dispatch(deps: &Deps, binding: &Binding, event: &Value) -> (Value, Result<(), String>) {
-    let owner = &binding.owner.session_id;
     match binding.target.function_id.as_str() {
         crate::functions::SEND_ID => (event.clone(), notify_target(deps, binding, event).await),
-        other => {
-            let payload = project(binding, event);
-            // The event can name the chat, and the person's setting may have
-            // changed since the agent observed.
-            match crate::own_chats::refusal(deps, other, &payload, owner).await {
-                Some(refusal) => (payload, Err(refusal)),
-                None => call_target(deps, binding, other, payload).await,
-            }
-        }
+        other => call_target(deps, binding, other, project(binding, event)).await,
     }
 }
 
@@ -768,6 +759,11 @@ pub(crate) async fn as_agents_call(
             "{target} was not called: what it is given may not be a list. Give it an object \
              with its fields by name."
         ));
+    }
+    // The event or the turn's result can name the chat, and the person's setting
+    // may have changed since the agent set this up.
+    if let Some(refusal) = crate::own_chats::refusal(deps, target, payload, session_id).await {
+        return Err(refusal);
     }
     // A starting scaffold runs compose::add inside the ide, which nobody asks
     // about there.
@@ -1335,11 +1331,23 @@ mod tests {
     // named by the event or left from when the person let agents do that.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_delivery_changes_only_the_owners_chats() {
-        use crate::side_chat::tests::{Fake, MAIN};
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
         const ARCHIVE: &str = "session::archive";
         let fake = Fake::with_conversation().await;
+        // Known, and with it that there is no gate to ask.
+        let archive = crate::clients::engine::FunctionDescriptor {
+            function_id: ARCHIVE.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        crate::discovery::apply(&fake.deps.functions, vec![archive]).await;
+        let policy = json!({ "allow": [ARCHIVE] });
+        let mut record = main_record();
+        record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+        fake.put_turn(&record).await;
         let binding = serde_json::from_value(json!({
-            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN }, "capability": policy,
             "target": { "function_id": ARCHIVE, "event_into": "" },
         }))
         .unwrap();
@@ -1350,6 +1358,19 @@ mod tests {
         let (_, outcome) = dispatch(&fake.deps, &binding, &event(MAIN)).await;
         let refused = outcome.err().unwrap_or_default();
         assert!(!refused.contains("another chat"), "{refused}");
+        // A post-turn validator goes out by the same way.
+        let mut given = json!({ "session_id": "s_other" });
+        let options = Some(&record.options);
+        let functions = record.options.functions.as_ref();
+        let checked = as_agents_call(
+            &fake.deps, MAIN, options, functions, ARCHIVE, &mut given, "",
+        );
+        assert!(
+            checked
+                .await
+                .unwrap_err()
+                .contains("s_other is another chat")
+        );
     }
 
     // Prevents: a job in another conversation's Chat, put there by the payload

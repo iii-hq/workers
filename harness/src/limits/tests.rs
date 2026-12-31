@@ -1260,6 +1260,7 @@ fn pipe(steps: &[Value]) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     turn.options.functions = Some(with_pipes());
     let look = || step(LOOK, json!({}));
     let post = || step(POST, json!({ "text": "hi" }));

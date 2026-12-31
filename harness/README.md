@@ -1601,9 +1601,9 @@ a configuration that holds `autocompact`.
 
 `agents_manage_chats` says which chats an agent may send to, stop, retry, archive
 and take out of the archive. Off, the default: its own and those of the
-sub-agents it started, and theirs. A call that would reach another one is refused
-with `other_chat`, in every permission mode and before a person is asked. So is a
-send that would start a new chat. On, such a call is decided like any other, by
+sub-agents it started, and theirs. A call that would reach another one is refused,
+in every permission mode and before a person is asked. So is a send that would
+start a new chat. On, such a call is decided like any other, by
 the policy, the mode and the person. What a chat holds, side chats, projects and
 these settings stay the person's either way. An observer's call goes by the
 setting at the moment it is delivered.
@@ -1614,11 +1614,14 @@ setting at the moment it is delivered.
   `parent_session_id` in the metadata don't. A chat that isn't on the list, or
   whose place there can't be read, is another chat. So are sub-agents made before
   this version, or while an older harness ran in between.
-- It holds the calls an agent makes, and those it names plainly inside another
-  one: a pipe's or a batch's steps, a queued call, an `iii call` in a shell.
-  Reading other chats is not covered.
-- A schedule with a prompt still starts its chat, also while the switch is off.
-- A scheduled or queued call is judged when it is made, not when it runs.
+- A call inside another one counts as reaching the chat it names: a pipe's or a
+  batch's step, a queued call, an `iii call` in a shell, a sub-agent start among
+  them. The same goes for the chat a schedule names, and for what an observer or a
+  post-turn validator calls. Reading other chats is not covered.
+- A schedule with a prompt still starts a chat of its own, also while the switch
+  is off.
+- A scheduled or queued call is judged when it is made, not when it runs. One made
+  before this version goes on as it was.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its

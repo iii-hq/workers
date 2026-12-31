@@ -10,7 +10,7 @@
 //! ([`crate::limits::persons_only`], asked first). Reading a chat is not
 //! covered.
 
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
@@ -21,7 +21,8 @@ use crate::limits::{calls_inside, function_of};
 /// `{ session_id, child }`. A private scope: only the harness writes it.
 pub const SCOPE: &str = "harness_started_by";
 
-/// How many sub-agents of sub-agents are followed up to the caller.
+/// How many sub-agents of sub-agents are followed up to the caller: as deep as
+/// `max_depth` can be set.
 const MOST_STEPS: usize = 64;
 
 /// The setting's key in the chat settings and in the harness's chat entry.
@@ -34,6 +35,10 @@ enum Change {
     /// It starts a chat that is nobody's sub-agent.
     Starts,
     Chat(String),
+    /// It gives another prompt to the chat this schedule keeps for itself.
+    Schedule(String),
+    /// It makes a schedule under an id of its own choice.
+    ChosenId,
     /// Something, to a chat that can't be told from what the call is given.
     Unnamed,
 }
@@ -42,6 +47,9 @@ enum Change {
 /// (`laptop::session::archive`).
 fn change(function_id: &str, arguments: &Value) -> Change {
     let harness = function_of("harness::", function_id);
+    if let Some(how @ ("create" | "update")) = function_of("cron::schedules::", function_id) {
+        return change_by_schedule(how, arguments);
+    }
     // Not a conversation of Devin's cloud.
     let session = function_of("session::", function_id)
         .filter(|_| function_of("devin::session::", function_id).is_none());
@@ -60,17 +68,59 @@ fn change(function_id: &str, arguments: &Value) -> Change {
     }
 }
 
+/// What a schedule with a prompt does to chats: it writes to the one it names, or
+/// to one of its own.
+fn change_by_schedule(how: &str, arguments: &Value) -> Change {
+    if how == "create" && !arguments["id"].is_null() {
+        return Change::ChosenId;
+    }
+    let agent = &arguments["target"]["agent"];
+    if agent.is_null() {
+        return Change::Nothing;
+    }
+    match (&agent["session_id"], &arguments["id"]) {
+        (Value::String(chat), _) if !chat.is_empty() => Change::Chat(chat.clone()),
+        (Value::Null, _) if how == "create" => Change::Nothing,
+        (Value::Null, Value::String(id)) => Change::Schedule(id.clone()),
+        _ => Change::Unnamed,
+    }
+}
+
+/// What a call inside another one does to chats: these four count for the chat
+/// they name.
+fn change_inside(function_id: &str, arguments: &Value) -> Vec<Change> {
+    let harness = function_of("harness::", function_id);
+    let named = |field: &str| {
+        let id = arguments[field].as_str().filter(|id| !id.is_empty());
+        id.map(|id| Change::Chat(id.into()))
+    };
+    match harness {
+        Some("spawn") => {
+            let chat = named("session_id").unwrap_or(Change::Starts);
+            // The one that gets its report.
+            let parent = named("parent_session_id");
+            std::iter::once(chat).chain(parent).collect()
+        }
+        Some("observe" | "unobserve" | "ask::withdraw") => {
+            vec![named("session_id").unwrap_or(Change::Unnamed)]
+        }
+        _ => vec![change(function_id, arguments)],
+    }
+}
+
 /// Everything a call does to chats, itself and by the calls in what it is given
 /// (a pipe's steps, an `iii call` in a shell).
 fn changes(function_id: &str, arguments: &Value) -> Vec<Change> {
     let inside = calls_inside(function_id, arguments).into_iter();
-    let inside =
-        inside.map(
-            |(function_id, arguments, open)| match change(&function_id, &arguments) {
-                Change::Chat(_) if open => Change::Unnamed,
-                change => change,
-            },
-        );
+    let inside = inside.flat_map(|(function_id, arguments, open)| {
+        let mut changes = change_inside(&function_id, &arguments);
+        for change in &mut changes {
+            if open && matches!(change, Change::Chat(_) | Change::Schedule(_)) {
+                *change = Change::Unnamed;
+            }
+        }
+        changes
+    });
     std::iter::once(change(function_id, arguments))
         .chain(inside)
         .filter(|change| *change != Change::Nothing)
@@ -98,10 +148,38 @@ pub(crate) async fn refusal(
             Change::Nothing => continue,
             Change::Starts => {
                 return Some(refused(
-                    "it would start a chat of its own. Start a sub-agent with harness::spawn instead",
+                    "it would start a chat of its own. Start a sub-agent with a direct call of \
+                     harness::spawn instead",
+                ));
+            }
+            Change::ChosenId => {
+                return Some(refused(
+                    "a schedule gets its id, and the chat that goes with it, from cron. Leave \
+                     `id` out",
                 ));
             }
             Change::Unnamed => return Some(refused("the call doesn't say for certain which chat")),
+            Change::Schedule(id) => {
+                let own = match owner_of_schedule(deps, &id, cfg.session_timeout_ms).await {
+                    Ok(Some(chat)) => {
+                        is_own(&deps.iii, caller, &chat, cfg.session_timeout_ms).await
+                    }
+                    Ok(None) => Ok(false),
+                    Err(error) => Err(error),
+                };
+                match own {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        return Some(refused(&format!("schedule {id} is not this chat's")));
+                    }
+                    Err(error) => {
+                        tracing::warn!(schedule = %id, %error, "could not read whose a schedule is");
+                        return Some(refused(&format!(
+                            "whose schedule {id} is could not be read just now"
+                        )));
+                    }
+                }
+            }
             Change::Chat(chat) => chat,
         };
         match is_own(&deps.iii, caller, &chat, cfg.session_timeout_ms).await {
@@ -135,7 +213,7 @@ async fn is_own(
     timeout_ms: u64,
 ) -> Result<bool, HarnessError> {
     let mut chat = chat.to_string();
-    for _ in 0..MOST_STEPS {
+    for _ in 0..=MOST_STEPS {
         if chat == caller {
             return Ok(true);
         }
@@ -146,6 +224,26 @@ async fn is_own(
         }
     }
     Ok(false)
+}
+
+/// The chat whose agent made a saved schedule; `None` for one of a person's.
+async fn owner_of_schedule(
+    deps: &Deps,
+    id: &str,
+    timeout_ms: u64,
+) -> Result<Option<String>, HarnessError> {
+    let answer = deps
+        .iii
+        .call(CallRequest {
+            function_id: "cron::schedules::get".into(),
+            payload: json!({ "id": id }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await
+        .map_err(|error| HarnessError::Dependency(format!("cron::schedules::get: {error}")))?;
+    let owner = answer.pointer("/schedule/owner/session_id");
+    Ok(owner.and_then(Value::as_str).map(str::to_string))
 }
 
 /// Keep that `parent` started the sub-agent `child`, before its first turn: one

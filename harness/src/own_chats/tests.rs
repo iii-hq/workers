@@ -178,6 +178,19 @@ async fn what_an_agent_can_write_makes_no_chat_its_own() {
     assert!(crate::state::is_binding_scope(SCOPE));
 }
 
+/// As deep as sub-agents may be set to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_deepest_sub_agent_is_its_root_s() {
+    let fake = Fake::with_conversation().await;
+    let mut parent = MAIN.to_string();
+    for depth in 1..=MOST_STEPS {
+        let child = format!("deep_{depth}");
+        started(&fake.deps, &parent, &child).await.unwrap();
+        parent = child;
+    }
+    assert!(stops(&fake, MAIN, &parent).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ring_of_sub_agents_ends() {
     let fake = Fake::with_conversation().await;
@@ -366,9 +379,137 @@ async fn a_call_inside_another_reaches_no_other_chat_either() {
         let why = refusal(&fake.deps, id, &args, MAIN).await;
         assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
     }
+    // Each counts for the chat it names.
+    let queued = |id: &str, data: Value| json!({ "function_id": id, "data": data });
+    for (id, data, refused) in [
+        (
+            "harness::spawn",
+            json!({ "task": "t", "session_id": "s_other" }),
+            true,
+        ),
+        ("harness::spawn", json!({ "task": "t" }), true),
+        (
+            "harness::spawn",
+            json!({ "task": "t", "session_id": "child" }),
+            false,
+        ),
+        (
+            "harness::spawn",
+            json!({ "task": "t", "session_id": "child", "parent_session_id": "s_other" }),
+            true,
+        ),
+        ("harness::observe", json!({ "session_id": "s_other" }), true),
+        ("harness::observe", json!({ "session_id": MAIN }), false),
+        (
+            "harness::unobserve",
+            json!({ "id": "o_1", "session_id": "s_other" }),
+            true,
+        ),
+        (
+            "harness::ask::withdraw",
+            json!({ "question_id": "q_1" }),
+            true,
+        ),
+        ("harness::status", json!({ "session_id": "s_other" }), false),
+    ] {
+        let args = queued(id, data);
+        let why = refusal(&fake.deps, "engine::queue::enqueue", &args, MAIN).await;
+        assert_eq!(why.is_some(), refused, "{args}: {why:?}");
+        // A direct call of it isn't held here.
+        let own = refusal(&fake.deps, id, &args["data"], MAIN).await;
+        assert_eq!(own, None, "{id}");
+    }
     let_agents(&fake, true).await;
     let batch = json!({ "calls": [step("s_other")] });
     assert_eq!(refusal(&fake.deps, "fp::batch", &batch, MAIN).await, None);
+}
+
+/// A schedule with a prompt writes to a chat too: to the one it names, or to one
+/// of its own, which is the chat's whose agent made it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_writes_to_no_other_chat() {
+    let fake = family().await;
+    let agents = |by: &str| json!({ "owner": { "kind": "agent", "session_id": by } });
+    fake.data.lock().unwrap().schedules.extend([
+        ("mine".to_string(), agents(MAIN)),
+        ("childs".to_string(), agents("child")),
+        ("others".to_string(), agents("s_other")),
+        (
+            "persons".to_string(),
+            json!({ "owner": { "kind": "person" } }),
+        ),
+    ]);
+    let to = |chat: Value| json!({ "agent": { "prompt": "Read the mail", "session_id": chat } });
+    let own = json!({ "agent": { "prompt": "Read the mail" } });
+    let (create, update) = ("cron::schedules::create", "cron::schedules::update");
+    for (id, args, refused) in [
+        (create, json!({ "target": own }), false),
+        (create, json!({ "target": to(Value::Null) }), false),
+        (create, json!({ "id": null, "target": own }), false),
+        (create, json!({ "id": "chosen", "target": own }), true),
+        (create, json!({ "id": 7, "target": own }), true),
+        (
+            create,
+            json!({ "id": "chosen", "target": to(json!(MAIN)) }),
+            true,
+        ),
+        (
+            create,
+            json!({ "id": "chosen", "target": { "function_id": "mail::sync" } }),
+            true,
+        ),
+        (
+            create,
+            json!({ "target": { "function_id": "mail::sync" } }),
+            false,
+        ),
+        (create, json!({ "target": to(json!(MAIN)) }), false),
+        (create, json!({ "target": to(json!("child")) }), false),
+        (create, json!({ "target": to(json!("s_other")) }), true),
+        (create, json!({ "target": to(json!(7)) }), true),
+        (
+            update,
+            json!({ "id": "mine", "target": to(json!(MAIN)) }),
+            false,
+        ),
+        (
+            update,
+            json!({ "id": "mine", "target": to(json!("s_other")) }),
+            true,
+        ),
+        // Another prompt for the chat the schedule has.
+        (update, json!({ "id": "mine", "target": own }), false),
+        (update, json!({ "id": "childs", "target": own }), false),
+        (update, json!({ "id": "others", "target": own }), true),
+        (update, json!({ "id": "persons", "target": own }), true),
+        (update, json!({ "id": "gone", "target": own }), true),
+        (update, json!({ "target": own }), true),
+        // Nothing about its chat.
+        (update, json!({ "id": "others", "enabled": false }), false),
+        (
+            create,
+            json!({ "target": { "function_id": "mail::sync", "input": { "session_id": "s_other" } } }),
+            false,
+        ),
+        (
+            create,
+            json!({ "target": { "function_id": SEND_ID, "input": { "session_id": "s_other" } } }),
+            true,
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": update, "data": { "id": "others", "target": own } }),
+            true,
+        ),
+    ] {
+        let why = refusal(&fake.deps, id, &args, MAIN).await;
+        assert_eq!(why.is_some(), refused, "{id} {args}: {why:?}");
+        // Whose it is stays with cron.
+        assert!(!why.unwrap_or_default().contains("schedule s_"));
+    }
+    let_agents(&fake, true).await;
+    let args = json!({ "id": "others", "target": to(json!("s_other")) });
+    assert_eq!(refusal(&fake.deps, update, &args, MAIN).await, None);
 }
 
 /// No send can say in which permission mode its chat runs.
