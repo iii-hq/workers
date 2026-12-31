@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 use super::act::{self, ActInput};
 use super::{node_of_object, object_group, ref_backend_id, release_group};
-use crate::session::{Session, node_at, steps::Act};
+use crate::session::{Session, node_at, patient, steps::Act};
 use crate::snapshot;
 use crate::steps::{Doing, Element, Step};
 
@@ -85,9 +85,9 @@ pub(super) async fn pointed_at(session: &Session, act: &ActInput) -> Option<Poin
         }
         ("click" | "hover", None, Some(x), Some(y)) => {
             let node = async { node_at(&session.page, x, y).await.ok() };
-            timeout(WHERE, node).await
+            timeout(patient(WHERE), node).await
         }
-        ("type", None, ..) => timeout(WHERE, focused(session)).await,
+        ("type", None, ..) => timeout(patient(WHERE), focused(session)).await,
         _ => return None,
     };
     node.ok().flatten().map(Pointed::Node)
@@ -119,7 +119,7 @@ pub(super) async fn name(session: &Session, pointed: Pointed, act: &Act) {
         };
         name_node(session, node).await
     };
-    if let Ok(Some(element)) = timeout(NAME, named).await {
+    if let Ok(Some(element)) = timeout(patient(NAME), named).await {
         act.is_on(element);
     }
 }
