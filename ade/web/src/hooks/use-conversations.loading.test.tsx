@@ -187,7 +187,7 @@ describe('conversation loading feedback', () => {
     ])
   })
 
-  it('keeps a late page out of the next connection’s directory', async () => {
+  it('shows a late page’s chats, but keeps them out of the next connection’s directory', async () => {
     const page = deferred<SessionMeta[]>()
     vi.mocked(loadMoreSessions).mockReturnValueOnce(page.promise)
     await mount()
@@ -199,7 +199,8 @@ describe('conversation loading feedback', () => {
       await loading
     })
     expect(api.directory('stale')).toBeUndefined()
-    expect(api.conversations.some((chat) => chat.id === 'stale')).toBe(false)
+    // Its place in the list is used up, so nothing else would bring them.
+    expect(api.conversations.some((chat) => chat.id === 'stale')).toBe(true)
   })
 
   it('does not bring back a chat found missing while its page was read', async () => {

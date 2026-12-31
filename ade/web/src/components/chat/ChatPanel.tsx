@@ -328,8 +328,22 @@ export function ChatPanel({
         return
       }
     }
-    if (activeId && activeId !== own) setOwnId(activeId)
-  }, [ownKey, activeId, select, conversations, ownGone, waiting])
+    // A chat picked from the last visit's list may be gone: following it would
+    // bring back what `ownGone` has just let go.
+    const activeGone =
+      activeId !== null &&
+      missingConversationIds.has(activeId) &&
+      !conversations.some((c) => c.id === activeId)
+    if (activeId && activeId !== own && !activeGone) setOwnId(activeId)
+  }, [
+    ownKey,
+    activeId,
+    select,
+    conversations,
+    missingConversationIds,
+    ownGone,
+    waiting,
+  ])
   // Pressing or focusing the pane makes it the lead and its chat active.
   const claimLead = useCallback(() => {
     if (ownKey === undefined || isChatPaneLead(ownKey)) return
@@ -728,10 +742,13 @@ export function ChatPanel({
     return [
       ...since,
       ...savedList.conversations.filter(
-        ({ id }) => !known.has(id) && !missingConversationIds.has(id),
+        ({ id }) =>
+          !known.has(id) &&
+          !missingConversationIds.has(id) &&
+          directory(id) !== 'archived',
       ),
     ]
-  }, [savedList, listedConversations, missingConversationIds])
+  }, [savedList, listedConversations, missingConversationIds, directory])
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).
   const onScreen = useMemo(

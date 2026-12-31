@@ -2760,7 +2760,6 @@ export function useConversations(
       const began = archiveReadBegins(archiveRef.current)
       const deletesBefore = deletesRef.current.count
       const page = await loadMoreSessions()
-      if (generation !== directoryRefreshGenerationRef.current) return
       const archive = archiveRef.current
       reconcileListedArchives(archive, page, began)
       setArchiveVersion(archive.version)
@@ -2770,9 +2769,12 @@ export function useConversations(
           !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
           (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
       )
-      setNamed(
-        (ids) => new Set([...ids, ...metas.map((meta) => meta.session_id)]),
-      )
+      // A page asked for before a newer list still shows its chats, but only
+      // the newest answer says what the copy may keep.
+      if (generation === directoryRefreshGenerationRef.current)
+        setNamed(
+          (ids) => new Set([...ids, ...metas.map((meta) => meta.session_id)]),
+        )
       setConversations((prev) => mergeSessionListSnapshot(prev, metas))
     }
     loadMoreRef.current ??= read().finally(() => {

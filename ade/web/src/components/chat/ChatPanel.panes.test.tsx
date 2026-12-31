@@ -333,6 +333,15 @@ describe('a reload', () => {
     expect(globalActive).toBe('chat-c')
   })
 
+  it('lets go of a chat that was picked and turns out to be gone', async () => {
+    await reload({ 'pane-1': 'chat-a' })
+    await act(async () => page.select('chat-c'))
+    // Following it again after letting it go would never end.
+    await arrive([conversation('chat-a')], ['chat-c'])
+    await pick('tab-a:pane-1', 'chat-a')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+  })
+
   it('holds that chat all along, so that it is read once', async () => {
     const holds = new Map<string, number>()
     const letGo: string[] = []
