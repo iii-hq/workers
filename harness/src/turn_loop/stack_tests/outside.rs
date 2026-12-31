@@ -20,7 +20,7 @@ fn worker(id: &str) -> RelayCaller {
     }
 }
 
-fn of(function: &str) -> CallRequest {
+pub(super) fn of(function: &str) -> CallRequest {
     CallRequest {
         session_id: "s".into(),
         by: "widget:w1@1".into(),
@@ -31,7 +31,7 @@ fn of(function: &str) -> CallRequest {
     }
 }
 
-async fn from_widgets(deps: &Deps, req: CallRequest) -> CallResponse {
+pub(super) async fn from_widgets(deps: &Deps, req: CallRequest) -> CallResponse {
     call(deps, req, worker("widgets")).await.unwrap()
 }
 

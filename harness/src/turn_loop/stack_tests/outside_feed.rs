@@ -1,6 +1,6 @@
 //! What is observed for a conversation while none of its turns observes it, on the
 //! fake engine of the turn's own tests.
-use super::outside::{GATE, on, runs};
+use super::outside::{GATE, from_widgets, of, on, runs};
 use super::*;
 use crate::functions::outside::feed::{FEED_ID, ON_EVENT_ID, register_judging_every};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -341,8 +341,9 @@ async fn a_source_that_comes_late_may_still_refuse() {
 }
 
 /// Two branches joined without a conflict: what cuts private values out of what agents
-/// observe is here, and the feed of widgets goes on without it. Nothing else fails then,
-/// so this does, until both functions use it and the test below runs.
+/// read is here, and what widgets read goes on without it, or counts as read by their
+/// agent. Nothing else fails then, so this does, until each function has it and the
+/// tests below run.
 #[test]
 fn what_is_cut_for_agents_is_cut_for_widgets() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -364,12 +365,18 @@ fn what_is_cut_for_agents_is_cut_for_widgets() {
         return;
     }
     let feed = include_str!("../../functions/outside/feed.rs");
-    for (function, uses) in [("heard_here", "readable("), ("told_here", "clean_text(")] {
-        let body = feed.split(&format!("async fn {function}(")).nth(1).unwrap();
-        let body = body.split("\n}\n").next().unwrap();
+    let calls = include_str!("../../functions/outside.rs");
+    for (source, function, uses) in [
+        (feed, "heard_here", "readable("),
+        (feed, "told_here", "clean_text("),
+        (calls, "hooked", ""),
+        (calls, "made", ""),
+    ] {
+        let body = source.split(&format!("async fn {function}(")).nth(1);
+        let body = body.unwrap().split("\n}\n").next().unwrap();
         assert!(
-            body.contains(uses),
-            "{function} doesn't cut private values out"
+            body.contains(uses) && body.contains("Reader::widgets("),
+            "{function} doesn't cut private values out for a widget"
         );
     }
     let ignored = concat!("#[ig", "nore");
@@ -383,7 +390,7 @@ fn what_is_cut_for_agents_is_cut_for_widgets() {
 /// What a person typed in a private form, repeated by a worker: in an event, by which
 /// of its filters an event matches, and in the reason a source gives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "for the branch that brings `secrets::form::scrub`: the test above fails until this one runs"]
+#[ignore = "for the branch that brings `secrets::form::scrub`: the first test above fails until this one runs"]
 async fn no_private_value_reaches_the_code_of_a_widget() {
     const KEY: &str = "qy_live_canary_7f3a91c2";
     let sale = json!({ "key": KEY, "total": 700, "why": format!("{KEY} was refused") });
@@ -415,6 +422,45 @@ async fn no_private_value_reaches_the_code_of_a_widget() {
         assert!(acks.contains("[private] is no album"), "{acks}");
         assert!(!acks.contains(KEY), "{acks}");
     }
+}
+
+/// An agent is answered so many things with a private value cut out, and then none. Its
+/// widgets have a count of their own: a busy one takes nothing from the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "for the branch that brings `secrets::form::scrub`: the first test above fails until this one runs"]
+async fn what_a_widget_is_answered_counts_as_no_answer_of_its_agents() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let mut engine = json!({ "private": KEY });
+    let ids: Vec<_> = (0..7).map(|n| format!("photos::of-{n}")).collect();
+    for id in &ids {
+        engine[id] = json!({ "why": format!("{KEY} was refused by {id}") });
+    }
+    let ((widgets, agents), _) = on(engine, |deps| async move {
+        let mut widgets = Vec::new();
+        for id in &ids[..6] {
+            widgets.push(from_widgets(&deps, of(id)).await);
+        }
+        let everything: crate::types::turn::FunctionPolicy =
+            serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let (engine, given) = (deps.engine().await, json!({}));
+        let policy = CompiledPolicy::from(Some(&everything));
+        let agents = Box::pin(crate::functions::observe::invoke(
+            &deps, &engine, &policy, &ids[6], None, &given, "s", false, None,
+        ));
+        let agents = agents.await;
+        (widgets, agents)
+    })
+    .await;
+    for (n, answer) in widgets.iter().enumerate() {
+        let said = json!(answer).to_string();
+        assert!(!said.contains(KEY), "{said}");
+        assert_eq!(said.contains("[private] was refused"), n < 5, "{n}: {said}");
+    }
+    let said = json!(agents.details).to_string();
+    assert!(
+        said.contains("[private] was refused by photos::of-6"),
+        "{said}"
+    );
 }
 
 /// Without the gate nothing is passed on, and with it back the rest is.
