@@ -7,7 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, queue, store};
+use super::check::CheckRequest;
+use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, check, decide, queue, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -25,6 +26,10 @@ pub struct LimitsListRequest {
 pub struct LimitsListResponse {
     /// The one that hit its limit first comes first.
     pub waits: Vec<LimitWait>,
+    /// The chats a send asked to carry on (`options.carry_on`) whose provider is
+    /// away or wants a sign-in (`reason`), the first one first. Absent for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_waits: Vec<LimitWait>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -37,6 +42,9 @@ pub struct CarryOnRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct DontWaitRequest {
     pub session_id: String,
+    /// Only a wait this one asked for; any, when absent.
+    #[serde(default)]
+    pub by: Option<AskedBy>,
 }
 
 /// What `harness::status` says of a chat that carries on by itself.
@@ -46,8 +54,67 @@ pub struct WaitingForLimit {
     /// the past, something else holds the chat.
     pub until_ms: i64,
     /// The provider named that time. False: the chat tries again after 2, 5
-    /// and 15 minutes.
+    /// and 15 minutes, and one a send asked to carry on after 30 and then every
+    /// hour, for a day.
     pub provider_named: bool,
+    /// When the chat began to wait (epoch ms).
+    pub since_ms: i64,
+    /// How often it has tried again in vain.
+    pub tries: u32,
+}
+
+/// What `harness::status` says of a chat that carries on by itself once its
+/// provider answers, or somebody has signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingForProvider {
+    /// `provider_away` or `signed_out`.
+    pub reason: NotReady,
+    /// When it tries next (epoch ms); in the past, something else holds the chat.
+    pub until_ms: i64,
+    /// When the chat began to wait (epoch ms).
+    pub since_ms: i64,
+    /// How often it has tried again in vain: 0 after the first failure.
+    pub tries: u32,
+}
+
+/// What a chat waits for that carries on by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitsFor {
+    Limit(WaitingForLimit),
+    Provider(WaitingForProvider),
+}
+
+impl WaitsFor {
+    fn of(wait: &LimitWait) -> Option<Self> {
+        let until_ms = wait.due_at_ms?;
+        let (since_ms, tries) = (wait.since_ms, wait.tries);
+        Some(if wait.reason.is_limit() {
+            Self::Limit(WaitingForLimit {
+                until_ms,
+                provider_named: wait.step.is_none(),
+                since_ms,
+                tries,
+            })
+        } else {
+            Self::Provider(WaitingForProvider {
+                reason: wait.reason,
+                until_ms,
+                since_ms,
+                tries,
+            })
+        })
+    }
+
+    /// As the two fields of a report or an event, of which one is there.
+    pub(crate) fn fields(
+        waits: Option<Self>,
+    ) -> (Option<WaitingForLimit>, Option<WaitingForProvider>) {
+        match waits {
+            Some(Self::Limit(limit)) => (Some(limit), None),
+            Some(Self::Provider(provider)) => (None, Some(provider)),
+            None => (None, None),
+        }
+    }
 }
 
 /// Whether the chat carries on by itself after its failed turn `turn_id`, and
@@ -56,8 +123,9 @@ pub(crate) async fn waiting(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
-) -> Result<Option<WaitingForLimit>, HarnessError> {
-    if !deps.limit_waits.has(session_id) {
+    status: TurnStatus,
+) -> Result<Option<WaitsFor>, HarnessError> {
+    if status != TurnStatus::Failed || !deps.limit_waits.has(session_id) {
         return Ok(None);
     }
     let wait = store::get(deps, session_id).await?;
@@ -65,12 +133,7 @@ pub(crate) async fn waiting(
         .map(|wait| wait.shown)
         .filter(|wait| wait.state == WaitState::Waiting)
         .filter(|wait| wait.turn_id == turn_id)
-        .and_then(|wait| {
-            Some(WaitingForLimit {
-                until_ms: wait.due_at_ms?,
-                provider_named: wait.step.is_none(),
-            })
-        }))
+        .and_then(|wait| WaitsFor::of(&wait)))
 }
 
 /// [`waiting`] for the event of the turn's end. Unreadable, the end is told as the last
@@ -80,16 +143,18 @@ pub(crate) async fn waiting_after(
     session_id: &str,
     turn_id: &str,
     status: TurnStatus,
-) -> Option<WaitingForLimit> {
-    if status != TurnStatus::Failed {
-        return None;
+) -> Option<WaitsFor> {
+    let mut tries = store::Tries::new();
+    loop {
+        match waiting(deps, session_id, turn_id, status).await {
+            Ok(waits) => return waits,
+            Err(error) if tries.again(&error).await => {}
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
+                return None;
+            }
+        }
     }
-    waiting(deps, session_id, turn_id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
-            None
-        })
 }
 
 /// Whether what a failed turn left behind can be told already.
@@ -111,10 +176,11 @@ pub(crate) async fn end_noted(
     turn_id: &str,
     status: TurnStatus,
     failure: Option<&TurnFailure>,
+    asked_by_send: bool,
 ) -> Result<EndNoted, HarnessError> {
     let known = deps.limit_waits.has(session_id);
     let at_limit = failure.is_some_and(|failure| failure.code == crate::accounts::USAGE_LIMIT_CODE);
-    if status != TurnStatus::Failed || !(known || at_limit) {
+    if status != TurnStatus::Failed || !(known || at_limit || asked_by_send) {
         return Ok(EndNoted::Yes);
     }
     if known
@@ -137,8 +203,13 @@ pub async fn list(deps: &Deps, req: LimitsListRequest) -> Result<LimitsListRespo
         Some(session_id) => store::get(deps, session_id).await?.into_iter().collect(),
         None => store::all(deps).await?,
     };
+    let (waits, provider_waits) = waits
+        .into_iter()
+        .map(|wait| wait.shown)
+        .partition(|wait| wait.reason.is_limit());
     Ok(LimitsListResponse {
-        waits: waits.into_iter().map(|wait| wait.shown).collect(),
+        waits,
+        provider_waits,
     })
 }
 
@@ -155,7 +226,7 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
     };
     let last = crate::child_report::read_child(deps, session_id, None).await?;
     let picked = match &last {
-        Some(last) => account::next_account(deps, last).await.ok().flatten(),
+        Some(last) => account::to_wait_with(deps, last).await,
         None => None,
     };
     let now = AgentMessage::now_ms();
@@ -189,7 +260,10 @@ pub async fn dont_wait(
     deps: &Deps,
     req: DontWaitRequest,
 ) -> Result<Option<LimitWait>, HarnessError> {
-    let wait = refuse_wait(deps, &req.session_id, None).await?;
+    let wait = refuse_wait(deps, &req.session_id, |wait| {
+        req.by.is_none_or(|by| by == wait.shown.by)
+    })
+    .await?;
     Ok(wait.map(|wait| wait.shown))
 }
 
@@ -203,7 +277,10 @@ pub(crate) async fn stopped(
     turn_id: Option<&str>,
 ) -> Result<(), HarnessError> {
     if deps.limit_waits.has(session_id) {
-        refuse_wait(deps, session_id, turn_id).await?;
+        refuse_wait(deps, session_id, |wait| {
+            turn_id.is_none_or(|id| id == wait.shown.turn_id)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -211,10 +288,10 @@ pub(crate) async fn stopped(
 async fn refuse_wait(
     deps: &Deps,
     session_id: &str,
-    turn_id: Option<&str>,
+    is_meant: impl Fn(&Wait) -> bool,
 ) -> Result<Option<Wait>, HarnessError> {
     leave(deps, session_id, WaitState::Off, |wait| {
-        let meant = turn_id.is_none_or(|id| id == wait.shown.turn_id);
+        let meant = is_meant(wait);
         wait.person_said_no |= meant;
         meant
     })
@@ -257,6 +334,106 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) -> Result<(), H
     all
 }
 
+/// Whether the chat waits because a send asked for it: whoever starts the answer
+/// meanwhile starts it for that send too.
+pub(crate) async fn for_a_send(deps: &Deps, session_id: &str) -> bool {
+    if !deps.limit_waits.has(session_id) {
+        return false;
+    }
+    let wait = store::get(deps, session_id).await.ok().flatten();
+    wait.is_some_and(|wait| {
+        wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send
+    })
+}
+
+/// Whether the chat that waits runs on `provider`. A send may name only the model, as a
+/// schedule's does: then it is the one llm-router picks for it. Where that can't be told,
+/// yes: one try too many is better than an hour of waiting for nothing.
+async fn runs_on(deps: &Deps, shown: &LimitWait, provider: &str) -> bool {
+    let (mut own, mut model) = (shown.provider.clone(), shown.model.clone());
+    check::part(&mut own, &mut model);
+    match (own, model) {
+        (Some(own), _) => own == provider,
+        (None, Some(model)) if shown.harness.is_none() => {
+            let picked = deps.router().await.models_get(None, &model).await;
+            picked.is_none_or(|picked| picked.provider == provider)
+        }
+        _ => false,
+    }
+}
+
+/// llm-router says that `provider` was registered or is there again, or looked for its
+/// models (`op`). The chats that wait for a sign-in there look again now. A look that
+/// failed is no sign-in: some providers look every few minutes.
+pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str, op: &str) {
+    if !deps.limit_waits.any() {
+        return;
+    }
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats that wait for a sign-in");
+            return;
+        }
+    };
+    let signed_out = |wait: &Wait| wait.shown.reason == NotReady::SignedOut;
+    if !waits.iter().any(signed_out)
+        || op == "discovery" && !deps.router().await.discovery_worked(provider).await
+    {
+        return;
+    }
+    let now = AgentMessage::now_ms();
+    for wait in waits.iter().filter(|wait| signed_out(wait)) {
+        let shown = &wait.shown;
+        if !runs_on(deps, shown, provider).await {
+            continue;
+        }
+        let looked = store::update(deps, &shown.session_id, |wait| {
+            Ok(wait.cloned().map(|mut wait| {
+                decide::signed_in(&mut wait, now);
+                wait
+            }))
+        });
+        if let Err(error) = looked.await {
+            tracing::warn!(session_id = %shown.session_id, %error, "could not wake a chat that waits for a sign-in");
+        }
+    }
+}
+
+/// A turn of the chat `session_id`, begun at `began`, got an answer on what `ran` names.
+/// The chats that wait for the same limit look again now, if they met it before that.
+pub(super) async fn room_again(deps: &Deps, session_id: &str, ran: CheckRequest, began: i64) {
+    if !deps.limit_waits.any() {
+        return;
+    }
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats that wait for a usage limit");
+            return;
+        }
+    };
+    let now = AgentMessage::now_ms();
+    let told = |wait: &Wait| {
+        let mut after = wait.clone();
+        decide::room_again(&mut after, began, now);
+        wait.shown.session_id != session_id && after != *wait
+    };
+    let waits = waits.into_iter().filter(told).collect();
+    for wait in check::on_the_same(deps, waits, ran).await {
+        let shown = &wait.shown;
+        let looked = store::update(deps, &shown.session_id, |wait| {
+            Ok(wait.cloned().map(|mut wait| {
+                decide::room_again(&mut wait, began, now);
+                wait
+            }))
+        });
+        if let Err(error) = looked.await {
+            tracing::warn!(session_id = %shown.session_id, %error, "could not tell a chat at its usage limit that there is room again");
+        }
+    }
+}
+
 /// Where `applies` says so, the chat no longer starts by itself, and `state`
 /// says why. Its queue and the conversation that started it as a sub-agent
 /// waited along: the one stays paused, the other is told.
@@ -268,7 +445,7 @@ pub(super) async fn leave(
 ) -> Result<Option<Wait>, HarnessError> {
     let mut waited = false;
     let mut after = String::new();
-    let wait = store::update(deps, session_id, |wait| {
+    let wait = store::update_for_sure(deps, session_id, |wait| {
         let Some(mut wait) = wait.cloned() else {
             return Ok(None);
         };
@@ -277,13 +454,17 @@ pub(super) async fn leave(
         if applies(&mut wait) {
             decide::end_wait(&mut wait, state);
         }
-        waited = was == WaitState::Waiting && wait.shown.state != was;
+        waited |= was == WaitState::Waiting && wait.shown.state != was;
         Ok(Some(wait))
     })
-    .await?;
+    .await;
+    // Also after a write that failed, which may be there all the same: this looks again,
+    // and says nothing while the chat still waits.
     if waited {
-        queue::give_up(deps, session_id).await;
+        if wait.is_ok() || !queue::still_waits(deps, session_id).await {
+            queue::give_up(deps, session_id).await;
+        }
         crate::child_report::tell_held_end(deps, session_id, Some(after));
     }
-    Ok(wait)
+    wait
 }

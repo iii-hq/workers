@@ -126,7 +126,7 @@ pub(crate) enum ChildTurn {
 }
 
 impl ChildTurn {
-    fn turn_id(&self) -> &str {
+    pub(crate) fn turn_id(&self) -> &str {
         match self {
             ChildTurn::Iii(r) => &r.turn_id,
             ChildTurn::Foreign(r) => &r.turn_id,
@@ -488,6 +488,64 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     out
 }
 
+/// What the parent of report `b` reads at `now` when `child` waits for the usage limit of
+/// its `model` until `until_ms`: the time its provider `named`, or its own next try.
+///
+/// Measured with two models (31 December 2026): without the last two sentences, a parent in a
+/// hurry had the task done twice, by itself or by a second sub-agent.
+pub(crate) fn waits_text(
+    b: &Binding,
+    child: &str,
+    model: Option<&str>,
+    until_ms: i64,
+    named: bool,
+    now: i64,
+) -> String {
+    let args = b.source.as_ref().and_then(|s| s.args.as_ref());
+    let name = args.and_then(|a| a["name"].as_str()).unwrap_or("child");
+    let model = model.map(|m| format!(" ({m})")).unwrap_or_default();
+    let left = time_left(until_ms - now);
+    let mut out = format!(
+        "[notification] child {name} waits: the model of session {child}{model} is at its usage limit"
+    );
+    out.push_str(&if named {
+        format!(
+            " for about {left} more, until {until_ms} (epoch ms). {name} goes on by itself then"
+        )
+    } else {
+        format!(
+            ", and its provider named no time. {name} tries again by itself in about {left}, at {until_ms} (epoch ms)"
+        )
+    });
+    let expires = b.lifecycle.expires_at;
+    out.push_str(&if expires.is_some_and(|at| at <= until_ms) {
+        // The report's own deadline comes first, and nothing follows that.
+        format!(
+            ", but its report to you expires before that: read harness::status {{\"session_id\":\"{child}\"}} once after that time for its result."
+        )
+    } else if mode(b) == Some(Mode::Failures) {
+        ", and its result still comes through your observer.".to_string()
+    } else {
+        ", and its result still comes to you.".to_string()
+    });
+    out.push_str(&format!(
+        " Until then, neither do its task yourself nor give it out again. If it can't wait, stop {name} first: harness::stop {{\"session_id\":\"{child}\"}}, or ask the person to if you may not call it."
+    ));
+    out
+}
+
+/// `2 days 3 h`, `3 h 20 min` or `12 min`.
+fn time_left(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes} min"),
+        (0, _) => format!("{hours} h {minutes} min"),
+        (1, _) => format!("1 day {hours} h"),
+        _ => format!("{days} days {hours} h"),
+    }
+}
+
 /// How many of the parent's own active observers a report names one by one.
 const TAIL_OBSERVERS_MAX: usize = 3;
 
@@ -680,10 +738,13 @@ async fn held_end(deps: &Deps, child: &str, over: Option<&str>) -> Result<(), Ha
 
 /// The turn a session waits after for its usage limit, for a caller that drops the wait
 /// and the turn, and tells the end afterwards ([`say_over`]).
-pub(crate) async fn waited_after(deps: &Deps, session_id: &str) -> Option<ChildTurn> {
-    match crate::limit_wait::holds_report(deps, session_id).await {
-        Ok(true) => read_child(deps, session_id, None).await.ok().flatten(),
-        _ => None,
+pub(crate) async fn waited_after(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    match crate::limit_wait::holds_report(deps, session_id).await? {
+        true => read_child(deps, session_id, None).await,
+        false => Ok(None),
     }
 }
 
@@ -796,6 +857,20 @@ async fn reports_for(
         .collect();
     reports.sort_by_key(|b| (mode(b) == Some(Mode::Failures), b.created_at));
     Ok(reports)
+}
+
+/// The report `parent` is still owed on `child`, if it would hear a failure through it.
+pub(crate) async fn owed(
+    deps: &Deps,
+    parent: &str,
+    child: &str,
+) -> Result<Option<Binding>, HarnessError> {
+    let reports = reports_for(deps, parent, child, AgentMessage::now_ms()).await?;
+    let Some(first) = reports.into_iter().next() else {
+        return Ok(None);
+    };
+    let hears = mode(&first) != Some(Mode::Failures) || parent_waits(deps, parent).await;
+    Ok(hears.then_some(first))
 }
 
 /// The child a report watches.
@@ -1690,6 +1765,31 @@ pub(crate) mod tests {
             "{t}"
         );
         assert!(t.ends_with("Reader left no reply."), "{t}");
+    }
+
+    // Prevents: a parent that hears of a limit, but not for how long, or that is promised
+    // a report which expires before it.
+    #[test]
+    fn a_wait_says_until_when_and_what_to_do() {
+        let (minute, now) = (60_000, 1_000);
+        let until = now + 200 * minute;
+        assert_eq!(
+            waits_text(&all(), "s_c", Some("m"), until, true, now),
+            "[notification] child Reader waits: the model of session s_c (m) is at its usage limit for about 3 h 20 min more, until 12001000 (epoch ms). Reader goes on by itself then, and its result still comes to you. Until then, neither do its task yourself nor give it out again. If it can't wait, stop Reader first: harness::stop {\"session_id\":\"s_c\"}, or ask the person to if you may not call it."
+        );
+        let failures = report_binding("cr_1", "s_p", "s_c", Mode::Failures);
+        let t = waits_text(&failures, "s_c", None, now + 15 * minute, false, now);
+        assert!(
+            t.contains("session s_c is at its usage limit, and its provider named no time. Reader tries again by itself in about 15 min, at 901000 (epoch ms), and its result still comes through your observer."),
+            "{t}"
+        );
+        let t = waits_text(&all(), "s_c", None, now + 3_000 * minute, true, now);
+        assert!(t.contains("for about 2 days 2 h more"), "{t}");
+        assert!(
+            t.contains("but its report to you expires before that: read harness::status {\"session_id\":\"s_c\"} once"),
+            "{t}"
+        );
+        assert!(!t.contains("still comes"), "{t}");
     }
 
     #[test]

@@ -3727,6 +3727,7 @@ pub(crate) mod tests {
             "approval::set-mode",
             "harness::usage-limits::carry-on",
             "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

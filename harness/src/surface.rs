@@ -227,6 +227,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::limit_wait::LimitsListRequest, crate::limit_wait::LimitsListResponse>(
             crate::limit_wait::LIST_ID,
         ),
+        spec::<crate::limit_wait::CheckRequest, crate::limit_wait::CheckResponse>(
+            crate::limit_wait::CHECK_ID,
+        ),
         spec::<crate::limit_wait::CarryOnRequest, crate::limit_wait::LimitWait>(
             crate::limit_wait::CARRY_ON_ID,
         ),

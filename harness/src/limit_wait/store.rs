@@ -2,6 +2,7 @@
 //! write is a compare-and-set, tells the clients and wakes the loop.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,10 +64,25 @@ pub(super) async fn update(
     session_id: &str,
     mut next: impl FnMut(Option<&Wait>) -> Result<Option<Wait>, HarnessError>,
 ) -> Result<Option<Wait>, HarnessError> {
+    write(deps, session_id, &mut None, &mut next).await
+}
+
+/// One try of [`update`]. `unanswered`: what a write should have made whose answer
+/// never came.
+async fn write(
+    deps: &Deps,
+    session_id: &str,
+    unanswered: &mut Option<Option<Wait>>,
+    next: &mut impl FnMut(Option<&Wait>) -> Result<Option<Wait>, HarnessError>,
+) -> Result<Option<Wait>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut raw = read(deps, session_id).await?;
     for _ in 0..ATTEMPTS {
         let before = parse(&raw);
+        if unanswered.as_ref() == Some(&before) {
+            written(deps, session_id, before.as_ref()).await;
+            return Ok(before);
+        }
         let after = next(before.as_ref())?;
         if after == before {
             return Ok(after);
@@ -79,9 +95,15 @@ pub(super) async fn update(
         // As stored, not as parsed: a later harness's extra keys must not
         // make every swap fail.
         let expected = (!raw.is_null()).then_some(raw);
-        match crate::state::cas_value(&deps.iii, SCOPE, session_id, expected, value, timeout)
-            .await?
-        {
+        let swapped =
+            crate::state::cas_value(&deps.iii, SCOPE, session_id, expected, value, timeout).await;
+        if swapped.is_err() {
+            // It may be written all the same: the loop reads what is there.
+            deps.limit_waits.note(session_id, true);
+            deps.limit_waits.changed.notify_one();
+            *unanswered = Some(after.clone());
+        }
+        match swapped? {
             None => {
                 written(deps, session_id, after.as_ref()).await;
                 return Ok(after);
@@ -94,12 +116,66 @@ pub(super) async fn update(
     )))
 }
 
+/// The new tries of what a turn's end, or a Stop, needs from the store: they come once.
+/// The chat's lock is held meanwhile, so not for long.
+pub(super) struct Tries {
+    began: Instant,
+    pauses: std::slice::Iter<'static, u64>,
+}
+
+impl Tries {
+    pub(super) fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            pauses: [100, 1_000].iter(),
+        }
+    }
+
+    /// After a pause, whether to try again what failed with `error`.
+    pub(super) async fn again(&mut self, error: &HarnessError) -> bool {
+        // One call that got no answer in time takes long by itself: once more all the same.
+        let first = self.pauses.len() == 2;
+        let Some(pause) = self.pauses.next() else {
+            return false;
+        };
+        if !first && self.began.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        tracing::warn!(%error, "a chat's wait for its usage limit; trying again");
+        tokio::time::sleep(Duration::from_millis(*pause)).await;
+        true
+    }
+}
+
+/// [`update`], tried again when the store is away for a moment. A write whose answer
+/// got lost counts as written: `next` doesn't run on what it made itself.
+pub(super) async fn update_for_sure(
+    deps: &Deps,
+    session_id: &str,
+    mut next: impl FnMut(Option<&Wait>) -> Result<Option<Wait>, HarnessError>,
+) -> Result<Option<Wait>, HarnessError> {
+    let mut tries = Tries::new();
+    let mut unanswered = None;
+    loop {
+        match write(deps, session_id, &mut unanswered, &mut next).await {
+            Err(error) if tries.again(&error).await => {}
+            done => return done,
+        }
+    }
+}
+
 async fn written(deps: &Deps, session_id: &str, wait: Option<&Wait>) {
     deps.limit_waits.note(session_id, wait.is_some());
     deps.limit_waits.changed.notify_one();
+    let shown = wait.map(|wait| wait.shown.clone());
+    let (wait, provider_wait) = match shown {
+        Some(shown) if !shown.reason.is_limit() => (None, Some(shown)),
+        shown => (shown, None),
+    };
     let event = LimitsChangedEvent {
         session_id: session_id.to_string(),
-        wait: wait.map(|wait| wait.shown.clone()),
+        wait,
+        provider_wait,
     };
     crate::events::emit_void(&deps.iii, ON_CHANGED_FN, json!(event)).await;
 }

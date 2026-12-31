@@ -894,6 +894,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        crate::limit_wait::CHECK_ID,
+        crate::limit_wait::CHECK_DESC,
+        |d, r| async move { crate::limit_wait::check(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::limit_wait::CARRY_ON_ID,
         crate::limit_wait::CARRY_ON_DESC,
         |d, r| async move { crate::limit_wait::carry_on(&d, r).await },
@@ -1192,6 +1199,7 @@ mod tests {
             "harness::resume",
             "harness::resume::get",
             "harness::usage-limits::list",
+            "harness::usage-limits::check",
             "harness::usage-limits::carry-on",
             "harness::usage-limits::dont-wait",
             "harness::usage-limits::on-changed",

@@ -21,6 +21,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::held_queue::{self, HeldFor};
 use crate::state::QueuedMessage;
+use crate::types::turn::TurnStatus;
 
 /// A turn ended and left the chat's record as `wait`. `waited`: the chat waited
 /// until then. `got_through`: the turn has an answer. Says whether it waits now.
@@ -113,7 +114,7 @@ pub(crate) fn waits_since<'a>(
     turn_id: &'a str,
 ) -> BoxFuture<'a, Result<bool, HarnessError>> {
     Box::pin(async move {
-        let waiting = control::waiting(deps, session_id, turn_id).await?;
+        let waiting = control::waiting(deps, session_id, turn_id, TurnStatus::Failed).await?;
         Ok(waiting.is_some())
     })
 }

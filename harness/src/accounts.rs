@@ -62,6 +62,9 @@ pub const UNKNOWN_ACCOUNT_CODE: &str = "harness.unknown_account";
 /// turn started: retryable.
 pub const ACCOUNTS_UNAVAILABLE_CODE: &str = "harness.accounts_unavailable";
 pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
+/// Of a turn that would run into a limit the harness knows of, and doesn't start.
+pub const KNOWN_LIMIT_MESSAGE: &str =
+    "The usage limit is reached, so this message waits until it is back.";
 
 const ACCOUNTS_LIST_ID: &str = "tmux::accounts::list";
 const USAGE_READ_ID: &str = "tmux::usage::read";
@@ -1070,7 +1073,7 @@ pub(crate) async fn go_on(
 async fn run_on(
     deps: &Deps,
     last: &TurnRecord,
-    options: TurnOptions,
+    mut options: TurnOptions,
     asked_at: Option<i64>,
     report_to_parent: bool,
     nudge: Option<String>,
@@ -1078,6 +1081,10 @@ async fn run_on(
 ) -> Result<String, HarnessError> {
     let session_id = last.session_id.as_str();
     let cfg = deps.cfg().await;
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    options.carry_on = last.options.carry_on
+        && (by == crate::limit_wait::Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     let lineage = crate::functions::send::TurnLineage::continuing(last);
     // A sub-agent's parent heard the turn end: it hears this one's end too.
     let readded = if report_to_parent {
@@ -1096,6 +1103,7 @@ async fn run_on(
             preview: last.message_preview.clone(),
             written_at: asked_at,
             by,
+            asked_now: by == crate::limit_wait::Trier::Person,
             ..Default::default()
         },
         &lineage,

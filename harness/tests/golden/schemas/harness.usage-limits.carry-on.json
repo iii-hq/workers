@@ -37,6 +37,39 @@
               "person"
             ],
             "type": "string"
+          },
+          {
+            "description": "The send of the message it answers (`options.carry_on`): a schedule's, say.",
+            "enum": [
+              "send"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -144,6 +177,14 @@
           "null"
         ]
       },
+      "reason": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/NotReady"
+          }
+        ],
+        "description": "What it stands at; absent for a usage limit."
+      },
       "resets_at_ms": {
         "description": "When the limit is back (epoch ms), as the provider said last; absent when it said nothing that still holds.",
         "format": "int64",
@@ -164,13 +205,19 @@
         "$ref": "#/definitions/WaitState"
       },
       "step": {
-        "description": "Which of its tries without a time from the provider comes next (0, 1, 2); absent while it waits for a time the provider named.",
+        "description": "Which of its tries without a time from the provider comes next (from 0); absent while it waits for a time the provider named.",
         "format": "uint8",
         "minimum": 0.0,
         "type": [
           "integer",
           "null"
         ]
+      },
+      "tries": {
+        "description": "How often the harness has tried again in vain.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
       },
       "trying": {
         "anyOf": [

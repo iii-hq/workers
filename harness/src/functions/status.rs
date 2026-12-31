@@ -61,8 +61,8 @@ pub struct StatusReport {
     /// Mirrors the `terminal` flag on `harness::on-turn-completed`
     /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
     /// treat `completed && observing` as still running. Also true while the
-    /// session waits for its usage limit (`waiting_for_limit`) and carries on by
-    /// itself: a `failed` turn is not the outcome then.
+    /// session waits for its usage limit (`waiting_for_limit`), or its provider
+    /// (`waiting_for_provider`), and carries on by itself: a `failed` turn is not the outcome then.
     ///
     /// Serialized under `observing` and, as a deprecated alias of `observing`
     /// kept for workers built before the rename, under `expects_wake` with the
@@ -115,6 +115,10 @@ pub struct StatusReport {
     /// outcome; without this field it is. Lean and verbose.
     #[serde(default)]
     pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
+    /// The same for a provider that gave no answer, or wants a new sign-in, when the
+    /// send asked to be carried on (`options.carry_on`). Lean and verbose.
+    #[serde(default)]
+    pub waiting_for_provider: Option<crate::limit_wait::WaitingForProvider>,
     /// The last generate step's context accounting (budget, categories,
     /// provider-exact usage once it lands) — what a UI meter should show
     /// instead of re-estimating the transcript. Verbose only; absent before
@@ -229,6 +233,11 @@ impl Serialize for StatusReport {
             serialize_optional(&mut report, "failure", &lean)?;
         }
         serialize_optional(&mut report, "waiting_for_limit", &self.waiting_for_limit)?;
+        serialize_optional(
+            &mut report,
+            "waiting_for_provider",
+            &self.waiting_for_provider,
+        )?;
 
         report.end()
     }
@@ -306,6 +315,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         &record.turn_id,
         record.status,
         record.failure.as_ref(),
+        record.options.carry_on,
     )
     .await?;
     if end == crate::limit_wait::EndNoted::Since
@@ -400,12 +410,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     } else {
         None
     };
-    let waiting_for_limit = crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
-        .await?
-        // iii's loop notes it a moment before the turn reads `failed`.
-        .filter(|_| record.status == TurnStatus::Failed);
-    let observing =
-        observing || waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let waits =
+        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
+            .await?;
+    let observing = observing || waits.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let (waiting_for_limit, waiting_for_provider) = crate::limit_wait::WaitsFor::fields(waits);
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -443,6 +452,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
         waiting_for_limit,
+        waiting_for_provider,
         observing,
         expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,

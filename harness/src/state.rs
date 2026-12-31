@@ -1189,6 +1189,10 @@ pub struct QueuedMessage {
     /// runs on the session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<crate::stands_alone::Picks>,
+    /// `options.carry_on` of its send, in iii's own loop; another harness's is
+    /// in `turn_opts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     pub queued_at: i64,
 }
 
@@ -1943,6 +1947,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,

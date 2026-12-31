@@ -138,7 +138,8 @@ pub struct TurnCompletedEvent {
     pub status: String,
     /// `false` while the session is still observing (an active observer, fired or not), or
     /// when this turn drained a queued message and reseeds the session, or while the
-    /// session waits for its usage limit (`waiting_for_limit`): the
+    /// session waits for its usage limit (`waiting_for_limit`) or its provider
+    /// (`waiting_for_provider`): the
     /// run continues and a later turn carries the real outcome. Should that wait end
     /// without another turn, the same turn completes once more, `terminal: true`.
     pub terminal: bool,
@@ -164,6 +165,10 @@ pub struct TurnCompletedEvent {
     /// itself then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
+    /// The same for a provider that is away, or a sign-in, when the send asked for it
+    /// (`options.carry_on`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_provider: Option<crate::limit_wait::WaitingForProvider>,
 }
 
 /// `harness::on-message-queued`: a pointer to a message parked in the
@@ -616,9 +621,9 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
-        waiting_for_limit: Option<&crate::limit_wait::WaitingForLimit>,
+        waits: Option<crate::limit_wait::WaitsFor>,
     ) {
-        let terminal = terminal && waiting_for_limit.is_none();
+        let terminal = terminal && waits.is_none();
         tracing::info!(
             session_id,
             turn_id,
@@ -659,8 +664,14 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
-        if let Some(waiting) = waiting_for_limit {
-            payload["waiting_for_limit"] = serde_json::json!(waiting);
+        match waits {
+            Some(crate::limit_wait::WaitsFor::Limit(waiting)) => {
+                payload["waiting_for_limit"] = serde_json::json!(waiting);
+            }
+            Some(crate::limit_wait::WaitsFor::Provider(waiting)) => {
+                payload["waiting_for_provider"] = serde_json::json!(waiting);
+            }
+            None => {}
         }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }

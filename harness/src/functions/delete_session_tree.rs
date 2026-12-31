@@ -930,6 +930,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         written_at: None,
         turn_opts: None,
         voice: None,
+        carry_on: false,
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
@@ -979,7 +980,11 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                 deps,
                 &cfg,
                 parent,
-                prior.options.clone(),
+                crate::types::turn::TurnOptions {
+                    // Its message asked for that, not this notice.
+                    carry_on: false,
+                    ..prior.options.clone()
+                },
                 Some(prior),
                 super::send::Opening {
                     preview: Some("User cancelled a child subtree".into()),

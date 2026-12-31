@@ -243,6 +243,10 @@ pub struct BudgetLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnOptions {
     pub model: String,
+    /// `options.carry_on` of the send this turn answers. A new turn doesn't
+    /// inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -356,6 +360,14 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
+    /// The turn answers one more message, which `asks` to be carried on or not.
+    /// True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
+        let new = asks && !self.carry_on;
+        self.carry_on |= asks;
+        new
+    }
+
     /// The filesystem root this turn is scoped to:
     /// `metadata.fs_scope.root`.
     pub fn filesystem_root(&self) -> Option<&str> {
@@ -605,7 +617,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -625,6 +638,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
@@ -668,6 +684,11 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Somebody asks for this turn now: they started the last answer again, or wrote
+    /// into it. It goes to the provider whatever is known of a usage limit. Once it
+    /// ends, whether that holds for the turn that follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -1062,6 +1083,7 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
             },
             calls: Default::default(),
             parent: None,
@@ -1084,6 +1106,7 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

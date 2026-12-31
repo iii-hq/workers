@@ -599,6 +599,13 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
 // another agent while it stood at its usage limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_while_the_chat_waits_for_its_limit_ends_the_run() {
+    // Nothing goes wrong, the wait can't be read, or the turn can't be cleared.
+    for (unread, stuck) in [(false, false), (true, false), (false, true)] {
+        switch_at_a_limit(unread, stuck).await;
+    }
+}
+
+async fn switch_at_a_limit(unread: bool, stuck: bool) {
     let stack = switch_stack().await;
     let mut cfg = (*stack.deps.cfg().await).clone();
     cfg.limits.carry_on = true;
@@ -621,11 +628,22 @@ async fn a_switch_while_the_chat_waits_for_its_limit_ends_the_run() {
     let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
     assert!(waits.unwrap());
 
-    handle(&stack.deps, req("acp-two")).await.unwrap();
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.fail_scope = unread.then_some(crate::limit_wait::SCOPE);
+        data.fail_record_swap = stuck;
+    }
+    let switched = handle(&stack.deps, req("acp-two")).await;
+    assert_eq!(switched.is_err(), unread || stuck);
+    stack.data.lock().unwrap().fail_scope = None;
+    // An event gets no answer. These calls do, and only after the event before them.
+    let last = ext_turn::get_record(&stack.deps, "s1").await.unwrap();
+    assert_eq!(last.is_some(), unread || stuck);
+    let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
+    assert_eq!(waits.unwrap(), unread, "refused, it waits on");
     let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
-    let last = ends.last().unwrap();
-    assert_eq!(last["turn_id"], failed.turn_id);
-    assert_eq!(last["terminal"], true);
+    let told = |end: &&Value| end["turn_id"] == failed.turn_id && end["terminal"] == true;
+    assert_eq!(ends.iter().filter(told).count(), usize::from(!unread));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -490,6 +490,7 @@ mod tests {
             stop_reason: None,
             failure: None,
             waiting_for_limit: None,
+            waiting_for_provider: None,
             context: None,
             todo: None,
         }

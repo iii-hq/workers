@@ -801,10 +801,12 @@ pub(crate) fn answer_without<'a>(
             crate::state::hydrate(&deps.iii, &mut last, cfg.session_timeout_ms).await?;
             let opening = Opening {
                 written_at: Some(deps.cancels.later_than(at, last.stopped_at)),
+                asked_now: true,
                 ..Default::default()
             };
             let lineage = TurnLineage::continuing(&last);
-            let options = last.options.clone();
+            let mut options = last.options.clone();
+            options.carry_on = rows.iter().any(|row| row.carry_on);
             seed_new(
                 deps,
                 &cfg,
@@ -1080,10 +1082,13 @@ async fn answer(
     // the queue.
     let opening = Opening {
         written_at: Some(at),
+        asked_now: true,
         ..Default::default()
     };
     let lineage = TurnLineage::continuing(&promise);
-    let options = promise.options.clone();
+    let mut options = promise.options.clone();
+    // Not what the turn before them was asked, but they.
+    options.carry_on = rows.iter().any(|row| row.carry_on);
     seed_new(
         deps,
         &cfg,

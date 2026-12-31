@@ -1,0 +1,150 @@
+{
+  "function_id": "harness::usage-limits::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "account": {
+        "default": null,
+        "description": "The account it would run on, where its harness or provider has several.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "answered_at_ms": {
+        "default": null,
+        "description": "When an answer last got through there (epoch ms), as far as the caller knows: a limit met by then is lifted.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "harness": {
+        "default": null,
+        "description": "The harness it would run in; absent or `iii` for iii's own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "description": "With `model`: what the message would run on. `model` may name both, as in a send: `provider::model`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "The chat that would get the message; absent for a new one. One that failed at a limit is taken to run on what it ran on then, where the other fields don't say.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "CheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "account": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "met_at_ms": {
+        "description": "When the limit was last met (epoch ms). With `ready`: nobody said when it is back, so it may still hold.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "model": {
+        "description": "Another one than asked for: the chat waits, and its own wait goes first.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "description": "What stands at the limit.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider_named": {
+        "description": "The provider named `until_ms`; else it is the harness's own next try.",
+        "type": "boolean"
+      },
+      "ready": {
+        "description": "False: a message sent now would meet what `reason` says. True also when the harness knows of nothing, which is no promise.",
+        "type": "boolean"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/NotReady"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "until_ms": {
+        "description": "When to ask again (epoch ms), always ahead. Absent: nobody knows.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "ready"
+    ],
+    "title": "CheckResponse",
+    "type": "object"
+  }
+}

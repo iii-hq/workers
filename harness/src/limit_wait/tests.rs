@@ -100,7 +100,7 @@ pub(super) fn limit_failure(resets_at_ms: Option<u64>) -> TurnFailure {
             usage_limit: true,
             window: Some("week".into()),
             resets_at_ms,
-            account: None,
+            ..Default::default()
         }),
     }
 }
@@ -191,15 +191,73 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(report.waiting_for_limit.is_some() && report.observing);
 
     let session_id = "s1".to_string();
-    dont_wait(&stack.deps, DontWaitRequest { session_id })
-        .await
-        .unwrap();
+    dont_wait(
+        &stack.deps,
+        DontWaitRequest {
+            session_id,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
     let request = crate::functions::status::StatusRequest {
         session_id: "s1".into(),
         verbose: false,
     };
     let report = crate::functions::status::handle(&stack.deps, request).await;
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
+}
+
+// Prevents: a schedule that ends at an expired sign-in because the provider has a code
+// of its own for it, in iii's loop or from another harness's agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_is_known_whatever_its_code() {
+    for signed_out in [true, false] {
+        let stack = Stack::new().await;
+        let mut failed = failed_at_limit("s1", "t1");
+        failed.options.carry_on = true;
+        failed.failure = Some(TurnFailure {
+            code: "invalid_api_key".into(),
+            retryable: false,
+            details: Some(TurnFailureDetails {
+                signed_out,
+                ..Default::default()
+            }),
+        });
+        put_turn(&stack, &failed).await;
+        turn_ended(&stack.deps, &failed).await;
+        let reason = stored(&stack, "s1").await.map(|wait| wait.shown.reason);
+        assert_eq!(reason, signed_out.then_some(NotReady::SignedOut));
+    }
+
+    let stack = agent().await;
+    let sent = crate::functions::ext_turn::tests::request(json!({
+        "session_id": "s1", "message": "every morning", "options": { "carry_on": true } }));
+    let sent = crate::functions::send::handle(&stack.deps, sent).await;
+    let refused = json!({ "status": "failed", "reason": "sign in", "error_kind": "auth_required",
+        "failure": { "code": "invalid_api_key", "retryable": false } });
+    end(&stack, "s1", &sent.unwrap().turn_id, refused).await;
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!(wait.reason, NotReady::SignedOut);
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "invalid_api_key");
+}
+
+// Prevents: a chat in another harness that a list calls failed, and that rings, for the
+// moment until the harness has noted that it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_waits_is_known_to_before_its_status_says_error() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let noted = calls.iter().position(|(function, payload)| {
+        function == "harness::state::compare-and-set" && payload["scope"] == SCOPE
+    });
+    let failed = calls.iter().position(|(function, payload)| {
+        function == "session::set-status" && payload["status"] == "error"
+    });
+    let (noted, failed) = (noted.expect("noted"), failed.expect("its status"));
+    assert!(noted < failed, "noted at {noted}, failed at {failed}");
 }
 
 // Prevents: a run closed as failed by whoever goes by its events, while the chat
@@ -229,9 +287,15 @@ async fn a_run_that_waits_is_over_once_the_wait_is() {
         let before = ends(&stack).len();
         let said = stack.calls("session::set-status").len();
         let session_id = "s1".to_string();
-        dont_wait(&stack.deps, DontWaitRequest { session_id })
-            .await
-            .unwrap();
+        dont_wait(
+            &stack.deps,
+            DontWaitRequest {
+                session_id,
+                by: None,
+            },
+        )
+        .await
+        .unwrap();
         let told = async {
             while ends(&stack).len() == before {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -376,7 +440,13 @@ async fn the_functions_answer_what_the_chat_does() {
     let stack = agent().await;
     let dont = || {
         let session_id = "s1".to_string();
-        dont_wait(&stack.deps, DontWaitRequest { session_id })
+        dont_wait(
+            &stack.deps,
+            DontWaitRequest {
+                session_id,
+                by: None,
+            },
+        )
     };
     let carry = |turn_id: &str| {
         let (session_id, turn_id) = ("s1".to_string(), turn_id.to_string());
@@ -560,9 +630,15 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
     // The wait is over only once: a failed read then must not lose the report.
     fails(Some(crate::state::TURN_SCOPE));
     let session_id = "c1".to_string();
-    dont_wait(&stack.deps, DontWaitRequest { session_id })
-        .await
-        .unwrap();
+    dont_wait(
+        &stack.deps,
+        DontWaitRequest {
+            session_id,
+            by: None,
+        },
+    )
+    .await
+    .unwrap();
     told(&stack, 0).await;
     fails(None);
     told(&stack, 1).await;
@@ -575,4 +651,129 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
             .await
             .is_none()
     );
+}
+
+// Prevents: a schedule that names only its model waiting an hour for its next try, though
+// somebody has signed in; and one tried again at any other provider's change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let looks = async |over: Value, by: &str, op: &str| {
+        let due = AgentMessage::now_ms() + HOUR;
+        store::update(&stack.deps, "s1", |wait| {
+            let mut wait = serde_json::to_value(wait.cloned().unwrap()).unwrap();
+            wait["reason"] = json!("signed_out");
+            wait["due_at_ms"] = json!(due);
+            for field in ["harness", "provider", "model"] {
+                wait[field] = over[field].clone();
+            }
+            Ok(Some(serde_json::from_value(wait).unwrap()))
+        })
+        .await
+        .unwrap();
+        sign_in_changed(&stack.deps, by, op).await;
+        stored(&stack, "s1").await.unwrap().shown.due_at_ms.unwrap() < due
+    };
+    let wakes = async |over: Value, by: &str| looks(over, by, "register").await;
+    let named = json!({ "provider": "openai", "model": "gpt" });
+    // A look for its models says so only when it worked.
+    for (outcome, looked) in [("authentication", false), ("success", true)] {
+        stack.data.lock().unwrap().discovery = Some(outcome);
+        assert_eq!(looks(named.clone(), "openai", "discovery").await, looked);
+    }
+    assert!(wakes(named.clone(), "openai").await);
+    assert!(!wakes(named, "anthropic").await);
+    let in_one = json!({ "model": "openai::gpt" });
+    assert!(wakes(in_one.clone(), "openai").await);
+    assert!(!wakes(in_one, "anthropic").await);
+    // Only the model, and llm-router doesn't say whose it is.
+    let model = json!({ "model": "gpt" });
+    assert!(wakes(model.clone(), "openai").await);
+    stack.data.lock().unwrap().picked_provider = Some("openai");
+    assert!(wakes(model.clone(), "openai").await);
+    assert!(!wakes(model, "anthropic").await);
+    // Another agent's model is none of llm-router's.
+    let agents = json!({ "harness": "agent", "model": "gpt" });
+    assert!(!wakes(agents, "openai").await);
+}
+
+// Prevents: a chat that waits for ever, because the store was away as its turn ended, or
+// wrote the wait and nobody heard of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_whose_write_failed_is_not_lost() {
+    for wrote in [false, true] {
+        let stack = agent().await;
+        stack.data.lock().unwrap().limit_swap_errors = vec![wrote];
+        let turn = hit(&stack).await;
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!((wait.state, wait.turn_id), (WaitState::Waiting, turn));
+        assert!(stack.deps.limit_waits.has("s1"));
+        let changed = stack.deps.limit_waits.changed.notified();
+        let told = tokio::time::timeout(Duration::from_secs(5), changed).await;
+        told.expect("the loop looks again");
+        let says = async {
+            let events = || stack.calls(ON_CHANGED_FN);
+            while !events().iter().any(|event| event["wait"].is_object()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let says = tokio::time::timeout(Duration::from_secs(5), says).await;
+        says.expect("whoever shows the chat hears of it");
+    }
+}
+
+// Prevents: a run that whoever follows it waits for in vain, because the answer to the
+// write that ended its wait got lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_write_got_no_answer_is_told_all_the_same() {
+    let stack = agent().await;
+    let turn = hit(&stack).await;
+    stack.data.lock().unwrap().limit_swap_errors = vec![true];
+    crate::functions::stop::handle(&stack.deps, stop_req(None))
+        .await
+        .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    let over = |end: &Value| end["turn_id"] == turn && end["terminal"] == true;
+    let told = async {
+        let ends = || stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        while !ends().iter().any(over) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    told.expect("the end is told");
+}
+
+// Prevents: a chat that starts again hours after somebody ended its wait, because the
+// answer to the write that dropped it got lost, and it looked like a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_that_is_over_stays_over_when_its_write_got_no_answer() {
+    let stack = agent().await;
+    let away = json!({ "status": "failed", "reason": "it is down",
+        "failure": { "code": "llm.transient", "retryable": true } });
+    let sent = crate::functions::ext_turn::tests::request(json!({
+        "session_id": "s1", "message": "every morning", "options": { "carry_on": true } }));
+    let sent = crate::functions::send::handle(&stack.deps, sent).await;
+    end(&stack, "s1", &sent.unwrap().turn_id, away.clone()).await;
+    came(&stack, "s1", 0).await;
+    let retry = crate::accounts::RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry_locked(&stack.deps, &retry, Trier::Harness)
+        .await
+        .unwrap();
+    // While it tries, somebody says not to wait.
+    let session_id = "s1".to_string();
+    let stop = DontWaitRequest {
+        session_id,
+        by: None,
+    };
+    dont_wait(&stack.deps, stop).await.unwrap();
+    stack.data.lock().unwrap().limit_swap_errors = vec![true];
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, away).await;
+    assert!(stack.data.lock().unwrap().limit_swap_errors.is_empty());
+    assert!(stored(&stack, "s1").await.is_none());
 }

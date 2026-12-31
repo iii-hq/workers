@@ -47,6 +47,12 @@ pub(crate) struct Data {
     pub(crate) fail_append: bool,
     /// Only the entry with this id cannot be appended.
     pub(crate) fail_append_of: Option<&'static str>,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
+    /// The provider llm-router picks for any model; unset, it doesn't answer.
+    pub(crate) picked_provider: Option<&'static str>,
+    /// How the last look of the provider `openai` for its models went.
+    pub(crate) discovery: Option<&'static str>,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -138,6 +144,11 @@ impl Data {
             } else {
                 self.release.clone()
             }),
+            "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
+                { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
+            "router::models::get" if self.picked_provider.is_some() => Ok(json!({ "model": {
+                "id": p["id"], "provider": self.picked_provider,
+                "context_window": 1, "max_output_tokens": 1 } })),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
                 self.harness = p["harness"].clone();
@@ -205,6 +216,15 @@ impl Data {
                     || (self.fail_steered_set && scope == crate::steered::SCOPE) =>
             {
                 Err("state unavailable".into())
+            }
+            "harness::state::compare-and-set"
+                if scope == crate::limit_wait::SCOPE && !self.limit_swap_errors.is_empty() =>
+            {
+                if self.limit_swap_errors.remove(0) {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Err("no answer in time".into())
             }
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())
@@ -351,6 +371,7 @@ impl Data {
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_MESSAGE_RETURNED_FN
             | crate::events::ON_TURN_COMPLETED_FN
+            | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
             "approval::evaluate" if !self.verdict.is_null() => {
                 Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
@@ -463,6 +484,7 @@ impl Stack {
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
+                        || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
@@ -1132,6 +1154,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1273,6 +1296,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2114,6 +2138,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
     }
 }
 

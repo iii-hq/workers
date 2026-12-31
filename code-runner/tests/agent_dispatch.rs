@@ -206,6 +206,7 @@ const FORBIDDEN: &[&str] = &[
     "harness::limits::always",
     "harness::limits::forget",
     "harness::usage-limits::list",
+    "harness::usage-limits::check",
     "harness::usage-limits::carry-on",
     "harness::usage-limits::dont-wait",
     "approval::let-through",

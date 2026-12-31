@@ -201,6 +201,9 @@ fn timeless(mut value: Value) -> Value {
 /// Tell the observers that something in `family` changed, with whatever
 /// else changes within the coalescing window.
 pub(super) fn changed(deps: &Deps, family: &str, kind: ChangeKind, subject: Subject) {
+    if kind == ChangeKind::Default {
+        deps.limit_waits.default_changed();
+    }
     if !deps.iii.is_observed(ON_CHANGED_ID) {
         return;
     }
@@ -434,6 +437,18 @@ pub(super) async fn on_owner_changed(
     }
     deps.accounts_facade.feed().told.notify_one();
     Ok(Ack { ok: true })
+}
+
+/// An event of `source` as the engine delivers it here.
+#[cfg(test)]
+pub(crate) async fn deliver(deps: &Deps, source: &str, output: Value) {
+    let envelope = crate::observed::envelope(source, output);
+    if source == tmux::ON_CHANGED_ID {
+        on_tmux_changed(deps, serde_json::from_value(envelope).unwrap()).await
+    } else {
+        on_owner_changed(deps, serde_json::from_value(envelope).unwrap()).await
+    }
+    .unwrap();
 }
 
 // ── tmux's feed ──

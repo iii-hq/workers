@@ -51,6 +51,12 @@ pub struct LifecycleEventV1 {
     /// The Claude Code account a `claude-code` turn ran on (D139).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<LifecycleAccountV1>,
+    /// The turn failed, and the session carries on by itself: when its usage limit
+    /// is over, or once its provider is there again (`terminal: false` then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_limit: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_provider: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

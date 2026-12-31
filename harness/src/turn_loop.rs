@@ -47,15 +47,21 @@ struct FailureInfo<'a> {
 impl FailureInfo<'_> {
     /// What the turn record keeps, for `harness::status`.
     fn stored(&self) -> TurnFailure {
+        let mut details = self.limit.map(|limit| TurnFailureDetails {
+            usage_limit: limit.usage_limit,
+            window: limit.window.clone(),
+            resets_at_ms: limit.resets_at_ms,
+            ..Default::default()
+        });
+        let signed_out = self.kind == Some(ErrorKind::AuthExpired);
+        // The harness's own codes say it already.
+        if signed_out && !crate::limit_wait::is_sign_in(self.code) {
+            details.get_or_insert_with(Default::default).signed_out = true;
+        }
         TurnFailure {
             code: self.code.to_string(),
             retryable: self.retryable,
-            details: self.limit.map(|limit| TurnFailureDetails {
-                usage_limit: limit.usage_limit,
-                window: limit.window.clone(),
-                resets_at_ms: limit.resets_at_ms,
-                account: None,
-            }),
+            details,
         }
     }
 }
@@ -873,7 +879,24 @@ async fn generate_step(
                 Some((ACCOUNT_CHANGED_MESSAGE, ACCOUNT_CHANGED_FAILURE))
             }
         };
-        if let Some((message, failure)) = refused {
+        let known_limit = match &refused {
+            None => Box::pin(known_limit(deps, &record)).await,
+            Some(_) => None,
+        };
+        let at_limit = known_limit.as_ref().map(|limit| {
+            let failure = FailureInfo {
+                code: crate::accounts::USAGE_LIMIT_CODE,
+                phase: "pre_turn",
+                retryable: false,
+                kind: Some(ErrorKind::RateLimited),
+                detail: None,
+                provider: None,
+                model: None,
+                limit: Some(limit),
+            };
+            (crate::accounts::KNOWN_LIMIT_MESSAGE, failure)
+        });
+        if let Some((message, failure)) = refused.or(at_limit) {
             return Box::pin(finalize_failed(
                 deps,
                 &session,
@@ -884,6 +907,14 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        let (session_id, account) = (&record.session_id, record.account.as_ref());
+        Box::pin(crate::limit_wait::tell_moved(
+            deps,
+            session_id,
+            account,
+            &record.turn_id,
+        ))
+        .await;
         if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
                 deps,
@@ -3980,8 +4011,17 @@ pub(crate) fn drain_these<'a>(
 /// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    // What was sent before a stop is over with it.
+    let counts = |row: &&crate::state::QueuedMessage| {
+        record.stopped_at.is_none() || row.written_at >= record.stopped_at
+    };
+    let carry_on = rows.iter().filter(counts).any(|row| row.carry_on);
+    let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
+    let asked_now = rows.iter().filter(counts).any(somebodys);
+    record.asked_now |= asked_now;
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
+        | record.options.carry_on_with(carry_on)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -4000,12 +4040,14 @@ fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -
 /// (via [`reseed_after_finalize_drain`]) so something reacts to it. Without the
 /// reseed a parked notification sits unread with no turn to process it, which
 /// strands an autonomous run that ended its turn expecting the fire to notify it.
-/// Never blocks the finalise.
+/// Never blocks the finalise. `own_turn`: what it delivers begins a turn after the
+/// finished one instead of going on with it.
 async fn drain_queued_best_effort(
     deps: &Deps,
     session: &SessionClient,
     record: &mut TurnRecord,
     failure: Option<FailureInfo<'_>>,
+    own_turn: bool,
 ) -> bool {
     let mut rows = Vec::new();
     let dropped_before = record.stopped_at.filter(|_| !record.written_after_stop());
@@ -4018,7 +4060,23 @@ async fn drain_queued_best_effort(
         &mut rows,
     )
     .await;
+    // What the turn answered already asked nothing of the one these start. A second
+    // sweep adds to the first.
+    let unanswered = !own_turn && (failure.is_some() || record.continues);
+    record.asked_now &= unanswered || record.status.is_terminal();
+    // Nor did a stopped one, whose message is not carried on. What came after the stop
+    // says so itself.
+    let stopped = record.stopped_at.is_some() && !record.status.is_terminal();
+    record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
     note_delivered(record, &rows);
+    // Nobody sits in front of a turn that only news starts.
+    let news = |row: &crate::state::QueuedMessage| {
+        row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
+    };
+    if !unanswered && !rows.is_empty() && rows.iter().all(news) {
+        record.options.carry_on |=
+            Box::pin(crate::limit_wait::may_wait(deps, &record.session_id)).await;
+    }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -4080,6 +4138,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            asked_now: record.asked_now,
             ..Default::default()
         },
         &lineage,
@@ -4138,7 +4197,7 @@ async fn settle_unreseeded(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -4155,7 +4214,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4444,7 +4503,7 @@ async fn finalize_completed(
     // An answer got through: the chat stands at no usage limit any more, and
     // what waited for that is drained with the rest.
     Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    let mut drained_message = drain_queued_best_effort(deps, session, record, None).await;
+    let mut drained_message = drain_queued_best_effort(deps, session, record, None, false).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
@@ -4462,7 +4521,7 @@ async fn finalize_completed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
-    let late = drain_queued_best_effort(deps, session, record, None).await;
+    let late = drain_queued_best_effort(deps, session, record, None, false).await;
     if late && (!drained_message || record.queue_next) {
         record.continues = true;
         record.queue_next = false;
@@ -4562,6 +4621,25 @@ async fn finalize_completed(
 struct FailurePresentation {
     summary: String,
     next_actions: Vec<&'static str>,
+}
+
+/// The usage limit this turn would surely run into, when nobody sits in front of its
+/// message: it waits for that one without asking the provider.
+async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
+    let session_id = &record.session_id;
+    if record.asked_now
+        || !record.options.carry_on
+        || crate::limit_wait::consults(deps, session_id).await
+    {
+        return None;
+    }
+    let ran = crate::limit_wait::CheckRequest {
+        provider: record.options.provider.clone(),
+        model: Some(record.options.model.clone()),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        ..Default::default()
+    };
+    crate::limit_wait::known_limit(deps, session_id, ran).await
 }
 
 /// The failure for an assembly overflow: [`UNKNOWN_MODEL_FAILURE`] only when
@@ -4706,6 +4784,17 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
         ),
+        crate::accounts::USAGE_LIMIT_CODE
+            if public_message == crate::accounts::KNOWN_LIMIT_MESSAGE =>
+        {
+            (
+                crate::accounts::KNOWN_LIMIT_MESSAGE,
+                &[
+                    "The turn starts by itself then.",
+                    "Or retry it to ask the provider now.",
+                ],
+            )
+        }
         // Another provider's plan (Antigravity's, say) has no accounts to move to.
         crate::accounts::USAGE_LIMIT_CODE
             if failure
@@ -4827,7 +4916,8 @@ async fn finalize_failed(
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
     let waits = Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
-    let mut drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    let mut drained_message =
+        drain_queued_best_effort(deps, session, record, Some(failure), false).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
     let cfg = deps.cfg().await;
@@ -4848,7 +4938,7 @@ async fn finalize_failed(
     if waits {
         crate::limit_wait::queue::hold(deps, &record.session_id).await;
     }
-    let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    let late = drain_queued_best_effort(deps, session, record, Some(failure), false).await;
     if late && (!drained_message || record.queue_next) {
         terminal = false;
         record.exchange_finished = false;
@@ -4907,7 +4997,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -4924,7 +5014,7 @@ async fn finalize_failed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -5300,7 +5390,7 @@ pub(crate) async fn finalize_cancelled(
         append_stopped_notice(session, record).await;
     }
     crate::held_queue::hold_at_end(deps, record).await;
-    let drained = drain_queued_best_effort(deps, session, record, None).await;
+    let drained = drain_queued_best_effort(deps, session, record, None, false).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
         deps,
@@ -5319,7 +5409,7 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript, and the same rule says whether it gets a turn.
-    let late = drain_queued_best_effort(deps, session, record, None).await;
+    let late = drain_queued_best_effort(deps, session, record, None, false).await;
     if (!record.continues && answers_next(deps, record).await) || (late && record.queue_next) {
         record.continues = true;
         record.queue_next = false;
@@ -5524,7 +5614,7 @@ pub(crate) async fn end_stopped_exchange(
         _ => "cancelled",
     };
     // A sub-agent was stopped, not this one: it may still carry on after its limit.
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
             .await;
     deps.events
@@ -5541,7 +5631,7 @@ pub(crate) async fn end_stopped_exchange(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
@@ -9342,6 +9432,29 @@ mod tests {
         );
     }
 
+    // Prevents: a missing sign-in that only the provider's own words tell.
+    #[test]
+    fn a_stored_failure_says_that_a_sign_in_is_missing() {
+        let stored = |code: Option<&str>| {
+            let error = ChatError {
+                code: code.map(Into::into),
+                message: "sign in".into(),
+                detail: None,
+                kind: Some(ErrorKind::AuthExpired),
+                retryable: None,
+                error_details: None,
+            };
+            let stored = super::llm_failure_info(Some(&error), None, None, None).stored();
+            (
+                stored.code,
+                stored.details.map(|details| details.signed_out),
+            )
+        };
+        let own = Some("invalid_api_key");
+        assert_eq!(stored(own), ("invalid_api_key".into(), Some(true)));
+        assert_eq!(stored(None), ("llm.auth_expired".into(), None));
+    }
+
     #[test]
     fn a_stored_failure_keeps_the_code_and_whether_a_retry_may_succeed() {
         let error = ChatError {
@@ -9561,6 +9674,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at: 0,
             hold_on_restart: false,
             held: false,
@@ -9591,6 +9705,49 @@ mod tests {
             record.options.metadata.unwrap()[VOICE_KEY],
             serde_json::json!({ "entry_id": "e_said", "heard": "The wait doubles" })
         );
+    }
+
+    // Prevents: a person's message held with the news it joins, and a schedule's sent
+    // into a limit that is known.
+    #[test]
+    fn only_what_somebody_wrote_asks_for_the_turn_now() {
+        for (written_at, carry_on, expected) in [
+            (Some(5), false, true),
+            (Some(5), true, false),
+            (None, false, false),
+        ] {
+            let mut record = crate::types::turn::tests::record();
+            let row = crate::state::QueuedMessage {
+                written_at,
+                carry_on,
+                ..queued(AgentMessage::user_text("And now?"))
+            };
+            super::note_delivered(&mut record, &[row]);
+            assert_eq!(record.asked_now, expected, "{written_at:?}, {carry_on}");
+        }
+    }
+
+    // Prevents: a person's message after a Stop that carries on by itself, because one of
+    // a schedule waited before that Stop.
+    #[test]
+    fn only_what_came_after_a_stop_says_that_it_is_carried_on() {
+        for (stopped_at, written_at, expected) in [
+            (None, Some(5), true),
+            (None, None, true),
+            (Some(7), Some(5), false),
+            (Some(7), Some(9), true),
+        ] {
+            let mut record = crate::types::turn::tests::record();
+            record.stopped_at = stopped_at;
+            let row = crate::state::QueuedMessage {
+                written_at,
+                carry_on: true,
+                ..queued(AgentMessage::user_text("every morning"))
+            };
+            super::note_delivered(&mut record, &[row]);
+            let carried_on = record.options.carry_on;
+            assert_eq!(carried_on, expected, "{stopped_at:?}, {written_at:?}");
+        }
     }
 
     fn custom_notice(text: &str) -> AgentMessage {

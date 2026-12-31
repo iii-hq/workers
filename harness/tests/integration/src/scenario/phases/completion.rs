@@ -106,7 +106,7 @@ impl ScenarioRunner<'_> {
                         services.probe(),
                         std::slice::from_ref(&self.session_id),
                         action.after_turns,
-                        action.after_turns,
+                        action.after_turns + action.after_parked.unwrap_or_default(),
                         active.trace_generation,
                         None,
                         deadline,

@@ -322,12 +322,13 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
 /// A chat that waits for its usage limit says when it tries next, also where the provider
 /// named no time. Unreadable, the failure's own time counts.
 async fn until_its_limit(deps: &Deps, session_id: &str, last: Last) -> Last {
-    match crate::limit_wait::waiting(deps, session_id, &last.turn_id).await {
-        Ok(Some(wait)) => Last {
+    match crate::limit_wait::waiting(deps, session_id, &last.turn_id, TurnStatus::Failed).await {
+        Ok(Some(crate::limit_wait::WaitsFor::Limit(wait))) => Last {
             limit_until_ms: Some(wait.until_ms),
             ..last
         },
-        Ok(None) => last,
+        // A provider that is away, or a sign-in: the person may try it at once.
+        Ok(_) => last,
         Err(error) => {
             tracing::warn!(session_id, %error, "could not read whether the chat waits for its usage limit");
             last

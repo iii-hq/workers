@@ -171,6 +171,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::limits::always",
             "harness::retry",
             "harness::usage-limits::list",
+            "harness::usage-limits::check",
             "harness::usage-limits::carry-on",
             "harness::usage-limits::dont-wait",
             "harness::metrics::account-split",

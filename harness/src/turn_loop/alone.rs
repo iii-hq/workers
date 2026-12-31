@@ -82,11 +82,13 @@ pub(super) fn go_on<'a>(
                 record.continues = true;
                 record.owes_completion = false;
                 record.exchange_finished = false;
+                record.asked_now = false;
+                record.options.carry_on = row.carry_on;
                 if let Some(picks) = &row.picks {
                     picks.apply(&mut record.options);
                 }
                 crate::state::put_turn(&deps.iii, record, timeout).await?;
-                if drain_queued_best_effort(deps, &session, record, None).await {
+                if drain_queued_best_effort(deps, &session, record, None, true).await {
                     return reseed_after_finalize_drain(deps, record).await;
                 }
             }
