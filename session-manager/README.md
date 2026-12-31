@@ -442,13 +442,16 @@ Two adapters, selected by an `adapter` block (a `name` plus a nested
 - **`fs`** (default) — one append-only JSONL file per session under
   `data_dir` (`<encoded_session_id>.jsonl`): typed `meta` / `entry` /
   `leaf` records, replayed last-wins on startup, file removed on
-  session delete. This is the durable, single-instance setup. An append
-  is one `append` record (entry, leaf and metadata together) with a
-  `commit` marker per committed entry; a build from before these record
-  types skips them as malformed lines, so **do not roll back to an older
-  session-manager once this version has written to a `data_dir`**: the
-  entries appended since would not replay, and older metadata would
-  return without an error.
+  session delete. This is the durable, single-instance setup. Every 30
+  seconds, while it is connected to its engine, the worker looks for
+  files that hold 16 MiB or more of superseded records, and more of
+  them than live ones, and rewrites each with the live ones alone. An
+  append is one `append` record (entry, leaf and metadata together)
+  with a `commit` marker per committed entry; a build from before these
+  record types skips them as malformed lines, so **do not roll back to
+  an older session-manager once this version has written to a
+  `data_dir`**: the entries appended since would not replay, and older
+  metadata would return without an error.
 - **`bridge`** — this instance keeps all domain logic (idempotency,
   revisions, branching, locks) but stores through a **main** instance
   running its own session-manager (`adapter name: fs`) on another iii
@@ -529,6 +532,14 @@ invalid bridge `config` is still rejected at parse time, and at boot a
 misconfigured bridge is fatal (it never silently falls back to a local fs store).
 Switching `data_dir` or bridge `url` changes the backing storage immediately and
 does not migrate existing sessions.
+
+**One worker per `data_dir`.** Only one session-manager may use a folder at a
+time, and it takes no lock on it. Two of them do not see each other's writes,
+and each rewrites files: chats that the other one has open then fail to read
+until it restarts, and what it writes meanwhile can be lost. This includes a
+worker that still runs after its engine died: it rewrites no file by itself
+while it has no engine, but stop it before another one starts on the folder.
+To share chats between engines, use the `bridge` adapter.
 
 **Index cache.** The `fs` store keeps, per cached session, where each entry
 sits in its JSONL file and a short summary of it (parent, role, custom type),

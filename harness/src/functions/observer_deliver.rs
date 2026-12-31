@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
-use crate::clients::engine::{SESSION_STAMP, session_stamp};
+use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
@@ -142,6 +142,7 @@ pub fn delivered(
                 session: envelope
                     .metadata
                     .as_ref()
+                    .filter(|metadata| metadata.get(CHECK_STAMP).is_none())
                     .and_then(|metadata| metadata.get(SESSION_STAMP))
                     .and_then(Value::as_str)
                     .map(str::to_string),
@@ -165,7 +166,9 @@ pub struct Origin {
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
-    /// The harness session the call was made for, from its call metadata.
+    /// The harness session the call was made for, from its call metadata. None
+    /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
+    /// to hear of.
     pub session: Option<String>,
 }
 
@@ -447,10 +450,10 @@ async fn fire(
         ));
     }
 
-    // A record that may no longer run (a spawn target, a provider source) must
-    // never dispatch: retire it on both sides and tell the owner why. The
-    // startup sweep mass-retires these; this is the race backstop for a
-    // delivery already in flight.
+    // A record that may no longer run (a spawn target, a source no agent
+    // observes) must never dispatch: retire it on both sides and tell the owner
+    // why. The startup sweep mass-retires these; this is the race backstop for
+    // a delivery already in flight.
     if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
         crate::bindings::gc::retire_binding(deps, &binding, why).await;
         return Ok(match why {
@@ -461,6 +464,11 @@ async fn fire(
             crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
                 "provider-source",
                 "a provider is not observable; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::PrivateStateSource => DeliverResult::stopped(
+                "private-state-source",
+                "a worker's private state is not observable; the binding was retired and its \
+                 owner notified",
             ),
         });
     }
@@ -709,7 +717,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
             "`{target}` is an internal harness function and cannot be a deferred call target"
         ));
     }
-    // A binding stored before this refusal existed must not fire either.
+    // A binding stored before one of these refusals existed must not fire either.
+    if crate::functions::observe::agents_never_call(target) {
+        return Err(format!(
+            "`{target}` is not available to agents, including through bindings"
+        ));
+    }
     if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -1923,7 +1936,21 @@ mod tests {
                 json!({ "id": "default-harness", "value": {} }),
             ),
             ("harness::projects::create", json!({ "name": "x" })),
+            (
+                "queue::replace",
+                json!({ "queue": "q", "message_id": "m1", "changes": [] }),
+            ),
             ("state::set", scope.clone()),
+            (
+                "session::append",
+                json!({ "session_id": "s_other", "message": {} }),
+            ),
+            ("session::set-meta", json!({ "session_id": "s_owner" })),
+            // Of an observer older than its refusal, too.
+            (
+                "cron::state::compare-and-set",
+                json!({ "scope": "cron_schedules", "key": "s", "value": {} }),
+            ),
             (
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
@@ -2206,6 +2233,12 @@ mod tests {
                 session: Some("s_a".into()),
             })
         );
+        // A check of its session's is told to nobody, as one without a stamp.
+        envelope["metadata"] = crate::clients::engine::check_stamp("s_a");
+        let (_, _, origin) = delivered(envelope.clone(), None);
+        let origin = origin.unwrap();
+        assert_eq!(origin.session, None);
+        assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
         let (_, _, origin) = delivered(envelope, None);
