@@ -9,6 +9,12 @@ const tap = async (host: Host, tag: string) => {
   await host.tick(20)
 }
 
+/** Files, in "Add to the message". */
+const choose = async (host: Host) => {
+  await tap(host, 'attach')
+  await tap(host, 'add-files')
+}
+
 /** A worker that joins the pieces as the real one does. */
 function worker() {
   const files = new Map<string, { at: number; whole: boolean }>()
@@ -47,7 +53,7 @@ describe('files', () => {
       { name: 'store.png', bytes: 'png', width: 40, height: 30, preview: 'data:image/png;base64,AA' },
       { name: 'plan.pdf', size: PIECE + 10 },
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(waiting(host)).toEqual(['3 B', '768 KB'])
     expect(asked).toMatchObject([
@@ -70,7 +76,7 @@ describe('files', () => {
       { name: 'store.png', bytes: 'png' },
       { name: 'plan.pdf', bytes: 'pdf' },
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     const cards = () =>
       host
@@ -89,7 +95,7 @@ describe('files', () => {
     const { host, did } = await general(calls)
     host.files.next([{ name: 'long.mov', size: 5 * PIECE }])
     host.files.pace = 1_000
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(2_100)
     expect(waiting(host)).toEqual(['40% of 3.8 MB'])
     await tap(host, 'send')
@@ -104,7 +110,7 @@ describe('files', () => {
     const { host } = await general(calls)
     host.files.next([{ name: 'plan.pdf', size: PIECE + 10 }])
     host.files.fail('connection_lost', { offset: PIECE, arrives: true })
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(3_000)
     // From the last piece that the app knows is there.
     expect(asked.map((p) => p.offset)).toEqual([0, PIECE, 0, PIECE])
@@ -125,7 +131,7 @@ describe('files', () => {
       { name: 'good.txt', bytes: 'good' },
       { name: 'none.txt', bytes: '' },
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(waiting(host)).toEqual(['A file has at most 25 MB.', '4 B', 'This is empty'])
     expect(host.prop('send', 'enabled')).toBe(false)
@@ -143,7 +149,7 @@ describe('files', () => {
     const { calls } = worker()
     const { host, w, did } = await general(calls)
     host.files.next([{ name: 'good.txt', bytes: 'good' }])
-    await tap(host, 'attach')
+    await choose(host)
     w.failing['message::send'] = 'You are not in this channel.'
     await tap(host, 'send')
     expect(host.toasts.at(-1)?.text).toBe('You are not in this channel.')
@@ -167,12 +173,12 @@ describe('files', () => {
       { name: 'folder', unreadable: true },
       ...Array.from({ length: 8 }, (_, i) => ({ name: `${i}.txt`, bytes: 'x' })),
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(host.toasts.at(-1)?.text).toBe('large.mov: It is larger than 1 KB. 1 more could not be taken.')
     expect(waiting(host)).toHaveLength(8)
     host.files.next(Array.from({ length: 3 }, (_, i) => ({ name: `more-${i}.txt`, bytes: 'x' })))
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(host.toasts.at(-1)?.text).toBe('A message has at most 10 files.')
     expect(waiting(host)).toHaveLength(10)
@@ -185,5 +191,6 @@ test.each([9, 10])('an app that can not choose files does not offer it: it draws
   const { host } = await open(w, {}, {}, {}, draws)
   await host.itemPress('conversations', 'general')
   await host.tick(20)
-  expect([host.prop('attach', 'visible'), host.prop('mention', 'visible')]).toEqual([false, undefined])
+  await tap(host, 'attach')
+  expect([host.findAll('add-files').length, host.findAll('make').length]).toEqual([0, 1])
 })

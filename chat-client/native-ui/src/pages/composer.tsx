@@ -22,27 +22,34 @@ import {
   Show,
   Spacer,
   Text,
-  TextField,
 } from '@iii-dev/native-ui'
+import { type Asking, ready as canAsk, choicesIn } from '../../../ui/src/ask'
 import { beginsCommand, commandLine, readCommand, saidIn } from '../../../ui/src/commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
 import { plain } from '../../../ui/src/plain'
+import { Adding } from '../add'
 import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say, silent } from '../api'
-import { allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
+import { allThere, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { Going, Offer, Tray, UnderTray } from '../field'
+import { AskCard, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
 import { askLeft, discards } from '../half-done'
+import { useHeld } from '../held'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
+import { hasHeads } from '../parts'
 import { Paused } from '../paused'
+import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
+import { useRecorder } from '../recorder'
 import { conversation, conversations, me, people, setOpen, status } from '../state'
+import { addedIn, change as changeAdded, dropThing, readKinds, takeAdded } from '../things'
+import { Speaking } from '../voice'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
@@ -82,12 +89,12 @@ export function Composer(props: {
   /** What came of a command, or why it was not done: it stands there until something is written. */
   const [answer, setAnswer] = createSignal<{ words: string; wrong: boolean } | null>(null)
   const [formatting, setFormatting] = createSignal(false)
-  const [sheet, setSheet] = createSignal<'emoji' | 'later' | null>(null)
+  const [sheet, setSheet] = createSignal<'emoji' | 'later' | 'add' | null>(null)
   const text = () => (props.editing ? edited() : textIn(key))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
   // Of what was passed on only the note is one's own.
-  const ownWords = (m: Message) => (m.forward ? m.forward.note : m.text)
+  const ownWords = (m: Message) => (m.forward ? m.forward.note : m.said)
   let resumed = props.resumed
   createEffect((was: Message | null) => {
     const now = props.editing
@@ -178,6 +185,37 @@ export function Composer(props: {
     const from = word()?.start
     if (from !== undefined) change(text().slice(0, from) + choice.insert)
   }
+  /* what goes with the words */
+
+  const added = () => (props.editing ? { ask: null, things: [] } : addedIn(key))
+  createEffect(() => {
+    // Whether there is anything to choose from is asked before somebody looks for it.
+    if (status()?.can.things) void readKinds()
+  })
+  /** What there is to choose in the words, when they ask for it. */
+  const offered = createMemo(() =>
+    props.editing || added().ask || mayBeCommand() ? null : choicesIn(text(), namesOf(props.conversation.people)),
+  )
+  const makeIt = () => {
+    const ask = offered()
+    if (!ask) return
+    changeAdded(key, { ask })
+    change(withoutQuestion(text(), ask, props.conversation.people))
+  }
+  const isAdding = () => sheet() === 'add'
+  const Add = () => <Adding field={key} conversation={props.conversation} onDone={() => setSheet(null)} />
+  const recorder = useRecorder(props.conversation.id)
+  const held = useHeld(props.conversation.id, props.thread, props.onSent)
+  const first = () => (props.editing ? undefined : held.held()[0])
+  /** Into the field, where the person goes on with it. */
+  const changeHeld = async () => {
+    const one = first()
+    if (!one || !(await held.drop(one))) return
+    const begun = text().trimEnd()
+    change(begun ? `${begun}\n\n${one.text}` : one.text)
+    if (field) iii.ui.focus(field)
+  }
+
   const over = () => {
     const now = answer()
     if (now) return now.words
@@ -242,7 +280,7 @@ export function Composer(props: {
   }
 
   const isSealed = () => props.conversation.kind !== 'open' && !props.editing
-  const go = () => void send()
+  const go = () => void (recorder.on() ? sendSpoken() : send())
   let asking = false
   const send = async (asText = false) => {
     if (!ready() && !(asText && text().trim() && !busy() && left() >= 0)) return
@@ -270,7 +308,9 @@ export function Composer(props: {
       }
     }
     const took = editing ? null : takeFiles(key)
-    if (took && !words && took.files.length === 0) return
+    const { ask, things } = added()
+    if (took && !words && took.files.length === 0 && !ask && things.length === 0) return
+    const carried = editing ? null : takeAdded(key)
     setBusy(true)
     begun.clear()
     if (!editing) {
@@ -287,6 +327,8 @@ export function Composer(props: {
           thread: props.thread,
           text: words,
           ...(took?.files.length ? { files: took.files } : {}),
+          ...(ask ? { ask: { ...ask, question: ask.question.trim(), options: ask.options.map((o) => o.trim()) } } : {}),
+          ...(things.length > 0 ? { things } : {}),
           ...(both ? { also: true } : {}),
         })
         props.onSent(message.id)
@@ -296,6 +338,7 @@ export function Composer(props: {
       // What the person wrote is not lost, and does not run over what they wrote since.
       if (!editing) {
         took?.back()
+        carried?.back()
         change(text() ? `${words}\n${text()}` : words)
         setAlso(both)
       }
@@ -303,6 +346,33 @@ export function Composer(props: {
       setBusy(false)
       // The others take a sign that comes right after the message for one about it: the next one goes in 2 s.
       told = Date.now() - 2000
+    }
+  }
+
+  /** A voice message goes by itself: what stands in the field stays there. Words go into the field. */
+  const sendSpoken = async () => {
+    const ended = await recorder.end()
+    if (!ended) return
+    if (!ended.voice) {
+      recorder.close()
+      if (ended.text) change([text().trimEnd(), ended.text].filter(Boolean).join(' '))
+      return
+    }
+    recorder.setBusy(true)
+    try {
+      const { message } = await call<{ message: Message }>('message::send', {
+        conversation: props.conversation.id,
+        thread: props.thread,
+        text: '',
+        voice: ended.voice,
+        ...(props.thread && also() ? { also: true } : {}),
+      })
+      recorder.close()
+      setAlso(false)
+      props.onSent(message.id)
+    } catch (error) {
+      recorder.setBusy(false)
+      recorder.setNote(say(error))
     }
   }
 
@@ -336,19 +406,33 @@ export function Composer(props: {
     change(`${text()}${/\S$/.test(text()) ? ' ' : ''}@`)
     if (field) iii.ui.focus(field)
   }
+  const hasMore = () => files().length > 0 || !!added().ask || added().things.length > 0
   /** Only words can wait: a file would be gone from here by then. */
-  const mayWait = () => text().trim() !== '' && !mayBeCommand() && files().length === 0
+  const mayWait = () => text().trim() !== '' && !mayBeCommand() && !hasMore()
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
   const files = () => (props.editing ? [] : filesIn(key))
   /** What makes the page's foot tall. The field grows with its words, nobody says when: every few letters may do it. */
   const stands = createMemo(() => {
-    const parts = [!!props.editing, !!waits(), !!over(), formatting(), files().length > 0].map(Number)
-    const offered = choices().length
+    const { ask, things } = added()
+    const parts = [
+      !!props.editing,
+      !!waits(),
+      !!over(),
+      formatting(),
+      files().length + things.length > 0,
+      !!offered(),
+      ask && canAsk(ask),
+      ask,
+      recorder.on(),
+      recorder.words().length > 0,
+      sheet() === 'add',
+    ].map((is) => Number(!!is))
+    const some = `${choices().length} ${first()?.id ?? ''}`
     const [letters, lines] = [text().length, text().split('\n').length]
     const isTall = letters > 50 || lines > 2
-    if (!isTall && !offered && !parts.some(Boolean)) return ''
-    return [...parts, offered, isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
+    if (!isTall && some === '0 ' && !parts.some(Boolean)) return ''
+    return [...parts, some, isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
   })
   createEffect(() => {
     const what = stands()
@@ -359,8 +443,9 @@ export function Composer(props: {
   })
   const ready = () =>
     !busy() &&
-    (text().trim() !== '' || !!props.editing?.forward || files().length > 0) &&
+    (text().trim() !== '' || !!props.editing?.forward || hasMore()) &&
     !files().some((f) => f.error) &&
+    (!added().ask || canAsk(added().ask as Asking)) &&
     left() >= 0 &&
     isWhole()
   props.onReady(go)
@@ -400,6 +485,23 @@ export function Composer(props: {
       <Show when={choices().length > 0}>
         <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
       </Show>
+      <Show when={first()}>
+        {(one) => (
+          <HeldTray
+            of={one()}
+            more={held.held().length - 1}
+            onSend={() => void held.send(one())}
+            onChange={() => void changeHeld()}
+            onDrop={() => void held.drop(one())}
+          />
+        )}
+      </Show>
+      {/* On a computer it stands over the button; the app has nothing that floats. On a phone it comes from below. */}
+      <Show when={isAdding() && hasHeads()}>
+        <Card testTag="adding" width={394} padding={7} alignSelf="start">
+          <Add />
+        </Card>
+      </Show>
       <Box>
         <Show when={isSealed() && me()}>{(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}</Show>
         <Column gap={0} width={-1}>
@@ -418,104 +520,150 @@ export function Composer(props: {
                 </Button>
               </Row>
             </Show>
-            <TextField
-              testTag={props.thread ? 'reply' : 'message'}
-              ref={(node) => {
-                field = node
-              }}
-              role="body"
-              lines={2}
-              placeholder={
-                props.thread
-                  ? 'Reply in the thread'
-                  : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
-              }
-              value={text()}
-              onChange={(typed) => change(goesOn(text(), typed))}
-            />
-            <Show when={files().length > 0}>
-              <Scroll testTag="attached" axis="horizontal" gap={8}>
-                <Index each={files()}>
-                  {(f) => <Going of={f()} width={props.fileWidth} onOut={() => takeOut(key, f().id)} />}
-                </Index>
-              </Scroll>
-            </Show>
-            <Show when={formatting() && choices().length === 0}>
-              <Scroll testTag="formatting" axis="horizontal" gap={8}>
-                <For each={MARKS}>
-                  {({ mark: which, label }) => (
-                    <Chip
-                      testTag={`mark-${which}`}
-                      text={label}
-                      selected={isOn(text(), which)}
-                      onPress={() => void mark(which)}
+            <Show
+              when={!recorder.on()}
+              fallback={
+                <Speaking
+                  of={recorder}
+                  send={
+                    <Button
+                      testTag="send-spoken"
+                      small
+                      width={BOX}
+                      height={BOX}
+                      a11yLabel={recorder.as() === 'voice' ? 'Send' : 'Put the words into the message'}
+                      icon="arrow-up"
+                      kind="primary"
+                      loading={recorder.busy()}
+                      onPress={() => void sendSpoken()}
                     />
-                  )}
-                </For>
-              </Scroll>
-            </Show>
-            <Row align="center">
-              <Show when={!props.editing}>
+                  }
+                />
+              }
+            >
+              <Show when={added().ask}>
+                {(ask) => (
+                  <AskCard
+                    of={ask()}
+                    onChange={(next) => changeAdded(key, { ask: next })}
+                    onOut={() => changeAdded(key, { ask: null })}
+                  />
+                )}
+              </Show>
+              <Words
+                testTag={props.thread ? 'reply' : 'message'}
+                ref={(node) => {
+                  field = node
+                }}
+                placeholder={
+                  props.thread
+                    ? 'Reply in the thread'
+                    : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
+                }
+                value={text()}
+                onChange={(typed) => change(goesOn(text(), typed))}
+              />
+              <Show when={offered()}>{(ask) => <MakeIt options={ask().options} onPress={makeIt} />}</Show>
+              <Show when={files().length + added().things.length > 0}>
+                <Scroll testTag="attached" axis="horizontal" gap={8}>
+                  <Index each={files()}>
+                    {(f) => <Going of={f()} width={props.fileWidth} onOut={() => takeOut(key, f().id)} />}
+                  </Index>
+                  <For each={added().things}>
+                    {(thing, at) => (
+                      <GoingThing of={thing} at={at()} width={props.fileWidth} onOut={() => dropThing(key, thing)} />
+                    )}
+                  </For>
+                </Scroll>
+              </Show>
+              <Show when={formatting() && choices().length === 0}>
+                <Scroll testTag="formatting" axis="horizontal" gap={8}>
+                  <For each={MARKS}>
+                    {({ mark: which, label }) => (
+                      <Chip
+                        testTag={`mark-${which}`}
+                        text={label}
+                        selected={isOn(text(), which)}
+                        onPress={() => void mark(which)}
+                      />
+                    )}
+                  </For>
+                </Scroll>
+              </Show>
+              <Row align="center">
+                <Show when={!props.editing}>
+                  <Button
+                    testTag="attach"
+                    small
+                    kind={isAdding() ? 'primary' : 'outline'}
+                    icon={isAdding() ? 'x' : 'plus'}
+                    a11yLabel="Add to the message"
+                    width={BOX}
+                    height={BOX}
+                    onPress={() => {
+                      if (!isAdding()) void readKinds()
+                      setSheet(isAdding() ? null : 'add')
+                    }}
+                  />
+                </Show>
+                <IconButton
+                  testTag="format"
+                  icon="case-sensitive"
+                  label="Formatting"
+                  size={TOOL}
+                  active={formatting()}
+                  onPress={() => setFormatting((on) => !on)}
+                />
+                <IconButton
+                  testTag="add-emoji"
+                  icon="heart"
+                  label="Emoji"
+                  size={TOOL}
+                  onPress={() => setSheet('emoji')}
+                />
+                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
+                <Show when={!props.editing && status()?.can.voice}>
+                  <IconButton
+                    testTag="speak"
+                    icon="mic"
+                    label="Record a voice message"
+                    size={TOOL}
+                    onPress={() => void recorder.begin()}
+                  />
+                </Show>
+                <Text
+                  testTag="left"
+                  visible={left() < MAX_TEXT / 5}
+                  role="small"
+                  tone={left() < 0 ? 'danger' : 'muted'}
+                  weight={1}
+                  maxLines={1}
+                  text={`${left()} left`}
+                />
+                <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
+                <Show when={!props.editing}>
+                  <IconButton
+                    testTag="wait"
+                    icon="chevron-up"
+                    label="Send later"
+                    size={TOOL}
+                    enabled={mayWait()}
+                    onPress={() => setSheet('later')}
+                  />
+                </Show>
                 <Button
-                  testTag="attach"
-                  visible={canAttach()}
+                  testTag={props.thread ? 'send-reply' : 'send'}
                   small
-                  kind="outline"
-                  icon="plus"
-                  a11yLabel="Photos and files"
                   width={BOX}
                   height={BOX}
-                  onPress={() => void attach(key, props.conversation.id)}
+                  a11yLabel={props.editing ? 'Save' : 'Send'}
+                  icon={props.editing ? 'check' : 'arrow-up'}
+                  kind={ready() ? 'primary' : 'outline'}
+                  enabled={ready()}
+                  onPress={() => void send()}
                 />
-              </Show>
-              <IconButton
-                testTag="format"
-                icon="case-sensitive"
-                label="Formatting"
-                size={TOOL}
-                active={formatting()}
-                onPress={() => setFormatting((on) => !on)}
-              />
-              <IconButton
-                testTag="add-emoji"
-                icon="heart"
-                label="Emoji"
-                size={TOOL}
-                onPress={() => setSheet('emoji')}
-              />
-              <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={TOOL} onPress={mention} />
-              <Text
-                testTag="left"
-                visible={left() < MAX_TEXT / 5}
-                role="small"
-                tone={left() < 0 ? 'danger' : 'muted'}
-                weight={1}
-                maxLines={1}
-                text={`${left()} left`}
-              />
-              <Spacer visible={left() >= MAX_TEXT / 5} weight={1} />
-              <Show when={!props.editing}>
-                <IconButton
-                  testTag="wait"
-                  icon="chevron-up"
-                  label="Send later"
-                  size={TOOL}
-                  enabled={mayWait()}
-                  onPress={() => setSheet('later')}
-                />
-              </Show>
-              <Button
-                testTag={props.thread ? 'send-reply' : 'send'}
-                small
-                width={BOX}
-                height={BOX}
-                a11yLabel={props.editing ? 'Save' : 'Send'}
-                icon={props.editing ? 'check' : 'arrow-up'}
-                kind={ready() ? 'primary' : 'outline'}
-                enabled={ready()}
-                onPress={() => void send()}
-              />
-            </Row>
+              </Row>
+            </Show>
           </Card>
         </Column>
       </Box>
@@ -542,6 +690,11 @@ export function Composer(props: {
         }}
         onDismiss={() => setSheet(null)}
       />
+      <Sheet testTag="add" open={isAdding() && !hasHeads()} title="Add to the message" onDismiss={() => setSheet(null)}>
+        <Show when={isAdding() && !hasHeads()}>
+          <Add />
+        </Show>
+      </Sheet>
       <Sheet testTag="send-later" open={sheet() === 'later'} title="Send later" onDismiss={() => setSheet(null)}>
         <Show when={sheet() === 'later'}>
           <Column gap={12}>

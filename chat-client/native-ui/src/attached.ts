@@ -3,7 +3,8 @@
  * it by the id that it has there. The app sends them: nothing of what is in them comes here.
  */
 import { createSignal, iii, type PickedFile } from '@iii-dev/native-ui'
-import { act, isError, say } from './api'
+import type { Message, ThingItem } from './api'
+import { act, call, isError, say } from './api'
 import { size } from './rows'
 import { status } from './state'
 import { newId } from './uuid'
@@ -92,6 +93,33 @@ function send(key: string, conversation: string, file: PickedFile) {
       change(key, id, { file: added.file.id })
     } catch (error) {
       if (!isError(error, 'cancelled')) change(key, id, { error: say(error) })
+    }
+  }
+  going.set(id, go())
+}
+
+let stored = 0
+/** An object of Storage: the worker makes it a file of this conversation by itself. */
+export function attachStored(key: string, conversation: string, item: ThingItem) {
+  if (filesIn(key).length >= MOST) {
+    iii.ui.toast(WHY.too_many, 'error')
+    return
+  }
+  // The app counts its own from 1 up.
+  stored -= 1
+  const id = stored
+  put(key, [...filesIn(key), { id, name: item.title, mime: '', size: 0, part: 0, file: null, error: null }])
+  const go = async () => {
+    try {
+      const {
+        id: file,
+        name,
+        mime,
+        size,
+      } = await call<Message['files'][number]>('thing::file', { conversation, id: item.id }, 120_000)
+      change(key, id, { file, name, mime, size })
+    } catch (error) {
+      change(key, id, { error: say(error) })
     }
   }
   going.set(id, go())
