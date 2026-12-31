@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 /**
- * Holds `chosenSelector` to the parts: a style finds the chosen one of any
- * part with it, however that part says "chosen".
+ * Holds `chosenSelector` to the shared parts: a style finds the chosen one
+ * with it, however the part says "chosen".
  */
 import { chosenSelector } from '@iii-dev/console-ui/part-names'
 import { act, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
+import { Checkbox } from '@/components/shadcn/checkbox'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -16,17 +17,20 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
 } from '@/components/shadcn/select'
+import { Switch } from '@/components/shadcn/switch'
 import {
   Tabs as FilledTabs,
   TabsList as FilledTabsList,
   TabsTrigger as FilledTabsTrigger,
 } from '@/components/shadcn/tabs'
+import { Toggle } from '@/components/shadcn/toggle'
 import { Chip } from '@/components/ui/Chip'
 import { List, ListItem } from '@/components/ui/List'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
@@ -139,10 +143,34 @@ const parts: Record<string, ReactElement> = {
       </SelectContent>
     </Select>
   ),
-  'sheet.item': (
+  'sheet.radio-item': (
     <SheetOptionList value="yes" onChange={none} options={options} />
   ),
-  // A navigation being searched: the arrow keys are on "no".
+  toggle: (
+    <>
+      <Toggle pressed>yes</Toggle>
+      <Toggle pressed={false}>no</Toggle>
+    </>
+  ),
+  radio: (
+    <RadioGroup value="yes">
+      <RadioGroupItem value="yes" aria-label="yes" />
+      <RadioGroupItem value="no" aria-label="no" />
+    </RadioGroup>
+  ),
+  checkbox: (
+    <>
+      <Checkbox checked aria-label="yes" />
+      <Checkbox checked={false} aria-label="no" />
+    </>
+  ),
+  switch: (
+    <>
+      <Switch checked aria-label="yes" />
+      <Switch checked={false} aria-label="no" />
+    </>
+  ),
+  // As the settings, the engines and the workers write it. A navigation being searched: the arrow keys are on "no".
   'nav.item': (
     <div role="listbox" tabIndex={-1}>
       <div
@@ -172,7 +200,9 @@ describe('chosenSelector', () => {
       await render(element)
       const part = `[data-iii-part="${name.split(',')[0]}"]`
       const text = (selector: string) =>
-        [...document.querySelectorAll(selector)].map((el) => el.textContent)
+        [...document.querySelectorAll(selector)].map(
+          (el) => el.getAttribute('aria-label') ?? el.textContent,
+        )
       expect(text(part)).toEqual(['yes', 'no'])
       expect(text(`${part}${chosenSelector}`)).toEqual(['yes'])
     })

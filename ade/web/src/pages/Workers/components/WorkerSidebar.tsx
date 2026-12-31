@@ -273,11 +273,11 @@ export function WorkerSidebar({
                     data-active={selection === PROJECT || undefined}
                     className={ROW}
                   >
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground group-data-active/row:bg-surface-active">
                       <Layers className="size-4" aria-hidden />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium leading-5">
+                      <span className="block truncate text-body font-medium leading-5 group-data-active/row:[font-weight:var(--selected-weight,var(--font-weight-medium))]">
                         Project
                       </span>
                       <span className="block truncate text-xs leading-4 text-muted-foreground">
@@ -419,7 +419,7 @@ const Row = React.forwardRef<
         />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-body font-medium leading-5">
+        <span className="block truncate text-body font-medium leading-5 group-data-active/row:[font-weight:var(--selected-weight,var(--font-weight-medium))]">
           <Highlight text={item.name} ranges={nameRanges} />
         </span>
         <span

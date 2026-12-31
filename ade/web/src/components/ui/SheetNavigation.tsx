@@ -239,7 +239,7 @@ export function SheetOptionList<Value extends string>({
         return (
           <label
             key={option.value}
-            {...part('sheet.item')}
+            {...part('sheet.radio-item')}
             data-selected={selected || undefined}
             className={cn(
               'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base ink-row-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50 data-selected:[--row-ink:var(--selected-ink)] data-selected:[--row-weight:var(--selected-weight)]',

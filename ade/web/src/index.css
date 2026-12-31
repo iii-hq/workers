@@ -345,8 +345,8 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
-  /* The line between two rows of a table or a settings list, and between two
-     groups of a menu: `transparent` leaves the space to separate them. */
+  /* The line between two rows of a table, a settings list or a phone sheet,
+     and between two groups of a menu: `transparent` leaves the space to separate them. */
   --color-row-line: var(--border);
 
   /* ── The chosen one ───────────────────────────────────────────────────

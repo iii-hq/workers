@@ -522,7 +522,7 @@ function SelectSheetPanel<T extends string>({
     return (
       <label
         key={option.value}
-        {...part('sheet.item')}
+        {...part('sheet.radio-item')}
         data-selected={selected || undefined}
         onClick={(event) => {
           if (!selected || disabled || option.disabled) return
@@ -583,7 +583,7 @@ function SelectSheetPanel<T extends string>({
         {groups.map((group) => (
           <fieldset key={group.label} disabled={disabled}>
             <legend
-              {...part('select.label')}
+              {...part('sheet.label')}
               className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint"
             >
               {group.label}
