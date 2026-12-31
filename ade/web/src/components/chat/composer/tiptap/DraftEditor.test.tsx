@@ -3,6 +3,7 @@
 // Changed for ADE.
 
 import { Slice } from '@tiptap/pm/model'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -435,6 +436,38 @@ it.each([
   const [chip] = onCopy.mock.lastCall![1]
   expect(copied).toBe(text)
   expect(copied.slice(chip.offset)).toMatch(new RegExp(`^${word}`))
+})
+
+// Prevents: a file that is gone without a word, since a letter takes the place
+// of the chip that was pressed.
+it.each([
+  ['a letter', { key: 'p' }],
+  ["a phone's keyboard", { key: 'Unidentified', keyCode: 229 }],
+])('writes behind a chip that was pressed, with %s', async (_, init) => {
+  await open('check  now', [{ ...file('a'), offset: 6 }])
+  const { view } = ref.current?.editor() ?? {}
+  if (!view) throw Error('no editor')
+  let at = -1
+  view.state.doc.descendants((node, pos) => {
+    if (node.attrs.id === 'a') at = pos
+  })
+  const press = (key: KeyboardEventInit) =>
+    act(async () => {
+      view.dispatch(
+        view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)),
+      )
+      view.dom.dispatchEvent(
+        new KeyboardEvent('keydown', { ...key, bubbles: true }),
+      )
+    })
+  await press(init)
+  expect(view.state.selection).toBeInstanceOf(TextSelection)
+  await type('please')
+  expect(saved()).toBe('check please now')
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+  // A key that takes it out still does.
+  await press({ key: 'Shift' })
+  expect(view.state.selection).toBeInstanceOf(NodeSelection)
 })
 
 it('breaks the line on every Enter that does not send', async () => {
