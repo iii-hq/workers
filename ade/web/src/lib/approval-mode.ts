@@ -205,13 +205,18 @@ export async function changeAllowlist(
   change: () => Promise<ApprovalSettings>,
 ): Promise<void> {
   const chat = chatOf(sessionId)
-  show(chat, { settings: shown(chat.state.settings) })
+  const before = chat.state.settings
+  show(chat, { settings: shown(before) })
   const mine = chat.last + 1
   try {
     await enqueue(sessionId, change)
   } catch (err) {
     console.error('[approval-mode] the allowlist was not changed', err)
-    if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    if (chat.last === mine) {
+      // Not only after the read: the gate may be away for that as well.
+      show(chat, { settings: before })
+      void readApprovalMode(sessionId).catch(() => {})
+    }
     throw err
   }
 }
