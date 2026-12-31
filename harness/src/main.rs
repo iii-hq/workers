@@ -244,6 +244,14 @@ async fn main() -> Result<()> {
         tokio::spawn(async move { harness::ask_store::heal_answered_at_boot(&deps).await });
     }
 
+    // Goals of chats that ran when the last harness ended: paused, and the
+    // chat says so. Non-blocking: until this is through, no turn's end goes on
+    // with one of them either.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::goal::recover_at_boot(&deps).await });
+    }
+
     // Background GC of durable bindings orphaned across restarts (their owner
     // session may have been deleted while this harness was down), the replay
     // that re-creates every surviving binding's observer, then the binding

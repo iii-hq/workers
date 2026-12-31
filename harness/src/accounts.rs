@@ -938,6 +938,11 @@ pub struct RetryRequest {
     /// again when the retried turn ends (chat-ux W3.6). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to_parent: Option<bool>,
+    /// The chat's goal paused because this turn failed: let it go on with the
+    /// retried one. Only for a person's own press on "Try again"; from anybody
+    /// else it does nothing, and the goal stays paused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_goal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -981,20 +986,26 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// the failed turn left partial output), seeded with the failed turn's
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
+    // Before anything is awaited: a Stop pressed after it comes later.
+    let caller = iii_sdk::current_invocation();
+    let resumes = req.resume_goal && crate::functions::send::is_from_a_client(caller.as_ref());
+    let resume_goal = resumes.then(|| deps.cancels.tick(None));
     // Asking the harnesses what they are can take seconds. Before the lock, so
     // the look-up under it is answered from memory; it also says what is wrong.
     let _ = crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await;
     // The turn's first step takes the same lock: the nudge lands before it reads.
     let _guard = deps.locks.guard(&req.session_id).await;
-    retry_locked(deps, &req, crate::limit_wait::Trier::Person).await
+    retry_locked(deps, &req, crate::limit_wait::Trier::Person, resume_goal).await
 }
 
 /// [`retry`] under the session lock its caller holds, for whoever starts it:
 /// a chat whose wait for its usage limit is over starts the same way.
+/// `resume_goal`: when a person asked for the goal to go on with it.
 pub(crate) async fn retry_locked(
     deps: &Deps,
     req: &RetryRequest,
     by: crate::limit_wait::Trier,
+    resume_goal: Option<i64>,
 ) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
     // Another harness's session: its worker continues the conversation
@@ -1024,6 +1035,9 @@ pub(crate) async fn retry_locked(
     });
     let report = req.report_to_parent != Some(false);
     let turn_id = run_on(deps, &failed, options, None, report, nudge, by).await?;
+    if let Some(asked_at) = resume_goal {
+        crate::goal::after_retry(deps, session_id, &failed.turn_id, asked_at).await;
+    }
     Ok(RetryResponse { turn_id })
 }
 

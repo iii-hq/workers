@@ -551,6 +551,158 @@
         ],
         "type": "object"
       },
+      "GoalCheck": {
+        "description": "What the last check said.",
+        "properties": {
+          "at": {
+            "description": "When, in unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "met": {
+            "description": "`null`: the model couldn't tell. Only `true` means met.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "What shows that the goal is met, or what is missing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "GoalStatus": {
+        "description": "Where a goal stands. `ended` is only ever an answer: the record of an ended goal is gone, and so is its metadata key.",
+        "enum": [
+          "active",
+          "waiting",
+          "paused",
+          "met",
+          "ended"
+        ],
+        "type": "string"
+      },
+      "GoalView": {
+        "description": "A chat's goal, for clients: the session metadata key `goal`.",
+        "properties": {
+          "checks": {
+            "description": "Checks a model answered.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "What the checks cost, as far as their providers say.",
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_check": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GoalCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last check a model answered."
+          },
+          "max_turns": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The same in one plain sentence, also when it is met. Absent while it runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_id": {
+            "description": "The entry id of the message that set it, also while that waits in the queue, where its text is the objective alone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "objective": {
+            "description": "What to reach, in the person's words. A long one is cut.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The chat the goal runs in. A fork copies the metadata: a key that names another chat is no goal of this one.",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/definitions/GoalStatus"
+          },
+          "turn": {
+            "description": "The turn it is at, from 1.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GoalWhy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it waits, is paused or ended. Absent while it runs and once met."
+          }
+        },
+        "required": [
+          "checks",
+          "cost_usd",
+          "id",
+          "max_turns",
+          "objective",
+          "session_id",
+          "started_at",
+          "status",
+          "turn"
+        ],
+        "type": "object"
+      },
+      "GoalWhy": {
+        "description": "Why a goal waits, is paused or ended.",
+        "enum": [
+          "question",
+          "permission",
+          "person",
+          "turn_limit",
+          "same_reason",
+          "check_failed",
+          "budget",
+          "usage_limit",
+          "turn_failed",
+          "not_started",
+          "messages_wait",
+          "restart",
+          "stopped",
+          "cleared",
+          "fresh_session"
+        ],
+        "type": "string"
+      },
       "ResolvedReasoning": {
         "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
         "properties": {
@@ -623,6 +775,17 @@
           "boolean",
           "null"
         ]
+      },
+      "goal": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/GoalView"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Set when the message was the `/goal` command: the chat's goal as it stands now, `ended` when this message cleared it."
       },
       "merged": {
         "description": "True when folded into an in-flight turn (steering).",

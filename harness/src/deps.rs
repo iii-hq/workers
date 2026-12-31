@@ -92,6 +92,8 @@ pub struct Deps {
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// What this process knows about the chats' goals; see [`crate::goal`].
+    pub goals: crate::goal::Goals,
     /// Which sessions are side chats that consult another harness's
     /// conversation, as read so far; see [`crate::side_chat::consult`].
     pub consults: crate::side_chat::consult::Consults,
@@ -147,6 +149,7 @@ impl Deps {
             limit_waits: crate::limit_wait::LimitWaits::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            goals: crate::goal::Goals::default(),
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
         }

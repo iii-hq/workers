@@ -767,8 +767,9 @@ async fn a_wait_that_is_over_stays_over_when_its_write_got_no_answer() {
     let retry = crate::accounts::RetryRequest {
         session_id: "s1".into(),
         report_to_parent: None,
+        resume_goal: false,
     };
-    crate::accounts::retry_locked(&stack.deps, &retry, Trier::Harness)
+    crate::accounts::retry_locked(&stack.deps, &retry, Trier::Harness, None)
         .await
         .unwrap();
     // While it tries, somebody says not to wait.

@@ -788,6 +788,8 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                     "harness::send ask: {error}"
                 )));
             }
+        } else {
+            crate::goal::goes_on(deps, &entry.session_id);
         }
     }
     Ok(exists)
@@ -862,6 +864,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    crate::goal::unanswered(deps, &next.session_id);
     crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
     Ok(next)
 }
@@ -1250,6 +1253,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
+    crate::goal::unanswered(deps, &req.session_id);
     // Its look may have met the lock that was held just now.
     deps.limit_waits.look_again();
     crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
@@ -1538,6 +1542,9 @@ pub async fn settle_by_message(
         })
         .await?;
         settled.extend(closed);
+    }
+    if !settled.is_empty() {
+        crate::goal::unanswered(deps, session_id);
     }
     Ok(settled)
 }

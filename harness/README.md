@@ -280,6 +280,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
   - shell::exec
   - web::fetch
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
+goal_max_turns: 25                # turns a `/goal` runs before it asks you; a resume gives it as many again
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 limits:                          # what a chat does at its provider's usage limit (harness::chat-settings::set changes it)
@@ -3361,6 +3362,81 @@ Refused with `clear_refused { reason, session_id }`, with nothing written:
 - `release_failed`: it did not let go.
 - `not_clearable`: a read-only or a sub-agent's chat, or a harness without the
   capability.
+
+### An agent that goes on until a goal is met (`/goal`)
+
+A message that starts with `/goal`, in any case, is a command:
+
+| Message | What it does |
+|---|---|
+| `/goal <what to reach>` | Sets the goal, or replaces it. The text goes to the agent as the person's message, and its turn is the goal's first. |
+| `/goal` | Shows it. |
+| `/goal pause` | A running turn ends as usual, and no other follows. |
+| `/goal resume` | Goes on. After its last turn it gets 25 more. |
+| `/goal clear` | Ends it. |
+
+The command is read from the message's first text; further texts, such as lines
+out of a file, go to the agent and are no part of the goal. With a file attached
+it is an ordinary message, and so is `/goals` or a `/goal` behind other words.
+`harness::send` answers with `goal`, the goal as it stands.
+
+Sent while a turn runs, the message waits in the queue as the objective alone,
+under the goal's `message_id`. Taking it back (`harness::unqueue`) or editing it
+there (`harness::edit_queued`) ends the goal.
+
+After a turn that completed, and that no waiting message and no observer
+continues, `router::goal-check` reads the end of the agent's last reply, at most 8,000
+characters. When it says the goal is met, the chat
+says so with the model's reason. When it is not, or the model can't tell, the
+next turn starts with a user message whose origin is
+`{ goal: { id, turn, max_turns } }`: what the check found missing, and to go on.
+All of this runs beside the turn and never delays its completion event. Exactly
+one turn follows another: it starts under the session's lock, and only while
+the goal's record still names the turn before it. A message the person sends
+meanwhile goes first. What a check cost is added to the conversation's usage.
+
+The goal waits (`waiting`) for an open question or permission, which costs no
+turn. It waits too when the check says that the agent asks the person something
+in its reply (`asks`): the goal goes on with what the person writes next. A turn
+that somebody else starts meanwhile leaves it waiting. It pauses (`paused`) and
+says why, in the chat and in `why`:
+
+| `why` | |
+|---|---|
+| `person` | `/goal pause` |
+| `question` | The question it waited for was dismissed or withdrawn. |
+| `turn_limit` | `goal_max_turns` (`harness-chat`) turns, 25 by default, or as many more after a resume. The last turn is still checked. |
+| `same_reason` | Three checks in a row found the same missing: at least three quarters of their words are the same, and so are all numbers and names out of the code. |
+| `check_failed` | Two checks of a turn in a row got no answer. |
+| `usage_limit`, `budget`, `turn_failed` | The turn failed, or was cancelled without a stop. A chat that carries on by itself once its limit is back does so without the goal: that waits for the person's resume. |
+| `messages_wait`, `not_started` | The next turn could not start. |
+| `restart` | The harness started again. With more than one harness on an engine, a new one pauses the goals of the others too. |
+
+`harness::stop` ends the goal for good, also while a check runs, and so does
+`/clear`. A goal set behind a `/clear` that waits in the queue is for the fresh
+session, and stays; no turn before its message is checked. A stop that names a
+turn which ended just before reaches the one the goal went on with.
+`harness::retry { resume_goal: true }`, from a person's client, lets a goal go
+on that paused because the turn failed.
+
+The session metadata key `goal` is a copy for clients: `{ id, session_id,
+objective, message_id?, status, turn, max_turns, started_at, checks, cost_usd,
+last_check? { met, reason, at }, why?, message? }`, `status` one of `active`,
+`waiting`, `paused`, `met`. It is gone when the goal ended. A fork copies the
+metadata, so compare `session_id` with the chat's. Each change of the state is a `notice`
+entry with `reason: "goal"`. The record itself is `harness_goal/<session_id>`,
+in a private scope that no public state call reaches.
+
+Refused with `goal_refused { reason, session_id }`, with nothing written:
+
+- `not_a_person`: the message came from an agent, an observer, a schedule or
+  another worker, not straight from the person's client.
+- `no_goal`: there is none to show, pause, resume or clear.
+- `open_card`: a question waits for the person, and a new goal would pass it.
+- `read_only`, `sub_agent`, `side_chat`: the chat can't have one.
+- `not_supported`: another harness runs the chat and its agent lists commands,
+  but no `goal`. An agent with a `/goal` of its own, such as Claude Code, gets
+  the message as before; `capabilities.goal` is iii's alone.
 
 ### Switching a chat's harness
 

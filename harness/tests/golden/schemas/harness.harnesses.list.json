@@ -51,6 +51,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "goal": {
+            "default": false,
+            "description": "The `/goal` command: the agent goes on by itself until a model says the goal is met. Only iii's own loop has it. An agent with a `/goal` of its own gets the command as its turn's message.",
+            "type": "boolean"
+          },
           "instructions": {
             "default": false,
             "description": "A send's `options.system_prompt` reaches its agent beside the agent's own system prompt, as the turn's `instructions` (chat-harnesses H47), and stays with the conversation. Without it the option is dropped.",

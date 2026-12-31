@@ -390,6 +390,7 @@ async fn a_press_during_the_work_counts_for_one_limit() {
     let again = RetryRequest {
         session_id: "s1".into(),
         report_to_parent: None,
+        resume_goal: false,
     };
     crate::accounts::retry(&stack.deps, again).await.unwrap();
     let press = CarryOnRequest {
@@ -1088,6 +1089,7 @@ async fn what_an_agent_says_of_its_failure_is_no_work() {
             let retry = RetryRequest {
                 session_id: "s1".into(),
                 report_to_parent: None,
+                resume_goal: false,
             };
             crate::accounts::retry(&stack.deps, retry).await.unwrap();
             let last = stack.record("s1").await;
@@ -1231,6 +1233,7 @@ async fn what_a_person_asks_for_starts_at_once_all_the_same() {
     let retry = RetryRequest {
         session_id: "s2".into(),
         report_to_parent: None,
+        resume_goal: false,
     };
     crate::accounts::retry(&stack.deps, retry).await.unwrap();
     let turns = stack.calls(TURN);

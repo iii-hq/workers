@@ -150,6 +150,14 @@ pub(crate) async fn begin(
         Some(target) => let_go(deps, session_id, target).await?,
         None => forget_known(deps, session_id).await?,
     }
+    // Before the line, so that a line never stands over a goal that goes on.
+    let ended = match target {
+        Some(_) => None,
+        None => {
+            let is_written = |id: &str| path.iter().any(|entry| entry.entry_id == id);
+            crate::goal::end_with_session(deps, session_id, is_written).await?
+        }
+    };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::context_snapshot::delete(&deps.iii, session_id, timeout).await {
         tracing::debug!(session_id, %error, "the old session's context size is still shown");
@@ -160,6 +168,9 @@ pub(crate) async fn begin(
         .await?;
     // An answer that met a usage limit stands above the line: nothing carries it on.
     forget_wait(deps, session_id, waited).await;
+    if let Some(goal) = ended {
+        crate::goal::say(deps, &goal).await;
+    }
     if let Err(error) = tell_what_goes_on(deps, session_id, &line_id).await {
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }

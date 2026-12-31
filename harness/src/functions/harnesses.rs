@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, clear, stop, switch_from, \
+     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, clear, goal, stop, switch_from, \
      switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
@@ -241,6 +241,11 @@ pub struct HarnessCapabilities {
     /// lets go of its agent session first (`<namespace>::harness::release`).
     #[serde(default)]
     pub clear: bool,
+    /// The `/goal` command: the agent goes on by itself until a model says the
+    /// goal is met. Only iii's own loop has it. An agent with a `/goal` of its
+    /// own gets the command as its turn's message.
+    #[serde(default)]
+    pub goal: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -423,6 +428,7 @@ pub fn iii_entry() -> HarnessEntry {
             attachment_mentions: true,
             compact: true,
             clear: true,
+            goal: true,
             stop: true,
             switch_from: false,
             switch_to: false,
@@ -582,7 +588,11 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         .map(|w| w.trim().to_string())
         .filter(|w| !w.is_empty())
         .unwrap_or_else(|| namespace.to_string());
-    let capabilities = description.capabilities;
+    // A goal is iii's own loop's: what an agent has by that name is its own.
+    let capabilities = HarnessCapabilities {
+        goal: false,
+        ..description.capabilities
+    };
     let mark = description
         .mark
         .as_ref()

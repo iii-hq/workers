@@ -414,8 +414,9 @@ async fn start(deps: &Deps, session_id: &str, turn_id: &str) -> Result<Look, Har
     let request = RetryRequest {
         session_id: session_id.to_string(),
         report_to_parent: None,
+        resume_goal: false,
     };
-    let started = Box::pin(retry_locked(deps, &request, Trier::Harness)).await;
+    let started = Box::pin(retry_locked(deps, &request, Trier::Harness, None)).await;
     let error = match started {
         Ok(started) => {
             // iii's loop says it at its first step, when its account is known.
