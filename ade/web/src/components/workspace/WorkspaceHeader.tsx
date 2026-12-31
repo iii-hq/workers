@@ -16,10 +16,13 @@ import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
-import { useBindingsFor, useHoverTitle } from '@/hooks/use-bindings-for'
+import {
+  useBindingsFor,
+  useHoverTitle,
+  useShortcutChord,
+} from '@/hooks/use-bindings-for'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
-import { shortcutChord } from '@/lib/keybindings/chord'
 import { requestShortcutsDialog } from '@/lib/shortcuts-request'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
@@ -75,6 +78,8 @@ export function WorkspaceHeader({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = useBindingsFor('palette.toggle')[0]
+  const sheetKeys = useShortcutChord('app.shortcuts')
+  const settingsKeys = useShortcutChord('app.settings')
   const paletteTitle = useHoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
 
@@ -255,7 +260,7 @@ export function WorkspaceHeader({
               }
             />
             <TooltipContent side="bottom">
-              Keyboard shortcuts<Kbd>{shortcutChord('app.shortcuts')}</Kbd>
+              Keyboard shortcuts<Kbd>{sheetKeys}</Kbd>
             </TooltipContent>
           </Tooltip>
           <Tooltip>
@@ -277,7 +282,7 @@ export function WorkspaceHeader({
               }
             />
             <TooltipContent side="bottom">
-              Settings<Kbd>{shortcutChord('app.settings')}</Kbd>
+              Settings<Kbd>{settingsKeys}</Kbd>
             </TooltipContent>
           </Tooltip>
         </div>

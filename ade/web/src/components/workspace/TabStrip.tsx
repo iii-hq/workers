@@ -33,7 +33,7 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { shortcutChord } from '@/lib/keybindings/chord'
+import { useShortcutChord } from '@/hooks/use-bindings-for'
 import { cn } from '@/lib/utils'
 import {
   CHAT_SCREEN,
@@ -227,6 +227,8 @@ export function TabStrip({
   onRename,
   onReorder,
 }: TabStripProps) {
+  const closeKeys = useShortcutChord('workspace.close')
+  const createKeys = useShortcutChord('workspace.create')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
     null,
@@ -709,7 +711,7 @@ export function TabStrip({
                       <TooltipContent side="bottom">
                         Close workspace
                         {tab.id === activeTabId ? (
-                          <Kbd>{shortcutChord('workspace.close')}</Kbd>
+                          <Kbd>{closeKeys}</Kbd>
                         ) : null}
                       </TooltipContent>
                     </Tooltip>
@@ -757,7 +759,7 @@ export function TabStrip({
             ? (createDisabledTitle ?? 'Tab limit reached')
             : 'New workspace'}
           {createDisabled ? null : (
-            <Kbd>{shortcutChord('workspace.create')}</Kbd>
+            <Kbd>{createKeys}</Kbd>
           )}
         </TooltipContent>
       </Tooltip>

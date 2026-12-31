@@ -126,7 +126,8 @@
   taken, belong to the browser or would only type a letter; backspace takes the keys away, the arrow
   puts the default back. It also lists what the open pages offer, those without keys too. They are
   kept in the ADE's configuration entry (`keybindings`), so every device with this engine has them
-  and the file can be edited by hand.
+  and the file can be edited by hand. What can't be read there is said in the sheet, and the default
+  stands.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

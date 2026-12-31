@@ -15,63 +15,75 @@
 import { useSyncExternalStore } from 'react'
 import { type Platform, parseSequence } from './bindings'
 
-type Keys = Partial<Record<Platform, readonly string[]>>
+type PerPlatform = Partial<Record<Platform, readonly string[]>>
+interface Keys extends PerPlatform {
+  /** What stands there and can't be read, as it is written. */
+  unread?: PerPlatform
+}
 export type OwnKeys = Readonly<Record<string, Keys>>
 
 const PLATFORMS: readonly Platform[] = ['mac', 'other']
 const NONE: OwnKeys = {}
 
-/** `undefined`: nothing that could be read, so the default stands. */
-function readList(value: unknown): readonly string[] | undefined {
-  const wanted = typeof value === 'string' ? [value] : value
-  if (!Array.isArray(wanted)) return undefined
-  const keys = wanted.filter(
-    (key): key is string => typeof key === 'string' && !!parseSequence(key),
-  )
-  return keys.length === 0 && wanted.length > 0 ? undefined : keys
-}
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** One entry as it stands in the file. */
+const isKeys = (value: unknown): value is string =>
+  typeof value === 'string' && !!parseSequence(value)
+
+/** As it is written, for whoever has to find it. */
+const written = (value: unknown) =>
+  typeof value === 'string' ? value : JSON.stringify(value)
+
+/** An entry with one value for every platform, or one for each. */
+const perPlatform = (value: unknown): Record<string, unknown> =>
+  isObject(value) ? value : { mac: value, other: value }
+
+/** One entry as it stands in the file. Where nothing in it can be read, the
+ *  default stands; what can't be is told in the shortcuts sheet. */
 export function readKeys(value: unknown): Keys {
-  const perPlatform =
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : { mac: value, other: value }
+  const entry = perPlatform(value)
+  const strangers = Object.entries(entry)
+    .filter(([name]) => !PLATFORMS.some((platform) => platform === name))
+    .map(([name, keys]) => `${name}: ${written(keys)}`)
   const keys: Keys = {}
   for (const platform of PLATFORMS) {
-    const list = readList(perPlatform[platform])
-    if (list) keys[platform] = list
+    const own = entry[platform]
+    const wanted = Array.isArray(own) ? own : own == null ? null : [own]
+    const read = wanted?.filter(isKeys)
+    if (read && (read.length > 0 || wanted?.length === 0)) keys[platform] = read
+    const unread = [
+      ...(wanted ?? []).filter((one) => !isKeys(one)).map(written),
+      ...strangers,
+    ]
+    if (unread.length > 0) keys.unread = { ...keys.unread, [platform]: unread }
   }
   return keys
 }
 
 export function readOwnKeys(value: unknown): OwnKeys {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return NONE
+  if (!isObject(value)) return NONE
   return Object.fromEntries(
     Object.entries(value).map(([id, keys]) => [id, readKeys(keys)]),
   )
 }
 
 /** The section of the file with other keys for one action on one platform;
- *  `null` puts the default back. `undefined`: nothing is left in it. */
+ *  `null` puts the default back. What it says for the other one stays as it is
+ *  written. `undefined`: nothing is left in the section. */
 export function withKeys(
   section: unknown,
   id: string,
   platform: Platform,
   keys: readonly string[] | null,
 ): Record<string, unknown> | undefined {
-  const all: Record<string, unknown> =
-    section && typeof section === 'object' && !Array.isArray(section)
-      ? { ...section }
-      : {}
-  const entry = readKeys(all[id])
-  if (keys) entry[platform] = keys
-  else delete entry[platform]
-  const written = Object.entries(entry).map(([on, list]) => [
-    on,
-    list?.length === 1 ? list[0] : list,
-  ])
-  if (written.length > 0) all[id] = Object.fromEntries(written)
+  const all: Record<string, unknown> = isObject(section) ? { ...section } : {}
+  const before = perPlatform(all[id])
+  const entry: Record<string, unknown> = {}
+  for (const on of PLATFORMS)
+    if (on !== platform && before[on] != null) entry[on] = before[on]
+  if (keys) entry[platform] = keys.length === 1 ? keys[0] : keys
+  if (Object.keys(entry).length > 0) all[id] = entry
   else delete all[id]
   return Object.keys(all).length > 0 ? all : undefined
 }

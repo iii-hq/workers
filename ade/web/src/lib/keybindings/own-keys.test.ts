@@ -35,6 +35,29 @@ it('leaves the default where the file says nothing it can read', () => {
   expect(ownKeysFor('c', 'other')).toEqual(['Alt+J'])
 })
 
+it('keeps what it can’t read, as it is written', () => {
+  const read = readOwnKeys({
+    a: 'Alt+',
+    b: { mac: ['Hyper+J', 5, 'Alt+J'], windows: 'Alt+K' },
+    c: 'Alt+J',
+    d: null,
+  })
+  expect(read.a).toEqual({ unread: { mac: ['Alt+'], other: ['Alt+'] } })
+  expect(read.b).toEqual({
+    mac: ['Alt+J'],
+    unread: {
+      mac: ['Hyper+J', '5', 'windows: Alt+K'],
+      other: ['windows: Alt+K'],
+    },
+  })
+  expect(read.c?.unread).toBeUndefined()
+  expect(read.d).toEqual({})
+  // The other platform's stays in the file until somebody mends it.
+  expect(withKeys({ a: 'Hyper+J' }, 'a', 'other', ['Alt+J'])).toEqual({
+    a: { mac: 'Hyper+J', other: 'Alt+J' },
+  })
+})
+
 it('writes one platform and keeps the rest of the section', () => {
   const section = { a: 'Alt+J', b: { mac: 'Cmd+J' }, unknown: 'Alt+U' }
   expect(withKeys(section, 'a', 'mac', ['Ctrl+J'])).toEqual({

@@ -221,4 +221,29 @@ describe('ShortcutsDialog', () => {
     expect(bindingsFor('workspace.create', 'mac')).toEqual(['Mod+J'])
     expect(bindingsFor('app.settings', 'mac')).toEqual(['Ctrl+,'])
   })
+
+  it('says what it can’t read, on the row or above them all', async () => {
+    config.value = {
+      keybindings: {
+        'workspace.create': ['Hyper+J', 'Alt+J'],
+        'app.settings': 'Alt+',
+        'chat.nobody': 7,
+      },
+    }
+    await render()
+    const row = (title: string) =>
+      labelled(`Change the keys: ${title}`)?.closest('li')?.textContent
+    expect(row('New workspace')).toContain('“Hyper+J”, which can’t be read')
+    expect(row('Open settings')).toContain('“Alt+”, which can’t be read')
+    expect(row('Close workspace')).not.toContain('can’t be read')
+    expect(document.body.textContent).toContain(
+      'chat.nobody: The settings have “7”',
+    )
+    // Put back, it is gone from the settings.
+    await act(async () =>
+      labelled('Put the default keys back: Open settings')?.click(),
+    )
+    await settle()
+    expect(row('Open settings')).not.toContain('can’t be read')
+  })
 })

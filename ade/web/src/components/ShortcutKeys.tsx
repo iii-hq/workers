@@ -18,11 +18,17 @@ interface ShortcutKeysProps {
   digitIndex?: boolean
   /** They are the person's own: the default can be put back. */
   own?: boolean
+  /** What the settings have for it that is no key. */
+  unread?: readonly string[]
   /** What the open pages offer, and by which keys. */
   pages?: readonly TakenKeys[]
   /** `null`: the default. Without it the keys are only shown. */
   onChange?: (id: string, keys: readonly string[] | null) => void
 }
+
+/** What can't be read in the settings, and how it has to be written. */
+export const unreadText = (unread: readonly string[]) =>
+  `The settings have ${unread.map((one) => `“${one}”`).join(', ')}, which can’t be read. Write keys as Alt+J or Mod+Shift+J.`
 
 /** The keys of one action. Press them to record others. */
 export function ShortcutKeys({
@@ -32,6 +38,7 @@ export function ShortcutKeys({
   platform,
   digitIndex,
   own = false,
+  unread = [],
   pages,
   onChange,
 }: ShortcutKeysProps) {
@@ -71,8 +78,19 @@ export function ShortcutKeys({
     ) : (
       <span className="text-xs text-muted-foreground">None</span>
     )
+  const notRead =
+    unread.length > 0 ? (
+      <span className="basis-full pb-1 text-right text-xs text-alert">
+        {unreadText(unread)}
+      </span>
+    ) : null
   if (!onChange)
-    return <span className="flex shrink-0 items-center gap-1.5">{keys}</span>
+    return (
+      <>
+        <span className="flex shrink-0 items-center gap-1.5">{keys}</span>
+        {notRead}
+      </>
+    )
 
   return (
     <>
@@ -143,7 +161,9 @@ export function ShortcutKeys({
         >
           {problem ?? 'Esc cancels, backspace takes them away'}
         </span>
-      ) : null}
+      ) : (
+        notRead
+      )}
     </>
   )
 }

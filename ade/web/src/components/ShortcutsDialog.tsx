@@ -27,7 +27,7 @@ import {
   resolveBindings,
 } from '@/lib/keybindings/registry'
 import { actionOf, usePageCommands } from '@/lib/page-commands'
-import { ShortcutKeys } from './ShortcutKeys'
+import { ShortcutKeys, unreadText } from './ShortcutKeys'
 
 /** Reading order, and a line under each heading saying where the keys
  *  work. A group the registry adds later lands at the end, undescribed. */
@@ -76,10 +76,11 @@ interface ShortcutRow {
   digitIndex?: boolean
   /** The palette's keys belong to its list, as the arrows do. */
   fixed?: boolean
+  /** Commands with one key are one row, as Archive and Unarchive are. */
+  commands?: string[]
 }
 
 interface PaneShortcut extends ShortcutRow {
-  /** Commands with one key are one row, as Archive and Unarchive are. */
   commands: string[]
 }
 
@@ -150,6 +151,22 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
       entries,
     })),
   ]
+  const unread = ({ id, commands = [id] }: ShortcutRow) => [
+    ...new Set(
+      commands.flatMap((command) => own[command]?.unread?.[platform] ?? []),
+    ),
+  ]
+  // A page that isn't open has no row, and a mistyped name never gets one.
+  const listed = new Set(
+    groups.flatMap(({ entries }) =>
+      entries.flatMap(({ id, commands = [id] }) => commands),
+    ),
+  )
+  const withoutRow = Object.entries(own).flatMap(([id, keys]) =>
+    listed.has(id) || !keys.unread?.[platform]
+      ? []
+      : [{ id, unread: keys.unread[platform] }],
+  )
   const opens = bindingsFor('app.shortcuts', platform)[0]
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -189,6 +206,11 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           tabIndex={0}
           className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
+          {withoutRow.map(({ id, unread }) => (
+            <p key={id} className="mb-4 px-0.5 text-xs text-alert">
+              {id}: {unreadText(unread)}
+            </p>
+          ))}
           <div className="grid gap-x-6 gap-y-6 @xl:grid-cols-2">
             {groups.map(({ group, detail, entries }) => (
               <section
@@ -224,7 +246,11 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                         bindings={entry.bindings}
                         platform={platform}
                         digitIndex={entry.digitIndex}
-                        own={own[entry.id]?.[platform] !== undefined}
+                        own={
+                          own[entry.id]?.[platform] !== undefined ||
+                          unread(entry).length > 0
+                        }
+                        unread={unread(entry)}
                         pages={offered}
                         onChange={entry.fixed || !save ? undefined : change}
                       />
