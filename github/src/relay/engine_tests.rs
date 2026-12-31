@@ -189,6 +189,9 @@ async fn on_an_engine_git_fetches_for_the_ide_worker_and_for_no_other() {
 
     // Stands in for the ide worker, which isn't running here.
     let ide = worker(&w.url, "ide");
+    // The engine gets to know a worker's name a moment after it has connected,
+    // and what is called before that comes from somebody without one.
+    w.until_there_is("ide", OPEN_ID).await;
     let opened = ask(&ide, OPEN_ID, open).await.unwrap();
     assert_eq!(
         opened["repository"],
@@ -219,6 +222,16 @@ async fn on_an_engine_the_ide_worker_clones_for_no_script_and_no_agent() {
     let args = ["--config", config.to_str().unwrap(), "--url", &w.url];
     let _ide = Running::start(&ide, &args, w.home.path(), "ide.log");
     w.until_there_is("ide", CLONE).await;
+    // The real one is who `only_ide` lets in, and nobody else here is.
+    let all = ask(&w.own, "engine::workers::list", json!({}))
+        .await
+        .unwrap();
+    let workers = all["workers"].as_array().unwrap().iter();
+    let let_in: Vec<_> = workers
+        .filter(|one| is_ide(&all, one["id"].as_str().unwrap(), DEFAULT))
+        .map(|one| &one["name"])
+        .collect();
+    assert_eq!(let_in, ["ide"]);
 
     let folder = w.home.path().join("web");
     let clone = json!({
