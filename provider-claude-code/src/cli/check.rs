@@ -1849,7 +1849,7 @@ struct Sources {
 /// The folders whose `.claude/settings.local.json` may be a conversation's:
 /// `cwd`, the root of its repository and, in a worktree, the main
 /// checkout's. Claude Code reads the last.
-fn local_folders(cwd: &Path) -> Vec<PathBuf> {
+pub(crate) fn local_folders(cwd: &Path) -> Vec<PathBuf> {
     let mut out = vec![cwd.to_path_buf()];
     let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) else {
         return out;
@@ -1860,15 +1860,20 @@ fn local_folders(cwd: &Path) -> Vec<PathBuf> {
         }
     };
     add(root.to_path_buf());
-    // A worktree's `.git` is a file: `gitdir: <main>/.git/worktrees/<name>`.
+    // A worktree's `.git` is a file: `gitdir: <main>/.git/worktrees/<name>`,
+    // from the worktree's root when it is relative (`worktree.useRelativePaths`).
     if let Ok(text) = std::fs::read_to_string(root.join(".git"))
-        && let Some(gitdir) = text.trim().strip_prefix("gitdir:")
-        && let Some(main) = Path::new(gitdir.trim())
+        && let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim)
+        && let Some(main) = root
+            .join(gitdir)
             .ancestors()
             .find(|dir| dir.file_name().is_some_and(|name| name == ".git"))
             .and_then(Path::parent)
     {
-        add(main.to_path_buf());
+        let whole = Path::new(gitdir).is_relative().then(|| main.canonicalize());
+        add(whole
+            .and_then(Result::ok)
+            .unwrap_or_else(|| main.to_path_buf()));
     }
     out
 }

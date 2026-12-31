@@ -441,6 +441,30 @@ lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
 while Claude Code still lists a session of it (one in a git worktree of its own,
 say), when the worker next starts after that session is gone.
 
+A function may say in its metadata that a field of its payload is the caller's
+own conversation (`"caller_session_field": "session_id"`, as `kanban`'s do, so
+that a ticket knows who wrote it). At each start of Claude Code the worker reads
+those from the engine and sets `III_CALL_DEFAULTS` in the conversation's settings
+file, with its id: `iii call` (0.27 or later) then sends it by itself, unless the
+call says another. Claude Code has nothing to do for it.
+
+- Defaults you set yourself, in the `env` of the settings files Claude Code
+  reads there (`--setting-sources` and `--restricted` in `claude_args` count),
+  stay. Only the field that takes the caller's conversation is this one's,
+  whatever a file says: a file can't know which conversation reads it.
+- In a sub-agent's conversation, and in one with limits, the file has the
+  conversation's id and none of your defaults. What allows a command there reads
+  the command, and a default that comes from a file isn't in it.
+- An engine that doesn't list its functions within a second starts Claude Code
+  without the id, and a worker added later is covered from the next start on.
+- The variable names a namespace and a function, not an engine: `iii call` sends
+  the id to another engine too (`--engine`, `--address`, `--port`).
+- What Claude Code leaves running in its shell, a server say, keeps the
+  conversation's id for as long as it runs.
+- Claude Code could write the field itself, so it proves nothing. Never for
+  `harness::`, `session::` and `engine::` functions, whose `session_id` is
+  whichever conversation the call is about.
+
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
 Code's daemon was started from another conversation's shell, may have that
