@@ -75,8 +75,13 @@ it('says that a command failed, and how', async () => {
     description: 'Run the tests',
     output: { content: [], details: { exit_code } },
   })
+  const status = () =>
+    host
+      .querySelector('[data-function-status]')
+      ?.getAttribute('data-function-status')
   await show(ended(1))
+  expect(status()).toBe('error')
   expect(host.textContent).toContain('exit 1')
   await show(ended(0))
-  expect(host.textContent).not.toContain('exit')
+  expect(status()).toBe('done')
 })
