@@ -580,12 +580,12 @@ impl Pages {
             stack: Some(cut(&with_stack(said, trace), MAX_DETAIL)),
             ..Row::new(wrong, came, self.shown.clone())
         };
-        Some(self.add(row))
+        self.add(row)
     }
 
     /// Each kind of event comes by its own way, so one may come after another that
-    /// happened later.
-    fn add(&mut self, mut row: Row) -> u64 {
+    /// happened later. Returns the row's id, if it is kept.
+    fn add(&mut self, mut row: Row) -> Option<u64> {
         let again = self
             .rows
             .iter()
@@ -601,31 +601,42 @@ impl Pages {
             old.wrong.id = id;
             old.wrong.first = first;
             old.wrong.times = times;
-            return id;
+            return Some(id);
         }
         // All are shown until the page is known (`of_the_page`).
         let is_known = self.shown.is_some();
         let beside = |old: &Row| !is_known || old.page == row.page;
-        if self.rows.iter().filter(|old| beside(old)).count() >= MAX_ROWS {
-            self.drop_oldest(beside);
+        let has_room = if self.rows.iter().filter(|old| beside(old)).count() >= MAX_ROWS {
+            self.make_room(&row, beside)
         } else if self.rows.len() >= MAX_KEPT {
             let shown = self.shown.clone();
-            self.drop_oldest(|old| old.page != shown);
+            self.make_room(&row, |row| row.page != shown)
+        } else {
+            true
+        };
+        if !has_room {
+            return None;
         }
         let id = next_id();
         row.wrong.id = id;
         self.rows.push(row);
-        id
+        Some(id)
     }
 
-    fn drop_oldest(&mut self, may_go: impl Fn(&Row) -> bool) {
+    /// The oldest goes. False when that is the one that comes.
+    fn make_room(&mut self, coming: &Row, may_go: impl Fn(&Row) -> bool) -> bool {
         let oldest = self.rows.iter().enumerate();
         let oldest = oldest
             .filter(|(_, row)| may_go(row))
             .min_by(|(_, a), (_, b)| a.at.total_cmp(&b.at));
-        if let Some((index, _)) = oldest {
-            self.rows.remove(index);
+        let Some((index, oldest)) = oldest else {
+            return true;
+        };
+        if may_go(coming) && coming.at < oldest.at {
+            return false;
         }
+        self.rows.remove(index);
+        true
     }
 
     /// Rows of the page shown; all there are until it is known.
@@ -1558,6 +1569,59 @@ mod tests {
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].secret_text.as_deref(), Some("Error 39"));
         assert_eq!(rows[1].path.as_deref(), Some("/39"));
+    }
+
+    #[test]
+    fn at_a_limit_the_oldest_goes_also_when_it_is_the_one_that_comes() {
+        let script = "http://a.example/a.js";
+        let has = |told: &Told, path: &str| {
+            let mut rows = told.0.rows.iter();
+            rows.any(|row| row.wrong.path.as_deref() == Some(path))
+        };
+        let oldest = |told: &Told| {
+            let times = told.0.rows.iter().map(|row| row.wrong.last);
+            times.min().unwrap()
+        };
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        told.asks("late", "P1", TAB, "Fetch", "http://a.example/late", 2.0);
+        for n in 0..50 {
+            told.throws(n, &format!("Error {n}"), script, 1, 5.0 + n as f64);
+        }
+        told.answers("late", "Fetch", 500, 4.0);
+        told.rejects(99, "Error: late", 4.5);
+        assert!(!has(&told, "/late") && told.0.rejected.is_empty());
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_005_000));
+        told.rejects(100, "Error: new", 60.0);
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_006_000));
+        assert_eq!(told.0.rejected.len(), 1);
+
+        // Those of a tab: the page shown keeps its own.
+        let mut told = Told::default();
+        for page in 0..5 {
+            let at = 100.0 * f64::from(page + 1);
+            let shown = format!("P{page}");
+            told.goes(&shown, at);
+            for late in ["a", "b"] {
+                let url = format!("http://a.example/{page}{late}");
+                told.asks(&url[17..], &shown, TAB, "Fetch", &url, 2.0);
+            }
+            for n in 0..40 {
+                told.throws(n, &format!("Error {n}"), script, 1, at + 1.0 + n as f64);
+            }
+        }
+        told.goes("P5", 600.0);
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_000));
+        told.answers("2a", "Fetch", 500, 100.0);
+        assert!(!has(&told, "/2a"));
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_000));
+        told.answers("2b", "Fetch", 500, 101.5);
+        assert!(has(&told, "/2b"));
+        assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_KEPT, 1_101_500));
+        told.asks("own", "P5", TAB, "Fetch", "http://a.example/own", 2.0);
+        told.answers("own", "Fetch", 500, 3.0);
+        assert!(has(&told, "/own"));
+        assert_eq!(told.0.rows.len(), MAX_KEPT);
     }
 
     #[test]

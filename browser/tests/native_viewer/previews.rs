@@ -622,6 +622,37 @@ async fn a_picture_that_may_not_be_kept_is_not() {
     client.shutdown_async().await;
 }
 
+/// A single-page app takes another address, and nothing on it moves. What its
+/// watcher has is of the address before, and a rule lets nobody keep that.
+#[tokio::test]
+async fn a_page_that_stands_still_at_another_address_has_its_thumbnail() {
+    let private = serve_html(ONE_COLOUR);
+    let seed = format!(
+        "  origin_policies:\n    \"{}\":\n      downloads: deny\n",
+        private.trim_end_matches('/')
+    );
+    let Some(h) = boot(&seed).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = phone(&client, &private).await;
+    let pane = json!({ "session_id": id, "viewer_id": "pane" });
+    call(&client, "browser::screencast::start", pane).await;
+    frame_sized(&client, &id, 0, (412, 760)).await;
+    sleep(Duration::from_millis(1_000)).await;
+    evaluate(&client, &id, "history.pushState({}, '', '/another');true").await;
+    let mut cell = Cell::of(&client, &id, "cell");
+    cell.start().await;
+    let red = cell.ask(5_000).await;
+    // At once: a capture can make Chromium keep the next change to itself, from the
+    // watcher as well.
+    paint(&client, &id, "#0c0").await;
+    assert!(like(middle(red["frame"].as_str().unwrap()), RED));
+    cell.sees(GREEN).await;
+    client.shutdown_async().await;
+}
+
 /// Without `max_width` and `every_ms` a preview is what it always was.
 #[tokio::test]
 async fn a_corner_preview_still_watches_its_tab() {

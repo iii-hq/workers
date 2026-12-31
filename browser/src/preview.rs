@@ -248,9 +248,8 @@ impl Thumb {
         if inner.leaves {
             return false;
         }
-        // One of a site that the tab left, and a rule denies by now. The page of
-        // now is drawn anew.
-        if taken.url != tab.url() && !may_keep(&config.load(), &taken.url) {
+        // The page of now is drawn anew.
+        if is_refused(config, tab, &taken.url) {
             inner.shown = false;
             return false;
         }
@@ -511,7 +510,7 @@ impl Previews {
             // One of the page before is not what the tab shows.
             match big.filter(|big| session.screencast_on() && big.url == session.tab.url()) {
                 Some(big) => shrink_apart(big, width).await,
-                None => capture(session, width).await,
+                None => capture(session, width, false).await,
             }
         };
         thumb.lock().leaves = true;
@@ -747,6 +746,11 @@ fn shrink(big: &Picture, width: u32) -> Option<Picture> {
     Some(as_it_is(STANDARD.encode(small)))
 }
 
+/// Whether a picture is of an address that the tab left, and a rule denies.
+fn is_refused(config: &SharedConfig, tab: &Tab, url: &str) -> bool {
+    url != tab.url() && !may_keep(&config.load(), url)
+}
+
 async fn shrink_apart(big: LatestFrame, width: u32) -> Option<Taken> {
     let small = tokio::task::spawn_blocking(move || shrink(&big.frame, width));
     let picture = small.await.ok()??;
@@ -756,13 +760,20 @@ async fn shrink_apart(big: LatestFrame, width: u32) -> Option<Taken> {
     })
 }
 
-/// A picture of the page now, without a screencast.
-async fn capture(session: &Session, width: u32) -> Option<Taken> {
+/// A picture of the page now, without a screencast. With `beside_the_big_one`
+/// at the scale that the browser paints at, and made smaller after. A capture at
+/// another scale makes Chromium keep the page's next change to itself, if it comes
+/// at once, and whoever watches would go on with the page as it was.
+async fn capture(session: &Session, width: u32, beside_the_big_one: bool) -> Option<Taken> {
     let (across, _) = session.viewport();
     let densest = session
         .shared_browser()
         .map_or(1.0, |shared| shared.frame_density);
-    let density = (f64::from(width) / f64::from(across.max(1))).min(densest);
+    let density = if beside_the_big_one {
+        densest
+    } else {
+        (f64::from(width) / f64::from(across.max(1))).min(densest)
+    };
     let captured = {
         // As in `expect_fresh_frame`: no resize in between.
         let _emulation = session.emulation.lock().await;
@@ -949,6 +960,13 @@ impl Painter {
         // The newest of now, not of before the wait.
         if let Some(big) = self.session.newest_frame() {
             self.big_seen = (big.seq, wish.max_width);
+            // A page that takes another address and stands still gives no picture
+            // of it by itself.
+            if is_refused(&self.config, &self.session.tab, &big.url) {
+                let picture = self.capture(wish, true).await;
+                self.give(picture);
+                return;
+            }
             let waited = now_ms().saturating_sub(big.timestamp).max(0) as u64;
             let small = shrink_apart(big, wish.max_width).await;
             self.give(small);
@@ -1005,7 +1023,7 @@ impl Painter {
 
     /// The screencast owes a picture: capture the page instead.
     async fn stand_in(&mut self, wish: Wish) {
-        let picture = self.capture(wish).await;
+        let picture = self.capture(wish, false).await;
         let news = self.give(picture);
         let looked = self.looked_at.unwrap_or_else(Instant::now);
         self.first_by = Some(self.due(wish));
@@ -1054,16 +1072,15 @@ impl Painter {
             return;
         }
         if picture.is_none() {
-            picture = self.capture(wish).await;
+            picture = self.capture(wish, false).await;
         }
         // The same picture twice: it rests.
         self.moving = self.give(picture) || !started;
     }
 
-    async fn capture(&self, wish: Wish) -> Option<Taken> {
-        tokio::time::timeout(CAPTURE_LIMIT, capture(&self.session, wish.max_width))
-            .await
-            .ok()?
+    async fn capture(&self, wish: Wish, beside_the_big_one: bool) -> Option<Taken> {
+        let taking = capture(&self.session, wish.max_width, beside_the_big_one);
+        tokio::time::timeout(CAPTURE_LIMIT, taking).await.ok()?
     }
 
     /// A picture of the small screencast.
