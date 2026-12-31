@@ -230,10 +230,12 @@ expand and close stand at the end of the row. When it's absent (an older
 console, `#/worker/<scope>`), draw your own. The gear leaves with the header:
 offer `openConfiguration?.()` in a menu of the page. A tab is data (`title`,
 `glyph`, `state`, `unsaved`, …), never an element. `onClose` resolves with
-whether the tab is closed; to ask first, call `bringToFront?.()`, then ask.
-Where people type at once, put `data-autofocus` on an element that is there
-as soon as `activeId` says so: a click on a tab moves the focus to it, the
-arrow keys and a finger leave it in the row.
+whether the panel may close if that was the last tab: `false` when the person
+kept it, or the page still shows something else. To ask first, call
+`bringToFront?.()`, then ask. Where people type at once, put
+`data-autofocus="tab"` on an element that is there as soon as `activeId` says
+so: a click on a tab moves the focus to it, the arrow keys and a finger leave
+it in the row.
 
 Live data: a page registers a handler over `host.iii` with an id like
 `iii::<worker>-ui::events` and observes its worker's event functions with

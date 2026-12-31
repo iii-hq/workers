@@ -269,8 +269,9 @@ export function PaneTabStrip({
   const dragRef = useRef<Drag | null>(null)
   const rectsRef = useRef<DOMRect[]>([])
   const suppressClickRef = useRef(false)
-  // A keyboard switch or close moves focus to the tab that ends up on show.
-  const focusActiveRef = useRef(false)
+  // A keyboard switch or close moves focus to the tab that ends up on show. A
+  // close may be refused, so that waits until its tab is gone.
+  const focusActiveRef = useRef<{ closed?: string } | null>(null)
 
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
@@ -348,9 +349,13 @@ export function PaneTabStrip({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the order is the trigger, not a value read here.
   useLayoutEffect(() => {
     const el = reveal(true)
-    if (el && focusActiveRef.current) {
-      focusActiveRef.current = false
-      el.focus()
+    const wanted = focusActiveRef.current
+    if (wanted && !tabs.some(({ id }) => id === wanted.closed)) {
+      focusActiveRef.current = null
+      // Never out of the page or a dialog: an agent changes tabs, too.
+      const focus = document.activeElement
+      if (focus === document.body || stripRef.current?.contains(focus))
+        el?.focus()
     }
     measure()
   }, [activeId, order, measure, reveal])
@@ -432,7 +437,7 @@ export function PaneTabStrip({
     if (!id || index < 0) return
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
-      focusActiveRef.current = true
+      focusActiveRef.current = { closed: id }
       onClose(id)
       return
     }
@@ -445,14 +450,14 @@ export function PaneTabStrip({
       event.preventDefault()
       const to = index + (event.key === 'ArrowLeft' ? -1 : 1)
       if (to < 0 || to >= tabs.length) return
-      focusActiveRef.current = true
+      focusActiveRef.current = {}
       onMove(index, to)
       return
     }
     const next = tabIndexForKey(event.key, index, tabs.length)
     if (next === null || mod) return
     event.preventDefault()
-    focusActiveRef.current = true
+    focusActiveRef.current = {}
     onActivate(tabs[next].id)
   }
 

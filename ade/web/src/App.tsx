@@ -34,7 +34,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
 import { PaneOwner } from '@/components/workspace/PaneOwner'
-import { PaneRow, useLentTabs } from '@/components/workspace/PaneRow'
+import { PaneRow } from '@/components/workspace/PaneRow'
 import {
   EdgeAddZone,
   ExpandedPaneBar,
@@ -99,6 +99,7 @@ import {
   toggleFullPane,
   useFullPane,
 } from '@/lib/full-pane'
+import { createLentStore } from '@/lib/lent-tabs'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
@@ -2304,14 +2305,14 @@ function PaneScreens({
   const several = entries.length > 1
   const active = entries.find((entry) => entry.screen === screen)
   const closeEntry = (id: string) => (several ? onCloseTab(id) : onClosePane())
-  const { lent, lend } = useLentTabs()
+  const [lentStore] = useState(createLentStore)
   return (
     <>
       {active ? (
         <PaneRow
           pages={entries}
           front={active.id}
-          lent={lent}
+          lentStore={lentStore}
           screenOptions={screenOptions}
           extPageTitles={extPageTitles}
           onActivate={onActivate}
@@ -2346,7 +2347,7 @@ function PaneScreens({
                 paneId={entry.id}
                 chatId={tab.paneChats?.[paneId] ?? null}
                 onClose={() => closeEntry(entry.id)}
-                onLendTabs={lend}
+                onLendTabs={lentStore.lend}
                 onBringToFront={() => {
                   if (!shown) onActivate(entry.id)
                 }}

@@ -13,7 +13,7 @@
  * notice says so and opens Engines.
  */
 
-import { useLayoutEffect, useMemo } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
@@ -102,6 +102,14 @@ export function ExtPage({
       onLendTabs && ((tabs: LentTabs | null) => onLendTabs(paneId, tabs)),
     [onLendTabs, paneId],
   )
+  // The same function at every draw, for a page that names it in an effect.
+  const bringRef = useRef(onBringToFront)
+  bringRef.current = onBringToFront
+  const canBring = onBringToFront !== undefined
+  const bringToFront = useMemo(
+    () => (canBring ? () => bringRef.current?.() : undefined),
+    [canBring],
+  )
   // What a page lends goes with it, also when its worker brings a new one. In
   // the layout phase: the new one may lend its own in the same commit.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page is the trigger.
@@ -147,7 +155,7 @@ export function ExtPage({
         setDirty={setDirty}
         commands={commands}
         lendTabs={lendTabs}
-        bringToFront={onBringToFront}
+        bringToFront={bringToFront}
       />
     </div>
   )

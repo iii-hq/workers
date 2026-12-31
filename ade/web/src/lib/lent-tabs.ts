@@ -149,3 +149,58 @@ export function looksTheSame(a: LentTabs, b: LentTabs): boolean {
     )
   )
 }
+
+export interface LentStore {
+  get: () => LentByPage
+  subscribe: (changed: () => void) => () => void
+  lend: (page: string, tabs: LentTabs | null) => void
+}
+
+/**
+ * What the pages of one panel lend to its row. Beside React's state, so that
+ * only the row is drawn again when a page lends something new, and no page.
+ */
+export function createLentStore(): LentStore {
+  const latest = new Map<string, LentTabs>()
+  const listeners = new Set<() => void>()
+  let shown: LentByPage = new Map()
+  const put = (page: string, tabs: LentTabs | null) => {
+    const next = new Map(shown)
+    if (tabs) next.set(page, tabs)
+    else next.delete(page)
+    shown = next
+    for (const changed of listeners) changed()
+  }
+  return {
+    get: () => shown,
+    subscribe: (changed) => {
+      listeners.add(changed)
+      return () => listeners.delete(changed)
+    },
+    lend: (page, tabs) => {
+      const before = shown.get(page)
+      if (!tabs) {
+        latest.delete(page)
+        if (before) put(page, null)
+        return
+      }
+      latest.set(page, tabs)
+      if (before && looksTheSame(before, tabs)) return
+      // What is pressed goes to what the page gave last.
+      const now = () => latest.get(page)
+      put(page, {
+        ...tabs,
+        onSelect: (id) => now()?.onSelect(id),
+        onClose: async (id) => (await now()?.onClose(id)) ?? false,
+        onMove: tabs.onMove && ((...move) => now()?.onMove?.(...move)),
+        onKeep: tabs.onKeep && ((id) => now()?.onKeep?.(id)),
+        onRename: tabs.onRename && ((...name) => now()?.onRename?.(...name)),
+        menu: tabs.menu && ((id) => now()?.menu?.(id) ?? []),
+        onNew: tabs.onNew && {
+          label: tabs.onNew.label,
+          run: () => now()?.onNew?.run(),
+        },
+      })
+    },
+  }
+}

@@ -202,7 +202,7 @@ useEffect(() => {
     })) ?? null, // still reading
     activeId: shown,
     onSelect: show,
-    onClose: close, // resolves with whether it is closed
+    onClose: close, // resolves with whether the panel may close with the last one
     onNew: { label: 'New file', run: create },
   })
 })

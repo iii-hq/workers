@@ -231,11 +231,13 @@ export interface LentTabs {
   activeId: string | null
   /** The person picked one. The console brings the page to the front, and after
       a click (not the arrow keys, not a finger) moves the focus to the page's
-      `data-autofocus` once `activeId` is this one: leave both alone. */
+      `data-autofocus="tab"` once `activeId` is this one: leave both alone. */
   onSelect(id: string): void
-  /** The person closes one; the page may ask first. Resolves with whether it
-      is closed. If that was the last one, the panel then closes as by its own
-      ×. A list that gets empty in any other way closes nothing. */
+  /** The person closes one; the page may ask first. Resolves with whether the
+      panel may close, as by its own ×, if that was the last one: `false` when
+      the person kept it, or when the page still shows something else, such as
+      a terminal below its files. The row shows what `tabs` says either way. A
+      list that gets empty in any other way closes nothing. */
   onClose(id: string): Promise<boolean>
   /** Dropped before `beforeId`, or last (`null`). Without it they stay put. */
   onMove?(id: string, beforeId: string | null): void

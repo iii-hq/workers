@@ -4,6 +4,7 @@ import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { createLentStore } from '@/lib/lent-tabs'
 import { registerExtPage } from '@/lib/ui-slots'
 import { ExtPage } from '@/pages/Ext'
 import type {
@@ -11,7 +12,7 @@ import type {
   LentTabs,
   PageRenderProps,
 } from '@/types/injectable-ui'
-import { PaneRow, useLentTabs } from './PaneRow'
+import { PaneRow } from './PaneRow'
 
 vi.mock('@/components/workspace/PaneSplitMenu', () => ({
   PaneSplitMenu: () => <button type="button" aria-label="Split pane" />,
@@ -37,9 +38,11 @@ let page: {
   more: Partial<LentTabs>
 }
 let redraw: () => void
+let drawn = 0
 function Web({ lendTabs }: PageRenderProps) {
   const [, again] = useState(0)
   redraw = () => again((n) => n + 1)
+  drawn += 1
   // At every draw, as a careless page would: the row must not draw it again.
   useEffect(() => {
     lendTabs?.({
@@ -61,7 +64,10 @@ function Web({ lendTabs }: PageRenderProps) {
     })
   })
   return lendTabs ? (
-    <textarea data-autofocus="" aria-label={page.active ?? ''} />
+    <>
+      <input data-autofocus="" type="search" aria-label="Find" />
+      <textarea data-autofocus="tab" aria-label={page.active ?? ''} />
+    </>
   ) : (
     <header>Browser's own strip</header>
   )
@@ -76,14 +82,14 @@ const onClosePane = vi.fn()
 const onMove = vi.fn()
 
 function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
-  const { lent, lend } = useLentTabs()
+  const [lentStore] = useState(createLentStore)
   return (
     <TooltipProvider>
       <div data-workspace-pane-id="panel">
       <PaneRow
         pages={pages}
         front={front}
-        lent={lent}
+        lentStore={lentStore}
         screenOptions={OPTIONS}
         extPageTitles={new Map()}
         onActivate={onActivate}
@@ -93,7 +99,7 @@ function Panel({ pages, front }: { pages: typeof PAGES; front: string }) {
       />
       {pages.some(({ id }) => id === 'web') ? (
         <div data-pane-tab-shown={front === 'web' || undefined}>
-          <ExtPage pageId="browser" paneId="web" onLendTabs={lend} />
+          <ExtPage pageId="browser" paneId="web" onLendTabs={lentStore.lend} />
         </div>
       ) : null}
       </div>
@@ -252,7 +258,7 @@ const rightClick = (target: Element) => {
 const menuItems = () => [
   ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
 ]
-const field = () => host.querySelector<HTMLInputElement>('input')
+const field = () => host.querySelector<HTMLInputElement>('input[name="tab-name"]')
 /** Writes a name into the field, then presses a key. */
 const write = async (name: string, key: string) => {
   const input = field()
@@ -398,4 +404,46 @@ it('goes on to the page once a new name is written', async () => {
   await doubleClick(tabs()[1])
   await write('Boats', 'Enter')
   expect(focused()).toBe('a')
+})
+
+it('draws only the row again when a page lends something new', async () => {
+  await show()
+  const before = drawn
+  page.tabs = [{ id: 'a', title: 'Harbor' }]
+  await act(async () => redraw())
+  expect(names()).toEqual(['IDE', 'Harbor'])
+  expect(drawn).toBe(before + 1)
+})
+
+it('leaves the panel open when the page says so, though the tab is gone', async () => {
+  page.tabs = [{ id: 'a', title: 'notes.md' }]
+  page.more = {
+    onClose: async () => {
+      page.tabs = []
+      redraw()
+      return false
+    },
+  }
+  await show([PAGES[1]])
+  await click(button('Close notes.md'))
+  expect(names()).toEqual(['Browser'])
+  expect(onClosePage).not.toHaveBeenCalled()
+})
+
+it('pulls no focus into the row after a close the person refused', async () => {
+  page.mayClose = false
+  await show()
+  tabs()[1].focus()
+  await act(async () => {
+    tabs()[1].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }),
+    )
+  })
+  const text = host.querySelector('textarea')
+  text?.focus()
+  // An agent goes to the other tab.
+  page.active = 'b'
+  await act(async () => redraw())
+  expect(shown()).toBe('Tide tables')
+  expect(document.activeElement).toBe(text)
 })
