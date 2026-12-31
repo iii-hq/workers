@@ -209,6 +209,53 @@ async fn foreign_reply(
     Ok(last_reply(&entries, since))
 }
 
+/// The final reply of a finished turn another harness ran, as an agent may
+/// read it: what a verbose `harness::status` answers as its `result`. Read
+/// from the transcript's end and without pictures, so a long turn costs a page.
+pub(crate) async fn foreign_result(
+    deps: &Deps,
+    record: &ExtTurnRecord,
+) -> Result<Option<String>, HarnessError> {
+    let session = deps.session().await;
+    let mut before: Option<String> = None;
+    loop {
+        let (page, older) = session
+            .messages_before(&record.session_id, before.as_deref())
+            .await?;
+        // The turn is what follows its message, or, when that is not on this
+        // page, what was written since the turn began.
+        let opening = page
+            .iter()
+            .position(|entry| record.user_entry_id.as_ref() == Some(&entry.entry_id));
+        let (turn, since) = match opening {
+            Some(at) => (&page[at + 1..], None),
+            None => (&page[..], Some(record.started_at)),
+        };
+        if let Some(reply) = last_reply(turn, since) {
+            return Ok(Some(agent_readable(record, reply)));
+        }
+        let from_before_the_turn = |entry: &crate::clients::session::LoadedEntry| {
+            // A person's message keeps the clock of the device it came from.
+            let written = entry.message.as_ref();
+            written.is_some_and(|message| {
+                !matches!(message, AgentMessage::User(_)) && message.timestamp() < record.started_at
+            })
+        };
+        if opening.is_some() || !older || page.iter().any(from_before_the_turn) {
+            return Ok(None);
+        }
+        before = page.first().map(|entry| entry.entry_id.clone());
+    }
+}
+
+/// `reply` of `record`'s turn without Claude Code's own sign-in words.
+fn agent_readable(record: &ExtTurnRecord, reply: String) -> String {
+    match ran_claude_code(record) {
+        true => without_sign_in_lines(&reply),
+        false => reply,
+    }
+}
+
 /// The last assistant message with text in `entries`, not older than `since`.
 fn last_reply(
     entries: &[crate::clients::session::LoadedEntry],
@@ -231,8 +278,8 @@ pub struct Ending {
     error: Option<String>,
     reply: Option<String>,
     shortened: bool,
-    /// Another harness ran it: its full reply is in its transcript, not in
-    /// `harness::status`.
+    /// Another harness ran it: its reply is quoted, and its transcript holds
+    /// it in full.
     foreign: bool,
 }
 
@@ -268,10 +315,7 @@ impl Ending {
                 true => without_claude_code_sign_in(error, true),
                 false => error.to_string(),
             });
-        let reply = reply.map(|reply| match claude_code {
-            true => without_sign_in_lines(&reply),
-            false => reply,
-        });
+        let reply = reply.map(|reply| agent_readable(record, reply));
         Self::from_parts(
             &record.turn_id,
             record.status,

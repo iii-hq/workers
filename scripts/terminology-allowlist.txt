@@ -73,6 +73,7 @@ telegram-bot/architecture/internals.md:are woken by a per-chat
 # schema keeps listing them), and reads `took_wakes` from stored turns.
 harness/src/functions/status.rs:expects_wake|armed_wakes
 harness/src/functions/ext_turn.rs:expects_wake|armed_wakes
+harness/src/functions/ext_turn_tests.rs:report\.observing, report\.expects_wake
 harness/tests/e2e/src/context.rs:expects_wake|armed_wakes
 harness/src/types/turn.rs:took_wakes
 

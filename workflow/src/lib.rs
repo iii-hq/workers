@@ -4,6 +4,7 @@ pub mod configuration;
 pub mod dag;
 pub mod error;
 pub mod events;
+pub mod foreign;
 pub mod functions;
 pub mod holds;
 pub mod ids;

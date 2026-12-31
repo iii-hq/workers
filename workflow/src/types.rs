@@ -413,6 +413,12 @@ pub struct AgentSpec {
     /// Provider override; defaults to the routed provider for the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The harness that runs the node (`harness::harnesses::list`), sent as the
+    /// `harness` of `harness::send`; unset for iii's own loop. Its agent has its own
+    /// permissions, so `functions` and the other iii-only fields are never set with
+    /// it, and `model` empty is that harness's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// System prompt appended to the child's built-in identity prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,

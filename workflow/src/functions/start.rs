@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     error::WorkflowError,
+    foreign,
     ids::new_run_id,
     state,
     types::{
@@ -115,7 +116,7 @@ struct RequestWire {
     title: Option<String>,
     /// An ended run (completed, failed or cancelled, kept 24 hours after it ends)
     /// to resume: a node it finished (`done`) settles with that result instead of
-    /// running again when its id, task, reads, schema, model, provider, profile,
+    /// running again when its id, task, reads, schema, model, provider, harness, profile,
     /// system_prompt, functions, folder, effort, fanout, when and call are
     /// unchanged, its profile serves what it served at that run's start (when
     /// that start could read it), every node it reads was reused, and `input` is unchanged if it
@@ -211,6 +212,16 @@ struct Node {
     /// Provider override; defaults to the routed provider for the model. Only
     /// with `model` or `profile`.
     provider: Option<String>,
+    /// The harness that runs this node's agent, an id of
+    /// `harness::harnesses::list` such as `claude-code`; omit it, or write `iii`,
+    /// for iii's own loop. Its agent works with the person's own permissions
+    /// there, so a call from an agent turn is refused (use `harness::spawn`), and
+    /// so are what it would ignore: `functions`, `profile`, `system_prompt`,
+    /// `schema`, `read_only`, a provider-native `effort`, `default_functions` and a
+    /// run budget.
+    /// `model` is one of `harness::harnesses::models { harness }`; omit it for
+    /// that harness's default. The result is the text of the agent's last reply.
+    harness: Option<String>,
     /// Agent profile id (`directory::agents::*`: lowercase letters, digits, `-`
     /// and `_`, at most 64 characters), sent as the harness `options.agent`. The
     /// profile supplies the system prompt, so `system_prompt` must be omitted,
@@ -298,7 +309,7 @@ struct Node {
     /// a loop gets `{"input", "loop_previous", "own_previous"}`, the loop node has
     /// no `own_previous`. No session, no tokens:
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
-    /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
+    /// `provider`, `harness`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
     /// must be one your session may call. Outside a loop it is skipped when a node
     /// it reads was skipped, since a transform cannot take `null`, even with
@@ -353,7 +364,7 @@ impl JsonSchema for StartRequest {
 /// Copy-pasteable shape appended to every shape and parse error.
 const SHAPE_HINT: &str = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},\"b\":{\"task\":\"<what b \
     does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\n\
-    Node keys: task (required unless call), reads, fanout, schema, model, profile, provider, \
+    Node keys: task (required unless call), reads, fanout, schema, model, profile, provider, harness, \
     system_prompt, functions, filesystem_root, loop, label, phase, timeout_ms, retries, \
     read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an \
     fp transform on its input and takes no `task`.\n\
@@ -390,6 +401,7 @@ const NODE_KEYS: &[&str] = &[
     "model",
     "profile",
     "provider",
+    "harness",
     "system_prompt",
     "functions",
     "filesystem_root",
@@ -444,7 +456,7 @@ fn key_type(key: &str) -> Option<(&'static [&'static str], &'static str)> {
     Some(match key {
         "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root"
         | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root"
-        | "title" | "effort" | "objective" => (STRING, "a string"),
+        | "title" | "effort" | "objective" | "harness" => (STRING, "a string"),
         "from_run" => (STRING, "a run id string"),
         "reads" | "output" => (IDS, "a node id or an array of ids"),
         "fanout" => (
@@ -751,6 +763,8 @@ fn collect_node_problems(
     }
     if get("call").is_some() {
         call_problems(id, n, typed_ok.contains("call"), p);
+    } else {
+        p.extend(foreign::node_problems(id, n));
     }
 
     if typed_ok.contains("reads") {
@@ -845,6 +859,7 @@ const NOT_ON_CALL: &[&str] = &[
     "model",
     "profile",
     "provider",
+    "harness",
     "system_prompt",
     "functions",
     "filesystem_root",
@@ -1075,6 +1090,7 @@ fn lower(w: RequestWire) -> StartRequest {
                     model: n.model.filter(|m| !m.trim().is_empty()).unwrap_or_default(),
                     profile: n.profile,
                     provider: n.provider.filter(|p| !p.trim().is_empty()),
+                    harness: foreign::named(n.harness.as_deref()).map(str::to_string),
                     system_prompt: n.system_prompt,
                     functions: n.functions,
                     output,
@@ -2263,13 +2279,15 @@ fn unrequired_segment<'a>(schema: &Value, segs: &[&'a str]) -> Option<&'a str> {
 /// `agent.provider`, the `(provider, model)` PAIR must be registered — a model
 /// served only by a *different* provider does NOT count (otherwise the node fails
 /// mid-run with "no provider registered for model"). A node with no provider pin is
-/// satisfied by the model id under any provider. Pure, so it's unit-testable.
+/// satisfied by the model id under any provider. A node of another harness is
+/// checked in that harness's own list (`foreign::check_catalogue`). Pure, so it's
+/// unit-testable.
 pub fn unknown_models(def: &WorkflowDef, registered: &BTreeSet<(String, String)>) -> Vec<String> {
     let ids: BTreeSet<&str> = registered.iter().map(|(_, id)| id.as_str()).collect();
     let mut bad: BTreeSet<String> = BTreeSet::new();
     for node in def.nodes.values() {
         let m = node.agent.model.trim();
-        if m.is_empty() {
+        if m.is_empty() || node.agent.harness.is_some() {
             continue;
         }
         let pinned = node
@@ -2337,9 +2355,13 @@ enum CallerModel {
     },
 }
 
-/// A node that runs on the caller's model: `model` and `provider` both omitted.
+/// A node that runs on the caller's model: `model` and `provider` both omitted, in
+/// iii (another harness has models and a default of its own).
 fn inherits_model(node: &NodeDef) -> bool {
-    node.call.is_none() && node.agent.model.is_empty() && node.agent.provider.is_none()
+    node.call.is_none()
+        && node.agent.harness.is_none()
+        && node.agent.model.is_empty()
+        && node.agent.provider.is_none()
 }
 
 /// Write the caller's model into every node that inherits it, so retries, loop
@@ -2996,6 +3018,12 @@ pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::Wo
 /// harness turn is never blocked.
 pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse, WorkflowError> {
     validate_def(&req.definition)?;
+    let refused = foreign::refused(
+        req.caller_session_id.as_deref(),
+        iii_sdk::current_invocation().as_ref(),
+        &deps.cfg().await.harness_callers,
+    );
+    foreign::check_run(&req.definition, req.budget.is_some(), refused.as_deref())?;
     if req
         .caller_fs_root
         .as_deref()
@@ -3096,6 +3124,7 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
     };
     model_step(&mut req.definition, registered.as_ref(), &caller)
         .map_err(WorkflowError::InvalidDef)?;
+    foreign::check_catalogue(deps, &mut req.definition).await?;
     check_calls_registered(deps, &req.definition).await?;
     // Read before the lock, which a 5 s ledger read must not hold; its refusal
     // waits for the locked idempotency check, so a retry still gets its run.
@@ -3213,6 +3242,12 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         let _ = state::delete_run(&deps.iii, &record).await;
         return Err(e);
     }
+    deps.accepted.insert(
+        &run_id,
+        &req.definition,
+        &record.input,
+        record.caller_fs_root.as_ref(),
+    );
 
     crate::telemetry::record_run_started();
 
@@ -3227,10 +3262,11 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         record.result_error = Some(format!("failed to enqueue initial tick: {e}"));
         super::tick::record_outcome(&req.definition, &mut record, &reused);
         record.updated_at = deps.now_ms();
-        if state::put_run(&deps.iii, &record).await.is_ok()
-            && let Some(key) = &record.idem_key
-        {
-            let _ = state::delete_idem(&deps.iii, key).await;
+        if state::put_run(&deps.iii, &record).await.is_ok() {
+            deps.accepted.remove(&run_id);
+            if let Some(key) = &record.idem_key {
+                let _ = state::delete_idem(&deps.iii, key).await;
+            }
         }
         return Err(e);
     }
@@ -3709,6 +3745,7 @@ mod tests {
             events: std::sync::Arc::new(crate::events::test_support::RecordingDeliverer::new(
                 false,
             )),
+            accepted: Default::default(),
         }
     }
 
@@ -3734,6 +3771,38 @@ mod tests {
         .expect("StartRequest with caller_session_id and notify");
         let err = handle(&offline_deps(), req).await.unwrap_err().to_string();
         assert!(err.contains("`notify` is for worker callers"), "{err}");
+    }
+
+    // Prevents: a workflow being a way around the approval harness::spawn asks for.
+    #[tokio::test]
+    async fn another_harness_is_refused_from_a_session_caller() {
+        let start = |caller: Value| {
+            serde_json::from_value::<StartRequest>(json!({
+                "nodes": { "a": { "task": "t", "harness": "claude-code" } },
+                "caller_session_id": caller
+            }))
+            .expect("the request parses")
+        };
+        // The second call names no caller at all, as one outside any invocation.
+        for caller in [json!("s_chat"), Value::Null] {
+            let err = handle(&offline_deps(), start(caller)).await.unwrap_err();
+            assert!(err.to_string().contains("`harness::spawn`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn another_harness_keeps_its_own_default_model() {
+        let req = parse(json!({ "nodes": {
+            "a": { "task": "t", "harness": "claude-code" },
+            "b": { "task": "t", "harness": "claude-code", "model": "haiku" }
+        } }));
+        let mut def = req.definition;
+        let registered = BTreeSet::from([("p".to_string(), "m1".to_string())]);
+        assert_eq!(
+            model_step(&mut def, Some(&registered), &CallerModel::NoSession),
+            Ok(())
+        );
+        assert_eq!(def.nodes["a"].agent.model, "");
     }
 
     #[test]

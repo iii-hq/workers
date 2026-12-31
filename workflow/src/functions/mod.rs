@@ -32,6 +32,8 @@ pub struct Deps {
     pub locks: WorkflowLocks,
     /// Where `workflow::on-run-completed` goes: the client in production.
     pub events: Arc<dyn crate::events::EventDeliverer>,
+    /// The nodes of another harness this process may send.
+    pub accepted: crate::foreign::Accepted,
 }
 
 impl Deps {

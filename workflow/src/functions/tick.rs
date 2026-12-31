@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
     dag,
     error::WorkflowError,
-    ids, state,
+    foreign, ids, state,
     types::{
         CallAt, NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord,
     },
@@ -371,20 +371,20 @@ fn build_opening(template: Option<&str>, input_json: &str, from_dep: bool) -> St
 /// create/ensure, and SessionCreatedEvent carries the title — so it shows live
 /// and on reload. Always `automation`: a node's opening is machine-written (often
 /// upstream LLM output), never the user's words, so memory must not extract it.
-fn node_session(title: String, caller_session_id: Option<&str>, run_id: &str) -> Value {
-    let mut session = json!({ "title": title, "kind": "automation" });
+/// `started_by` names the run to a person reading the chat: `name`, and its id.
+fn node_session(title: String, name: &str, caller_session_id: Option<&str>, run_id: &str) -> Value {
+    let mut metadata = json!({ "started_by": { "name": name, "id": run_id } });
     if let Some(caller) = caller_session_id {
-        session["metadata"] = json!({
-            "parent_session_id": caller,
-            "workflow_run_id": run_id,
-        });
+        metadata["parent_session_id"] = json!(caller);
+        metadata["workflow_run_id"] = json!(run_id);
     }
-    session
+    json!({ "title": title, "kind": "automation", "metadata": metadata })
 }
 
 /// Readable node-session title: the node's `label` (`"<label> #<i>"` for a fanout
 /// item, `"<label> #it<k>"` for a loop pass, `"<label> #it<k>#<i>"` for a copy in a
-/// pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
+/// pass), else `"<uid> · <profile or model>"` (the harness for a node on another
+/// harness's default model), so the console shows which agent ran
 /// instead of the opaque `wf_<run>_<uid>` id.
 // The profile wins: a model it pins overrides the definition's (possibly inherited) model.
 fn node_title(node_uid: &str, node: &NodeDef) -> String {
@@ -394,8 +394,12 @@ fn node_title(node_uid: &str, node: &NodeDef) -> String {
             None => label.clone(),
         };
     }
-    let agent = node.agent.profile.as_deref().unwrap_or(&node.agent.model);
-    format!("{node_uid} · {agent}")
+    let agent = &node.agent;
+    let model = match (&agent.harness, agent.model.as_str()) {
+        (Some(harness), "") => harness.as_str(),
+        (_, model) => model,
+    };
+    format!("{node_uid} · {}", agent.profile.as_deref().unwrap_or(model))
 }
 
 /// A node's opening message: its task, then its input fenced as data. It never
@@ -410,18 +414,23 @@ fn node_opening(node: &NodeDef, input: &Value) -> String {
         .sources()
         .iter()
         .any(|s| s.starts_with("node:"));
-    build_opening(
+    let opening = build_opening(
         node.input.template.as_deref(),
         &serde_json::to_string(input).unwrap_or_default(),
         from_dep,
-    )
+    );
+    match node.agent.harness {
+        Some(_) => foreign::typed(&opening),
+        None => opening,
+    }
 }
 
 /// The `harness::send` payload for a node's opening turn. `model`/`provider` are
 /// top level, not in `options`; `model` is left out when empty so the profile's
 /// pin applies. A JSON node is sent without its output contract (the harness
 /// would attach `submit_result` for a model without native structured output);
-/// its system prompt carries the result contract instead (`inject_result_contract`). Pure.
+/// its system prompt carries the result contract instead (`inject_result_contract`).
+/// A node of another harness is sent without what only iii's loop reads. Pure.
 fn node_send_payload(
     node: &NodeDef,
     def: &WorkflowDef,
@@ -430,6 +439,10 @@ fn node_send_payload(
     sid: &str,
     opening: String,
 ) -> Value {
+    let title = node_title(node_uid, node);
+    // The run's title, else the node's label.
+    let name = record.title.as_ref().or(node.label.as_ref());
+    let name = name.unwrap_or(&title).clone();
     let mut payload = json!({
         "session_id": sid,
         "idempotency_key": sid,
@@ -444,11 +457,16 @@ fn node_send_payload(
             ),
         },
         "session": node_session(
-            node_title(node_uid, node),
+            title,
+            &name,
             record.caller_session_id.as_deref(),
             &record.run_id,
         ),
     });
+    if let Some(harness) = &node.agent.harness {
+        payload["harness"] = json!(harness);
+        payload["options"] = json!({});
+    }
     if !node.agent.model.is_empty() {
         payload["model"] = json!(node.agent.model);
     }
@@ -469,16 +487,16 @@ fn node_send_payload(
         }
         _ => {}
     }
-    // Only with a root: an explicit empty `fs_scope` clears the session's folder.
-    if let Some(root) = node
-        .agent
-        .filesystem_root
-        .as_ref()
-        .or(record.caller_fs_root.as_ref())
-    {
+    // Only with a root: an explicit empty `fs_scope` clears the session's folder. An
+    // accepted node of another harness already has the run's folder in its own.
+    let run_root = record.caller_fs_root.as_ref();
+    let run_root = run_root.filter(|_| node.agent.harness.is_none());
+    if let Some(root) = node.agent.filesystem_root.as_ref().or(run_root) {
         payload["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
-    crate::budget::apply_to_send(&mut payload, record);
+    if node.agent.harness.is_none() {
+        crate::budget::apply_to_send(&mut payload, record);
+    }
     payload
 }
 
@@ -628,6 +646,25 @@ pub(crate) enum Fired {
     SendError(String),
 }
 
+/// A node of another harness as start accepted it, or why it is not sent: what
+/// is sent, and into which session, comes from `Deps::accepted`.
+fn accepted_node(deps: &Deps, record: &WorkflowRunRecord, uid: &str) -> Result<NodeDef, String> {
+    let cp = record.nodes.get(uid);
+    let own = cp.map(|cp| ids::attempt_session_id(&record.run_id, uid, cp.retries));
+    if own.is_none() || cp.and_then(|cp| cp.session_id.as_ref()) != own.as_ref() {
+        return Err(format!(
+            "{}its stored session is not the node's own",
+            foreign::NOT_ACCEPTED
+        ));
+    }
+    let (id, _, copy) = ids::split_uid(uid);
+    let node = deps.accepted.node(&record.run_id, id)?;
+    if copy.is_some() && node.fanout.is_none() {
+        return Err(format!("{}it has no copies", foreign::NOT_ACCEPTED));
+    }
+    Ok(node)
+}
+
 /// Send a reserved node's opening turn (`reserve` ran first). A `probe` first asks
 /// `harness::status` and adopts a session that already exists. Harness failures
 /// come back as `Fired::SendError`; only a state error is an `Err`.
@@ -680,6 +717,18 @@ pub(crate) async fn fire_node(
             Err(e) => return Ok(Fired::SendError(e.to_string())),
         }
     }
+
+    let accepted;
+    let node = match node.agent.harness {
+        Some(_) => match accepted_node(deps, record, node_uid) {
+            Ok(node) => {
+                accepted = node;
+                &accepted
+            }
+            Err(why) => return Ok(Fired::SendError(why)),
+        },
+        None => node,
+    };
 
     // Resolve the input value. Read everything from `node`/`record` into owned values
     // BEFORE the .await so we don't hold a borrow across the await point.
@@ -781,6 +830,7 @@ async fn finalize(
     // Record the stop in the run: a sibling left Running on a terminal run would
     // otherwise show as "running" in workflow::status forever.
     cancel_running_checkpoints(&mut record.nodes);
+    deps.accepted.remove(&record.run_id);
     // After the status and the node states are final, so the event carries them.
     record_outcome(def, record, results);
 
@@ -1059,9 +1109,11 @@ pub async fn handle(
     let floor = next_step(record.step, req.step);
 
     // 4. Load the workflow definition.
-    let def = state::get_def(&deps.iii, &req.run_id)
+    let mut def = state::get_def(&deps.iii, &req.run_id)
         .await?
         .ok_or_else(|| WorkflowError::State("def missing".into()))?;
+    deps.accepted
+        .restore(&req.run_id, &mut def, &mut record.input);
 
     // 5. Reconcile running nodes.
     crate::reconcile::reconcile_run(deps, &def, &mut record).await?;
@@ -1925,17 +1977,45 @@ mod tests {
     #[test]
     fn node_session_is_automation_and_nests_under_the_caller() {
         assert_eq!(
-            node_session("plan · m".into(), Some("s_chat"), "run_1"),
+            node_session("plan · m".into(), "Weekly report", Some("s_chat"), "run_1"),
             json!({
                 "title": "plan · m",
                 "kind": "automation",
-                "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_1" },
+                "metadata": {
+                    "started_by": { "name": "Weekly report", "id": "run_1" },
+                    "parent_session_id": "s_chat",
+                    "workflow_run_id": "run_1",
+                },
             })
         );
         assert_eq!(
-            node_session("plan · m".into(), None, "run_1"),
-            json!({ "title": "plan · m", "kind": "automation" })
+            node_session("plan · m".into(), "Weekly report", None, "run_1"),
+            json!({
+                "title": "plan · m",
+                "kind": "automation",
+                "metadata": { "started_by": { "name": "Weekly report", "id": "run_1" } },
+            })
         );
+    }
+
+    #[test]
+    fn a_node_session_names_the_run_that_started_it() {
+        let name = |title: Option<&str>, label: Option<&str>| {
+            let record = WorkflowRunRecord {
+                title: title.map(str::to_string),
+                ..chat_record()
+            };
+            let mut node = node_with(None);
+            node.label = label.map(str::to_string);
+            let def = def_with_default(None);
+            node_send_payload(&node, &def, &record, "plan", "sid", "go".into())["session"]["metadata"]
+                ["started_by"]
+                .clone()
+        };
+        let started_by = |name: &str| json!({ "name": name, "id": "run_test" });
+        assert_eq!(name(Some("Weekly"), Some("Plan")), started_by("Weekly"));
+        assert_eq!(name(None, Some("Plan")), started_by("Plan"));
+        assert_eq!(name(None, None), started_by("plan · m"));
     }
 
     fn profile_node(model: &str) -> NodeDef {
@@ -2008,7 +2088,11 @@ mod tests {
                 "session": {
                     "title": "plan · m",
                     "kind": "automation",
-                    "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_test" },
+                    "metadata": {
+                        "started_by": { "name": "plan · m", "id": "run_test" },
+                        "parent_session_id": "s_chat",
+                        "workflow_run_id": "run_test",
+                    },
                 },
             })
         );
@@ -2155,6 +2239,76 @@ mod tests {
         );
     }
 
+    // Prevents: a node of another harness sent with a limit that harness drops, or
+    // in another folder than start accepted.
+    #[test]
+    fn a_node_of_another_harness_is_sent_without_iiis_options() {
+        let record = capped(WorkflowRunRecord {
+            title: Some("Weekly".into()),
+            caller_fs_root: Some("/elsewhere".into()),
+            ..fresh_record()
+        });
+        let mut node = node_with(None);
+        node.agent.harness = Some("claude-code".into());
+        node.agent.model = String::new();
+        node.agent.effort = Some("high".into());
+        node.agent.filesystem_root = Some("/work/proj".into());
+        node.input.template = Some("!ls".into());
+        let send = |node: &NodeDef| {
+            let opening = node_opening(node, &Value::Null);
+            node_send_payload(
+                node,
+                &def_with_default(None),
+                &record,
+                "fix",
+                "sid",
+                opening,
+            )
+        };
+        assert_eq!(
+            send(&node),
+            json!({
+                "session_id": "sid",
+                "idempotency_key": "sid",
+                "message": "Task from a workflow run:\n\n!ls",
+                "harness": "claude-code",
+                "provider": null,
+                "options": {
+                    "thinking_level": "high",
+                    "metadata": { "fs_scope": { "root": "/work/proj" } },
+                },
+                "session": {
+                    "title": "fix · claude-code",
+                    "kind": "automation",
+                    "metadata": { "started_by": { "name": "Weekly", "id": "run_test" } },
+                },
+            })
+        );
+        node.agent.filesystem_root = None;
+        assert!(send(&node)["options"].get("metadata").is_none());
+    }
+
+    // Prevents: a node start did not check being sent there.
+    #[tokio::test]
+    async fn a_node_start_did_not_accept_is_never_sent() {
+        let (deps, _) = recording_deps(false);
+        let mut def = one_node_def();
+        def.nodes.get_mut("only").unwrap().agent.harness = Some("claude-code".into());
+        let mut record = fresh_record();
+        reserve(&mut record, "only");
+        let refused = accepted_node(&deps, &record, "only").unwrap_err();
+        assert!(refused.starts_with(foreign::NOT_ACCEPTED), "{refused}");
+
+        deps.accepted.insert("run_test", &def, &Value::Null, None);
+        let node = accepted_node(&deps, &record, "only").unwrap();
+        assert_eq!(node, def.nodes["only"]);
+        reserve(&mut record, "only#1");
+        assert!(accepted_node(&deps, &record, "only#1").is_err());
+        // Never into a session the record names in place of the node's own.
+        record.nodes.get_mut("only").unwrap().session_id = Some("s_person".into());
+        assert!(accepted_node(&deps, &record, "only").is_err());
+    }
+
     #[test]
     fn node_send_payload_sends_caller_fs_root_as_metadata() {
         let record = WorkflowRunRecord {
@@ -2200,7 +2354,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_node_session_json_is_unchanged() {
+    fn profile_node_session_is_titled_by_its_profile() {
         let payload = node_send_payload(
             &profile_node(""),
             &def_with_default(None),
@@ -2214,7 +2368,11 @@ mod tests {
             json!({
                 "title": "read#2 · deepwork-lead",
                 "kind": "automation",
-                "metadata": { "parent_session_id": "s_chat", "workflow_run_id": "run_test" },
+                "metadata": {
+                    "started_by": { "name": "read#2 · deepwork-lead", "id": "run_test" },
+                    "parent_session_id": "s_chat",
+                    "workflow_run_id": "run_test",
+                },
             })
         );
         assert_eq!(
@@ -2594,6 +2752,7 @@ mod tests {
             ))),
             locks: crate::locks::WorkflowLocks::default(),
             events: events.clone(),
+            accepted: Default::default(),
         };
         (deps, events)
     }
