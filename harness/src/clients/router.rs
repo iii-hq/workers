@@ -1074,17 +1074,14 @@ impl RouterClient {
             .map_err(|error| format!("{function_id}: {error}"))
     }
 
-    /// Whether a turn can ask `provider` now, or the router itself when it names none:
-    /// false while either is away, as just after a restart.
+    /// Whether a turn can ask `provider` now, or any one when it names none: false while it
+    /// or the router is away, as just after a restart.
     pub async fn is_there(&self, provider: Option<&str>) -> bool {
         let Some(listed) = self.catalog_call("router::provider::list", json!({})).await else {
             return false;
         };
-        let Some(provider) = provider else {
-            return true;
-        };
         let mut rows = listed["providers"].as_array().into_iter().flatten();
-        rows.any(|row| row["id"] == provider && row["available"] != false)
+        rows.any(|row| row["available"] != false && provider.is_none_or(|id| row["id"] == id))
     }
 
     /// Whether the provider's last look for its models worked, which takes a sign-in
