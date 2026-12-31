@@ -362,6 +362,7 @@ export function useUnsentChats({
     async (id: string) => {
       const own = isHeard(id) || isOnlyInTab(id)
       const record = own ? loadUnsentChat(id) : hearUnsentChat(id)
+      const before = JSON.stringify(record)
       const here = conversationsRef.current.find((c) => c.id === id)
       const mine =
         draftAttachmentsRef.current.get(id) ?? here?.draftAttachments ?? []
@@ -400,6 +401,11 @@ export function useUnsentChats({
         if (typed && gone.length === 0) publishLiveDraft(id, now)
         else replaceLiveDraft(id, now)
         if (now.trim() || files.length > 0) await handToSession(id, now, files)
+        // Another tab wrote on meanwhile, or attached a file: that is not with
+        // the session yet, and letting go would take it along.
+        const since = loadUnsentChat(id)
+        if (since && !isHeard(id) && JSON.stringify(since) !== before)
+          throw new Error('another tab wrote on')
         letGo(id)
         handing.current.delete(id)
       } catch {

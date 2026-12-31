@@ -950,6 +950,35 @@ describe('unsent chats', () => {
     expect(files.get(id)?.size).toBe(1)
   })
 
+  it('leaves what another tab adds while the files go to the session', async () => {
+    const [first, second] = ['first', 'second'].map(chipOf)
+    const named = [first, second].map(({ file: _file, ...chip }) => chip)
+    files.set('console-listed', new Map([['first', first.file]]))
+    let stored = () => {}
+    vi.mocked(putAttachment).mockImplementationOnce(
+      ({ name }) =>
+        new Promise((resolve) => {
+          stored = () =>
+            resolve({ block: { attachment_id: 'at-1', name } } as never)
+        }),
+    )
+    const id = await listed({ files: named.slice(0, 1) })
+    await settle()
+    expect(putAttachment).toHaveBeenCalledTimes(1)
+    // The other tab has written it; its news has yet to come.
+    files.get(id)?.set('second', second.file)
+    localStorage.setItem(
+      KEY + id,
+      JSON.stringify({ id, text: 'my words', createdAt: 5, files: named }),
+    )
+    await act(async () => stored())
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[2]).toEqual(['at-1'])
+    expect(record(id)).toMatchObject({
+      files: [{ id: 'first' }, { id: 'second' }],
+    })
+    expect([...(files.get(id)?.keys() ?? [])]).toEqual(['first', 'second'])
+  })
+
   it('keeps record and files while the browser cannot read them', async () => {
     const chip = chipOf('unreadable')
     const { file, ...named } = chip
