@@ -17,12 +17,9 @@ import {
   type HostFolders,
   loadHostFolders,
   prefetchBrowsePath,
+  startingFolder,
 } from './folder-listing'
-import {
-  type AddProjectCloneFlow,
-  type AddProjectRemoteSource,
-  getAddProjectInitialQuery,
-} from './operations'
+import type { AddProjectCloneFlow, AddProjectRemoteSource } from './operations'
 import {
   type CommandPaletteView,
   reduceCommandPaletteSearchState,
@@ -218,17 +215,12 @@ export function useAddProjectViews(host: AddProjectHost, start: string | null) {
     pendingItemValue: string,
   ): Promise<void> => {
     const typed = nextStep === 'local' ? typedBefore('local') : undefined
-    let initialQuery = getAddProjectInitialQuery(base)
+    let initialQuery = ''
     await runBrowseNavigation(
       pendingItemValue,
       async () => {
         const known = await loadHostFolders()
-        // Nobody knows where `~` is here, so it starts at a folder that is known.
-        const [first] = known.roots
-        if (known.home === null && initialQuery.startsWith('~') && first)
-          initialQuery = getAddProjectInitialQuery(
-            known.roots.find((path) => path !== '/') ?? first,
-          )
+        initialQuery = startingFolder(base, known)
         if (host.canBrowse)
           await prefetchBrowsePath(
             getBrowseDirectoryPath(typed ?? initialQuery),

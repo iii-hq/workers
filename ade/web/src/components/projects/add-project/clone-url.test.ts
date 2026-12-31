@@ -11,6 +11,7 @@ import {
 describe('a pasted address', () => {
   it.each([
     ['acme/web', 'https://github.com/acme/web.git', 'web'],
+    ['ada_acme/web', 'https://github.com/ada_acme/web.git', 'web'],
     ['https://github.com/acme/web', 'https://github.com/acme/web', 'web'],
     [
       'https://github.com/acme/web/blob/main/a.ts#L3',
@@ -59,6 +60,13 @@ describe('a pasted address', () => {
     expect(normalizePastedCloneUrl(input)).toBe(url)
     expect(getCloneDirectoryName(url)).toBe(folder)
   })
+
+  it.each(['_acme/web', 'acme_/web', `${'a'.repeat(40)}/web`])(
+    'is none in %s, which is no owner at GitHub',
+    (input) => {
+      expect(normalizePastedCloneUrl(input)).toBe(input)
+    },
+  )
 
   it.each([
     ['https://ada:key@example.com/a/b', 'https://example.com/a/b', true],

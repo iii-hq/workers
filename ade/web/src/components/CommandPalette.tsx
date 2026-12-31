@@ -354,7 +354,11 @@ function PaletteSurface({
 }: Pick<
   ComponentProps<typeof DialogContent>,
   'children' | 'initialFocus' | 'onKeyDown'
-> & { label: string; viewportStyle: CSSProperties | undefined }) {
+> & {
+  label: string
+  viewportStyle: CSSProperties | undefined
+  variant?: 'palette' | 'page'
+}) {
   return (
     <DialogContent
       finalFocus={false}
@@ -808,6 +812,7 @@ export function CommandPalette({
         <PaletteSurface
           label={page.label}
           viewportStyle={viewportStyle}
+          variant="page"
           // The page's field takes the caret itself.
           initialFocus={false}
         >

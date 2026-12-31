@@ -36,13 +36,12 @@ import {
   pageShows,
   reportFailure,
 } from './failure-message'
-import { hostPath, NO_FOLDERS } from './folder-listing'
+import { hostPath, NO_FOLDERS, startingFolder } from './folder-listing'
 import { createNamedProject } from './new-project'
 import {
   type AddProjectRemoteSource,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
-  getAddProjectInitialQuery,
   getCloneDestinationPath,
   githubIncompleteOwnerRepositoryMessage,
 } from './operations'
@@ -227,7 +226,7 @@ export function useAddProject(
     showDestination(
       typed ??
         getCloneDestinationPath(
-          getAddProjectInitialQuery(host.projectsFolder),
+          startingFolder(host.projectsFolder, folders ?? NO_FOLDERS),
           getCloneDirectoryName(repository?.nameWithOwner ?? remoteUrl),
         ),
     )

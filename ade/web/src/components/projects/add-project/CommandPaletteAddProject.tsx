@@ -70,12 +70,14 @@ export function CommandPaletteSubmitButton(props: {
   )
 }
 
-/** A row's icon, its name, and a line under it. */
+/** A row's icon, its name, and what there is to say, beside it or under it. */
 export function PickerRowContent(props: {
   readonly icon: ReactNode
   readonly title: ReactNode
   readonly description?: ReactNode
   readonly phone?: boolean
+  /** The description is in the same line as the title. */
+  readonly beside?: boolean
 }) {
   return (
     <>
@@ -90,8 +92,13 @@ export function PickerRowContent(props: {
           )}
         >
           {props.title}
+          {props.beside && props.description ? (
+            <span className="max-w-[45%] min-w-0 shrink-0 truncate text-xs text-muted-foreground">
+              {props.description}
+            </span>
+          ) : null}
         </span>
-        {props.description ? (
+        {props.description && !props.beside ? (
           <span className="min-w-0 text-xs text-muted-foreground">
             {props.description}
           </span>
