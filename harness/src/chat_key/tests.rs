@@ -109,6 +109,7 @@ pub(crate) async fn end_turn(stack: &Stack, turn_id: &str) {
         failure: None,
         undelivered: false,
         account: None,
+        usage: None,
     };
     assert!(report(&stack.deps, req).await.unwrap().ok);
 }
