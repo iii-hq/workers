@@ -24,7 +24,14 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
   const pieces = createList<Piece>({ key: 'id' })
   /** The file a person put in the large place: it stays there until another is put. */
   const [lead, setLead] = createSignal<string | null>(null)
-  createEffect(() => pieces.set(props.wall.files().map((f) => pieceOf(f, props.inside))))
+  /** One for each file it had already: one more file is one more piece to make and to compare. */
+  const made = new WeakMap<Latest, Piece>()
+  const piece = (f: Latest) => {
+    const was = made.get(f) ?? pieceOf(f, props.inside)
+    made.set(f, was)
+    return was
+  }
+  createEffect(() => pieces.set(props.wall.files().map(piece)))
 
   const at = (id: unknown): Latest | undefined => props.wall.files().find((f) => idOf(f) === id)
   const open = (id: unknown) => {
