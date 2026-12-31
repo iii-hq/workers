@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -494,7 +495,8 @@ impl TerminalManager {
         let terminal = self.authenticated(&request.terminal).await?;
         let data = BASE64_STANDARD
             .decode(request.data.as_bytes())
-            .map_err(|error| format!("terminal input is not base64: {error}"))?;
+            // The decoder's own words name a character of the input.
+            .map_err(|_| "terminal input is not base64".to_string())?;
         if data.len() > MAX_INPUT_BYTES {
             return Err(format!("terminal input exceeds {MAX_INPUT_BYTES} bytes"));
         }
@@ -687,7 +689,7 @@ macro_rules! register_terminal_fn {
         let manager = $manager.clone();
         $iii.register_function(
             $id,
-            RegisterFunction::new_async(move |request: $req| {
+            RegisterFunction::new_async(move |Quiet(request): Quiet<$req>| {
                 let manager = manager.clone();
                 async move { manager.$method(request).await.map_err(Error::Handler) }
             })
