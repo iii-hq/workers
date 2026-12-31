@@ -180,7 +180,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `"agents": {"<key>": {"disabled": false}}` turns one on.
 - **A chat says when its agent wasn't checked for asking first.** On Manual and
   Auto it gets one line, once, for each known agent whose real program we haven't
-  seen ask, and for omp, which asks before only some of what it does. The
+  seen ask, for each one installed from the public list that isn't known by its
+  program, and for omp, which asks before only some of what it does. The
   README's table of agents says it for each.
 - **An `iii call` from an agent's shell says whose conversation it is for.** Some
   functions take the caller's own conversation and say so in their metadata

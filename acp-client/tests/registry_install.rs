@@ -781,6 +781,31 @@ async fn turn(desk: &Desk, turn: &str) {
     .await;
 }
 
+// Prevents: an agent from the public list that nobody has seen ask, in a chat
+// on Manual that says nothing about it.
+#[tokio::test]
+async fn a_chat_with_an_installed_agent_says_once_that_it_was_not_checked() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let manual = json!({"settings": {"mode": "manual"}, "source": "stored"});
+    desk.host.answer("approval::get-settings", manual);
+    for one in ["t1", "t2"] {
+        turn(&desk, one).await;
+    }
+    let mut reports = desk.host.reports("s1").into_iter();
+    assert!(reports.any(|r| r["turn_id"] == "t2" && r["status"] == "completed"));
+    let entries = desk.host.transcript("s1").into_iter();
+    let told: Vec<Value> = entries
+        .map(|entry| entry["custom"]["data"].clone())
+        .filter(|data| data["reason"] == "asking_unchecked")
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].to_string().contains("hasn't been checked"));
+}
+
 /// Where it shows first is a chat, and the settings know it from then on.
 #[tokio::test]
 async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {

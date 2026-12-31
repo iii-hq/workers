@@ -80,14 +80,22 @@ impl Asks {
 }
 
 /// The table's word on the agent that `entry` runs: the row it was made from,
-/// or the one whose command it names. `None` for a program the table doesn't
-/// know, which the person set up themselves.
+/// or the one whose command it names. One installed from the public list that
+/// isn't told by its program counts as unchecked: started through `node`, say,
+/// it gets nothing of what makes the same agent ask elsewhere. `None` for a
+/// program the table doesn't know, which the person set up themselves, and for
+/// an agent of iii's own, which runs only where everything is allowed.
 pub(crate) fn asks(table: &[Builtin], entry: &AgentEntry) -> Option<Asks> {
     let same = |row: &&Builtin| match entry.builtin {
         true => row.key == entry.key,
         false => runs_by_name(&entry.command, row),
     };
-    table.iter().find(same).map(|row| row.asks)
+    let unknown = match &entry.installed {
+        Some(installed) if installed.adapter.is_some() => return None,
+        Some(_) => Some(Asks::Unchecked),
+        None => None,
+    };
+    table.iter().find(same).map(|row| row.asks).or(unknown)
 }
 
 /// Tells of each built-in the person turned on that is not there, and why.
