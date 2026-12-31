@@ -21,19 +21,26 @@
 //! `filesystem_access` records are never marked: their `allow` ignores the
 //! `approved` field.
 //!
+//! An answer may name the hold it is for with `pending_at`. It is compared
+//! with the record read, before anything else: when they differ, the answer
+//! is `resolved: false` and nothing is written. `resolved` is then also false
+//! when the harness no longer held the call; the record goes all the same. The
+//! harness is not told `pending_at`: a `deny` sent while the call it is for
+//! already runs can still settle the folder hold that call ends in.
+//!
 //! Crash ordering: `harness::function::resolve` FIRST, then delete, then
 //! emit — a crash between the first two leaks one record until turn/session
 //! cleanup; it can never lose a decision.
 //!
 //! `filesystem_access` records (held by `approval::filesystem-access-watch`) additionally
 //! apply `req.access_duration` on allow (spec-pr3-approval-gate.md § Resolve
-//! orchestration): `once` rides the release as a one-shot `fs_scope.grants`,
-//! `session`/`always` install a durable `harness::filesystem::grant` first
-//! (falling back to once-style `fs_scope.grants` on failure so the user's click
-//! still works), and `always` additionally best-effort persists the root into
-//! the `shell` deployment configuration. For a call held in another namespace,
-//! `session`/`always` act as `once`. `access_duration` on a plain `function`
-//! record — or on a `deny` decision — is ignored (logged).
+//! orchestration): the root rides the release as a one-shot
+//! `fs_scope.grants`. Once the harness took the answer, `session`/`always` also
+//! install a durable `harness::filesystem::grant`, and `always` persists the
+//! root into the `shell` deployment configuration, both best-effort. For a call
+//! held in another namespace `session`/`always` act as `once`.
+//! `access_duration` on a plain `function` record — or on a `deny` decision —
+//! is ignored (logged).
 
 use serde_json::{Value, json};
 
@@ -81,6 +88,19 @@ async fn resolve_record(
     stored: Value,
 ) -> Result<ResolveResponse, ApprovalError> {
     let iii = deps.iii.as_ref();
+
+    if req.pending_at.is_some_and(|at| at != record.pending_at) {
+        tracing::info!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            pending_at = record.pending_at,
+            "answer ignored: it names another hold of this call"
+        );
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed: None,
+        });
+    }
 
     // An old surface shows no namespace, so it may not allow a call held in
     // another one. `deny` is always safe.
@@ -193,12 +213,13 @@ async fn resolve_record(
     // A floor refusal claims the record with no compare-and-set, so of two
     // allows that both met the floor, the one whose delivery the harness
     // found already settled (`resolved: false` there) reports it.
-    let acknowledged = floor.is_none()
-        || reply
-            .get("resolved")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-    if !acknowledged {
+    let acknowledged = reply
+        .get("resolved")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    // An answer that names no hold is told what it was told before.
+    let resolved = acknowledged || req.pending_at.is_none();
+    if floor.is_some() && !acknowledged {
         // A resolve that settled the call itself cleans up and reports the
         // real outcome once its own harness call returns: give it a head
         // start, so this one normally collects only what a failed delete
@@ -229,7 +250,7 @@ async fn resolve_record(
                 "pending record verification failed after resolve; preserving it for retry or purge"
             );
             return Ok(ResolveResponse {
-                resolved: true,
+                resolved,
                 turn_resumed,
             });
         }
@@ -246,21 +267,21 @@ async fn resolve_record(
     } else {
         match pending::delete_with_gate(iii, &req.session_id, &req.function_call_id).await {
             Ok(Some(deleted)) => {
+                let (outcome, reason) = match (req.decision, &floor) {
+                    // The call ended some other way: nothing was decided here.
+                    _ if !acknowledged => (ResolvedOutcome::Aborted, None),
+                    (_, Some(envelope)) => (ResolvedOutcome::Deny, Some(envelope.reason.clone())),
+                    (ResolveDecision::Deny, None) => (ResolvedOutcome::Deny, req.reason.clone()),
+                    (ResolveDecision::Allow, None) => (ResolvedOutcome::Allow, None),
+                };
                 deps.sink
                     .pending_resolved(&PendingResolvedEvent {
                         session_id: deleted.session_id,
                         turn_id: deleted.turn_id,
                         function_call_id: deleted.function_call_id,
                         function_id: deleted.function_id,
-                        outcome: match (req.decision, &floor) {
-                            (ResolveDecision::Allow, None) => ResolvedOutcome::Allow,
-                            _ => ResolvedOutcome::Deny,
-                        },
-                        reason: match (req.decision, &floor) {
-                            (_, Some(envelope)) => Some(envelope.reason.clone()),
-                            (ResolveDecision::Deny, None) => req.reason.clone(),
-                            (ResolveDecision::Allow, None) => None,
-                        },
+                        outcome,
+                        reason,
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
@@ -282,8 +303,13 @@ async fn resolve_record(
         }
     }
 
+    // These stay after the call, so only an answer the harness took leaves them.
+    if acknowledged && floor.is_none() && req.decision == ResolveDecision::Allow {
+        grant_for_longer(iii, req, &record).await;
+    }
+
     Ok(ResolveResponse {
-        resolved: true,
+        resolved,
         turn_resumed,
     })
 }
@@ -403,7 +429,7 @@ async fn unmark(iii: &iii_sdk::IIIClient, req: &ResolveRequest, marked: &Value, 
 async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprovalRecord) -> Value {
     match req.decision {
         ResolveDecision::Allow if record.kind == PendingKind::FilesystemAccess => {
-            build_grant_allow_payload(deps, req, record).await
+            build_grant_allow_payload(req, record)
         }
         ResolveDecision::Allow => execute_payload(req, &record.turn_id, None),
         ResolveDecision::Deny if record.kind == PendingKind::FilesystemAccess => {
@@ -413,6 +439,8 @@ async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprov
     }
 }
 
+/// `grants` goes with every answer to a folder request, even one that names no
+/// folder, and with no other: the harness tells the two apart by it.
 fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]>) -> Value {
     let mut payload = json!({
         "session_id": req.session_id,
@@ -436,6 +464,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         namespace: record.namespace.as_deref(),
         implicit_namespace: record.implicit_namespace.as_deref(),
         arguments: args,
+        limited: false,
     };
     let function_id = &record.function_id;
     Some(match ladder::floor_denial(&cfg, &view)? {
@@ -482,22 +511,18 @@ fn deliver_envelope_payload(
     })
 }
 
-/// `allow` on a `filesystem_access` record: apply `access_duration` (default
-/// `once`) — spec-pr3-approval-gate.md § Resolve orchestration.
-async fn build_grant_allow_payload(
-    deps: &Deps,
-    req: &ResolveRequest,
-    record: &PendingApprovalRecord,
-) -> Value {
+/// `allow` on a `filesystem_access` record: the release carries the folder
+/// whatever the `access_duration` is, [`grant_for_longer`] does the rest.
+fn build_grant_allow_payload(req: &ResolveRequest, record: &PendingApprovalRecord) -> Value {
     let Some(grant) = &record.access_request else {
         // Defensive: a filesystem_access record without a access_request should
         // never happen (filesystem-access-watch always sets it), but a missing access request root
-        // must not crash resolve — behave like a plain execute.
+        // must not crash resolve — release the call with no folder.
         tracing::warn!(
             function_call_id = %req.function_call_id,
-            "filesystem_access record missing access_request; releasing without fs_scope.grants"
+            "filesystem_access record missing access_request; releasing with no folder"
         );
-        return execute_payload(req, &record.turn_id, None);
+        return execute_payload(req, &record.turn_id, Some(&[]));
     };
 
     let duration = folder_grant_duration(record, req.access_duration);
@@ -511,24 +536,25 @@ async fn build_grant_allow_payload(
         );
     }
 
-    let iii = deps.iii.as_ref();
-    match duration {
-        AccessDuration::Once => once_payload(req, &record.turn_id, grant),
-        AccessDuration::Session => {
-            match apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await {
-                Ok(()) => execute_payload(req, &record.turn_id, None),
-                Err(()) => once_payload(req, &record.turn_id, grant),
-            }
-        }
-        AccessDuration::Always => {
-            let grant_applied =
-                apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await;
-            persist_host_root_best_effort(iii, &grant.requested_root).await;
-            match grant_applied {
-                Ok(()) => execute_payload(req, &record.turn_id, None),
-                Err(()) => once_payload(req, &record.turn_id, grant),
-            }
-        }
+    once_payload(req, &record.turn_id, grant)
+}
+
+/// `session` and `always` on a released `filesystem_access` record. Best-effort:
+/// the call ran, so a failure only makes the next one ask again.
+async fn grant_for_longer(
+    iii: &iii_sdk::IIIClient,
+    req: &ResolveRequest,
+    record: &PendingApprovalRecord,
+) {
+    let Some(grant) = &record.access_request else {
+        return;
+    };
+    let duration = folder_grant_duration(record, req.access_duration);
+    if duration != AccessDuration::Once {
+        apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await;
+    }
+    if duration == AccessDuration::Always {
+        persist_host_root_best_effort(iii, &grant.requested_root).await;
     }
 }
 
@@ -560,25 +586,14 @@ fn once_payload(req: &ResolveRequest, turn_id: &str, grant: &AccessRequest) -> V
     )
 }
 
-/// `harness::filesystem::grant` — its failure is never fatal to the
-/// release, only to durability: the caller falls back to once-style
-/// `fs_scope.grants` so the user's click still works.
-async fn apply_filesystem_grant(
-    iii: &iii_sdk::IIIClient,
-    session_id: &str,
-    requested_root: &str,
-) -> Result<(), ()> {
-    match harness::filesystem_grant(iii, session_id, requested_root).await {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::warn!(
-                session_id,
-                requested_root,
-                error = %e,
-                "harness::filesystem::grant failed; falling back to once-style fs_scope.grants for this release"
-            );
-            Err(())
-        }
+async fn apply_filesystem_grant(iii: &iii_sdk::IIIClient, session_id: &str, requested_root: &str) {
+    if let Err(e) = harness::filesystem_grant(iii, session_id, requested_root).await {
+        tracing::warn!(
+            session_id,
+            requested_root,
+            error = %e,
+            "harness::filesystem::grant failed; the folder was open for this call only"
+        );
     }
 }
 
@@ -699,6 +714,7 @@ mod tests {
             reason: reason.map(str::to_string),
             access_duration: None,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -741,6 +757,25 @@ mod tests {
             assert_eq!(folder_grant_duration(&own, Some(Session)), Session);
             assert_eq!(folder_grant_duration(&own, Some(Always)), Always);
             assert_eq!(folder_grant_duration(&own, None), Once);
+        }
+    }
+
+    /// The harness knows the answer to a folder request by its `fs_scope`, so
+    /// one for a request that names no folder carries it too.
+    #[test]
+    fn a_folder_answer_always_carries_fs_scope() {
+        let with_folder = filesystem_replacement();
+        let no_folder = PendingApprovalRecord {
+            access_request: None,
+            ..filesystem_replacement()
+        };
+        for (record, grants) in [
+            (with_folder, json!(["/private/tmp"])),
+            (no_folder, json!([])),
+        ] {
+            let payload = build_grant_allow_payload(&req(ResolveDecision::Allow, None), &record);
+            assert_eq!(payload["action"], json!("execute"));
+            assert_eq!(payload["fs_scope"]["grants"], grants);
         }
     }
 
@@ -1289,6 +1324,80 @@ mod tests {
         .await;
     }
 
+    /// An answer to the hold of `pending_at`; the seeded records are held at
+    /// 100.
+    fn answer(decision: ResolveDecision, pending_at: i64) -> ResolveRequest {
+        ResolveRequest {
+            pending_at: Some(pending_at),
+            ..req(decision, None)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_for_another_hold_changes_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                let res = handle(&stack.deps, answer(decision, 99)).await.unwrap();
+                assert!(!res.resolved, "{decision:?}");
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    held,
+                    "{decision:?}"
+                );
+            }
+            settle().await;
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            assert!(log_snapshot(&stack.resolved).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_for_this_hold_settles_it() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                seed_record(&stack.iii).await;
+                let res = handle(&stack.deps, answer(decision, 100)).await.unwrap();
+                assert!(res.resolved, "{decision:?}");
+            }
+            assert_eq!(log_snapshot(&stack.harness_calls).len(), 2);
+        })
+        .await;
+    }
+
+    /// The record outlived the hold: the call ended before the answer reached
+    /// the harness. It goes all the same, and nobody is told it was decided.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_the_harness_did_not_take_decides_nothing_and_cleans_up() {
+        with_stack(
+            BootOpts::needs_approval().settled_function_resolve(),
+            |stack| async move {
+                for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                    seed_record(&stack.iii).await;
+                    let res = handle(&stack.deps, answer(decision, 100)).await.unwrap();
+                    assert!(!res.resolved, "{decision:?}");
+                    assert!(
+                        state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                            .await
+                            .is_null(),
+                        "{decision:?}"
+                    );
+                }
+                assert!(wait_for(3_000, || log_snapshot(&stack.resolved).len() == 2).await);
+                for event in log_snapshot(&stack.resolved) {
+                    assert_eq!(event["outcome"], json!("aborted"), "{event}");
+                }
+                // An answer that names no hold is told what it was told before.
+                seed_record(&stack.iii).await;
+                let unnamed = req(ResolveDecision::Allow, None);
+                assert!(handle(&stack.deps, unnamed).await.unwrap().resolved);
+            },
+        )
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn unknown_call_returns_resolved_false() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -1313,6 +1422,7 @@ mod tests {
                     reason: None,
                     access_duration: None,
                     namespace: None,
+                    pending_at: None,
                 },
             )
             .await
@@ -1366,6 +1476,7 @@ mod tests {
             reason: None,
             access_duration: scope,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -1438,6 +1549,74 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_answer_for_another_hold_grants_and_remembers_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_filesystem_access_record(&stack.iii, "/a/b").await;
+            register_filesystem_grant_fake(&stack, false);
+
+            let allow = ResolveRequest {
+                pending_at: Some(99),
+                ..grant_req(Some(AccessDuration::Session))
+            };
+            assert!(!handle(&stack.deps, allow).await.unwrap().resolved);
+            let deny = answer(ResolveDecision::Deny, 99);
+            assert!(!handle(&stack.deps, deny).await.unwrap().resolved);
+
+            let harness = log_snapshot(&stack.harness_calls);
+            assert!(harness.is_empty(), "{harness:?}");
+            let denied = state_get(&stack.iii, filesystem_access_state::DENIED_SCOPE, "s_1").await;
+            assert!(denied.is_null(), "{denied}");
+        })
+        .await;
+    }
+
+    /// A folder opened for longer stays open after the call, so only an `allow`
+    /// the harness took opens one: not one for a call that already runs or is
+    /// over, not one whose release failed, and not one the floor refuses.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_answer_the_harness_did_not_take_opens_nothing() {
+        for (opts, never) in [
+            (BootOpts::needs_approval().settled_function_resolve(), ""),
+            (BootOpts::needs_approval().failing_function_resolve(), ""),
+            (BootOpts::needs_approval(), "shell::*"),
+        ] {
+            with_stack(opts, |stack| async move {
+                if !never.is_empty() {
+                    *stack.config.write().await =
+                        std::sync::Arc::new(crate::config::WorkerConfig {
+                            never: vec![never.into()],
+                            ..crate::config::WorkerConfig::default()
+                        });
+                }
+                register_shell_configuration(&stack).await;
+                register_filesystem_grant_fake(&stack, false);
+                for scope in [AccessDuration::Session, AccessDuration::Always] {
+                    for pending_at in [Some(100), None] {
+                        seed_filesystem_access_record(&stack.iii, "/a/b").await;
+                        let answer = ResolveRequest {
+                            pending_at,
+                            ..grant_req(Some(scope))
+                        };
+                        let _ = handle(&stack.deps, answer).await;
+                    }
+                }
+
+                let calls = log_snapshot(&stack.harness_calls);
+                assert_eq!(calls.len(), 4, "one release each, no grant: {calls:?}");
+                let shell_cfg = crate::testkit::call(
+                    &stack.iii,
+                    "configuration::get",
+                    json!({ "id": "project-ide-custom", "raw": true }),
+                )
+                .await
+                .unwrap();
+                assert!(shell_cfg["value"]["fs"].is_null(), "{shell_cfg}");
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn default_access_duration_behaves_like_once() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
@@ -1452,7 +1631,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn session_scope_grants_before_execute_and_omits_fs_scope_grants() {
+    async fn session_scope_releases_with_the_folder_and_then_grants_it() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
             register_filesystem_grant_fake(&stack, false);
@@ -1462,24 +1641,18 @@ mod tests {
                 .unwrap();
 
             let calls = log_snapshot(&stack.harness_calls);
-            let grant_call = calls
-                .iter()
-                .find(|c| c["__fn"] == json!("harness::filesystem::grant"))
-                .expect("filesystem::grant was called");
-            assert_eq!(grant_call["root"], json!("/a/b"));
-            assert_eq!(grant_call["session_id"], json!("s_1"));
-
-            let execute_call = calls
-                .iter()
-                .find(|c| c["action"] == json!("execute"))
-                .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            assert_eq!(calls[0]["action"], json!("execute"));
+            assert_eq!(calls[0]["fs_scope"]["grants"], json!(["/a/b"]));
+            assert_eq!(calls[1]["__fn"], json!("harness::filesystem::grant"));
+            assert_eq!(calls[1]["root"], json!("/a/b"));
+            assert_eq!(calls[1]["session_id"], json!("s_1"));
         })
         .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn session_scope_falls_back_to_fs_scope_grants_when_grant_fails() {
+    async fn session_scope_still_runs_the_call_when_the_grant_fails() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
             register_filesystem_grant_fake(&stack, true);
@@ -1554,7 +1727,7 @@ mod tests {
                 .iter()
                 .find(|c| c["action"] == json!("execute"))
                 .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(execute_call["fs_scope"]["grants"], json!(["/a/b"]));
 
             let shell_cfg = crate::testkit::call(
                 &stack.iii,
@@ -1595,7 +1768,7 @@ mod tests {
                 .iter()
                 .find(|c| c["action"] == json!("execute"))
                 .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
+            assert_eq!(execute_call["fs_scope"]["grants"], json!(["/a/b"]));
         })
         .await;
     }
@@ -1692,12 +1865,6 @@ mod tests {
                 .filter(|c| c["__fn"] == json!("harness::filesystem::grant"))
                 .count();
             assert_eq!(grants, 2, "session and always both grant for the session");
-            assert!(
-                calls
-                    .iter()
-                    .filter(|c| c["action"] == json!("execute"))
-                    .all(|c| c.get("fs_scope").is_none())
-            );
         })
         .await;
     }
@@ -1714,6 +1881,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 
@@ -1742,6 +1910,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 

@@ -13,7 +13,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
-import { git, run } from './git-actions'
+import { READ_ONLY } from './git'
+import { git, gitAttribute, run, settleFiltered } from './git-actions'
 import { basename } from './paths'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
@@ -411,6 +412,7 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
     if (known.exit_code !== 0) await git(host, main.path, ['branch', '-d', name])
     throw err
   }
+  await settleFiltered(host, path)
   return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
 }
 
@@ -440,7 +442,7 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   // are named together, so a forced removal is confirmed knowing all of it.
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
-  if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  let changed = status.stdout.trim() !== ''
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])
@@ -463,7 +465,9 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
     const top = await git(host, dir, ['rev-parse', '--show-toplevel']).catch(() => null)
     if (top?.exit_code === 0 && top.stdout.trim() === dir) {
       populated = true
-      break
+      // The status above says nothing of edits inside a submodule.
+      changed ||= (await run(host, dir, STATUS, 'git status')).stdout.trim() !== ''
+      if (changed) break
     }
   }
   const modules = await git(host, wt.path, ['rev-parse', '--path-format=absolute', '--git-path', 'modules'])
@@ -474,6 +478,7 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       () => false,
     ))
   if (populated || kept) lost.push('submodule repositories')
+  if (changed) lost.unshift('uncommitted changes')
   if (lost.length > 0) {
     const listed = lost.length === 1 ? lost[0] : `${lost.slice(0, -1).join(', ')} and ${lost[lost.length - 1]}`
     throw Object.assign(new Error(`${name} has ${listed}`), { dirty: true })
@@ -537,7 +542,8 @@ async function integrated(host: Host, cwd: string, branch: string, target: strin
   const ancestor = await git(host, cwd, ['merge-base', '--is-ancestor', theirs, ours])
   if (ancestor.exit_code === 0) return true
   // `merge.default` would name a driver for paths without the attribute.
-  const merged = await git(host, cwd, ['-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs])
+  const args = [READ_ONLY, '-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs]
+  const merged = await git(host, cwd, args)
   if (merged.exit_code !== 0) return false
   const tree = await git(host, cwd, ['rev-parse', `${ours}^{tree}`])
   if (tree.exit_code !== 0 || merged.stdout.split('\n')[0] !== tree.stdout.trim()) return false
@@ -548,11 +554,8 @@ async function integrated(host: Host, cwd: string, branch: string, target: strin
   const changed = await git(host, cwd, ['diff', '--name-only', '-z', '--no-renames', base.stdout.trim(), theirs])
   if (changed.exit_code !== 0 || changed.stdout_truncated) return false
   const paths = changed.stdout.split('\0').filter(Boolean)
-  const attrs = await git(host, cwd, ['check-attr', '-z', '--stdin', 'merge'], undefined, { stdin: paths.join('\0') })
-  // `<path> NUL merge NUL <value> NUL` for each path, or it was not all read.
-  const fields = attrs.stdout.split('\0')
-  if (attrs.exit_code !== 0 || fields.length !== paths.length * 3 + 1) return false
-  return fields.every((value, i) => i % 3 !== 2 || value === 'unspecified' || value === 'set' || value === 'text')
+  const values = await gitAttribute(host, cwd, 'merge', paths)
+  return values?.every((value) => value === 'unspecified' || value === 'set' || value === 'text') ?? false
 }
 
 /** The subjects a squash would fold together, oldest first. This is the
@@ -593,6 +596,7 @@ export async function mergeWorktree(
     const pending = await git(host, cwd, ['rev-parse', '--quiet', '--verify', ref])
     if (pending.exit_code === 0) throw new Error(`finish the ${ref.split('_')[0].toLowerCase()} in progress first`)
   }
+  if (!options.squash) await settleFiltered(host, cwd)
   const status = await run(host, cwd, STATUS, 'git status')
   if (/^(?:U.|.U|AA|DD) /m.test(status.stdout)) throw new Error('resolve the conflicted files first')
   if (options.squash) {
