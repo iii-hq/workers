@@ -18,7 +18,7 @@ use oauth::store::Vault;
 use oauth::worker::Worker;
 use serde_json::{Value, json};
 use support::engine::{Engine, call, code, wait_for};
-use support::{APP_SECRET, MARK, MemoryVault, StandIn, part, settings};
+use support::{APP_SECRET, MARK, MemoryVault, StandIn, part, settings, traces};
 use url::Url;
 
 /// `secrets` on the engine, over a vault in memory.
@@ -99,56 +99,6 @@ async fn request(
     http.call(CallRequest::observer(&route, frame))
         .await
         .expect("the page answers")
-}
-
-/// Every trace the engine kept, as text.
-async fn traces(probe: &IIIClient) -> String {
-    let list = call(probe, "engine::traces::list", json!({}))
-        .await
-        .expect("the engine lists its traces");
-    let mut text = list.to_string();
-    let mut ids = Vec::new();
-    trace_ids(&list, &mut ids);
-    ids.sort();
-    ids.dedup();
-    for id in ids {
-        let spans = call(probe, "engine::traces::spans", json!({ "trace_id": id }))
-            .await
-            .expect("the engine reads a trace");
-        text.push_str(&spans.to_string());
-    }
-    text
-}
-
-fn trace_ids(value: &Value, ids: &mut Vec<String>) {
-    match value {
-        Value::Object(fields) => {
-            ids.extend(
-                fields
-                    .get("trace_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            );
-            fields.values().for_each(|value| trace_ids(value, ids));
-        }
-        Value::Array(items) => items.iter().for_each(|value| trace_ids(value, ids)),
-        _ => {}
-    }
-}
-
-async fn traces_with(probe: &IIIClient, text: &str) -> String {
-    let start = Instant::now();
-    loop {
-        let all = traces(probe).await;
-        if all.contains(text) {
-            return all;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "{text} never got into the traces"
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
 }
 
 /// As in main(), the SDK records no payloads, and that is said before there is any thread: in a process of its own.
@@ -351,10 +301,11 @@ async fn callers_observers_and_traces() {
         assert_eq!(code(refused), "NOT_OBSERVABLE", "{id}");
     }
 
-    // Everything above has a trace by the time this last call does, and none of them holds a value.
+    // Everything above is in the traces, and none of them holds a value.
+    let last = traces::now();
     call(&page, "control::echo", json!({})).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let all = traces_with(&probe, ids::GET_TOKEN).await;
+    let all = traces::after(&probe, last, &["iii", "on_an_engine"]).await;
+    assert!(all.contains(ids::GET_TOKEN), "its calls left no trace");
     let verifier = &provider.asked()[0]["code_verifier"];
     for secret in [MARK, verifier.as_str(), link] {
         assert!(!all.contains(secret), "a value is in the traces");

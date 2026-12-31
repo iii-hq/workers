@@ -3,7 +3,7 @@
 mod support;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
 use oauth::api::ids;
@@ -11,7 +11,7 @@ use oauth::error::codes;
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
 use serde_json::{Value, json};
 use support::live::{Live, call};
-use support::{APP_SECRET, MARK, StandIn, settings};
+use support::{APP_SECRET, MARK, StandIn, settings, traces};
 use url::Url;
 
 fn refused(result: Result<Value, Error>) -> String {
@@ -19,27 +19,6 @@ fn refused(result: Result<Value, Error>) -> String {
         Err(Error::Remote { code, .. }) => code,
         other => panic!("not refused: {other:?}"),
     }
-}
-
-/// Every trace of the engine as text, once this function's call is among them.
-async fn traces(iii: &IIIClient, function: &str) -> String {
-    // The programs send theirs every few seconds.
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let more = json!({ "limit": 500, "include_internal": true });
-    let list = call(iii, "engine::traces::list", more).await.unwrap();
-    let mut text = list.to_string();
-    let ids: std::collections::BTreeSet<String> = text
-        .split("\"trace_id\":\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .map(str::to_owned)
-        .collect();
-    for id in ids {
-        let spans = call(iii, "engine::traces::spans", json!({ "trace_id": id })).await;
-        text.push_str(&spans.unwrap().to_string());
-    }
-    assert!(text.contains(function), "{function} left no trace");
-    text
 }
 
 /// Every file under `directory`, one after the other.
@@ -163,7 +142,15 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
     assert_eq!(checked["has_token"], true);
 
     // No value is in a trace, in what the programs wrote, or readable in a file.
-    let traces = traces(&person, ids::GET_TOKEN).await;
+    let last = traces::now();
+    call(&person, "email::check", question).await.unwrap();
+    for id in ["secrets::list", "http::status", ids::LIST] {
+        call(&person, id, json!({})).await.unwrap();
+    }
+    // This test's program is the reader's side.
+    let programs = ["iii", "secrets", "http", "oauth", "end_to_end"];
+    let traces = traces::after(&person, last, &programs).await;
+    assert!(traces.contains(ids::GET_TOKEN), "its calls left no trace");
     let shows_payloads = traces.contains("recorded-by-the-reader");
     assert!(shows_payloads, "the reader's side records no payloads here");
     let mut kept = traces.into_bytes();

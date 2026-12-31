@@ -3,6 +3,7 @@
 
 pub mod engine;
 pub mod live;
+pub mod traces;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
