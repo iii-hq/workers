@@ -358,7 +358,7 @@ impl Manager {
                 record.waiting.extend(picked.waiting);
             });
             let record = write.await?;
-            self.changed(&entry, cache.as_ref(), &record);
+            self.changed(&entry, cache.as_ref(), &record).await;
         }
         Ok(json!({"status": "forked"}))
     }
