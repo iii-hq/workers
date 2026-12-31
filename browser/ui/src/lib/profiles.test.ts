@@ -62,10 +62,10 @@ describe('what the worker is asked', () => {
     await clearAllBrowserData(iii)
     await clearAllBrowserData(iii, 'a1')
     expect(call.mock.calls.map(([, payload]) => payload)).toEqual([
-      { preview: false },
-      { profile: 'a1' },
-      {},
-      { profile: 'a1' },
+      { preview: false, by: 'person' },
+      { profile: 'a1', by: 'person' },
+      { by: 'person' },
+      { profile: 'a1', by: 'person' },
     ])
   })
 
