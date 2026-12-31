@@ -406,6 +406,8 @@ it('holds a send that goes later by itself, and does not send it after', async (
   await render(true, { submitBlocked: false, holdSubmit: true })
   expect(onSubmit).not.toHaveBeenCalled()
   expect(strip()?.textContent).toContain('then send')
+  const waits = '[aria-label="waiting to send"]'
+  expect(document.querySelector(waits)).toBeNull()
   await removeKey()
   await render(true, loading)
   await render(true, { submitBlocked: false, holdSubmit: true })

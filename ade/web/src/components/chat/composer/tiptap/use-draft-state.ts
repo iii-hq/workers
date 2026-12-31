@@ -188,7 +188,8 @@ export function useDraftState(
     (beforeSend?: () => void) => {
       if (holdsSendRef.current()) {
         // The person sends again once it is decided, never the draft by itself.
-        waiting.current = null
+        setWaiting(null)
+        waitsForFiles.current = null
         return
       }
       const { send: now, queue } = hostRef.current
