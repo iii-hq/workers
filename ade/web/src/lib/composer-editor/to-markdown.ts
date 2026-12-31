@@ -1,7 +1,11 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type ResolvedPos,
+} from '@tiptap/pm/model'
 import {
   appendInlineRuns,
   codeBlockSource,
@@ -150,7 +154,32 @@ export function serializeSelection(
   from: number,
   to: number,
 ): string {
-  return serializeEditorDoc(selectionAsDoc(doc, from, to)).value
+  const part = selectionAsDoc(doc, from, to)
+  const { value } = serializeEditorDoc(part)
+  return value.slice(0, copiedLength(doc, to, part))
+}
+
+/**
+ * How much of `part`, the selection up to `to` as a document, is copied. Where
+ * nothing of the last block is selected, the line break before it is, but not
+ * its marker.
+ */
+export function copiedLength(
+  doc: ProseMirrorNode,
+  to: number,
+  part: ProseMirrorNode,
+): number {
+  const { runs, value } = serializeEditorDoc(part)
+  if (!endsBeforeMarkedText(doc.resolve(to))) return value.length
+  const lineBreak = runs.filter((run) => run.kind === 'break').at(-1)
+  return lineBreak ? lineBreak.mdStart + lineBreak.mdLen : value.length
+}
+
+function endsBeforeMarkedText($to: ResolvedPos): boolean {
+  const { parent } = $to
+  if (!parent.isTextblock || !parent.content.size || $to.parentOffset > 0)
+    return false
+  return $to.depth > 1 || parent.type.name !== 'paragraph'
 }
 
 /** Restores list and quote markers omitted by slices that contain only shared-block content. */

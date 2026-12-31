@@ -23,7 +23,11 @@ import {
   serializedMarkdownOffset,
 } from '@/lib/composer-editor/offsets'
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
-import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
+import {
+  copiedLength,
+  selectionAsDoc,
+  serializeEditorDoc,
+} from '@/lib/composer-editor/to-markdown'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 
 export type ChipPlacement = 'caret' | 'start' | 'end'
@@ -62,6 +66,17 @@ export function sentDraft(doc: ProseMirrorNode): SentDraft {
         : [],
     ),
   }
+}
+
+/** What a copy of the selection brings: its text, and the chips in it. */
+export function copiedDraft(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): SentDraft {
+  const part = selectionAsDoc(doc, from, to)
+  const { text, chips } = sentDraft(part)
+  return { text: text.slice(0, copiedLength(doc, to, part)), chips }
 }
 
 /** Where an offset in the document's own Markdown is in the document. */

@@ -284,6 +284,28 @@ describe('previewRows', () => {
     })
   })
 
+  it.each([
+    ['Bash', { command: 'API_KEY=hunter2 make' }, 'API_KEY=••• make'],
+    ['agent::execute', { command: 'mysql -phunter2 a' }, 'mysql -p••• a'],
+    ['agent::execute', { title: 'API_KEY=hunter2 make' }, 'API_KEY=••• make'],
+    [
+      'WebFetch',
+      { url: 'https://x.dev/?token=hunter2' },
+      'https://x.dev/?token=•••',
+    ],
+    ['deploy', { how: 'deploy --token hunter2' }, 'deploy --token •••'],
+    ['sign_in', { password: 'hunter2' }, '•••'],
+  ])(
+    'leaves a credential out of the row of a call: %s %j',
+    (id, args, detail) => {
+      const calls = [{ id: 'c1', function_id: id, arguments: args }]
+      const rows = previewRows([
+        { id: 'a1', role: 'assistant', text: '', timestamp: 1, calls },
+      ])
+      expect(rows).toEqual([expect.objectContaining({ kind: 'call', detail })])
+    },
+  )
+
   it('counts text turns and commands separately', () => {
     expect(previewCounts(transcript)).toEqual({ messages: 3, commands: 2 })
   })

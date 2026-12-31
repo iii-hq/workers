@@ -15,8 +15,10 @@ import {
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
 } from '@/lib/attachments/from-files'
+import { requestsRule } from '@/lib/backend/acp-options'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { formatMention } from '@/lib/mentions/token'
 import { useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
@@ -30,7 +32,7 @@ import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
 import { DirectoryPicker } from '../../DirectoryPicker'
 import { StarterPrompts } from '../../StarterPrompts'
-import { useFileDrop } from '../../use-file-drop'
+import { mentionDroppedChat, useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
@@ -96,6 +98,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
     })
 
+  // An agent with rules of its own about requests shows those instead.
+  const { permissions } = options
+  const modeDecides =
+    permissions.shown && !(options.agent && requestsRule(options.agent.view))
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
   useModelChords(shellRef, models, {
@@ -105,7 +111,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const dragging = useFileDrop({
     anchorRef: shellRef,
     disabled: state.blocked,
-    onFiles: (picked) => void state.attachFiles(picked),
+    onFiles: (picked, folders) => void state.attachFiles(picked, folders),
+    ...mentionDroppedChat({
+      sessionId: chat.sessionId,
+      chatTitle: host.commands.chatTitle,
+      mention: (provider, id) =>
+        editorRef.current?.mention(formatMention(provider, id)),
+    }),
   })
 
   const openFile = files.onOpenMention
@@ -159,7 +171,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           hasContent={state.hasContent}
           // An answer doesn't queue: only Stop stands beside its buttons.
           queues={send.queueWhileStreaming && !answering}
-          disabled={!state.canSend}
+          waits={state.waits}
+          disabled={state.blocked || (send.submitBlocked && !send.holdSubmit)}
           onSend={submit}
           onStop={send.stop}
         />
@@ -239,7 +252,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         >
           {dragging ? (
             <p className="border-b border-border px-3 py-2 text-center text-xs text-ink-faint">
-              Drop to attach, up to {formatMegabytes(MAX_ATTACHMENT_BYTES)} each
+              {dragging === 'chat'
+                ? 'Drop to mention this chat'
+                : `Drop to attach, up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </p>
           ) : state.notice ? (
             <div
@@ -322,16 +337,21 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     <AgentOptionsMenu
                       options={options.agent}
                       running={send.streaming}
+                      permissionMode={
+                        permissions.shown && !permissions.loading
+                          ? permissions.mode
+                          : null
+                      }
                       disabled={chat.blocked}
                     />
                   </Fold>
                 ) : null}
-                {!phone && options.permissions.shown ? (
+                {!phone && modeDecides ? (
                   <Fold name="permissions">
                     <PermissionModePicker
-                      value={options.permissions.mode}
-                      onChange={options.permissions.onChange}
-                      disabled={locked || options.permissions.loading}
+                      value={permissions.mode}
+                      onChange={permissions.onChange}
+                      disabled={locked || permissions.loading}
                     />
                   </Fold>
                 ) : null}
@@ -371,9 +391,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           model={models.selected}
           modelOptions={models.options}
           catalogLoading={models.loading}
-          permissionMode={options.permissions.mode}
-          permissionModeLoading={options.permissions.loading}
-          showPermissionMode={options.permissions.shown}
+          permissionMode={permissions.mode}
+          permissionModeLoading={permissions.loading}
+          showPermissionMode={modeDecides}
           thinkingLevel={models.thinkingLevel}
           speed={models.speed}
           onSpeedChange={models.onSpeedChange}
@@ -391,7 +411,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onMemoryBankChange={options.memory.onChange}
           onWorkingDirChange={folder.onChange}
           onThinkingLevelChange={models.onThinkingLevelChange}
-          onPermissionModeChange={options.permissions.onChange}
+          onPermissionModeChange={permissions.onChange}
           attachDisabled={state.blocked}
           controls={workers.controls}
           agentOptions={options.agent}

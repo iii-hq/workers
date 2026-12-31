@@ -59,6 +59,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
 
     functionEntries: commands.functions,
     mentionContext: commands.mentionContext,
+    chatTitle: commands.chatTitle,
 
     searchFiles: files.search,
     onOpenFileMention: files.onOpenMention,
@@ -79,6 +80,9 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     queueWhileStreaming: send.queueWhileStreaming,
     submitBlocked: send.submitBlocked,
     holdSubmit: send.holdSubmit,
+    insertsWait: send.insertsWait,
+    dropHeld: send.dropHeld,
+    onHeldDropped: send.onHeldDropped,
     heldSends: send.heldSends,
     claimDraftSend: send.claimDraftSend,
     answerActions: send.answerActions,

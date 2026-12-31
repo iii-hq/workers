@@ -82,6 +82,9 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
       queueWhileStreaming: true,
       submitBlocked: false,
       holdSubmit: false,
+      // What the chat says of a message that stayed is not about an answer.
+      dropHeld: undefined,
+      onHeldDropped: undefined,
     },
     queue: undefined,
     editQueuedRequest: undefined,

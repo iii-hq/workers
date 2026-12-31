@@ -32,22 +32,41 @@ use serde::Deserialize;
 /// Default iii engine WebSocket URL (CLI `--url` default).
 pub const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 
-/// The engine URL with any `user:secret@` stripped. The engine WebSocket
-/// URL is operator-controlled and can carry credentials in
-/// `wss://user:secret@host` form; the redactor keeps them out of `tracing`
-/// output, `ade::status` and the `/runtime` answer the browser shows. Falls
-/// back to the original string on parse failure.
+/// The engine URL without its `user:secret@`, query and fragment. The engine
+/// WebSocket URL is operator-controlled and can carry credentials in each of
+/// them; the redactor keeps them out of `tracing` output, `ade::status` and
+/// the `/runtime` answer the browser shows. An address that does not parse,
+/// names no host (`user:secret@host` without a scheme) or has an `@` after
+/// its host (a raw `/`, `?` or `#` in the credentials) is not repeated.
 pub fn redact_url(s: &str) -> String {
-    match url::Url::parse(s) {
+    // Read from the address as typed: parsing drops a path segment that a `..`
+    // follows.
+    let at_after_host = s
+        .split_once(':')
+        .and_then(|(_, rest)| {
+            rest.trim_start_matches(['/', '\\'])
+                .split_once(['/', '\\', '?', '#'])
+        })
+        .is_some_and(|(_, after)| after.contains('@'));
+    let Some(mut u) = url::Url::parse(s)
+        .ok()
+        .filter(|u| u.has_host() && !at_after_host)
+    else {
+        return "unparseable url".to_string();
+    };
+    if u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+    {
         // Nothing to hide: keep the address exactly as given.
-        Ok(u) if u.username().is_empty() && u.password().is_none() => s.to_string(),
-        Ok(mut u) => {
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.to_string()
-        }
-        Err(_) => s.to_string(),
+        return s.to_string();
     }
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.set_query(None);
+    u.set_fragment(None);
+    u.to_string()
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -144,13 +163,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redact_url_strips_userinfo_only() {
+    fn redact_url_keeps_only_the_plain_address() {
         assert_eq!(redact_url("ws://127.0.0.1:49134"), "ws://127.0.0.1:49134");
-        assert_eq!(
-            redact_url("wss://user:secret@iii.example.com:1234/path"),
-            "wss://iii.example.com:1234/path"
-        );
-        assert_eq!(redact_url("not a url"), "not a url");
+        for full in [
+            "wss://user:secret@iii.example.com:1234/path",
+            "wss://iii.example.com:1234/path?token=abc",
+            "wss://iii.example.com:1234/path#token=abc",
+            "wss://user:secret@iii.example.com:1234/path?token=abc#token=abc",
+        ] {
+            assert_eq!(redact_url(full), "wss://iii.example.com:1234/path");
+        }
+        // A '#', '/' or '?' in the credentials, also when a `..` follows them,
+        // and an address typed without its scheme.
+        for unreadable in [
+            "ws://user:pa#ss@host:1/?token=abc",
+            "ws://user:12/ss@host:1/",
+            "ws://user:12/ss@host/../ws",
+            "ws://us#er@host:1/",
+            "ws://us?er@host:1/",
+            "user:secret@host:49134",
+            "not a url",
+        ] {
+            assert_eq!(redact_url(unreadable), "unparseable url");
+        }
     }
 
     #[test]
