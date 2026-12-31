@@ -281,6 +281,16 @@ describe('iii.files.pick', () => {
     expect(h.prop('widget-log', 'text')).toBe('pick forbidden')
   })
 
+  it('is forbidden from a widget with a page of the app open, too', async () => {
+    const { h } = await app()
+    await h.mountWidget('ask')
+    await h.press('widget-pick')
+    expect(h.prop('widget-log', 'text')).toBe('pick forbidden')
+    h.files.next([{ name: 'a.txt', bytes: 'hello' }])
+    await h.press('pick')
+    expect(h.files.kept).toHaveLength(1)
+  })
+
   it('answers quota, and keeps none of them, when the app keeps too many', async () => {
     const some = (n: number) => Array.from({ length: n }, () => ({ name: 'a.txt', size: 1 }))
     const { h } = await having(some(20))

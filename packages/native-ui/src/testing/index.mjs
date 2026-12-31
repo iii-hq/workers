@@ -1137,7 +1137,9 @@ class TestHost {
   _pickFiles(reqId, args) {
     const why = badAccept(args.accept)
     if (why) return this._error(reqId, 'invalid', why)
-    if (!this._lately(this.touch)) return this._error(reqId, 'forbidden', NOTHING_TO_CHOOSE_FROM)
+    // One on a widget doesn't count, with a page of the app behind it either.
+    const onPage = this._lately(this.touch) && this.deck.some((c) => c.inst === this.touch.inst)
+    if (!onPage) return this._error(reqId, 'forbidden', NOTHING_TO_CHOOSE_FROM)
     if (this.files.open) return this._error(reqId, 'busy', 'the person is choosing files already')
     // What opens uses the touch up, whatever comes of it: only `busy` leaves it.
     this._forgetTouch()
