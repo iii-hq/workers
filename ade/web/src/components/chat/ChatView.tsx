@@ -2776,6 +2776,7 @@ export function ChatView({
   const handedOverRef = useRef<() => void>(() => {})
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      // Also for a send that is refused: its message comes back into this chat.
       onUsed?.()
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
@@ -3229,18 +3230,15 @@ export function ChatView({
           // chip hand the original back out once the bytes are gone from here.
           if (!willQueue) {
             const byId = new Map(expanded.read.map((r) => [r.id, r.label]))
-            const storedById = new Map(
-              stored.uploaded.map((u) => [u.id, u.attachmentId]),
-            )
+            const storedById = new Map(stored.uploaded.map((u) => [u.id, u]))
             onPatchMessage(conversationId, userMsg.id, {
               attachments: (userMsg.attachments ?? []).map(({ file, ...a }) => {
                 void file
-                const label = byId.get(a.id)
-                const attachmentId = storedById.get(a.id)
+                const kept = storedById.get(a.id)
                 return {
                   ...a,
-                  ...(label ? { name: label } : {}),
-                  ...(attachmentId ? { attachmentId } : {}),
+                  name: byId.get(a.id) ?? kept?.name ?? a.name,
+                  ...(kept ? { attachmentId: kept.attachmentId } : {}),
                 }
               }),
               upload: undefined,
@@ -5576,6 +5574,7 @@ export function ChatView({
                 insertsWait={preparing > 0}
                 dropHeld={failedSwitches}
                 onHeldDropped={tellNotSent}
+                onHeld={onUsed}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

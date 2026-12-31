@@ -1447,6 +1447,9 @@
   line-height: 1.5;
   list-style: decimal;
 }
+[data-iii-ui="chat-client"] .tc-step__host {
+  overflow-wrap: anywhere;
+}
 [data-iii-ui="chat-client"] .tc-step__choices {
   display: grid;
   gap: 8px;
