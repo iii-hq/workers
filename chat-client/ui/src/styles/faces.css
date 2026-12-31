@@ -1,0 +1,42 @@
+/* faces */
+
+[data-iii-ui="chat-client"] .tc-avatar {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+[data-iii-ui="chat-client"] .tc-avatar__letters {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+  font-size: min(var(--text-meta), 12px);
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="chat-client"] .tc-avatar[data-size="sm"] {
+  width: 20px;
+  height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-avatar[data-size="lg"] {
+  width: 40px;
+  height: 40px;
+}
+[data-iii-ui="chat-client"] .tc-avatar[data-size="sm"] .tc-avatar__letters {
+  font-size: min(var(--text-meta), 11px);
+  letter-spacing: -0.04em;
+  transform: scale(0.82);
+}
+[data-iii-ui="chat-client"] .tc-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-selected);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-tile[data-size="lg"] {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-xl);
+  color: var(--color-ink);
+}

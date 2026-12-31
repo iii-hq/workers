@@ -1,0 +1,17 @@
+/* focus */
+
+[data-iii-ui="chat-client"] .tc-tool:focus-visible,
+[data-iii-ui="chat-client"] .tc-replies:focus-visible,
+[data-iii-ui="chat-client"] .tc-mention:focus-visible,
+[data-iii-ui="chat-client"] .tc-picture:focus-visible,
+[data-iii-ui="chat-client"] .tc-link:focus-visible,
+[data-iii-ui="chat-client"] .tc-choice:focus-visible,
+[data-iii-ui="chat-client"] .tc-emoji__one:focus-visible,
+[data-iii-ui="chat-client"] .tc-bar__title:focus-visible,
+[data-iii-ui="chat-client"] .tc-bar__people:focus-visible,
+[data-iii-ui="chat-client"] .tc-message__name:focus-visible,
+[data-iii-ui="chat-client"] .tc-message__left button:focus-visible,
+[data-iii-ui="chat-client"] .tc-notice__open:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-ink) 55%, transparent);
+  outline-offset: -1px;
+}
