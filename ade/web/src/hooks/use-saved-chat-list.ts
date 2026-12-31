@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import {
   isSavedCopyInDoubt,
   onSavedCopyInDoubt,
+  savedCopyMatchesEngine,
   savedCopyToShow,
   tidySavedCopy,
   watchSavedCopy,
@@ -16,7 +17,10 @@ import {
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
 import type { SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
-import { conversationFromMeta } from './use-conversations'
+import {
+  type ConversationsApi,
+  conversationFromMeta,
+} from './use-conversations'
 
 /** At most this often: a reply that streams changes its chat all the time. */
 const SAVE_EVERY_MS = 2_000
@@ -43,7 +47,7 @@ export function useSavedChatList({
   loading,
   failed,
   conversations,
-  onCopy,
+  directory,
 }: {
   /** On an engine with a session-manager. */
   enabled: boolean
@@ -52,11 +56,15 @@ export function useSavedChatList({
   /** The list could not be read: what is on screen is not the engine's list. */
   failed: boolean
   conversations: readonly Conversation[]
-  /** The copy that may be shown, each time the address was asked. */
-  onCopy?: (copy: SavedCopy | null) => void
-}): { saved: SavedChatList | null; answered: boolean } {
+  directory: ConversationsApi['directory']
+}) {
   const on = useSavedCopyOn()
   const [saved, setSaved] = useState<SavedChatList | null>(null)
+  const [address, setAddress] = useState<{
+    copy: SavedCopy
+    connectionState: IIIConnectionState
+    confirmed: boolean
+  } | null>(null)
   const [answeredOnce, setAnsweredOnce] = useState(false)
   // "Not loading" is an answer only after a question: without a
   // session-manager nothing is ever loading.
@@ -71,26 +79,42 @@ export function useSavedChatList({
     if (enabled) watchSavedCopy()
   }, [enabled])
 
-  const waiting = enabled && !answeredOnce
-  useEffect(() => onSavedCopyInDoubt(() => setSaved(null)), [])
+  const waiting = enabled && !answered && !answeredOnce
+  // The sidebar can finish waiting while the open chat still needs its copy.
+  const stillWaiting = useEffectEvent(() => waiting)
+  useEffect(
+    () =>
+      onSavedCopyInDoubt(() => {
+        setSaved(null)
+        setAddress(null)
+      }),
+    [],
+  )
   useEffect(() => {
-    if (!waiting) return
+    setAddress(null)
     // Turned off, the copy is gone, also from here.
-    if (!on) {
+    if (!enabled || !on) {
       setSaved(null)
       return
     }
     // Every change of the connection may be another project's doing: the copy
     // stays only while the address still says that it is this one's.
-    void connectionState
     let active = true
     savedCopyToShow()
       .then((copy) => {
-        if (active) onCopy?.(copy)
-        return copy?.readList<SavedListRow>()
+        if (!active) return
+        if (copy) {
+          if (stillWaiting())
+            setAddress({ copy, connectionState, confirmed: false })
+          void savedCopyMatchesEngine(copy).then((confirmed) => {
+            if (active && confirmed)
+              setAddress({ copy, connectionState, confirmed })
+          })
+        }
+        if (stillWaiting()) return copy?.readList<SavedListRow>()
       })
       .then((list) => {
-        if (!active) return
+        if (!active || !stillWaiting()) return
         setSaved(
           // It may have come in doubt while this was read.
           list && !isSavedCopyInDoubt()
@@ -108,35 +132,38 @@ export function useSavedChatList({
     return () => {
       active = false
     }
-  }, [waiting, on, connectionState, onCopy])
+  }, [enabled, on, connectionState])
 
-  const latest = useRef(conversations)
+  const latest = useRef({ conversations, directory })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastSave = useRef({
     at: Number.NEGATIVE_INFINITY,
     rows: '',
     failures: 0,
   })
+  const live = on && answered && connectionState === 'connected'
   useEffect(() => {
-    void connectionState
-    // What failed on the connection before says nothing about this one.
+    if (!live) return
+    lastSave.current.rows = ''
     lastSave.current.failures = 0
-    // Turned off, the copy is gone: the same rows are news again after that.
-    if (!on) lastSave.current.rows = ''
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = null
-  }, [on, connectionState])
+    return () => {
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [live])
   useEffect(() => {
-    void connectionState
-    latest.current = conversations
-    if (!on || !answered || timer.current) return
+    latest.current = { conversations, directory }
+    if (!live || timer.current) return
     const since = Date.now() - lastSave.current.at
     const every =
       SAVE_EVERY_MS * 2 ** Math.min(lastSave.current.failures, FAILURES_COUNTED)
     const wait = since >= 0 ? Math.max(0, every - since) : 0
     timer.current = setTimeout(() => {
       timer.current = null
-      const rows = savedListRows(latest.current)
+      const { conversations, directory } = latest.current
+      const rows = savedListRows(
+        conversations.filter((chat) => directory(chat.id, chat) === 'listed'),
+      )
       const text = JSON.stringify(rows)
       const now = Date.now()
       lastSave.current.at = now
@@ -148,22 +175,21 @@ export function useSavedChatList({
         if (!done && lastSave.current.rows === text) lastSave.current.rows = ''
       })
     }, wait)
-  }, [on, answered, connectionState, conversations])
-  useEffect(() => {
-    // An answer that is taken back was somebody's who is gone.
-    if (answered || !timer.current) return
-    clearTimeout(timer.current)
-    timer.current = null
-  }, [answered])
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current)
-      timer.current = null
-    },
-    [],
-  )
+  }, [live, conversations, directory])
 
   return {
+    copy:
+      on && enabled && address?.connectionState === connectionState
+        ? address.copy
+        : null,
+    canShow(id: string, record?: Conversation | null) {
+      const status = directory(id, record)
+      if (status === 'missing' || status === 'archived') return false
+      return (
+        (waiting && !record) ||
+        (address?.confirmed === true && status === 'listed')
+      )
+    },
     saved: on && waiting && (loading || failed) ? saved : null,
     answered,
   }

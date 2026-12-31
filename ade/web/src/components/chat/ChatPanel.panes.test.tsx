@@ -99,6 +99,7 @@ let globalActive: string | null = null
 /** What of the store does not matter here. */
 const store = {
   watchConversation: vi.fn((_id: string) => vi.fn()),
+  directory: () => undefined,
   createNew: vi.fn(),
   rename: vi.fn(),
   remove: vi.fn(),
@@ -212,7 +213,11 @@ const draftIs = (now: Partial<Conversation>) => {
   draft = { ...draft, ...now }
 }
 let page: {
-  arrive: (list: Conversation[], missing?: string[]) => void
+  arrive: (
+    list: Conversation[],
+    missing?: string[],
+    archived?: Conversation[],
+  ) => void
   select: (id: string) => void
 }
 
@@ -222,6 +227,7 @@ let savedChats: SavedCopy | null = null
 /** The store as it boots, its rule for the active chat included. */
 function Booting({ children }: { children: () => React.ReactNode }) {
   const [list, setList] = useState<Conversation[]>([draft])
+  const [archived, setArchived] = useState<Conversation[]>([])
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set())
   const [activeId, setActiveId] = useState<string | null>(() =>
     localStorage.getItem('active'),
@@ -245,8 +251,9 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   }, [activeId])
   globalActive = activeId
   page = {
-    arrive: (found, gone = []) => {
+    arrive: (found, gone = [], hidden = []) => {
       setList([...found, draft])
+      setArchived(hidden)
       setMissing((was) => (gone.length > 0 ? new Set(gone) : was))
     },
     select,
@@ -254,6 +261,7 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   mocks.useConversationsCtx.mockImplementation(() => ({
     ...store,
     conversations: list,
+    conversationRecords: [...list, ...archived],
     activeId,
     active: list.find((c) => c.id === activeId) ?? null,
     createNew: () => {
@@ -262,7 +270,9 @@ function Booting({ children }: { children: () => React.ReactNode }) {
     },
     select,
     missingConversationIds: missing,
-    savedChats,
+    directory: (id: string) =>
+      archived.some((chat) => chat.id === id) ? 'archived' : undefined,
+    savedChats: () => savedChats,
   }))
   return <TooltipProvider>{children()}</TooltipProvider>
 }
@@ -321,6 +331,15 @@ describe('a reload', () => {
     await arrive()
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')
+  })
+
+  it('lets go of a chat that was picked and turns out to be gone', async () => {
+    await reload({ 'pane-1': 'chat-a' })
+    await act(async () => page.select('chat-c'))
+    // Following it again after letting it go would never end.
+    await arrive([conversation('chat-a')], ['chat-c'])
+    await pick('tab-a:pane-1', 'chat-a')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
   })
 
   it('holds that chat all along, so that it is read once', async () => {
@@ -686,6 +705,17 @@ describe('a reload', () => {
       expect(shownIn('tab-a:pane-1')).toBe('draft')
     })
 
+    it('starts a draft even when the other pane has a live chat', async () => {
+      await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+      await press('pane-2')
+      await arrive([conversation('chat-b')])
+      expect(globalActive).toBe('chat-b')
+      expect(host.textContent).toContain('What was said')
+      await newChat()
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    })
+
     it('never takes the place of a chat somebody writes in', async () => {
       const late = savedChats
       savedChats = null
@@ -702,6 +732,32 @@ describe('a reload', () => {
       await arrive([conversation('chat-a')], ['chat-c'])
       expect(host.textContent).not.toContain('What was said')
       expect(shownIn('tab-a:pane-1')).toBe('draft')
+    })
+
+    it('lets go of an archived chat while a pinned pane keeps its live record', async () => {
+      savePaneChat(chatPaneKey('tab-a', 'pane-1'), 'chat-c')
+      await render(
+        <Booting>
+          {() => (
+            <>
+              <section data-pane="tab-a:pane-1">
+                <ChatPanel
+                  density="dock"
+                  paneKey={chatPaneKey('tab-a', 'pane-1')}
+                />
+              </section>
+              <section data-pane="pinned">
+                <ChatPanel density="dock" conversationId="chat-c" />
+              </section>
+            </>
+          )}
+        </Booting>,
+      )
+      expect(host.textContent).toContain('What was said')
+      await act(async () => page.arrive([], [], [conversation('chat-c')]))
+      expect(host.textContent).not.toContain('What was said')
+      expect(shownIn('tab-a:pane-1')).toBe('draft')
+      expect(shownIn('pinned')).toBe('chat-c')
     })
 
     it('shows it on a phone too', async () => {
@@ -766,8 +822,9 @@ describe('ChatPanel in workspace panes', () => {
     resetChatPanesForTest()
     root = createRoot(host)
 
-    // A list that is empty at first, as on every page that was just loaded.
-    await reload({ 'pane-1': 'chat-c' }, localStorage.getItem('active') ?? '')
+    // Another tab changed the active chat. Only the pane remembers this one.
+    localStorage.setItem('active', 'chat-b')
+    await showPanes(['pane-1'])
     await arrive()
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')

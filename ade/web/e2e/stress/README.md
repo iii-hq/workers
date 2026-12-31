@@ -48,8 +48,8 @@ It asserts behaviour, not timings, so it has no budgets.
 `cold-start.spec.ts` measures opening the console with many workers installed,
 and holds the startup limit: how many files a visit asks for, how many bytes
 are sent, how many of them are worker page files, and how many of those waited
-for the one before. It opens the built console, so it needs an engine and an
-`ade` binary, and no dev server:
+for the one before. The suite opens the built console and needs an engine,
+`ade` and `session-manager`. It starts its own processes.
 
 ```sh
 (cd .. && cargo build)   # from ade/web; builds web/dist and ui/dist too
@@ -59,9 +59,10 @@ III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade \
   pnpm test:cold-start
 ```
 
-It starts both on free ports with a throwaway home, registers 123 made-up page
-files (`cold-start-fixture.ts`: with the ADE's and the engine's own, the 129
-files and 16.4 MB of a console with 89 workers), and opens the page twice per
+The measurement starts the engine and ADE on free ports with a throwaway home,
+registers 123 made-up page files (`cold-start-fixture.ts`: with the ADE's and
+the engine's own, the 129 files and 16.4 MB of a console with 89 workers),
+and opens the page twice per
 round in a new browser profile: a first visit, and the same browser again with
 nothing changed. A proxy in front of the ADE counts what really went over the
 wire, and adds 20 ms to every file, as a console on another machine would. So

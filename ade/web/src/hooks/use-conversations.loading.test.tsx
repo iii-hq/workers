@@ -3,7 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadNotice } from '@/components/chat/ConversationLoadNotice'
+import { useSavedEnd } from '@/components/chat/SavedChat'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import * as current from '@/lib/saved-copy/current'
+import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
+import { openSavedCopy } from '@/lib/saved-copy/store'
 import {
   fetchTranscriptTail,
   getSession,
@@ -16,6 +20,7 @@ import {
 } from '@/lib/sessions/events'
 import type { MessageAddedEvent, SessionMeta } from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
+import { useSavedChatList } from './use-saved-chat-list'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -108,6 +113,60 @@ describe('conversation loading feedback', () => {
     expect(host.textContent).toBe('')
   })
 
+  it.each(['forbidden', 'timeout'])(
+    'hides saved text when the list omits a chat and its lookup fails with %s',
+    async (error) => {
+      const id = meta.session_id
+      const copy = openSavedCopy('garden', memoryIndexedDb().factory)
+      await copy.writeList([meta], Date.now())
+      await copy.writeChat(id, [{ text: 'saved words' }], Date.now())
+      vi.spyOn(current, 'watchSavedCopy').mockImplementation(() => {})
+      vi.spyOn(current, 'savedCopyToShow').mockResolvedValue(copy)
+      vi.spyOn(current, 'savedCopyMatchesEngine').mockResolvedValue(true)
+      const list = deferred<SessionMeta[]>()
+      vi.mocked(listSessions).mockReturnValueOnce(list.promise)
+      vi.mocked(getSession).mockRejectedValue(new Error(error))
+      function Pane() {
+        api = useConversations(undefined, false, true)
+        const state = useSavedChatList({
+          enabled: true,
+          connectionState: api.connectionState,
+          loading: api.conversationsLoading,
+          failed: Boolean(api.conversationsError),
+          conversations: api.conversations,
+          directory: api.directory,
+        })
+        const end = useSavedEnd(state.canShow(id) ? state.copy : null, id)
+        return end?.value[0]?.text ?? null
+      }
+      await act(async () => root.render(<Pane />))
+      expect(host.textContent).toBe('saved words')
+      await act(async () => {
+        api.watchConversation(id)
+      })
+      expect(api.conversationLoadErrors[id]).toBeDefined()
+      await act(async () => list.resolve([]))
+      expect(host.textContent).toBe('')
+      expect(api.missingConversationIds.has(id)).toBe(false)
+    },
+  )
+
+  it('separates a complete directory answer from rows still awaiting revalidation', async () => {
+    const gone = Array.from({ length: 51 }, (_, n) => ({
+      ...meta,
+      session_id: `gone-${n}`,
+    }))
+    vi.mocked(listSessions).mockResolvedValueOnce([...gone, meta])
+    vi.mocked(getSession).mockResolvedValue(null)
+    await mount()
+    await act(async () => connectionChanged('reconnecting'))
+    await act(async () => connectionChanged('connected'))
+    const held = api.conversations.find((chat) => chat.id.startsWith('gone-'))
+    expect(held).toBeDefined()
+    expect(api.directory(held?.id ?? '')).toBeUndefined()
+    expect(api.directory(meta.session_id)).toBe('listed')
+  })
+
   it('adds a page of older chats after the listed ones, read once for every list on screen', async () => {
     vi.mocked(loadMoreSessions).mockResolvedValue([
       { ...meta, session_id: 'older-chat', updated_at: 1 },
@@ -120,10 +179,28 @@ describe('conversation loading feedback', () => {
       ])
     })
     expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+    expect(api.directory('saved-chat')).toBe('listed')
+    expect(api.directory('older-chat')).toBe('listed')
     expect(api.conversations.filter((c) => !c.draft).map((c) => c.id)).toEqual([
       'saved-chat',
       'older-chat',
     ])
+  })
+
+  it('shows a late page’s chats, but keeps them out of the next connection’s directory', async () => {
+    const page = deferred<SessionMeta[]>()
+    vi.mocked(loadMoreSessions).mockReturnValueOnce(page.promise)
+    await mount()
+    const loading = api.loadMoreConversations()
+    await act(async () => connectionChanged('reconnecting'))
+    await act(async () => connectionChanged('connected'))
+    await act(async () => {
+      page.resolve([{ ...meta, session_id: 'stale' }])
+      await loading
+    })
+    expect(api.directory('stale')).toBeUndefined()
+    // Its place in the list is used up, so nothing else would bring them.
+    expect(api.conversations.some((chat) => chat.id === 'stale')).toBe(true)
   })
 
   it('does not bring back a chat found missing while its page was read', async () => {
@@ -151,6 +228,7 @@ describe('conversation loading feedback', () => {
       await loading
     })
     expect(api.conversations.some((c) => c.id === 'older-chat')).toBe(false)
+    expect(api.directory('older-chat')).toBe('missing')
   })
 
   it('distinguishes a pending read from a successfully empty directory', async () => {

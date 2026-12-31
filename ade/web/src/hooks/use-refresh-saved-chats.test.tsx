@@ -16,6 +16,7 @@ import {
   type SavedCopy,
 } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
+import { useSavedChatList } from './use-saved-chat-list'
 import { useSavedChats } from './use-saved-chats'
 
 const client = vi.hoisted(() => ({
@@ -125,6 +126,73 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+
+it.each([
+  ['address', 'kitchen'],
+  ['list', 'kitchen'],
+  ['list', 'garden'],
+  ['address', 'garden'],
+])(
+  'checks the copy when the %s arrives first and the engine says %s',
+  async (first, project) => {
+    await seed('shared')
+    expect(await text('shared')).toEqual(['old'])
+    resetSavedCopyForTests()
+    let engine!: (value: { id: string }) => void
+    client.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        engine = resolve
+      }),
+    )
+    let address!: () => void
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        onmessage?: (message: { data: string }) => void
+        constructor() {
+          address = () => this.onmessage?.({ data: 'garden' })
+        }
+        close() {}
+      },
+    )
+    const handed: SavedCopy[] = []
+    const live = chat('shared', 2, { title: project })
+    let preview: SavedCopy | null = null
+    function List({ stage }: { stage: 'saved' | 'event' | 'list' }) {
+      const record = stage === 'saved' ? null : live
+      const state = useSavedChatList({
+        enabled: true,
+        connectionState: 'connected',
+        loading: stage !== 'list',
+        failed: false,
+        conversations: record ? [record] : [],
+        directory: () => (record ? 'listed' : undefined),
+      })
+      preview = state.canShow(live.id, record) ? state.copy : null
+      if (record && preview) handed.push(preview)
+      return null
+    }
+    await act(async () => root.render(<List stage="saved" />))
+    if (first === 'address') {
+      await act(async () => address())
+      expect(preview).not.toBeNull()
+    }
+    // A creation event brings the live title before the list.
+    await act(async () => root.render(<List stage="event" />))
+    expect(preview).toBeNull()
+    await act(async () => root.render(<List stage="list" />))
+    if (first === 'list') await act(async () => address())
+    await later(200)
+    expect(handed).toEqual([])
+    await act(async () => engine({ id: project }))
+    await later()
+    if (project === 'kitchen') expect(handed).toEqual([])
+    else
+      expect((await handed.at(-1)?.readChat('shared'))?.value).toEqual([
+        { text: 'old' },
+      ])
+  },
+)
 
 it('folds a burst into one tail read when the turn ends, even after a reload', async () => {
   await seed('a')

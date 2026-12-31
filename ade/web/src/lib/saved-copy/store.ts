@@ -23,7 +23,7 @@ const VALUES = 'values'
 const ENGINE_KEY = 'engine'
 
 export const SAVED_COPY_LIMITS = {
-  /** The list, and each chat, as JSON. */
+  /** The list, and each chat, in bytes of UTF-8 JSON. */
   length: 256 * 1024,
   /** The chats that were on screen last. */
   chats: 10,
@@ -195,14 +195,15 @@ export function openSavedCopy(
             stores.index.delete(key)
         }
         const kept = rows.filter((row) => !gone.has(deletedKey(row.session_id)))
-        // What the engine no longer lists was deleted or archived elsewhere.
+        // Only the newest 200 rows can keep text. An older chat, an omitted
+        // side chat or a restored pin may have to load from the engine again.
+        const fits = jsonBytes(kept) <= SAVED_COPY_LIMITS.length
         await keepChats(
           stores,
           records,
-          new Set(kept.map((row) => chatKey(row.session_id))),
+          new Set(fits ? kept.map((row) => chatKey(row.session_id)) : []),
         )
-        // Too long to keep: better none than one that is out of date.
-        if (JSON.stringify(kept).length > SAVED_COPY_LIMITS.length) {
+        if (!fits) {
           stores.values.delete(LIST_KEY)
           stores.index.delete(LIST_KEY)
           return true
@@ -320,12 +321,17 @@ function remembered(records: readonly IndexRecord[]): ReadonlySet<string> {
   )
 }
 
+const encoder = new TextEncoder()
+const jsonBytes = (value: unknown) =>
+  encoder.encode(JSON.stringify(value)).byteLength
+
 /** As many of the last messages as may be kept of one chat. */
 function lastThatFit(messages: readonly unknown[]): unknown[] {
   let length = 2
   let from = messages.length
   while (from > 0) {
-    length += JSON.stringify(messages[from - 1]).length + 1
+    if (from < messages.length) length++ // comma
+    length += jsonBytes(messages[from - 1])
     if (length > SAVED_COPY_LIMITS.length) break
     from--
   }

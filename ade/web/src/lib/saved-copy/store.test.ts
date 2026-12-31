@@ -105,6 +105,21 @@ describe('the saved copy', () => {
     expect(await copy.readList()).toBeNull()
   })
 
+  it('counts the UTF-8 bytes of list titles', async () => {
+    const copy = openSavedCopy('garden', memoryIndexedDb().factory)
+    const rows = (letter: string) =>
+      Array.from({ length: 200 }, (_, n) => ({
+        session_id: String(n),
+        title: letter.repeat(900),
+      }))
+    await copy.writeList(rows('a'), NOW - 1)
+    expect((await copy.readList())?.value).toHaveLength(200)
+    await copy.writeChat('0', ['old'], NOW - 1)
+    await copy.writeList(rows('水'), NOW)
+    expect(await copy.readChat('0')).toBeNull()
+    expect(await copy.readList()).toBeNull()
+  })
+
   it('remembers the chats that were deleted last, up to the limit', async () => {
     const memory = memoryIndexedDb()
     const copy = openSavedCopy('garden', memory.factory)
@@ -249,6 +264,20 @@ describe('the last chats', () => {
     expect(await copy.readChat('a')).toBeNull()
   })
 
+  it('keeps the newest messages that fit in UTF-8, including an exact fit', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    const large = '水'.repeat(50_000)
+    await copy.writeChat('a', [said(large), said(large), said('end')], NOW)
+    expect(texts(await copy.readChat('a'))).toEqual([large, 'end'])
+
+    const room = SAVED_COPY_LIMITS.length - JSON.stringify([said('')]).length
+    const exact = 'x'.repeat(room)
+    await copy.writeChat('a', [said(exact)], NOW)
+    expect(texts(await copy.readChat('a'))).toEqual([exact])
+    await copy.writeChat('a', [said('水'.repeat(100_000))], NOW)
+    expect(await copy.readChat('a')).toBeNull()
+  })
+
   it('loses the text of a deleted chat at once, and no tab writes it back', async () => {
     const memory = memoryIndexedDb()
     const here = await listing(memory.factory, 'a', 'b')
@@ -259,17 +288,21 @@ describe('the last chats', () => {
     expect(JSON.stringify(memory.dump())).not.toContain('secret')
   })
 
-  it('loses a chat that the engine no longer lists, and keeps the others', async () => {
+  it('rejects a late transcript write in another tab after an archive', async () => {
     const memory = memoryIndexedDb()
     const copy = await listing(memory.factory, 'a', 'b')
     await copy.writeChat('a', [said('stays')], NOW - 9)
     await copy.writeChat('b', [said('archived elsewhere')], NOW - 8)
+    const otherTab = openSavedCopy('garden', memory.factory)
+    expect(ids(await otherTab.readList())).toEqual(['a', 'b'])
     await copy.writeList([row('a'), row('c')], NOW)
     expect(texts(await copy.readChat('a'))).toEqual(['stays'])
     // A tab that hasn't heard of it yet.
-    expect(await copy.writeChat('b', [said('archived elsewhere')], NOW)).toBe(
-      false,
-    )
+    expect(
+      await otherTab.writeChat('b', [said('archived elsewhere')], NOW, {
+        revision: 2,
+      }),
+    ).toBe(false)
     expect(JSON.stringify(memory.dump())).not.toContain('archived elsewhere')
   })
 

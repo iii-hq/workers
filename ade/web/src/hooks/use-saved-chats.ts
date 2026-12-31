@@ -41,8 +41,8 @@ export function useSavedChats({
   const on = useSavedCopyOn()
   const doubted = useSyncExternalStore(onSavedCopyInDoubt, isSavedCopyInDoubt)
 
-  // Until the list is there every change of the connection asks the address
-  // again. After that nobody does, and another project may have it.
+  // After the first live list a break can leave records from another
+  // project in this page. Do not show a saved end again after that.
   const [listedOnce, setListedOnce] = useState(false)
   const [lost, setLost] = useState(false)
   if (listed && !listedOnce) setListedOnce(true)

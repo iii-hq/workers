@@ -9,11 +9,7 @@ import { forgetSavedCopy } from './store'
 const KEY = 'iii-saved-copy'
 const CHANGE_EVENT = 'iii:saved-copy'
 
-// This tab keeps its choice when the browser stores nothing.
-let unsaved: boolean | undefined
-
 export function isSavedCopyOn(): boolean {
-  if (unsaved !== undefined) return unsaved
   try {
     return localStorage.getItem(KEY) !== 'off'
   } catch {
@@ -23,12 +19,8 @@ export function isSavedCopyOn(): boolean {
 }
 
 export async function setSavedCopyOn(on: boolean): Promise<void> {
-  try {
-    localStorage.setItem(KEY, on ? 'on' : 'off')
-    unsaved = undefined
-  } catch {
-    unsaved = on
-  }
+  // Only announce a change that other tabs and a reload will see.
+  localStorage.setItem(KEY, on ? 'on' : 'off')
   window.dispatchEvent(new Event(CHANGE_EVENT))
   if (!on) await forgetSavedCopy()
 }
