@@ -500,6 +500,8 @@ export interface HandoffResolved {
 export const CALL_TIMEOUT_MS = 30_000
 /** A person holds their finger on the page until it is said what is there. */
 export const PICK_TIMEOUT_MS = 3_000
+/** What is there is told before the call for it is answered, and another way: it may come after, by this much. */
+export const PICK_LATE_MS = 1_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
 
@@ -586,9 +588,9 @@ export const browser = {
     call<unknown>('wrong::detail', { session_id: session, id }).then(detailOf),
   evaluate: (session: string, expression: string) =>
     call<{ value?: unknown }>('evaluate', { session_id: session, expression }).then((r) => r?.value),
-  /** Asks what is at a point of the page: {@link EVENT.picked} says it. */
+  /** Asks what is at a point of the page: {@link EVENT.picked} says it, but not of which point. One at a time. */
   pick: (session: string, x: number, y: number) =>
-    call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }, PICK_TIMEOUT_MS),
+    call<{ ok: boolean }>('pick::resolve', { session_id: session, x, y }),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
   chromiumInstall: () => call<InstallResult>('chromium::install', {}),
 }

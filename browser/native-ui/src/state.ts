@@ -13,6 +13,8 @@ import {
   type HistoryResult,
   holderOf,
   type Navigated,
+  PICK_LATE_MS,
+  type Picked,
   type SessionInfo,
   type SessionStarted,
   type SessionStopped,
@@ -599,6 +601,14 @@ export const handoffOf = (h: WaitingHandoff): Handoff => ({
   label: h.confirm_label || 'Continue',
 })
 
+/** A page's place on the screen, in dp: how large a page is that fits it. */
+export interface Room {
+  width: number
+  height: number
+  /** What that goes by: with another of it, it isn't known. */
+  place: string
+}
+
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
   readonly id: string
@@ -642,6 +652,12 @@ export interface OpenTab {
   /** What was asked and is over, or is being answered: the holder may still say it. */
   done: Accessor<readonly string[]>
   setDone: Setter<readonly string[]>
+  /** Counts the pages it went to, also to the same address again. */
+  arrivals: Accessor<number>
+  setArrivals: Setter<number>
+  /** The place it has, as its last picture of one as large said. */
+  room: Accessor<Room | null>
+  setRoom: Setter<Room | null>
   /** Whether sites see a phone in it, or a computer. */
   phone: Accessor<boolean>
   setPhone: Setter<boolean>
@@ -651,6 +667,10 @@ export interface OpenTab {
   anew?: boolean
   /** navigate calls of this app in flight. */
   navigating: number
+  /** Takes what the worker tells of the pick under way. */
+  picked?: (part: Picked) => void
+  /** Until it is over. */
+  picking: Promise<void>
   /** A new tab that has somewhere to go: called once it has its size. */
   sized?: () => void
   /** The 3 s fallback of a navigation the page made. */
@@ -680,6 +700,8 @@ export function openTab(id: string): OpenTab {
   const [taking, setTaking] = createSignal(false)
   const [done, setDone] = createSignal<readonly string[]>([])
   const [phone, setPhone] = createSignal(true)
+  const [arrivals, setArrivals] = createSignal(0)
+  const [room, setRoom] = createSignal<Room | null>(null)
   tab = {
     id,
     url,
@@ -713,12 +735,38 @@ export function openTab(id: string): OpenTab {
     setTaking,
     done,
     setDone,
+    arrivals,
+    setArrivals,
+    room,
+    setRoom,
     phone,
     setPhone,
     navigating: 0,
+    picking: Promise.resolve(),
   }
   openTabs.set(id, tab)
   return tab
+}
+
+/** What is at a point of its page, or null: nothing that the worker can tell. No other pick of the tab meanwhile. */
+export function pickAt(tab: OpenTab, x: number, y: number): Promise<Picked | null> {
+  return new Promise((resolve) => {
+    let late: ReturnType<typeof setTimeout> | undefined
+    const over = (part: Picked | null) => {
+      if (late !== undefined) clearTimeout(late)
+      tab.picked = undefined
+      resolve(part)
+    }
+    tab.picked = over
+    browser.pick(tab.id, x, y).then(
+      () => {
+        if (tab.picked === over) late = setTimeout(() => over(null), PICK_LATE_MS)
+      },
+      () => {
+        if (tab.picked === over) over(null)
+      },
+    )
+  })
 }
 
 // ── What agents do in it ────────────────────────────────────────────────────
@@ -840,6 +888,7 @@ export async function history(tab: OpenTab, action: HistoryAction): Promise<Hist
 /** A navigation the page made (a click), not one of ours: the bar until the new title, or 3 s. */
 function navigated(tab: OpenTab, url: string): void {
   if (typeof url === 'string' && url) tab.setUrl(url)
+  tab.setArrivals((n) => n + 1)
   if (tab.navigating === 0) {
     tab.setLoading(true)
     if (tab.settleTimer !== undefined) clearTimeout(tab.settleTimer)

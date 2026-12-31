@@ -7,8 +7,8 @@ import { callsOf, choose, exists, FakeBrowser, type FakeTab, isOpen, openTab, st
 const SHOP: FakeTab = { session_id: 's1', url: 'https://shop.acme.example/orders', title: 'Orders' }
 const MAC = { platform: 'macos', windowClass: 'wide' } as const
 
-async function opened(options: Parameters<typeof start>[0] = {}, tab: Partial<FakeTab> = {}) {
-  const fake = new FakeBrowser([{ ...SHOP, ...tab }])
+async function opened(options: Parameters<typeof start>[0] = {}, tab: Partial<FakeTab> = {}, others: FakeTab[] = []) {
+  const fake = new FakeBrowser([{ ...SHOP, ...tab }, ...others])
   const { host } = await start({ fake, ...options })
   await openTab(host, 's1')
   await host.emit('screen', 'frame', [390, 700, false])
@@ -167,6 +167,28 @@ describe('the site as a phone or as a computer sees it', () => {
     expect(screen(host).wire).toEqual(WIRE)
     await host.emit('screen', 'frame', [800, 600, true])
     expect(size(host)).toEqual([1280, 960, 1, '$mobile'])
+  })
+
+  it('is measured by its own tab, and again as its place changes', async () => {
+    const env = { windowClass: 'wide', platform: 'ipados', width: 1180, height: 820 } as const
+    const { host } = await opened({ env }, {}, [{ session_id: 's2', url: 'https://acme.example/', title: 'Acme' }])
+    await host.emit('screen', 'frame', [800, 600, false])
+    await host.press('tab-menu')
+    await host.select('more-phone-as', 1)
+    expect(size(host)).toEqual([1280, 960, 1, '$mobile'])
+    // Another one, that somebody has open in a window of another shape.
+    await openTab(host, 's2')
+    await host.emit('screen', 'frame', [500, 1000, false])
+    await openTab(host, 's1')
+    expect(size(host)).toEqual([1280, 960, 1, '$mobile'])
+
+    await host.env({ width: 820, height: 1180 })
+    expect(screen(host).wire).toEqual(WIRE)
+    // A picture from before it was turned.
+    await host.emit('screen', 'frame', [1280, 960, false])
+    expect(screen(host).wire).toEqual(WIRE)
+    await host.emit('screen', 'frame', [500, 1000, false])
+    expect(size(host)).toEqual([1280, 2560, 1, '$mobile'])
   })
 
   it('lets go of the part that was held: the page is another', async () => {

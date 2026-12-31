@@ -1,7 +1,7 @@
 /** A part of a page that a person held: what to call it, where it is, and what an agent is told of it. */
 
 import type { Picked } from './api'
-import { MOST_URL, short } from './format'
+import { fenced, MOST_URL, short } from './format'
 
 export interface Held {
   name: string
@@ -34,7 +34,8 @@ const MANY = 4
 
 export function heldOf(e: Picked, x: number, y: number): Held {
   const { id, alt, title, placeholder } = e.attributes
-  const own = (e.html.match(/<[a-z]/gi)?.length ?? 0) > MANY ? '' : e.text
+  // What a long field holds is no name for it, nor for what it is in.
+  const own = (e.html.match(/<[a-z]/gi)?.length ?? 0) > MANY || /<textarea/i.test(e.html) ? '' : e.text
   const words = e.attributes['aria-label'] || alt || own || title || placeholder || ''
   const name = e.attributes.class?.split(/\s+/).find(Boolean)
   return {
@@ -61,10 +62,34 @@ export function markOf(held: Held, width: number, height: number): [number, numb
   return [left / width, top / height, (right - left) / width, (bottom - top) / height]
 }
 
-/** What goes to the Chat: what is held, and what the person wants of it. */
+const TAG = '(?:[^">]|"[^"]*(?:"|$))*'
+/** Also the fields that a site makes itself: their names have a hyphen. */
+const FIELD = new RegExp(`<(?:input\\b|[a-z][^\\s<>"/]*-)${TAG}`, 'gi')
+const TEXTAREA = new RegExp(`(<textarea\\b${TAG}>)[^<]+`, 'gi')
+
+/**
+ * `html` without what its fields hold, which is the person's: some sites write
+ * what is typed back into it, and hidden fields have a sign-in's tokens. The
+ * worker gives it as the page has it, and it may end anywhere. A button's
+ * `value` is its name.
+ */
+export function unfilled(html: string): string {
+  return html
+    .replace(FIELD, (tag) =>
+      /\stype="(?:submit|button|reset)"/i.test(tag)
+        ? tag
+        : tag.replace(/([^\s"=]+)="[^"]*(?:"|$)/g, (whole, name: string) =>
+            name.toLowerCase() === 'value' ? 'value="…"' : whole,
+          ),
+    )
+    .replace(TEXTAREA, '$1…')
+}
+
+/** What goes to the Chat: what is held, and what the person wants of it. The page's code is told from their words. */
 export function toChange(url: string, tab: string, held: Held, wish: string): string {
   const what = `On ${short(url, MOST_URL)} (browser tab ${tab}), “${held.name}” (${held.selector})`
-  return `${what}:\n\n${wish || 'Change this: '}${held.html ? `\n\nIts HTML: ${short(held.html, 600)}` : ''}`
+  const html = short(unfilled(held.html), 600)
+  return `${what}:\n\n${wish || 'Change this: '}${html && `\n\nIts HTML on the page:\n\n${fenced(html, 'html')}`}`
 }
 
 /**
@@ -75,8 +100,9 @@ export function toChange(url: string, tab: string, held: Held, wish: string): st
  */
 export function linkOf(held: Held): string {
   const { x, y, html } = held
-  const it = `(e) => e.outerHTML.startsWith(${JSON.stringify(html.slice(0, 500))})`
   const all = `[document.elementFromPoint(${x}, ${y}), ...document.querySelectorAll(${JSON.stringify(held.tag)})]`
-  const link = `(e) => e.closest('a[href]') ?? ((all) => all.length === 1 ? all[0] : null)(e.querySelectorAll('a[href]'))`
-  return `${all}.filter(Boolean).filter(${it}).slice(0, 1).map(${link})[0]?.href ?? ''`
+  // `find`: what an element's HTML is takes long on a large page, and the first one is most often it.
+  const part = `${all}.find((e) => e?.outerHTML.startsWith(${JSON.stringify(html.slice(0, 500))}))`
+  const only = `((all) => (all?.length === 1 ? all[0] : null))(e?.querySelectorAll('a[href]'))`
+  return `((e) => (e?.closest('a[href]') ?? ${only})?.href ?? '')(${part})`
 }

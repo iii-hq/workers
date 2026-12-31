@@ -60,3 +60,20 @@ export const short = (text: string, most: number): string =>
 
 /** Of an address that goes to the Chat, which takes 32,000 characters: some hold a whole page. */
 export const MOST_URL = 1000
+
+/** The longest run of backticks in `text`: what marks it as code has one more. */
+const ticks = (text: string): number => (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0)
+
+/** A page's words among ours, in the Chat: one line, marked as code. */
+export function quoted(text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  const most = ticks(line)
+  const mark = '`'.repeat(most + 1)
+  return line && (most ? `${mark} ${line} ${mark}` : `${mark}${line}${mark}`)
+}
+
+/** A page's code in the Chat, in a block that nothing in it closes. */
+export function fenced(text: string, language: string): string {
+  const fence = '`'.repeat(Math.max(3, ticks(text) + 1))
+  return `${fence}${language}\n${text}\n${fence}`
+}

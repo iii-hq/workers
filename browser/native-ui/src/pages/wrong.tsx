@@ -87,7 +87,7 @@ export function WrongSheet(props: {
     setShown({ id: w.id, text: 'Reading…' })
     let text: string
     try {
-      text = detailed(w, await browser.wrongDetail(tab.id, w.id))
+      text = detailed(w, await browser.wrongDetail(tab.id, w.id), tab.url())
     } catch (err) {
       text = readable(err)
     }

@@ -6,12 +6,12 @@
 
 import { hostOf } from './address'
 import type { Wrong, WrongDetail } from './api'
-import { MOST_URL, short } from './format'
+import { MOST_URL, quoted, short } from './format'
 
-/** A file's name, for whoever made the page; the path whole where it ends in none. */
+/** A file's name, for whoever made the page; the path whole where it ends in none. Empty: it is the site's first page. */
 const fileOf = (path = ''): string => {
   const name = path.split('/').pop() ?? ''
-  return name.includes('.') ? name : path
+  return name.includes('.') ? name : path === '/' ? '' : path
 }
 
 const times = (n: number): string => (n < 2 ? '' : n === 2 ? 'twice' : `${n} times`)
@@ -50,7 +50,7 @@ export interface Said {
 export function said(w: Wrong): Said {
   const often = times(w.times)
   if (w.kind === 'threw' || w.kind === 'logged') {
-    const file = fileOf(w.path) || w.host
+    const file = fileOf(w.path) || w.host || (w.path ? 'the page itself' : '')
     const at = file && (w.line ? `${file}, line ${w.line}` : file)
     const threw = w.kind === 'threw'
     return {
@@ -83,15 +83,16 @@ export const counted = (n: number): string =>
 const took = (ms: number | undefined): string =>
   ms === undefined ? '' : ms < 1000 ? ` · ${ms} ms` : ` · ${(ms / 1000).toFixed(1)} s`
 
-/** What is behind a tap: for who can read it, as it was. */
-export function detailed(w: Wrong, d: WrongDetail): string {
+/** What is behind a tap, on the page at `page`: for who can read it, as it was. */
+export function detailed(w: Wrong, d: WrongDetail, page: string): string {
   const more = d.cut ? '…' : ''
   if (w.kind === 'threw' || w.kind === 'logged') {
     return d.kept && d.stack ? d.stack + more : "The rest isn't kept any more"
   }
   const url = d.url ?? `${w.host ?? ''}${w.path ?? ''}`
-  // The page's own server goes without saying, and the line is short on a phone.
-  const own = w.kind === 'answered' && hostOf(url) ? url.replace(/^[a-z]+:\/\/[^/]+(?=\/)/i, '') : url
+  // The page's own server goes without saying, and the line is short on a phone. Another one is what one looks for.
+  const host = hostOf(url)
+  const own = w.kind === 'answered' && host && host === hostOf(page) ? url.replace(/^[a-z]+:\/\/[^/]+(?=\/)/i, '') : url
   const line = `${d.method ?? w.method ?? 'GET'} ${own}${` ${d.status ?? w.status ?? ''}`.trimEnd()}${took(d.took_ms ?? w.took_ms)}`
   if (d.answer) return `${line}\n\n${d.answer}${more}`
   const error = d.error ?? w.error
@@ -102,14 +103,16 @@ export function detailed(w: Wrong, d: WrongDetail): string {
 /** Rows that go to the Chat: the rest an agent reads for itself. */
 const TOLD = 12
 
-/** What to say in the Chat, to have it fixed. The page's own words stand between words of ours. */
+/** What to say in the Chat, to have it fixed. The page's own words are marked as such, among ours. */
 export function toFix(url: string, tab: string, rows: readonly Wrong[], count: number): string {
   const lines = rows.slice(0, TOLD).map((w) => {
-    const { title, sub } = said(w)
-    const request = w.method && w.path ? `${w.method} ${w.host ?? ''}${w.path}` : ''
-    const at = w.kind === 'logged' && w.path ? `${w.path}${w.line ? `:${w.line}` : ''}` : ''
-    const text = w.kind === 'threw' ? w.text : undefined
-    return `- ${[title, sub, request, w.status && !sub?.includes(String(w.status)) ? String(w.status) : w.error, at, text].filter(Boolean).join(' · ')}`
+    const script = w.kind === 'threw' || w.kind === 'logged'
+    const { title, sub } = said(script ? { ...w, text: undefined, host: undefined, path: undefined } : w)
+    const request = w.method && w.path ? quoted(`${w.method} ${w.host ?? ''}${w.path}`) : ''
+    const answer = w.status && !sub?.includes(String(w.status)) ? String(w.status) : w.error
+    const file = script ? `${w.host ?? ''}${w.path ?? ''}` : ''
+    const at = quoted(file && w.line ? `${file}:${w.line}` : file)
+    return `- ${[title, sub, request, answer, at, quoted(w.text ?? '')].filter(Boolean).join(' · ')}`
   })
   if (count > lines.length) lines.push(`- and ${count - lines.length} more`)
   return `${counted(count)} on ${short(url, MOST_URL)} (browser tab ${tab}):\n\n${lines.join('\n')}\n\nFind out why, and fix it.`

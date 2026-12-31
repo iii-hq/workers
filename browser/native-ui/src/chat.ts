@@ -28,7 +28,11 @@ export { asking }
 
 /** Takes `text` to the Chat. False: it is only copied, for there is nowhere to write it. */
 export async function ask(id: string, text: string): Promise<boolean> {
-  if (asking()) return false
+  if (asking()) {
+    // The buttons for it turn meanwhile; a menu and the keyboard's own key don't.
+    iii.ui.toast('The chat is still opening')
+    return false
+  }
   const talk = talkOf(id)
   const way = wayOf(talk)
   setAsking(true)

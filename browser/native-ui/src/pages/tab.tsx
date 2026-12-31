@@ -66,6 +66,7 @@ import {
   type OpenTab,
   openAt,
   openTab,
+  pickAt,
   readSteps,
   refresh,
   select,
@@ -94,8 +95,8 @@ const FOOT = 64
 
 /** The Dock's width where the page has more. */
 const DOCK = 456
-/** The page's place on the screen, as the last picture of one as large said. */
-const [room, setRoom] = createSignal<{ width: number; height: number } | null>(null)
+/** How wide a page is here, for the Dock alone, which is there before a tab's first picture: the last one that said. */
+const [across, setAcross] = createSignal(0)
 /** From this width on a page sees a computer at its own size; a narrower one shows it smaller. */
 const COMPUTER_ROOM = 900
 
@@ -140,7 +141,7 @@ export function TabPage(props: TabPageProps) {
       }),
       listen<PickedEvent>(EVENT.picked, source, (p) => {
         const part = p.session_id === tab.id && pickedOf(p.element)
-        if (part) picked?.(part)
+        if (part) tab.picked?.(part)
       }),
     ]
     let bound = true
@@ -278,8 +279,6 @@ export function TabPage(props: TabPageProps) {
 
   const [held, setHeld] = createSignal<Held | null>(null)
   const [mark, setMark] = createSignal<ReturnType<typeof markOf>>(null)
-  /** Takes the next part that the worker tells of. */
-  let picked: ((part: Picked | null) => void) | undefined
   let holds = 0
   let frame = { width: 0, height: 0 }
   const letGo = () => {
@@ -288,7 +287,7 @@ export function TabPage(props: TabPageProps) {
     setMark(null)
   }
   // The mark doesn't follow a page that moves, and a part goes with its page.
-  createEffect(on([tab.url, tab.closed], letGo, { defer: true }))
+  createEffect(on([tab.url, tab.arrivals, tab.closed], letGo, { defer: true }))
   createEffect(
     on(
       () => tab.steps()[0],
@@ -328,17 +327,22 @@ export function TabPage(props: TabPageProps) {
     if (up) steps.close()
   }
 
-  /** What is at a point of the page, or null: nothing that the worker can tell. */
-  const partAt = (x: number, y: number) =>
+  /**
+   * What is at a point of the page, or null: nothing that the worker can tell,
+   * or not in time. What it tells names neither the point nor who asked. So one
+   * is asked at a time: a later press waits for the former's end, also when
+   * nobody waits for that one any more.
+   */
+  const partAt = (x: number, y: number, wanted: () => boolean) =>
     new Promise<Held | null>((resolve) => {
+      let waits = true
       const over = (part: Picked | null) => {
+        waits = false
         clearTimeout(timer)
-        if (picked === over) picked = undefined
         resolve(part && heldOf(part, x, y))
       }
       const timer = setTimeout(() => over(null), PICK_TIMEOUT_MS)
-      picked = over
-      browser.pick(tab.id, x, y).catch(() => over(null))
+      tab.picking = tab.picking.then(() => (waits && wanted() ? pickAt(tab, x, y).then(over) : over(null)))
     })
 
   const zoom = async (action: 'in' | 'out' | 'reset') => {
@@ -512,7 +516,7 @@ export function TabPage(props: TabPageProps) {
     const px = x as number
     const py = y as number
     const hold = ++holds
-    const h = await partAt(px, py)
+    const h = await partAt(px, py, () => hold === holds)
     if (hold !== holds || tab.closed()) return
     if (!h) {
       await choose([...pointActs(px, py), addressAct])
@@ -618,11 +622,13 @@ export function TabPage(props: TabPageProps) {
   const loading = <Progress testTag="loading" visible={tab.loading() && !tab.closed()} tone="accent" />
 
   // A page that sees a computer is as wide as one, also where the screen isn't: it is shown smaller, and can be
-  // enlarged. How tall it is then goes by the place it has, which is asked for first.
-  createEffect(on(wide, () => setRoom(null), { defer: true }))
+  // enlarged. How tall it is then goes by the place it has, which is asked for first. As a phone's it is as large as
+  // its place, so what it said then holds; a picture still on its way from when it was a computer's is too wide to.
+  createEffect(on(wide, () => setAcross(0), { defer: true }))
+  const place = () => `${iii.env.windowClass} ${iii.env.width} ${props.tabsHidden()}`
   const shrunk = createMemo(() => {
-    const at = room()
-    return !tab.phone() && at && at.width < COMPUTER_ROOM ? at.height / at.width : null
+    const at = tab.room()
+    return !tab.phone() && at?.place === place() && at.width < COMPUTER_ROOM ? at.height / at.width : null
   })
   const wire = createMemo(() => {
     const tall = shrunk()
@@ -648,7 +654,10 @@ export function TabPage(props: TabPageProps) {
       }}
       onFrame={(width: number, height: number, modeChanged?: unknown) => {
         // A page that is only looked at keeps a width of its own, as a computer's does.
-        if (!readOnly() && shrunk() === null) setRoom({ width, height })
+        if (!readOnly() && shrunk() === null) {
+          tab.setRoom({ width, height, place: place() })
+          setAcross(width)
+        }
         if (width !== frame.width || height !== frame.height) setMark(null)
         frame = { width, height }
         framed(tab, width, modeChanged)
@@ -689,7 +698,7 @@ export function TabPage(props: TabPageProps) {
         </Column>
       }
     >
-      <Column testTag="dock" width={wide() && (room()?.width ?? 0) > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
+      <Column testTag="dock" width={wide() && across() > DOCK ? DOCK : -1} padding={[0, 8, 8, 8]}>
         {/* Pressed between its buttons it does what its line does: the page under it hears nothing. */}
         <Card padding={[1, 1]} gap={0} tone={edge()} onPress={steps.toggle}>
           {holding()}
