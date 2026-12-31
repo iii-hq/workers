@@ -1249,6 +1249,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -2012,6 +2019,7 @@ dependencies = [
  "hyper-util",
  "iii-attachment-download",
  "iii-attachment-names",
+ "iii-caller-session",
  "iii-sdk",
  "libc",
  "llm-router",
