@@ -164,7 +164,7 @@ impl FakeHost {
                 // Idempotent on `entry_id`, so a retried append lands once.
                 "session::append" if !entries.iter().any(|e| e["id"] == *id) => {
                     let mut entry = json!({"id": id});
-                    for kind in ["message", "custom"] {
+                    for kind in ["message", "custom", "sender"] {
                         if let Some(value) = payload.get(kind) {
                             entry[kind] = value.clone();
                         }

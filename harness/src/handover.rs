@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ask_store::RelayCaller;
-use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{EarlierPart, ExtTurnRecord, RanModel};
@@ -26,9 +25,6 @@ use crate::types::message::{AgentMessage, CustomMessage, CustomRoleTag};
 use crate::types::turn::TurnStatus;
 
 pub const SCOPE: &str = "harness_handover";
-/// The session metadata key of the agents that had the chat before, oldest
-/// first: `[{ harness, name, until }]`.
-pub const PAST_KEY: &str = "earlier_harnesses";
 /// The most characters of a failure's reason the line shows.
 const REASON_CHARS: usize = 300;
 
@@ -85,9 +81,10 @@ pub(crate) struct Details {
 struct Row {
     entry_id: String,
     details: Details,
-    /// The value of [`PAST_KEY`] while it is still to be stored.
+    /// The move before this one, while its line does not say yet how it ended.
+    /// It counts again when the chat never made this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    past: Option<Value>,
+    older: Option<Box<Row>>,
     /// The entry is in the transcript.
     #[serde(default)]
     written: bool,
@@ -119,8 +116,17 @@ enum Next {
     Never,
 }
 
-/// The row a move replaced: put back when the chat did not move.
-pub(crate) struct Replaced(Value);
+impl Row {
+    /// The move that brought the chat to `harness`, where it is: this one, or
+    /// an older one when this one was stored and never made.
+    fn that_led_to(self, harness: &str) -> Option<Row> {
+        let mut row = self;
+        while row.details.to != harness {
+            row = *row.older?;
+        }
+        Some(row)
+    }
+}
 
 /// A move of a chat from one harness to another, before it began.
 pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) -> Details {
@@ -138,17 +144,6 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         reason: None,
         earlier: None,
     }
-}
-
-/// `metadata`'s list of earlier agents with the one that leaves now.
-pub(crate) fn past_with(metadata: &Map<String, Value>, from: &str, name: &str) -> Value {
-    let mut past = metadata
-        .get(PAST_KEY)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    past.push(json!({ "harness": from, "name": name, "until": AgentMessage::now_ms() }));
-    Value::Array(past)
 }
 
 /// The old agent as the chat's last turn ran it.
@@ -185,47 +180,54 @@ pub(crate) async fn open(
     deps: &Deps,
     session_id: &str,
     details: Details,
-    past: Value,
-) -> Result<Replaced, HarnessError> {
+) -> Result<(), HarnessError> {
+    let before = read(deps, session_id).await?;
+    let older = parse(session_id, &before).and_then(|row| row.that_led_to(&details.from));
     let row = Row {
         entry_id: crate::ids::switch_entry_id(),
         details,
-        past: Some(past),
+        older: older.map(Box::new),
         written: false,
         shown: false,
         next: Next::Again,
         asked: false,
         command: false,
     };
-    let before = read(deps, session_id).await?;
-    swap(deps, session_id, &before, json!(row)).await?;
-    Ok(Replaced(before))
+    swap(deps, session_id, &before, json!(row)).await
 }
 
 /// The chat did not move: what was stored before counts again.
-pub(crate) async fn undo(deps: &Deps, session_id: &str, replaced: Replaced) {
+pub(crate) async fn undo(deps: &Deps, session_id: &str) {
     let undone = async {
         let now = read(deps, session_id).await?;
-        swap(deps, session_id, &now, replaced.0).await
+        let older = parse(session_id, &now).and_then(|row| row.older);
+        swap(deps, session_id, &now, json!(older)).await
     };
     if let Err(error) = undone.await {
-        // It names a harness the chat never went to, so no turn reads it, and
-        // the next move only replaces it ([`moved`]).
+        // It names a harness the chat never went to: the next turn and the next
+        // move look past it ([`Row::that_led_to`]).
         tracing::warn!(session_id, %error, "handover: the stored move was not undone");
     }
 }
 
-/// The chat moved: write its line, and end the line of a move whose new agent
-/// never got the earlier part before the chat went on.
-pub(crate) async fn moved(deps: &Deps, session_id: &str, replaced: Replaced) {
-    let Some(mut row) = load(deps, session_id).await else {
-        return;
-    };
-    // Only a move that brought the chat to where it left now: a row of one that
-    // never happened, after a crash in between, is not told.
-    if let Some(mut older) =
-        parse(session_id, &replaced.0).filter(|older| older.details.to == row.details.from)
-    {
+/// The chat moved: write its line.
+pub(crate) async fn moved(deps: &Deps, session_id: &str) {
+    if let Some(row) = load(deps, session_id).await {
+        show(deps, session_id, row).await;
+    }
+}
+
+/// End the lines of the moves before this one, oldest first: of one whose new
+/// agent never got the earlier part before the chat went on, or whose end was
+/// not written. One that can't be written stays for the next turn.
+async fn end_older(deps: &Deps, session_id: &str, row: &mut Row) {
+    let mut moves = Vec::new();
+    let mut next = row.older.take();
+    while let Some(mut older) = next {
+        next = older.older.take();
+        moves.push(older);
+    }
+    for mut older in moves.into_iter().rev() {
         if older.next != Next::Never {
             let name = &older.details.new_agent.name;
             older.details.reason = Some(format!(
@@ -236,21 +238,17 @@ pub(crate) async fn moved(deps: &Deps, session_id: &str, replaced: Replaced) {
             older.next = Next::Never;
         }
         write_line(deps, session_id, &mut older).await;
-        // A list that was never stored lacks the agent before this one.
-        if let (Some(Value::Array(mut past)), Some(Value::Array(own))) =
-            (older.past, row.past.clone())
-        {
-            past.extend(own.into_iter().last());
-            row.past = Some(Value::Array(past));
+        if !older.shown {
+            older.older = row.older.take();
+            row.older = Some(older);
         }
     }
-    show(deps, session_id, row).await;
 }
 
 /// The chat did not move, after its old agent may have let go, or nobody can
-/// say whether it did (`known` false): a line of its own type, for a client that knows only the old entry reads every one of
-/// that type as a move. Tried again with nothing written in between, the same
-/// line tells the newest reason.
+/// say whether it did (`known` false): a line of its own type, for a client that
+/// knows only the old entry reads every one of that type as a move. Tried again
+/// with nothing written in between, the same line tells the newest reason.
 pub(crate) async fn not_moved(
     deps: &Deps,
     session_id: &str,
@@ -301,13 +299,12 @@ pub(crate) async fn turn_starts(
     model: Option<&str>,
     message: Option<&AgentMessage>,
 ) {
-    let Some(mut row) = load(deps, session_id).await else {
+    let Some(before) = load(deps, session_id).await else {
         return;
     };
-    if row.details.to != harness {
+    let Some(mut row) = before.clone().that_led_to(harness) else {
         return;
-    }
-    let before = row.clone();
+    };
     if row.next != Next::Never {
         row.details.state = State::HandingOver;
         row.details.reason = None;
@@ -323,7 +320,7 @@ pub(crate) async fn turn_starts(
             row.details.new_agent.model = Some(RanModel::named(model));
         }
     }
-    if row.details != before.details || !row.shown || row.past.is_some() {
+    if row.details != before.details || !row.shown || row.older.is_some() {
         show(deps, session_id, row).await;
     } else if row != before {
         let kept = async {
@@ -479,18 +476,9 @@ fn verdict(
 /// Write what the row says to the chat, then keep the row, or drop it once
 /// nothing is left to say.
 async fn show(deps: &Deps, session_id: &str, mut row: Row) {
-    if let Some(past) = &row.past {
-        // Not activity: the chat keeps its place in the list.
-        let patch = MetaPatch::set(PAST_KEY, past.clone()).quiet();
-        match deps.session().await.patch_meta(session_id, &patch).await {
-            Ok(_) => row.past = None,
-            Err(error) => {
-                tracing::warn!(session_id, %error, "handover: the list of earlier agents was not stored");
-            }
-        }
-    }
+    end_older(deps, session_id, &mut row).await;
     write_line(deps, session_id, &mut row).await;
-    let after = if row.next == Next::Never && row.shown && row.past.is_none() {
+    let after = if row.next == Next::Never && row.shown && row.older.is_none() {
         Value::Null
     } else {
         json!(row)

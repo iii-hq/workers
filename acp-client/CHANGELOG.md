@@ -60,6 +60,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   carried them no longer counts as read, also when the agent wrote its reason as
   a message first, as Codex does at its usage limit: they come again with the
   next message. Only when the prompt is too long for the agent do they not.
+- A message another chat's agent sends into a running turn is written to the
+  transcript with its sender, and without the line that tells the agent of it.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

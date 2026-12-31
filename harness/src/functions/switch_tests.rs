@@ -135,7 +135,6 @@ fn untouched(stack: &Stack) {
 }
 async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
-    stack.data.lock().unwrap().patch_meta = true;
     foreign_session(&stack);
     stack
 }
@@ -672,15 +671,6 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
         json!({"message":said,"from":"acp-fake","to":"acp-two","state":"handing_over",
             "now":"acp-two","old_agent":{"name":"Fake"},"new_agent":{"name":"Two"}})
     );
-    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
-    assert_eq!(
-        (
-            past.as_array().unwrap().len(),
-            &past[0]["harness"],
-            &past[0]["name"]
-        ),
-        (1, &json!("acp-fake"), &json!("Fake"))
-    );
     let order: Vec<&str> = stack
         .data
         .lock()
@@ -1150,14 +1140,6 @@ async fn a_chat_that_goes_on_before_its_agent_read_it_ends_that_line() {
             &json!("acp-fake")
         )
     );
-    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
-    let had: Vec<&str> = past
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|p| p["harness"].as_str())
-        .collect();
-    assert_eq!(had, ["acp-fake", "acp-two"]);
 }
 
 // Prevents: a Stop or a status that still reaches the old agent's turn.
@@ -1324,8 +1306,7 @@ async fn only_the_new_agents_worker_counts_as_having_asked() {
     assert_eq!(moved_line(&stack)["state"], "done");
 }
 
-// Prevents: a move that never happened, left behind by a crash, told in the chat
-// and listed when the chat moves elsewhere.
+// Prevents: a move that never happened, left behind by a crash, told in the chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_never_happened_leaves_no_trace() {
     let stack = switch_stack().await;
@@ -1336,23 +1317,45 @@ async fn a_move_that_never_happened_leaves_no_trace() {
         ..Default::default()
     };
     let planned = crate::handover::planned("acp-fake", "acp-three", old, "Three");
-    let past = crate::handover::past_with(&serde_json::Map::new(), "acp-fake", "Fake");
-    crate::handover::open(&stack.deps, "s1", planned, past)
+    crate::handover::open(&stack.deps, "s1", planned)
         .await
         .unwrap();
     handle(&stack.deps, req("acp-two")).await.unwrap();
     assert_eq!(moved_line(&stack)["to"], "acp-two");
-    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
-    assert_eq!(past.as_array().unwrap().len(), 1, "{past}");
+}
+
+// Prevents: "handing over" for ever, because a later move that was stored and
+// never made took the place of the one that brought the chat here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_never_happened_keeps_the_one_before_it() {
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    // Stored, and then the harness stopped.
+    let old = crate::handover::Agent {
+        name: "Two".into(),
+        ..Default::default()
+    };
+    let planned = crate::handover::planned("acp-two", "acp-three", old, "Three");
+    crate::handover::open(&stack.deps, "s1", planned)
+        .await
+        .unwrap();
+    let turn = start(&stack, "go on").await;
+    render(&stack).await;
+    tell(&stack, &turn, json!({"earlier":"taken"})).await;
+    let line = moved_line(&stack);
+    assert_eq!(
+        (&line["to"], &line["state"]),
+        (&json!("acp-two"), &json!("done"))
+    );
 }
 
 // Prevents: the end of one move lost because the next came before its line was
-// written, and the list of earlier agents one short.
+// written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_quick_second_move_writes_the_first_ones_end() {
     let stack = switch_stack().await;
     finished_turn(&stack).await;
-    stack.data.lock().unwrap().patch_meta = false;
     handle(&stack.deps, req("acp-two")).await.unwrap();
     let turn = start(&stack, "go on").await;
     render(&stack).await;
@@ -1360,15 +1363,12 @@ async fn a_quick_second_move_writes_the_first_ones_end() {
     tell(&stack, &turn, json!({"earlier":"taken"})).await;
     assert_eq!(moved_line(&stack)["state"], "handing_over");
     stack.data.lock().unwrap().fail_append = false;
-    stack.data.lock().unwrap().patch_meta = true;
     handle(&stack.deps, req("acp-fake")).await.unwrap();
     let both = lines(&stack, "harness_switch");
     assert_eq!(
         (&both[0]["state"], &both[1]["state"]),
         (&json!("done"), &json!("handing_over"))
     );
-    let past = stack.data.lock().unwrap().metadata["earlier_harnesses"].clone();
-    assert_eq!(past.as_array().unwrap().len(), 2, "{past}");
 }
 
 // Prevents: a client that asks for the text behind a line of another chat, or

@@ -123,7 +123,7 @@ fn only_a_read_chat_is_done() {
     let row = |asked, next, command| Row {
         entry_id: "e_switch_1".into(),
         details: codex_to_two(State::HandingOver),
-        past: None,
+        older: None,
         written: true,
         shown: true,
         next,
@@ -170,23 +170,30 @@ fn only_a_read_chat_is_done() {
     }
 }
 
+// Prevents: a move that was stored and never made taken for the one that brought
+// the chat to where it is.
 #[test]
-fn the_agent_that_leaves_joins_the_list_of_earlier_ones() {
-    let first = past_with(&Map::new(), "acp-codex", "Codex");
-    let metadata = Map::from_iter([(PAST_KEY.to_string(), first)]);
-    let both = past_with(&metadata, "acp-two", "Two");
-    let names: Vec<_> = both
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|past| (past["harness"].as_str(), past["name"].as_str()))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            (Some("acp-codex"), Some("Codex")),
-            (Some("acp-two"), Some("Two"))
-        ]
-    );
-    assert!(both[1]["until"].is_i64());
+fn a_move_that_was_never_made_leaves_the_one_before_it() {
+    let row = |entry_id: &str, details, older| Row {
+        entry_id: entry_id.into(),
+        details,
+        older,
+        written: true,
+        shown: true,
+        next: Next::Again,
+        asked: false,
+        command: false,
+    };
+    let two = row("e_two", codex_to_two(State::HandingOver), None);
+    let left = agent("Two", None, None);
+    let three = planned("acp-two", "acp-three", left, "Three");
+    let three = row("e_three", three, Some(Box::new(two)));
+    for (harness, entry) in [
+        ("acp-three", Some("e_three")),
+        ("acp-two", Some("e_two")),
+        ("acp-codex", None),
+    ] {
+        let led = three.clone().that_led_to(harness);
+        assert_eq!(led.map(|row| row.entry_id).as_deref(), entry, "{harness}");
+    }
 }

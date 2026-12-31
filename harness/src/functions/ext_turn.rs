@@ -1343,6 +1343,10 @@ async fn steer_locked(
     });
     let told = crate::sender_note::for_worker(message, sender);
     let said = crate::said::put(deps, &record.session_id, &told, record.said, &mut payload).await;
+    if let Some(sender) = sender {
+        // A worker may write the message's row before the append below does.
+        payload["row"] = json!({ "message": message, "sender": sender });
+    }
     if person && record.limits.is_some() {
         payload["person"] = json!(true);
     }

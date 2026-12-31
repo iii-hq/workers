@@ -68,8 +68,8 @@ use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore, StoreError};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
-    validate_harness_id,
+    SWITCH_ENTRY, SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus,
+    is_counted_message, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -1506,6 +1506,8 @@ impl SessionService {
         };
 
         let now = self.clock.now_ms();
+        let counted = req.messages.iter().filter(|m| is_counted_message(m));
+        let counted = counted.count() as u64;
         let mut entry_ids = Vec::with_capacity(req.messages.len());
         let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
@@ -1559,7 +1561,7 @@ impl SessionService {
         self.store
             .set_active_leaf(&req.session_id, &last_entry_id)
             .await?;
-        meta.message_count += entry_ids.len() as u64;
+        meta.message_count += counted;
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
 
@@ -2431,7 +2433,6 @@ impl SessionService {
             .iter()
             .map(|entry| (entry.id.to_string(), self.ids.entry_id()))
             .collect();
-        let message_count = path.iter().filter(|entry| entry.is_message()).count() as u64;
         let path_ids: Vec<(String, u64)> = path
             .iter()
             .map(|entry| (entry.id.to_string(), entry.size))
@@ -2440,11 +2441,13 @@ impl SessionService {
         // The path is read and copied a chunk at a time, so a fork of a
         // large session never holds all of its bodies at once.
         let mut attachment_ids: Vec<String> = Vec::new();
+        let mut message_count = 0;
         for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
             let entries = self.store.get_entries(&req.session_id, &chunk).await?;
             if entries.len() != chunk.len() {
                 return Err(page_raced(&req.session_id));
             }
+            message_count += entries.iter().filter(|entry| entry.is_counted()).count() as u64;
             for entry in &entries {
                 for id in referenced_attachment_ids(&[entry]) {
                     if !attachment_ids.contains(&id) {
@@ -2785,7 +2788,7 @@ fn copied_message(
     let AgentMessage::Custom { custom_type, .. } = message else {
         return Ok(copy);
     };
-    if custom_type != "harness_switch" {
+    if custom_type != SWITCH_ENTRY {
         return Ok(copy);
     }
     if let AgentMessage::Custom {
@@ -3906,6 +3909,63 @@ mod tests {
             Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
             &WorkerConfig::default(),
         )
+    }
+
+    /// Prevents: an agent the chat only passed through named as one that ran,
+    /// because the line of the move to it counts as a message.
+    #[tokio::test]
+    async fn the_line_of_a_move_is_no_message_of_the_agent_it_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let chat = session_with(&service, "A", serde_json::json!({}), &["one", "two"]).await;
+        let line = |custom_type: &str| -> AgentMessage {
+            serde_json::from_value(serde_json::json!({ "role": "custom", "timestamp": 1,
+                "custom_type": custom_type, "content": [], "details": {} }))
+            .expect("line")
+        };
+        let mut last = String::new();
+        for harness in ["acp-codex", "acp-opencode", "claude-code"] {
+            let moved = SetHarnessRequest {
+                session_id: chat.clone(),
+                harness: harness.into(),
+                unset: None,
+            };
+            service.set_harness(moved).await.expect("moved");
+            for custom_type in [SWITCH_ENTRY, "harness_switch_failed"] {
+                let request = AppendRequest {
+                    session_id: chat.clone(),
+                    message: Some(line(custom_type)),
+                    custom: None,
+                    parent_id: None,
+                    entry_id: None,
+                    origin: None,
+                    sender: None,
+                };
+                let (appended, _) = service.append(request, false).await.expect("append");
+                last = appended.entry_id;
+            }
+        }
+        let read = |id: String| {
+            let service = &service;
+            async move { service.store.get_meta(&id).await.unwrap().unwrap() }
+        };
+        let meta = read(chat.clone()).await;
+        let ran = |meta: &SessionMeta| {
+            let earlier = meta.earlier_harnesses.iter().flatten();
+            earlier.map(|e| e.harness.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (meta.message_count, ran(&meta)),
+            (2, vec!["iii".to_string()])
+        );
+
+        let fork = ForkRequest {
+            session_id: chat,
+            entry_id: last,
+            title: None,
+        };
+        let (forked, _) = service.fork(fork).await.expect("fork");
+        assert_eq!(read(forked.session_id).await.message_count, 2);
     }
 
     fn bank(name: &str) -> JsonMap {

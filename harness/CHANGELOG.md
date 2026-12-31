@@ -437,7 +437,6 @@
   messages and calls it got and how many were left out, or that it failed, why,
   and who has the chat. It also is a plain sentence, for a client that knows
   nothing of it. A line that could not be written comes with the next message.
-  `metadata.earlier_harnesses` lists the agents that had the chat.
   `harness::turn::report` takes `model` and `earlier` for it, and
   `harness::handoff::render` answers `messages` and `calls`.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.

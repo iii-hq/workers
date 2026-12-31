@@ -95,6 +95,8 @@ pub enum Write {
     User {
         entry_id: String,
         content: Vec<Value>,
+        /// Another chat, when its agent sent the message.
+        sender: Option<Value>,
     },
 }
 

@@ -105,6 +105,12 @@ async fn the_worker_is_told_that_another_chat_sent_it() {
         let sent = json!([{ "type": "text", "text": "do it" }]);
         let as_sent = |entry: &&Value| entry["message"]["content"] == sent;
         assert_eq!(entries.iter().filter(as_sent).count(), 1, "{function}");
+        // A worker that writes the row itself writes this one.
+        if function.ends_with("::steer") {
+            let row = &calls.last().unwrap()["row"];
+            assert_eq!(row["message"]["content"], sent);
+            assert_eq!(row["sender"], json!(other()));
+        }
     }
 }
 

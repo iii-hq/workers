@@ -279,6 +279,19 @@ pub struct SteerRequest {
     /// As a turn's.
     #[serde(default)]
     pub said: Option<String>,
+    /// The transcript's row, when another chat sent the message: `message` then
+    /// tells the agent so, in a line the row does not have.
+    #[serde(default)]
+    pub row: Option<SteerRow>,
+}
+
+/// A steered message's row, as the harness would write it.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SteerRow {
+    pub message: Value,
+    /// Who sent it, as `session::append` takes it.
+    #[serde(default)]
+    pub sender: Option<Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -742,9 +755,12 @@ impl Manager {
         }
         prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
+        let written = req.row.as_ref().map_or(&req.message, |row| &row.message);
+        let written = written.get("content").and_then(Value::as_array);
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),
-            content: content.cloned().unwrap_or_default(),
+            content: written.cloned().unwrap_or_default(),
+            sender: req.row.as_ref().and_then(|row| row.sender.clone()),
         };
         let event = TurnEvent::Steer(prompt, row, reply);
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {

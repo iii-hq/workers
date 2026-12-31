@@ -24,6 +24,9 @@ const TITLE_MAX: usize = 80;
 /// The longest session id in it: ids are the client's to choose.
 const ID_MAX: usize = 128;
 
+/// How every line begins.
+const START: &str = "[Sent by the agent in chat ";
+
 /// The line for `sender`; `None` for a kind that names no chat.
 pub fn note(sender: &Sender) -> Option<String> {
     let id = plain(sender.session_id()?, ID_MAX);
@@ -34,9 +37,13 @@ pub fn note(sender: &Sender) -> Option<String> {
         .filter(|title| !title.is_empty())
         .map(|title| format!(", titled \"{title}\""))
         .unwrap_or_default();
-    Some(format!(
-        "[Sent by the agent in chat {id}{title}, not by the user.]"
-    ))
+    Some(format!("{START}{id}{title}, not by the user.]"))
+}
+
+/// Whether `content` begins with the line: a worker that wrote a message to the
+/// transcript as it got it.
+pub fn is_noted(content: &[ContentBlock]) -> bool {
+    matches!(content.first(), Some(ContentBlock::Text { text, .. }) if text.starts_with(START))
 }
 
 /// `text` on one line of at most `max` characters, without what could close

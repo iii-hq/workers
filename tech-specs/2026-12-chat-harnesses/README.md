@@ -482,6 +482,8 @@ describe function:
 { session_id, turn_id, harness,
   message,            // the user AgentMessage, as a turn gets it (attachments included)
   user_entry_id,      // the entry the harness appends for it once the worker takes it
+  row?: { message, sender },  // when another chat sent it: `message` above then tells the agent so in
+                      // a line of its own; a worker that writes the entry itself writes this
 } -> { accepted: boolean, reason?: string }
 // Answered before the worker hands the message to its agent. Only accepted: true takes it: the harness
 // then appends it and answers the send merged: true. false, an error or a timeout leaves it to the queue.

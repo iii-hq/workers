@@ -207,7 +207,8 @@ message_count }]`, each harness once, in the order they last ran the session
 session's when it left that harness, which is how the next move knows
 whether the current one ran: with no message added since, it is not
 recorded, so neither picking another harness for an empty chat nor passing
-through one is a handoff. A session without a recorded harness records what
+through one is a handoff. The harness's lines of such moves (`harness_switch`,
+`harness_switch_failed`) are messages that `message_count` leaves out. A session without a recorded harness records what
 it read as (`metadata.agent`, then `iii`). A session that came back to a
 harness has the current one in the list too; leave it out when you show the
 earlier ones. `session::list`, `session::get`, `session::on-created` and

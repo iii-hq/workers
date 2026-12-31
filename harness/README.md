@@ -2722,7 +2722,9 @@ unless the harness declared `steer` when the turn started: then it goes into
 the running turn, as a send into an iii turn does (chat-harnesses H24). The
 harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
 message, user_entry_id }` (internal) with a 3 s timeout, under the session's
-lock and before anything is appended; when the worker answers
+lock and before anything is appended. When another chat sent it, `message`
+tells the agent so, and `row { message, sender }` is what a worker that writes
+the transcript's row itself has to write. When the worker answers
 `{ accepted: true }` the message is appended and the send answers
 `merged: true` with the running `turn_id`, like iii's steering. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
@@ -3015,9 +3017,8 @@ that runs but registers none for the harness, as for an agent removed from its
 settings), forget the turn
 record, store the move, `session::set-harness` with
 `unset: ["model","thinking_level","speed","account_in_use"]` (the old
-harness's agent ran on that account), the session's
-`metadata.earlier_harnesses`, the chat's line. A crash between steps leaves a
-chat that still sends. Callers give the call a timeout above the 15 s release
+harness's agent ran on that account), the chat's line. A crash between steps
+leaves a chat that still sends. Callers give the call a timeout above the 15 s release
 (the ADE uses 60 s).
 
 #### The line of a switch
@@ -3060,9 +3061,9 @@ same details (one entry for tries with nothing in between): a client that knows 
 `harness_switch` as a move. Entries written before are custom entries with
 `from` and `to` alone.
 
-The chat's `metadata.earlier_harnesses` lists the agents that had it, oldest
-first: `[{ "harness", "name", "until" }]`, `until` in epoch milliseconds. A
-line or a list that could not be written comes with the chat's next turn.
+A line that could not be written comes with the chat's next turn. It is not
+counted in the session's `message_count`, and the agents that had the chat are
+in its `earlier_harnesses` (`session::set-harness`).
 
 ## Chats that call other chats
 

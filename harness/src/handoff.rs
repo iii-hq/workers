@@ -210,7 +210,20 @@ fn speaker(entry: &LoadedEntry) -> &'static str {
         (Some(_), _) => "teammate message",
         (None, Some(sender)) if sender.session_id().is_some() => "message from another chat",
         (None, Some(_)) => "message from somebody else",
+        (None, None) if is_noted(entry) => "message from another chat",
         (None, None) => "person",
+    }
+}
+
+/// Whether a worker wrote this row into its running turn with the line that
+/// tells its agent of another chat, and no sender: an acp-client from before it
+/// was given the row does.
+fn is_noted(entry: &LoadedEntry) -> bool {
+    match &entry.message {
+        Some(AgentMessage::User(user)) => {
+            entry.origin.is_some() && crate::sender_note::is_noted(&user.content)
+        }
+        _ => false,
     }
 }
 

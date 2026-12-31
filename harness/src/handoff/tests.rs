@@ -379,9 +379,15 @@ fn a_message_sent_into_a_running_turn_is_the_persons() {
             "Do this part.",
             json!({"turn_id": "t2", "spawn": true}),
         ),
+        with_origin(
+            "e4",
+            "[Sent by the agent in chat s_9, not by the user.]\nAnd this.",
+            json!({"turn_id": "t2"}),
+        ),
         person("e3", "now"),
     ];
     let t = text(&entries, "e3", &HashMap::new());
+    assert!(t.contains("[message from another chat] e4\n"), "{t}");
     assert!(
         t.contains("[person] e1\nAnd the cap.\n\n[teammate message] e2\nDo this part."),
         "{t}"
@@ -850,7 +856,7 @@ fn the_persons_last_message_is_kept_before_what_is_newest() {
         (omitted.from_entry_id, omitted.to_entry_id),
         ("e2".into(), "e3".into())
     );
-    // One sent into a running turn is the person's too (22): it is the last
+    // One sent into a running turn is the person's too: it is the last
     // one then, and the line names it.
     let mut newer = entries(2);
     newer.insert(3, with_origin("e7", "no, this", json!({"turn_id": "t2"})));

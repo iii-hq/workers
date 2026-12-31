@@ -532,18 +532,14 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         }
     };
     // Stored before the chat moves, so its line can still be written later.
-    let past = handover::past_with(&stored.metadata, &from, from_name);
-    let replaced = match handover::open(deps, id, planned.clone(), past).await {
-        Ok(replaced) => replaced,
-        Err(error) => {
-            tracing::warn!(session_id = id, %error, "harness switch: the move was not stored");
-            let why = "the harness could not store the move";
-            handover::not_moved(deps, id, planned, &capitalized(why), true).await;
-            return Err(HarnessError::State(format!(
-                "The switch to {to_name} did not finish: {why}. {tail}"
-            )));
-        }
-    };
+    if let Err(error) = handover::open(deps, id, planned.clone()).await {
+        tracing::warn!(session_id = id, %error, "harness switch: the move was not stored");
+        let why = "the harness could not store the move";
+        handover::not_moved(deps, id, planned, &capitalized(why), true).await;
+        return Err(HarnessError::State(format!(
+            "The switch to {to_name} did not finish: {why}. {tail}"
+        )));
+    }
     // What was said is in the transcript, which the next harness is given.
     crate::said::told(deps, id).await;
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
@@ -559,7 +555,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             // Else it stays stored: if the chat did move, its line comes with
             // the next turn there.
             if known {
-                handover::undo(deps, id, replaced).await;
+                handover::undo(deps, id).await;
             }
             let detail = match &error {
                 HarnessError::Dependency(text) => text.clone(),
@@ -579,7 +575,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             )));
         }
     }
-    handover::moved(deps, id, replaced).await;
+    handover::moved(deps, id).await;
 
     Ok(SwitchResponse {
         session_id: req.session_id.clone(),
