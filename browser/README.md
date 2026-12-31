@@ -2049,7 +2049,9 @@ sentences: that is for the screen. Both functions are internal; an agent has
 | `logged` | The page called `console.error`, or Chromium wrote an error of its own there: what CORS or the page's own rules stopped has such a line, and is no `unreachable` | The same |
 
 `of` is what the request was for: `page` (the page itself), `frame`, `picture`,
-`style`, `script`, `font`, `media`, `data` or `other`. What isn't known is
+`style`, `script`, `font`, `media`, `data` or `other`. `first` and `last` are the
+browser's own times, and an attached one on another machine has that machine's
+clock; when it doesn't say when, they are the worker's. What isn't known is
 absent.
 
 - **Of the page shown.** A new document begins the list again, with its own

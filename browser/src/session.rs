@@ -801,11 +801,11 @@ impl Tab {
     /// The address of the page that a screencast's picture shows. It waits for
     /// its turn to be read, and the tab may have gone elsewhere meanwhile: by
     /// the time that Chromium gives it, one from before that is of the page
-    /// before.
+    /// before, and so is one of the same millisecond.
     pub(crate) fn url_of(&self, picture: &ScreencastFrameEvent) -> String {
         let taken = picture.metadata.timestamp.as_ref();
         let address = self.address();
-        if taken.is_some_and(|taken| *taken.inner() * 1_000.0 < address.since_ms as f64) {
+        if taken.is_some_and(|taken| *taken.inner() * 1_000.0 < (address.since_ms + 1) as f64) {
             return address.before.clone();
         }
         address.url.clone()
@@ -3440,6 +3440,7 @@ impl Sessions {
             if session.kind != SessionKind::Launched {
                 continue;
             }
+            self.previews.page_goes(&session.id);
             self.live
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -3617,6 +3618,7 @@ impl Sessions {
             self.stop_inner(id, reason, close_browser).await;
             return;
         }
+        self.previews.page_goes(id);
         self.live
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -7206,6 +7208,7 @@ mod tests {
         let soon = || std::thread::sleep(std::time::Duration::from_millis(3));
         let tab = Tab::new("b1", &OpenRequest::default(), None);
         tab.arrive("https://a.example/");
+        soon();
         let first = picture(now());
         assert_eq!(tab.url_of(&first), "https://a.example/");
         soon();
@@ -7218,6 +7221,15 @@ mod tests {
         assert_eq!(tab.url_of(&first), "https://a.example/");
         assert_eq!(tab.url_of(&second), "https://b.example/");
         assert_eq!(tab.url_of(&picture(None)), "https://b.example/");
+        // In the same millisecond, whose part is not known.
+        let came = tab.address().since_ms as f64;
+        let at = |ms: f64| {
+            picture(Some(cdp_network::TimeSinceEpoch::new(
+                (came + ms) / 1_000.0,
+            )))
+        };
+        assert_eq!(tab.url_of(&at(0.9)), "https://a.example/");
+        assert_eq!(tab.url_of(&at(1.1)), "https://b.example/");
     }
 
     // Prevents: a thumbnail refused by a setting that the browser about to be

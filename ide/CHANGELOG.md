@@ -41,9 +41,9 @@
 - **Generate names branches and stashes.** Where you stash changes, rename a
   branch or start one from your changes, a commit or a stash, Generate writes
   the text from them, with Shorter, Try again and Undo. The kinds `branch` and
-  `stash` are new in the `writing` worker's settings, brought by
-  `shell::scm::branch-name` and `shell::scm::stash-message`. They need that
-  worker.
+  `stash` are new in the `writing` settings of `llm-router`, brought by
+  `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
+  `llm-router` that has `router::draft`.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -225,15 +225,16 @@
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
 - **Generate writes commit messages in your style.** With no
-  `commit_messages.model` set, the shared `writing` worker writes them with its
-  one small model instead of the chat's, and its style and its settings for
-  the kind `commit` count. `commit_messages.instructions` still win, and a
-  model you set still writes alone. `commit_messages.thinking` no longer
-  counts where `writing` writes. Without that worker the chat's model writes, as
+  `commit_messages.model` set, `router::draft` writes them with the router's
+  small model instead of the chat's, and the style and the settings for the
+  kind `commit` in the router's `writing` settings count.
+  `commit_messages.instructions` still win, and a model you set still writes
+  alone. `commit_messages.thinking` no longer counts where the router's small
+  model writes. With an `llm-router` too old for that, the chat's model writes, as
   before. After a message was written, Shorter and Try again change it, and
   Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
-  The settings `writing` has for the checkout's chat project or for its
+  The `writing` settings for the checkout's chat project or for its
   repository count: the page names both, in the new field `scope`.
 - **Generate only names protected files.** It leaves out the content of files
   the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
@@ -323,6 +324,11 @@
 
 ### Fixed
 
+- **The preview of an HTML file shows what is in the file and loads nothing
+  else.** Pictures, stylesheets, fonts, video and embedded pages the file links
+  to, on the web or beside it, are left out, and the note above the preview says
+  so. Inline styles and `data:` pictures and fonts still show; video, audio,
+  frames and a stylesheet linked as `data:` in the file itself do not.
 - **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
   The job stayed `running` for up to 10 s after its command ended, while the kill
   answered `killed: true` and signalled nothing. The process group is signalled
