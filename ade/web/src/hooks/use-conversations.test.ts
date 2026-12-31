@@ -10,6 +10,7 @@ import {
   applyEntryUpsert,
   transcriptToMessages,
 } from '@/lib/sessions/entry-mapper'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MetaUpdatedEvent,
   SessionMeta,
@@ -52,7 +53,6 @@ import {
   metasInTree,
   missingGenerationForDirectoryRefresh,
   nextRevalidationBatch,
-  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,

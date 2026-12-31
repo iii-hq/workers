@@ -39,12 +39,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
-use crate::clients::engine::{SESSION_STAMP, session_stamp};
+use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{FunctionPolicy, TurnOptions};
 
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
@@ -141,6 +142,7 @@ pub fn delivered(
                 session: envelope
                     .metadata
                     .as_ref()
+                    .filter(|metadata| metadata.get(CHECK_STAMP).is_none())
                     .and_then(|metadata| metadata.get(SESSION_STAMP))
                     .and_then(Value::as_str)
                     .map(str::to_string),
@@ -164,7 +166,9 @@ pub struct Origin {
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
-    /// The harness session the call was made for, from its call metadata.
+    /// The harness session the call was made for, from its call metadata. None
+    /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
+    /// to hear of.
     pub session: Option<String>,
 }
 
@@ -446,10 +450,10 @@ async fn fire(
         ));
     }
 
-    // A record that may no longer run (a spawn target, a provider source) must
-    // never dispatch: retire it on both sides and tell the owner why. The
-    // startup sweep mass-retires these; this is the race backstop for a
-    // delivery already in flight.
+    // A record that may no longer run (a spawn target, a source no agent
+    // observes) must never dispatch: retire it on both sides and tell the owner
+    // why. The startup sweep mass-retires these; this is the race backstop for
+    // a delivery already in flight.
     if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
         crate::bindings::gc::retire_binding(deps, &binding, why).await;
         return Ok(match why {
@@ -460,6 +464,11 @@ async fn fire(
             crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
                 "provider-source",
                 "a provider is not observable; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::PrivateStateSource => DeliverResult::stopped(
+                "private-state-source",
+                "a worker's private state is not observable; the binding was retired and its \
+                 owner notified",
             ),
         });
     }
@@ -708,7 +717,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
             "`{target}` is an internal harness function and cannot be a deferred call target"
         ));
     }
-    // A binding stored before this refusal existed must not fire either.
+    // A binding stored before one of these refusals existed must not fire either.
+    if crate::functions::observe::agents_never_call(target) {
+        return Err(format!(
+            "`{target}` is not available to agents, including through bindings"
+        ));
+    }
     if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -716,6 +730,64 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
         return Err(format!(
             "`{target}` is outside the policy this binding was created with"
         ));
+    }
+    Ok(())
+}
+
+/// Make `payload` what a call that `session_id`'s agent set up sends to
+/// `target` now, with nobody there to ask, or say why the call does not run:
+/// the conversation's limits, its folder, and the approval gate on the payload
+/// as it goes out. What an observer calls and a post-turn validator go through
+/// here. `turn` is the session's, `now` the policy it has by now, and `advice`
+/// what the agent reads when the gate refuses.
+pub(crate) async fn as_agents_call(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnOptions>,
+    now: Option<&FunctionPolicy>,
+    target: &str,
+    payload: &mut Value,
+    advice: &str,
+) -> Result<(), String> {
+    use crate::functions::observe::{COMPOSE_ADD_ID, approval_allows, with_job_owner};
+    if payload.is_null() {
+        *payload = json!({});
+    }
+    // Functions take their fields by name.
+    if payload.is_array() {
+        return Err(format!(
+            "{target} was not called: what it is given may not be a list. Give it an object \
+             with its fields by name."
+        ));
+    }
+    // A starting scaffold runs compose::add inside the ide, which nobody asks
+    // about there.
+    let starts = crate::call::scaffold_starts(target, payload);
+    for function in std::iter::once(target).chain(starts.then_some(COMPOSE_ADD_ID)) {
+        crate::limits::still_runs(now, function, payload)?;
+    }
+    let limited = now.is_some_and(FunctionPolicy::asks);
+    let grants = if turn.is_some() {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::filesystem_grants::roots(&deps.iii, session_id, timeout)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let root = turn.and_then(TurnOptions::filesystem_root);
+    let boundary = deps.filesystem_boundary(target, turn).await;
+    *payload = crate::filesystem_scope::inject(target, payload.take(), root, &grants, boundary);
+    // The payload is the agent's, and a job shows in its session's Chat.
+    if target == "shell::exec_bg" {
+        *payload = with_job_owner(payload, session_id, None);
+    }
+    // Argument-constrained approval rules must see the payload that will
+    // actually run, after event projection and trusted filesystem stamping.
+    approval_allows(deps, target, session_id, payload, limited, advice).await?;
+    if starts {
+        let nothing = json!({});
+        approval_allows(deps, COMPOSE_ADD_ID, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -751,77 +823,24 @@ async fn call_target(
         return (payload, Err(reason));
     }
     let now = match &turn {
-        Some(record) => Ok(record.options.functions.clone()),
+        Some(record) => record.options.functions.clone(),
         // Never run, or run by another harness.
-        None => crate::limits::by_now(deps, binding).await,
+        None => match crate::limits::by_now(deps, binding).await {
+            Ok(now) => now,
+            Err(e) => return (payload, Err(e)),
+        },
     };
-    // A starting scaffold runs compose::add inside the ide, which nobody asks
-    // about there.
-    let starts = crate::call::scaffold_starts(target, &payload);
-    let also = starts.then_some(crate::functions::observe::COMPOSE_ADD_ID);
-    let runs = now.and_then(|now| {
-        for function in std::iter::once(target).chain(also) {
-            crate::limits::still_runs(now.as_ref(), function, &payload)?;
-        }
-        Ok(now.is_some_and(|now| now.asks()))
-    });
-    let limited = match runs {
-        Ok(limited) => limited,
-        Err(e) => return (payload, Err(e)),
-    };
-    let grants = if turn.is_some() {
-        match crate::filesystem_grants::roots(
-            &deps.iii,
-            &binding.owner.session_id,
-            cfg.session_timeout_ms,
-        )
-        .await
-        {
-            Ok(grants) => grants,
-            Err(e) => return (payload, Err(e.to_string())),
-        }
-    } else {
-        Vec::new()
-    };
-    let root = turn
-        .as_ref()
-        .and_then(|record| record.options.filesystem_root());
-    payload = crate::filesystem_scope::inject(
-        target,
-        payload,
-        root,
-        &grants,
-        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
-            .await,
-    );
-    // The payload is the agent's, and a job shows in its session's Chat.
-    if target == "shell::exec_bg" {
-        let owner = &binding.owner.session_id;
-        payload = crate::functions::observe::with_job_owner(&payload, owner, None);
-    }
-    // Argument-constrained approval rules must see the payload that will
-    // actually run, after event projection and trusted filesystem stamping.
-    if let Err(e) = crate::functions::observe::approval_allows_unattended(
+    let allowed = as_agents_call(
         deps,
-        target,
         &binding.owner.session_id,
-        &payload,
-        limited,
+        turn.as_ref().map(|record| &record.options),
+        now.as_ref(),
+        target,
+        &mut payload,
+        crate::functions::observe::OBSERVER_ADVICE,
     )
-    .await
-    {
-        return (payload, Err(e));
-    }
-    if starts
-        && let Err(e) = crate::functions::observe::approval_allows_unattended(
-            deps,
-            crate::functions::observe::COMPOSE_ADD_ID,
-            &binding.owner.session_id,
-            &serde_json::json!({}),
-            limited,
-        )
-        .await
-    {
+    .await;
+    if let Err(e) = allowed {
         return (payload, Err(e));
     }
     // AWAITED, not fire-and-forget. A void dispatch reports success the moment
@@ -1917,7 +1936,21 @@ mod tests {
                 json!({ "id": "default-harness", "value": {} }),
             ),
             ("harness::projects::create", json!({ "name": "x" })),
+            (
+                "queue::replace",
+                json!({ "queue": "q", "message_id": "m1", "changes": [] }),
+            ),
             ("state::set", scope.clone()),
+            (
+                "session::append",
+                json!({ "session_id": "s_other", "message": {} }),
+            ),
+            ("session::set-meta", json!({ "session_id": "s_owner" })),
+            // Of an observer older than its refusal, too.
+            (
+                "cron::state::compare-and-set",
+                json!({ "scope": "cron_schedules", "key": "s", "value": {} }),
+            ),
             (
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
@@ -2200,6 +2233,12 @@ mod tests {
                 session: Some("s_a".into()),
             })
         );
+        // A check of its session's is told to nobody, as one without a stamp.
+        envelope["metadata"] = crate::clients::engine::check_stamp("s_a");
+        let (_, _, origin) = delivered(envelope.clone(), None);
+        let origin = origin.unwrap();
+        assert_eq!(origin.session, None);
+        assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
         let (_, _, origin) = delivered(envelope, None);

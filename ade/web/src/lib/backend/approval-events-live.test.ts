@@ -181,7 +181,7 @@ describe('pending approval revisions', () => {
       },
     }
 
-    const seen = new Map<string, string>()
+    const seen = new Map<string, PendingApprovalRecord>()
     expect(acceptPendingApprovalRevision(seen, record)).toBe(true)
     expect(acceptPendingApprovalRevision(seen, { ...record })).toBe(false)
     expect(pendingApprovalKey(record)).toBe(pendingApprovalKey(followUp))
@@ -189,6 +189,9 @@ describe('pending approval revisions', () => {
       pendingApprovalRevision(followUp),
     )
     expect(acceptPendingApprovalRevision(seen, followUp)).toBe(true)
+    expect(acceptPendingApprovalRevision(seen, { ...followUp })).toBe(false)
+    // A slow list-pending reply still has the hold before it.
+    expect(acceptPendingApprovalRevision(seen, record)).toBe(false)
     expect(acceptPendingApprovalRevision(seen, { ...followUp })).toBe(false)
   })
 })
