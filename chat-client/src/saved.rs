@@ -16,7 +16,7 @@ use crate::personal::{REMIND, Reminder, SAVED, Saved};
 use crate::search::Titles;
 use crate::session::{Session, new_id};
 use crate::store::Store;
-use crate::view::{self, MessageView};
+use crate::view::{self, MessageView, PersonRef};
 use crate::when::Clock;
 
 /// Words of a reminder are at most this long.
@@ -31,6 +31,8 @@ pub struct LaterView {
     pub message: Option<MessageView>,
     /// `deleted`, or `left`: this person can not read it any more.
     pub gone: Option<String>,
+    /// Who wrote it, also once it is deleted.
+    pub person: Option<PersonRef>,
     pub conversation: Option<String>,
     /// The conversation, as it is named, and its kind.
     pub title: Option<String>,
@@ -172,6 +174,7 @@ fn shown(
         saved: kept.saved.as_ref().map(|s| s.at),
         reminder: reminder.filter(|r| !r.done || kept.done()).map(|r| r.at),
         due: reminder.is_some_and(|r| r.is_due(clock.now)),
+        person: readable.map(|m| view::person_ref(core, &m.person)),
         title: titled.as_ref().map(|t| t.title.clone()),
         kind: titled.map(|t| t.kind),
         conversation,

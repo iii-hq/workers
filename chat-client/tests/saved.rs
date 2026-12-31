@@ -220,6 +220,8 @@ async fn a_message_that_is_gone_or_can_not_be_read_any_more() {
     ana.hear().await;
     let later = list(&ana, false);
     assert_eq!(words(&later), ["left", "deleted"]);
+    let who = |at: usize| later.items[at].person.as_ref().map(|p| p.name.as_str());
+    assert_eq!((who(0), who(1)), (None, Some("bia")));
     // Its words are nowhere in it.
     let text = serde_json::to_string(&later).unwrap();
     assert!(!text.contains("a mistake") && !text.contains("for us alone"));
