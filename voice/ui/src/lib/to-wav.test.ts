@@ -29,7 +29,13 @@ const samplesOf = (wav: Uint8Array) => Array.from(new Int16Array(wav.slice(44).b
 
 describe('toWav', () => {
   it('writes what the browser decoded, with all channels in it', async () => {
-    const asked = browser({ rate: 16000, channels: [[0.5, 0, 1], [0, 0, 1]] })
+    const asked = browser({
+      rate: 16000,
+      channels: [
+        [0.5, 0, 1],
+        [0, 0, 1],
+      ],
+    })
     const wav = await toWav(new File(['not a wav'], 'memo.m4a'), MOST)
     expect(asked).toEqual([16000])
     expect(wav).toEqual(wavOf(Int16Array.from([8191, 0, 32767])))

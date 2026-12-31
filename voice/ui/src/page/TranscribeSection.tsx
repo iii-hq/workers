@@ -128,7 +128,10 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
 
   return (
     <>
-      <SectionCard title="Audio" description="A recording from this device, or the path of one on the worker's machine.">
+      <SectionCard
+        title="Audio"
+        description="A recording from this device, or the path of one on the worker's machine."
+      >
         <PanelBody>
           <input
             ref={fileInputRef}

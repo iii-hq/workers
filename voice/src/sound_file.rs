@@ -30,6 +30,9 @@ const UNREADABLE: &str = "unreadable_sound";
 /// The longest compressed recording: its samples take 700 MB of memory. A WAV
 /// is held by its own size.
 const MAX_SECS: usize = 3 * 60 * 60;
+/// The packets a file hands out may sum to at most this many times its own size,
+/// so an index that names the same bytes again can't go on for ever.
+const MAX_GROWTH: u64 = 2;
 /// Opus decodes at this rate, whatever it was recorded at.
 const OPUS_RATE: u32 = 48_000;
 /// The rates of these formats.
@@ -48,7 +51,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<DecodedAudio, String> {
     if bytes.starts_with(b"RIFF") {
         return decode_wav(&bytes).map_err(|e| unreadable(&format!("The WAV can't be read: {e}")));
     }
-    decode_compressed(bytes, MAX_SECS)
+    decode_compressed(bytes, MAX_SECS, MAX_GROWTH)
 }
 
 fn unreadable(why: &str) -> String {
@@ -59,10 +62,15 @@ fn unreadable(why: &str) -> String {
     Problem::new(UNREADABLE, message, &[]).into()
 }
 
-fn decode_compressed(bytes: Vec<u8>, max_secs: usize) -> Result<DecodedAudio, String> {
+fn decode_compressed(
+    bytes: Vec<u8>,
+    max_secs: usize,
+    max_growth: u64,
+) -> Result<DecodedAudio, String> {
     // Every packet is a part of the file, so all of them together are not
-    // larger. Twice that leaves room for the byte each one counts extra.
-    let most = 2 * bytes.len() as u64;
+    // larger. `max_growth` times that leaves room for the byte each one counts
+    // extra (a test lowers it to prove the guard fires).
+    let most = max_growth * bytes.len() as u64;
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut file = get_probe()
         .probe(&Hint::new(), source, Default::default(), Default::default())
