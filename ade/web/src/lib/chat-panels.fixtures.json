@@ -1,0 +1,712 @@
+{
+  "about": "What the ADE worker (src/functions/chat_panels.rs) and the console (chat-panels.ts) both do with `chatPanels` and `pageOwners` in the layout document. Both run every case. `panels` is one chat's list as it is stored, `expect` what it is afterwards.",
+  "maxChats": 300,
+  "read": [
+    {
+      "name": "a whole one stays as it is, with what a newer console added",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.3,
+          "side": "left",
+          "after": "p0",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ],
+          "newer": {
+            "kept": true
+          }
+        }
+      ],
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.3,
+          "side": "left",
+          "after": "p0",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ],
+          "newer": {
+            "kept": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "without an id, a screen, or with one that is no page of a chat, it is dropped",
+      "panels": [
+        {
+          "screen": "ext:ide"
+        },
+        {
+          "id": "",
+          "screen": "ext:ide"
+        },
+        {
+          "id": "p1"
+        },
+        {
+          "id": "p1",
+          "screen": 7
+        },
+        {
+          "id": "p1",
+          "screen": "nonsense"
+        },
+        {
+          "id": "p1",
+          "screen": "ext:"
+        },
+        {
+          "id": "p1",
+          "screen": "chat"
+        },
+        {
+          "id": "p1",
+          "screen": "chat:s1"
+        },
+        null,
+        "ext:ide",
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right"
+        }
+      ],
+      "expect": [
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "name": "a width that is none is half, a side that is none is right",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 7,
+          "side": "up"
+        },
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0,
+          "side": "left"
+        },
+        {
+          "id": "p3",
+          "screen": "ext:kanban",
+          "size": "wide"
+        }
+      ],
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        },
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "left"
+        },
+        {
+          "id": "p3",
+          "screen": "ext:kanban",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "name": "tabs that are none are dropped, and an empty list with them",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "after": 3,
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:ide"
+            },
+            {
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t3",
+              "screen": "nonsense"
+            },
+            4
+          ]
+        },
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [{}]
+        },
+        {
+          "id": "p3",
+          "screen": "ext:kanban",
+          "size": 0.5,
+          "side": "right",
+          "tabs": "no"
+        }
+      ],
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:ide"
+            }
+          ]
+        },
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right"
+        },
+        {
+          "id": "p3",
+          "screen": "ext:kanban",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    }
+  ],
+  "open": [
+    {
+      "name": "the first one stands beside the chat",
+      "panels": [],
+      "screen": "ext:ide",
+      "side": "right",
+      "expect": [
+        {
+          "id": "new",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "name": "a second page joins the one beside the chat as a tab",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.3,
+          "side": "right"
+        }
+      ],
+      "screen": "ext:browser",
+      "side": "right",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.3,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "new",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one that is open behind another comes to the front",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:kanban",
+      "side": "right",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:kanban",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "and where it is, also on the other side",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "left"
+        }
+      ],
+      "screen": "ext:ide",
+      "side": "right",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "name": "on the other side it is a panel of its own, further out last",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        }
+      ],
+      "screen": "ext:browser",
+      "side": "left",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        },
+        {
+          "id": "new",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "name": "a panel the person moved elsewhere is not filled",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "after": "p0"
+        }
+      ],
+      "screen": "ext:browser",
+      "side": "right",
+      "expect": [
+        {
+          "id": "new",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right"
+        },
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "after": "p0"
+        }
+      ]
+    },
+    {
+      "name": "a malformed one is replaced, not filled",
+      "panels": [
+        {
+          "screen": "ext:ide"
+        }
+      ],
+      "screen": "ext:ide",
+      "side": "right",
+      "expect": [
+        {
+          "id": "new",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    }
+  ],
+  "close": [
+    {
+      "name": "the last page takes its panel along",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right"
+        },
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "left"
+        }
+      ],
+      "screen": "ext:ide",
+      "expect": [
+        {
+          "id": "p2",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "name": "behind the one in front nothing else changes",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:kanban",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "in front, the one after it comes up",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:browser",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "else the one before it",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:kanban",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            },
+            {
+              "id": "t3",
+              "screen": "ext:kanban"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:kanban",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the last two become one page without tabs",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:ide",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "name": "and when that is not the panel's first, it keeps its own id",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:browser",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "p1",
+              "screen": "ext:browser"
+            },
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:browser",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:ide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tabs without the page in front are none",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:ide",
+      "expect": []
+    },
+    {
+      "name": "so closing one of those leaves the panel as it is",
+      "panels": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ],
+      "screen": "ext:browser",
+      "expect": [
+        {
+          "id": "p1",
+          "screen": "ext:ide",
+          "size": 0.5,
+          "side": "right",
+          "tabs": [
+            {
+              "id": "t2",
+              "screen": "ext:browser"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "owners": [
+    {
+      "screen": "ext:browser",
+      "chats": true
+    },
+    {
+      "screen": "ext:ide",
+      "chats": true
+    },
+    {
+      "screen": "ext:kanban",
+      "chats": false
+    },
+    {
+      "screen": "ext:kanban",
+      "says": "chat",
+      "chats": true
+    },
+    {
+      "screen": "ext:browser",
+      "says": "workspace",
+      "chats": false
+    },
+    {
+      "screen": "traces",
+      "chats": false
+    },
+    {
+      "screen": "workers",
+      "chats": false
+    }
+  ]
+}
