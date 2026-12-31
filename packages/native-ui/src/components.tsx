@@ -91,6 +91,7 @@ import {
   setNamedProp,
   setProp,
   slotContainer,
+  slotsOf,
   warnOnce,
 } from './runtime/tree'
 import type { JsonValue, ValuePath } from './types'
@@ -103,8 +104,9 @@ const VALUE = 16
 
 /** Keeps every plain prop and handler of `props` on `node`; `skip` names the ones the component owns. */
 export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySet<string>): void {
+  const slots = slotsOf(node)
   for (const key of Object.keys(props)) {
-    if (key === 'children' || key === 'ref' || key in node.spec.slots || skip?.has(key)) continue
+    if (key === 'children' || key === 'ref' || key in slots || skip?.has(key)) continue
     createRenderEffect(() => setNamedProp(node, key, props[key]))
   }
   const ref = props.ref
@@ -114,7 +116,7 @@ export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySe
 /** Inserts the slot props of `props` (slot 0 takes `children` and, when it has another name, that prop too). */
 export function applySlots(node: ElementNode, props: AnyProps): void {
   let hasChildrenSlot = false
-  for (const [name, [slot, , template]] of Object.entries(node.spec.slots)) {
+  for (const [name, [slot, , template]] of Object.entries(slotsOf(node))) {
     if (template) continue
     if (slot === 0) {
       hasChildrenSlot = true
@@ -130,7 +132,7 @@ export function applySlots(node: ElementNode, props: AnyProps): void {
   }
   if (!hasChildrenSlot && 'children' in props && props.children != null) {
     warnOnce(
-      `${node.typeName} takes no children (its slots are props: ${Object.keys(node.spec.slots).join(', ') || 'none'})`,
+      `${node.typeName} takes no children (its slots are props: ${Object.keys(slotsOf(node)).join(', ') || 'none'})`,
     )
   }
 }

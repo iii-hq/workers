@@ -10,6 +10,7 @@ declare module 'vitest' {
     bundle: string
     bundleBytes: number
     screens: string
+    screensBytes: number
   }
 }
 
@@ -22,6 +23,8 @@ export default async function setup(project: TestProject) {
         entry: join(import.meta.dirname, `../src/${entry}.tsx`),
         outfile,
         ns: 'storage',
+        // As build.mjs has them.
+        dropUnusedTypes: entry === 'screens',
         log: { info() {}, warn() {}, error() {} } as unknown as Console,
       })
       return { source: readFileSync(outfile, 'utf8'), bytes }
@@ -29,7 +32,9 @@ export default async function setup(project: TestProject) {
     const app = await build('app')
     project.provide('bundle', app.source)
     project.provide('bundleBytes', app.bytes)
-    project.provide('screens', (await build('screens')).source)
+    const screens = await build('screens')
+    project.provide('screens', screens.source)
+    project.provide('screensBytes', screens.bytes)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -506,9 +506,10 @@ function genCatalog(catalog) {
   out.push('export interface TypeSpec {')
   out.push('  readonly tag: number')
   out.push('  readonly props: Readonly<Record<string, PropSpec>>')
-  out.push('  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */')
-  out.push('  readonly events: number')
-  out.push('  readonly slots: Readonly<Record<string, SlotSpec>>')
+  out.push('  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS); not there = none. */')
+  out.push('  readonly events?: number')
+  out.push('  /** Not there = none. */')
+  out.push('  readonly slots?: Readonly<Record<string, SlotSpec>>')
   out.push('}\n')
 
   out.push(
@@ -532,9 +533,10 @@ function genCatalog(catalog) {
     for (const p of t.props) out.push(`      ${p.name}: ${propSpec(p)},`)
     out.push('    },')
     const events = t.events.reduce((mask, e) => mask | (1 << eventTag(catalog, e)), 0)
-    out.push(`    events: ${events},${t.events.length ? ` // ${t.events.join(', ')}` : ''}`)
+    // What a type has none of isn't said: these tables travel in every bundle.
+    if (events) out.push(`    events: ${events}, // ${t.events.join(', ')}`)
     const slots = t.slots.map((s) => `${s.name}: [${s.slot}, ${s.many}${s.template ? ', true' : ''}]`)
-    out.push(...object('slots: ', slots, ',', '    '))
+    if (slots.length) out.push(...object('slots: ', slots, ',', '    '))
     out.push('  },')
   }
   out.push('} as const satisfies Record<string, TypeSpec>\n')

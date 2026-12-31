@@ -10,6 +10,8 @@ const result = await buildNativeUi({
   entry: screens ? 'src/screens.tsx' : 'src/app.tsx',
   outfile,
   ns: 'storage',
+  // The pages have most of the SDK in them and little room under the build's 128 KiB.
+  dropUnusedTypes: screens,
   watch: process.argv.includes('--watch'),
 })
 if (result.sha256) console.log(`${outfile}: ${result.bytes} bytes, sha256 ${result.sha256}`)

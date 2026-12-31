@@ -563,9 +563,10 @@ export type SlotSpec = readonly [number, boolean, boolean?]
 export interface TypeSpec {
   readonly tag: number
   readonly props: Readonly<Record<string, PropSpec>>
-  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */
-  readonly events: number
-  readonly slots: Readonly<Record<string, SlotSpec>>
+  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS); not there = none. */
+  readonly events?: number
+  /** Not there = none. */
+  readonly slots?: Readonly<Record<string, SlotSpec>>
 }
 
 /** The value types by a name each: these tables travel in every bundle, and a name is one letter there. */
@@ -604,7 +605,6 @@ export const TYPES = {
       align: [17, T_ENUM, 3, 'crossAlign'],
       justify: [18, T_ENUM, 0, 'mainArrange'],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Row: {
@@ -615,7 +615,6 @@ export const TYPES = {
       justify: [18, T_ENUM, 0, 'mainArrange'],
       wrap: [19, T_BOOL, false],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Box: {
@@ -623,7 +622,6 @@ export const TYPES = {
     props: {
       contentAlign: [16, T_ENUM, 0, 'boxAlign'],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Scroll: {
@@ -643,8 +641,6 @@ export const TYPES = {
     props: {
       size: [16, T_DP, 0],
     },
-    events: 0,
-    slots: {},
   },
   Divider: {
     tag: 6,
@@ -654,8 +650,6 @@ export const TYPES = {
       now: [18, T_BOOL, false],
       zone: [19, T_STRING],
     },
-    events: 0,
-    slots: {},
   },
   Band: {
     tag: 7,
@@ -665,7 +659,6 @@ export const TYPES = {
       justify: [18, T_ENUM, 0, 'mainArrange'],
       ground: [19, T_ENUM, 0, 'bandGround'],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Head: {
@@ -701,7 +694,6 @@ export const TYPES = {
       still: [24, T_STRING],
     },
     events: 6, // press, longPress
-    slots: {},
   },
   Icon: {
     tag: 11,
@@ -711,8 +703,6 @@ export const TYPES = {
       tone: [18, T_ENUM, 2, 'tone'],
       hue: [19, T_ENUM, 0, 'hue'],
     },
-    events: 0,
-    slots: {},
   },
   Badge: {
     tag: 12,
@@ -722,8 +712,6 @@ export const TYPES = {
       icon: [18, T_ICON],
       hue: [19, T_ENUM, 0, 'hue'],
     },
-    events: 0,
-    slots: {},
   },
   StatusDot: {
     tag: 13,
@@ -733,8 +721,6 @@ export const TYPES = {
       size: [18, T_DP, 8],
       hue: [19, T_ENUM, 0, 'hue'],
     },
-    events: 0,
-    slots: {},
   },
   Spinner: {
     tag: 14,
@@ -742,8 +728,6 @@ export const TYPES = {
       size: [16, T_DP, 16],
       tone: [17, T_ENUM, 0, 'tone'],
     },
-    events: 0,
-    slots: {},
   },
   Progress: {
     tag: 15,
@@ -751,8 +735,6 @@ export const TYPES = {
       value: [16, T_FLOAT],
       tone: [17, T_ENUM, 0, 'tone'],
     },
-    events: 0,
-    slots: {},
   },
   EmptyState: {
     tag: 16,
@@ -761,7 +743,6 @@ export const TYPES = {
       title: [17, T_STRING, ''],
       description: [18, T_STRING],
     },
-    events: 0,
     slots: { actions: [0, true] },
   },
   Image: {
@@ -779,7 +760,6 @@ export const TYPES = {
       mark: [25, T_JSON],
     },
     events: 33556482, // press, region, error
-    slots: {},
   },
   StatusPanel: {
     tag: 18,
@@ -789,7 +769,6 @@ export const TYPES = {
       detail: [18, T_STRING],
       icon: [19, T_ICON],
     },
-    events: 0,
     slots: { action: [0, true] },
   },
   Markdown: {
@@ -801,7 +780,6 @@ export const TYPES = {
       images: [19, T_JSON],
     },
     events: 4210688, // link, open
-    slots: {},
   },
   Button: {
     tag: 20,
@@ -816,7 +794,6 @@ export const TYPES = {
       keys: [23, T_STRING],
     },
     events: 8388614, // press, longPress, hold
-    slots: {},
   },
   IconButton: {
     tag: 21,
@@ -829,7 +806,6 @@ export const TYPES = {
       size: [21, T_DP, 36],
     },
     events: 8388614, // press, longPress, hold
-    slots: {},
   },
   TextField: {
     tag: 22,
@@ -852,7 +828,6 @@ export const TYPES = {
       role: [31, T_ENUM, null, 'textRole'],
     },
     events: 88, // change, submit, focus
-    slots: {},
   },
   Switch: {
     tag: 23,
@@ -862,7 +837,6 @@ export const TYPES = {
       label: [18, T_STRING],
     },
     events: 8, // change
-    slots: {},
   },
   Segmented: {
     tag: 24,
@@ -873,7 +847,6 @@ export const TYPES = {
       compact: [19, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Chip: {
     tag: 25,
@@ -886,7 +859,6 @@ export const TYPES = {
       hue: [21, T_ENUM, 0, 'hue'],
     },
     events: 6, // press, longPress
-    slots: {},
   },
   Checkbox: {
     tag: 26,
@@ -898,7 +870,6 @@ export const TYPES = {
       strike: [20, T_BOOL, false],
     },
     events: 8, // change
-    slots: {},
   },
   Slider: {
     tag: 27,
@@ -913,7 +884,6 @@ export const TYPES = {
       hue: [23, T_ENUM, 0, 'hue'],
     },
     events: 262152, // change, commit
-    slots: {},
   },
   TimePicker: {
     tag: 28,
@@ -926,7 +896,6 @@ export const TYPES = {
       enabled: [21, T_BOOL, true],
     },
     events: 8, // change
-    slots: {},
   },
   Sentence: {
     tag: 29,
@@ -936,7 +905,6 @@ export const TYPES = {
       role: [18, T_ENUM, 7, 'textRole'],
     },
     events: 40, // select, change
-    slots: {},
   },
   List: {
     tag: 30,
@@ -1027,7 +995,6 @@ export const TYPES = {
       layouts: [17, T_JSON, []],
       gap: [18, T_DP, 12],
     },
-    events: 0,
     slots: { tiles: [0, true] },
   },
   Spine: {
@@ -1037,7 +1004,6 @@ export const TYPES = {
       labelWidth: [17, T_DP, 64],
       gap: [18, T_DP, 12],
     },
-    events: 0,
     slots: { rows: [0, true] },
   },
   Mosaic: {
@@ -1073,7 +1039,6 @@ export const TYPES = {
       status: [22, T_ENUM, null, 'dotTone'],
     },
     events: 2, // press
-    slots: {},
   },
   Timestamp: {
     tag: 71,
@@ -1084,8 +1049,6 @@ export const TYPES = {
       tone: [19, T_ENUM, 0, 'tone'],
       size: [20, T_DP],
     },
-    events: 0,
-    slots: {},
   },
   CodeView: {
     tag: 72,
@@ -1100,7 +1063,6 @@ export const TYPES = {
       numbers: [23, T_JSON],
     },
     events: 32, // select
-    slots: {},
   },
   Stat: {
     tag: 73,
@@ -1149,7 +1111,6 @@ export const TYPES = {
       values: [39, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Gauge: {
     tag: 75,
@@ -1162,8 +1123,6 @@ export const TYPES = {
       hue: [21, T_ENUM, 0, 'hue'],
       size: [22, T_DP, 64],
     },
-    events: 0,
-    slots: {},
   },
   Meter: {
     tag: 76,
@@ -1179,7 +1138,6 @@ export const TYPES = {
       states: [24, T_STRINGS],
     },
     events: 32, // select
-    slots: {},
   },
   Steps: {
     tag: 77,
@@ -1189,7 +1147,6 @@ export const TYPES = {
       compact: [18, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Waveform: {
     tag: 78,
@@ -1201,7 +1158,6 @@ export const TYPES = {
       source: [20, T_ENUM, 0, 'waveSource'],
     },
     events: 32, // select
-    slots: {},
   },
   Blocks: {
     tag: 79,
@@ -1214,7 +1170,6 @@ export const TYPES = {
       side: [21, T_DP, 22],
     },
     events: 32, // select
-    slots: {},
   },
   Countdown: {
     tag: 80,
@@ -1228,7 +1183,6 @@ export const TYPES = {
       tone: [22, T_ENUM, 0, 'tone'],
     },
     events: 131072, // end
-    slots: {},
   },
   Timeline: {
     tag: 81,
@@ -1246,7 +1200,6 @@ export const TYPES = {
       months: [26, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Dial: {
     tag: 82,
@@ -1258,7 +1211,6 @@ export const TYPES = {
       size: [20, T_DP],
     },
     events: 262184, // change, commit, select
-    slots: {},
   },
   HeatGrid: {
     tag: 83,
@@ -1273,7 +1225,6 @@ export const TYPES = {
       ink: [23, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   ValueView: {
     tag: 84,
@@ -1286,7 +1237,6 @@ export const TYPES = {
       dense: [21, T_BOOL, false],
     },
     events: 524288, // edit
-    slots: {},
   },
   Diff: {
     tag: 85,
@@ -1298,8 +1248,6 @@ export const TYPES = {
       max: [20, T_INT, 3],
       role: [21, T_ENUM, 0, 'textRole'],
     },
-    events: 0,
-    slots: {},
   },
   Treemap: {
     tag: 86,
@@ -1309,7 +1257,6 @@ export const TYPES = {
       selected: [18, T_STRING],
     },
     events: 4194336, // select, open
-    slots: {},
   },
   Flow: {
     tag: 87,
@@ -1320,7 +1267,6 @@ export const TYPES = {
       titles: [19, T_STRINGS],
     },
     events: 32, // select
-    slots: {},
   },
   Pin: {
     tag: 88,
@@ -1330,8 +1276,6 @@ export const TYPES = {
       hue: [18, T_ENUM, 0, 'hue'],
       size: [19, T_DP, 24],
     },
-    events: 0,
-    slots: {},
   },
   Ring: {
     tag: 89,
@@ -1349,7 +1293,6 @@ export const TYPES = {
       numbers: [26, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Road: {
     tag: 90,
@@ -1361,8 +1304,6 @@ export const TYPES = {
       hue: [20, T_ENUM, 0, 'hue'],
       words: [21, T_JSON],
     },
-    events: 0,
-    slots: {},
   },
   Crew: {
     tag: 91,
@@ -1372,8 +1313,6 @@ export const TYPES = {
       size: [18, T_DP, 28],
       axis: [19, T_STRINGS],
     },
-    events: 0,
-    slots: {},
   },
   Page: {
     tag: 40,
@@ -1415,7 +1354,6 @@ export const TYPES = {
       open: [20, T_STRING],
       openParams: [21, T_JSON],
     },
-    events: 0,
     slots: { body: [0, true] },
   },
   Message: {
@@ -1425,7 +1363,6 @@ export const TYPES = {
       left: [17, T_JSON],
       calls: [18, T_INT],
     },
-    events: 0,
     slots: { body: [0, true] },
   },
   Sheet: {
@@ -1455,7 +1392,6 @@ export const TYPES = {
       mark: [28, T_JSON],
     },
     events: 570440708, // longPress, frame, error, keyboard, ready, region, drag
-    slots: {},
   },
   Video: {
     tag: 65,
@@ -1470,7 +1406,6 @@ export const TYPES = {
       loop: [23, T_BOOL, false],
     },
     events: 134227968, // time, error, ready
-    slots: {},
   },
   HtmlView: {
     tag: 66,
@@ -1484,7 +1419,6 @@ export const TYPES = {
       cover: [22, T_JSON],
     },
     events: 158720, // link, error, ready, frame, end
-    slots: {},
   },
   Canvas: {
     tag: 67,
@@ -1516,7 +1450,6 @@ export const TYPES = {
       over: [22, T_JSON],
     },
     events: 6, // press, longPress
-    slots: {},
   },
   Compare: {
     tag: 68,
@@ -1535,8 +1468,6 @@ export const TYPES = {
       pins: [27, T_JSON],
       region: [28, T_JSON],
     },
-    events: 0,
-    slots: {},
   },
 } as const satisfies Record<string, TypeSpec>
 

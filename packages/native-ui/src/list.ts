@@ -26,6 +26,7 @@ import {
   resendProp,
   setNamedProp,
   slotContainer,
+  slotsOf,
   warnOnce,
 } from './runtime/tree'
 import { isVmStop, push, reportError } from './runtime/wire'
@@ -219,7 +220,7 @@ function wireFields(node: ElementNode): Map<string, EnumName | typeof BOXED> {
     for (const c of n.children) if (c.kind === ELEMENT) visit(c)
     for (const slot of n.slots) if (slot) for (const c of slot.children) if (c.kind === ELEMENT) visit(c)
   }
-  for (const [, [slot, , template]] of Object.entries(node.spec.slots)) {
+  for (const [, [slot, , template]] of Object.entries(slotsOf(node))) {
     if (!template) continue
     for (const c of node.slots[slot]?.children ?? []) if (c.kind === ELEMENT) visit(c)
   }

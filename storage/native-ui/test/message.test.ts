@@ -207,6 +207,11 @@ describe('in the bundle that has Storage’s pages', () => {
     expect(other.ready.messages).toEqual(one.ready.messages)
   })
 
+  it('stays small', () => {
+    // The size at which the build warns.
+    expect(inject('screensBytes')).toBeLessThan(128 * 1024)
+  })
+
   it('opens the page of the file, the folder or the bucket', async () => {
     const h = await withPages()
     expect(await opens(h, [put('postcards/may #1.png')])).toEqual([

@@ -178,6 +178,11 @@ export function createNode(typeName: string): ElementNode {
   return new ElementNode(typeName, spec)
 }
 
+const NO_SLOTS: NonNullable<TypeSpec['slots']> = {}
+
+/** The slots a node's type has: the table leaves them out where there are none. */
+export const slotsOf = (node: ElementNode): NonNullable<TypeSpec['slots']> => node.spec.slots ?? NO_SLOTS
+
 export function createText(value: string): TextNode {
   return { kind: TEXT, value, parent: null }
 }
@@ -528,7 +533,7 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     return
   }
   const event = EVENT_PROPS[name]
-  if (event !== undefined && node.spec.events & (1 << event)) {
+  if (event !== undefined && (node.spec.events ?? 0) & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }
