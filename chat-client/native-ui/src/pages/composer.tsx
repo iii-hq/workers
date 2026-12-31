@@ -27,18 +27,20 @@ import { asksBefore, type Choice, choicesFor, peopleWords, wordAt } from '../../
 import { withEmoji } from '../../../ui/src/emoji'
 import type { Mark } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
+import { plain } from '../../../ui/src/plain'
 import type { Command, Conversation, Message, Ran } from '../api'
-import { act, call, say } from '../api'
+import { act, call, say, silent } from '../api'
 import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
 import { askEmoji, findEmoji, type Known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { isOn, lastWord, MARKS, withLink, withMark } from '../marks'
+import { askLeft, discards } from '../half-done'
+import { closed, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
 import { Paused } from '../paused'
 import { quoted, setQuoted } from '../quote'
 import { fileIcon, size } from '../rows'
-import { conversations, people, setOpen, status } from '../state'
+import { conversation, conversations, people, setOpen, status } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 
@@ -101,7 +103,13 @@ export function Composer(props: {
   conversation: Conversation
   thread: string | null
   editing: Message | null
+  /** What an edit goes on with that somebody left. */
+  resumed?: string
   onEdited: () => void
+  /** Opens the page again, when they went from an edit that they want to go on with. */
+  onBack: () => void
+  /** Told when something comes or goes over the field, or the field grows. */
+  onUnder: (what: string) => void
 }) {
   const key = props.thread ?? props.conversation.id
   const at = () => ({ conversation: props.conversation.id, ...(props.thread ? { thread: props.thread } : {}) })
@@ -116,13 +124,25 @@ export function Composer(props: {
   const text = () => (props.editing ? edited() : textIn(key))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
-  onCleanup(() => void drafts.save(key))
+  // Of what was passed on only the note is one's own.
+  const ownWords = (m: Message) => (m.forward ? m.forward.note : m.text)
+  let resumed = props.resumed
   createEffect((was: Message | null) => {
     const now = props.editing
-    // Of what was passed on only the note is one's own.
-    if (now && now !== was) setEdited(now.forward ? now.forward.note : now.text)
+    if (now && now !== was) setEdited(resumed ?? ownWords(now))
+    resumed = undefined
     return now
   }, null)
+  const isChanged = () => !!props.editing && edited().trim() !== ownWords(props.editing).trim()
+  const cancel = async () => {
+    if (!isChanged() || (await discards())) props.onEdited()
+  }
+  onCleanup(() => {
+    void drafts.save(key)
+    const { editing: message } = props
+    if (!message || !isChanged() || !conversation(props.conversation.id)?.member) return
+    void askLeft({ key, message, text: edited() }, props.onBack)
+  })
 
   const change = (value: string) => {
     setAnswer(null)
@@ -209,15 +229,19 @@ export function Composer(props: {
     return unknown() ?? (first?.command ? `${first.label}  ${first.hint}` : '')
   }
 
+  /** The marks that were begun with a button: what is left open is closed when it goes. */
+  const begun = new Set<Mark>()
+  const finished = () => closed(text(), begun).trim()
   const mark = async (which: Mark) => {
     if (which !== 'link') {
       change(withMark(text(), which))
+      if (isOn(text(), which)) begun.add(which)
       return
     }
     const on = lastWord(text())
     const address = await iii.ui.prompt({
       title: 'Link',
-      message: on ? `“${on}” leads there.` : undefined,
+      message: on ? `“${plain(on) || on}” leads there.` : undefined,
       placeholder: 'https://',
       confirm: 'Add',
       keyboard: 'url',
@@ -255,6 +279,7 @@ export function Composer(props: {
     }
   }
 
+  let asking = false
   const send = async (asText = false) => {
     if (!ready() && !(asText && text().trim() && !busy())) return
     const editing = props.editing
@@ -265,10 +290,15 @@ export function Composer(props: {
       setBusy(false)
       if (!there) return
     }
-    const words = text().trim()
+    const words = finished()
     const both = !!props.thread && also()
     if (!editing) {
-      if (!(await mayTell(words))) return
+      // A second press while the question stands asks nothing more.
+      if (asking) return
+      asking = true
+      const may = await mayTell(words)
+      asking = false
+      if (!may) return
       if (mayBeCommand() && !asText && readCommand(words)) {
         await run(words)
         return
@@ -277,6 +307,7 @@ export function Composer(props: {
     const took = editing ? null : takeFiles(key)
     if (took && !words && took.files.length === 0) return
     setBusy(true)
+    begun.clear()
     if (!editing) {
       write(key, '')
       setAlso(false)
@@ -294,7 +325,7 @@ export function Composer(props: {
           ...(both ? { also: true } : {}),
         })
     } catch (error) {
-      iii.ui.toast(say(error), 'error')
+      iii.ui.toast(silent() ? `${silent()} Your words stay here.` : say(error), 'error')
       // What the person wrote is not lost, and does not run over what they wrote since.
       if (!editing) {
         took?.back()
@@ -309,19 +340,22 @@ export function Composer(props: {
   }
 
   const sendLater = async (at_: number) => {
-    const words = text().trim()
+    const typed = text().trim()
     setSheet(null)
-    if (!words || !(await mayTell(words))) return
+    if (!typed) return
     await act(async () => {
+      const words = finished()
+      if (!(await mayTell(words))) return
       await call('schedule::add', { ...at(), text: words, at: at_, ...place() })
-      if (textIn(key).trim() === words) write(key, '')
-    })
+      begun.clear()
+      if (textIn(key).trim() === typed) write(key, '')
+    }, `send later ${key}`)
   }
   const pickLater = async () => {
     setSheet(null)
     const moment = await pickTime({
       title: 'Send later',
-      subject: text().trim().split('\n')[0],
+      subject: plain(text().trim().split('\n')[0]),
       button: 'Send later',
       says: 'Goes out {when}.',
       note: NEEDS_A_MACHINE,
@@ -359,6 +393,21 @@ export function Composer(props: {
 
   const waits = () => goesOut(waitsIn(scheduled(), props.conversation.id, props.thread))
   const files = () => (props.editing ? [] : filesIn(key))
+  /** What makes the page's foot tall. The field grows with its words, nobody says when: every few letters may do it. */
+  const stands = createMemo(() => {
+    const parts = [!!(props.editing || waits()), !!over(), formatting() || choices().length > 0, files().length > 0]
+    const [letters, lines] = [text().length, text().split('\n').length]
+    const isTall = letters > 50 || lines > 2
+    if (!isTall && !parts.some(Boolean)) return ''
+    return [...parts.map(Number), isTall ? `${lines} ${Math.ceil(letters / 8)}` : ''].join('')
+  })
+  createEffect(() => {
+    const what = stands()
+    props.onUnder(what)
+    // Once more when it has been drawn: only then is the field as tall as its words.
+    const drawn = setTimeout(() => what && props.onUnder(`${what} drawn`), 80)
+    onCleanup(() => clearTimeout(drawn))
+  })
   const ready = () =>
     !busy() &&
     (text().trim() !== '' || !!props.editing?.forward || files().length > 0) &&
@@ -387,7 +436,7 @@ export function Composer(props: {
           <Text role="small" tone="secondary" weight={1}>
             Editing your message
           </Text>
-          <Button testTag="cancel-edit" small kind="ghost" onPress={props.onEdited}>
+          <Button testTag="cancel-edit" small kind="ghost" onPress={() => void cancel()}>
             Cancel
           </Button>
         </Row>
@@ -402,7 +451,7 @@ export function Composer(props: {
           </Show>
         </Row>
       </Show>
-      <Show when={formatting()}>
+      <Show when={formatting() && choices().length === 0}>
         <Scroll testTag="formatting" axis="horizontal" gap={8}>
           <For each={MARKS}>
             {({ mark: which, label }) => (

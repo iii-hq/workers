@@ -161,7 +161,10 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     group: 'more',
     when: (on) => !on.message.mine,
     run: ({ message: m }) =>
-      act(() => call('conversation::read', { conversation: m.conversation, seq: Math.max(0, m.seq - 1) })),
+      act(async () => {
+        await call('conversation::read', { conversation: m.conversation, seq: Math.max(0, m.seq - 1) })
+        iii.ui.toast('Marked unread')
+      }),
   },
   {
     id: 'edit',
@@ -182,11 +185,12 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     run: async ({ message: m }) => {
       const yes = await iii.ui.confirm({
         title: 'Delete this message?',
-        message: 'It is deleted for everyone, with its files. This cannot be undone.',
+        message:
+          'It is deleted for everyone, with its files. Copies that somebody forwarded stay where they are. This cannot be undone.',
         confirm: 'Delete',
         destructive: true,
       })
-      if (yes) await act(() => call('message::delete', { message: m.id }))
+      if (yes) await act(() => call('message::delete', { message: m.id }), `delete ${m.id}`)
     },
   },
 ]

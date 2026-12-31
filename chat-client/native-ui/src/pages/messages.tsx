@@ -10,6 +10,7 @@ import {
   Column,
   createEffect,
   createList,
+  createMemo,
   createSignal,
   Divider,
   EmptyState,
@@ -36,7 +37,7 @@ import { askDays, dayOf, past } from '../days'
 import { EmojiSheet } from '../emoji-sheet'
 import { askLinks, openLink, openTo } from '../links'
 import { type Entry, menuOf, moreOf, type OnMessage, wordsOf } from '../message-actions'
-import { showPerson } from '../names'
+import { named, showPerson } from '../names'
 import { LEAD } from '../parts'
 import { ofMessage, useRemind } from '../remind'
 import {
@@ -48,6 +49,7 @@ import {
   pagesOf,
   type Reaction,
   rows,
+  withEnd,
 } from '../rows'
 import { me, people } from '../state'
 import type { Talk } from '../talk'
@@ -66,6 +68,8 @@ export function Messages(props: {
   thread: boolean
   conversation: Conversation | undefined
   writable: boolean
+  /** What stands over the field below. */
+  under: string
   onEdit: (m: Message) => void
 }) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
@@ -81,22 +85,21 @@ export function Messages(props: {
   const unfold = (row: MessageRow) => setWhole((now) => new Set(now).add(row.key))
   /** A thread of today needs no line that says so. */
   const dated = () => !props.thread || props.talk.messages().some((m) => past(m.at))
-  createEffect(() =>
-    list.set(
-      rows(props.talk.messages(), props.talk.newAfter(), {
-        inside: props.thread,
-        title: title(),
-        me: me()?.name,
-        day: dated() ? dayOf : () => undefined,
-        status: (name) => people().find((p) => p.name === name)?.status?.emoji ?? '',
-        writable: props.writable,
-        whole: (id) => whole().has(id),
-        team: emoji(),
-        people: people(),
-        found: props.talk.found(),
-      }),
-    ),
+  const all = createMemo(() =>
+    rows(props.talk.messages(), props.talk.newAfter(), {
+      inside: props.thread,
+      title: title(),
+      me: me()?.name,
+      day: dated() ? dayOf : () => undefined,
+      status: (name) => people().find((p) => p.name === name)?.status?.emoji ?? '',
+      writable: props.writable,
+      whole: (id) => whole().has(id),
+      team: emoji(),
+      people: people(),
+      found: props.talk.found(),
+    }),
   )
+  createEffect(() => list.set(withEnd(all(), props.under)))
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
   /** Who wrote it, also when a program did it for them. */
   const author = (row: MessageRow) => {
@@ -170,7 +173,7 @@ export function Messages(props: {
       react: () => setReacting(m),
       reply: () => thread(row),
       edit: () => props.onEdit(m),
-      remind: () => remind(ofMessage(m), `${m.person.display_name}: ${wordsOf(m)}`),
+      remind: () => remind(ofMessage(m), `${m.person.display_name}: ${named(wordsOf(m)) || (m.files[0]?.name ?? '')}`),
     }
     const entries = menuOf(on)
     const rest = moreOf(on).length > 0
@@ -183,11 +186,15 @@ export function Messages(props: {
     if (rest && which === entries.length) setMore(on)
     else await entries[which]?.run()
   }
+  let choosing = false
   const choose = async (entry: Entry) => {
+    if (choosing) return
+    choosing = true
     // A question comes over the Sheet: it is not closed to ask.
     if (entry.asks) await entry.run()
     setMore(null)
     if (!entry.asks) await entry.run()
+    choosing = false
   }
   const { remind, sheet } = useRemind()
 
@@ -354,7 +361,7 @@ export function Messages(props: {
       <Icon visible={p.row.saved} name="flag" size={14} tone="muted" />
       <Row visible={p.row.hasRemind} gap={4} align="center">
         <Icon name="timer" size={14} tone="muted" />
-        <Timestamp at={p.row.remind} style="time" role="small" tone="faint" />
+        <Timestamp at={p.row.remind} style={p.row.remindStyle} role="small" tone="faint" />
       </Row>
     </>
   )
@@ -443,7 +450,7 @@ export function Messages(props: {
             </Column>
           ),
           (row) => (
-            <Row gap={10} padding={[14, 0, 2, 0]} align="center">
+            <Row visible={row.hasLine} gap={10} padding={[14, 0, 2, 0]} align="center">
               <Divider weight={1} alignSelf="center" />
               <Text role="smallStrong" tone={row.lineTone} text={row.line} />
               <Divider weight={1} alignSelf="center" />

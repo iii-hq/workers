@@ -22,11 +22,12 @@ import {
 import type { Conversation, Message, Person } from '../api'
 import { act, call } from '../api'
 import { useBookmarks } from '../bookmarks'
-import { menuOf } from '../conversation-actions'
+import { menuOf, tellOut } from '../conversation-actions'
 import { useConversationMenu } from '../conversation-menu'
+import { takeLeft } from '../half-done'
 import { showPerson } from '../names'
-import { known } from '../own'
-import { conversation, me, online, outside, people, readLists, setShown, shown } from '../state'
+import { dot } from '../own'
+import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer } from './composer'
 import { Messages } from './messages'
@@ -52,7 +53,7 @@ export function Closed(props: { conversation: Conversation }) {
     act(async () => {
       await call('conversation::join', { conversation: c().id })
       await readLists()
-    })
+    }, `join ${c().id}`)
   return (
     <Column padding={[8, 12]}>
       <Show when={outside()}>
@@ -123,8 +124,8 @@ function takeShown(id: string): string | null {
   return now.message
 }
 
-/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. */
-export function ConversationView(props: { id: string; at?: string; onLeft?: () => void }) {
+/** `at`: the message it is opened at. `onLeft`: the person is not in it any more. `onAgain`: opens its page again. */
+export function ConversationView(props: { id: string; at?: string; onLeft?: () => void; onAgain?: () => void }) {
   const c = createMemo(() => conversation(props.id))
   const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, props.at ?? takeShown(props.id))
   createEffect(() => {
@@ -132,7 +133,23 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
     const message = props.at ? null : takeShown(props.id)
     if (message) void talk.show(message)
   })
-  const [editing, setEditing] = createSignal<Message | null>(null)
+  const left = takeLeft(props.id)
+  const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
+  const [stands, setStands] = createSignal('')
+  createEffect((was: Conversation | undefined) => {
+    const now = c()
+    // With no list there is another team, or none.
+    if (read() && was?.member && !now?.member) tellOut(was)
+    if (read() && was && !now) {
+      if (props.onLeft) props.onLeft()
+      else setOpen(null)
+    }
+    return now
+  }, undefined)
+  const again = () => {
+    if (props.onAgain) props.onAgain()
+    else setOpen(props.id)
+  }
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -171,7 +188,7 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
           name={isAlone() ? (c()?.title ?? '') : ''}
           icon={isAlone() ? null : c()?.kind === 'direct' ? 'users' : c()?.kind === 'private' ? 'lock' : 'hash'}
           shape={c()?.kind === 'direct' ? 'circle' : 'rounded'}
-          status={online() && known() && other()?.active_now ? 'ok' : null}
+          status={dot(other())}
           size={28}
           alignSelf="center"
           onPress={details}
@@ -195,7 +212,15 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
-              <Composer conversation={now()} thread={null} editing={editing()} onEdited={() => setEditing(null)} />
+              <Composer
+                conversation={now()}
+                thread={null}
+                editing={editing()}
+                resumed={left?.text}
+                onEdited={() => setEditing(null)}
+                onBack={again}
+                onUnder={setStands}
+              />
             </Show>
           )}
         </Show>,
@@ -211,7 +236,16 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
         </Row>
       </Show>
       <Show when={talk.place()} keyed>
-        {(_) => <Messages talk={talk} thread={false} conversation={c()} writable={writable()} onEdit={setEditing} />}
+        {(_) => (
+          <Messages
+            talk={talk}
+            thread={false}
+            conversation={c()}
+            writable={writable()}
+            under={stands()}
+            onEdit={setEditing}
+          />
+        )}
       </Show>
       {sheets()}
       {bookmarks.sheet()}
@@ -219,14 +253,16 @@ export function ConversationView(props: { id: string; at?: string; onLeft?: () =
   )
 }
 
-/** A conversation at one of its messages, over the list that led there. */
+/** A conversation over the list that led there, at one of its messages or at its end. */
 export function PlacePage(props: { params: JsonObject }) {
   const page = usePage()
+  const { params } = props
   return (
     <ConversationView
-      id={String(props.params.conversation)}
-      at={String(props.params.message)}
+      id={String(params.conversation)}
+      at={typeof params.message === 'string' ? params.message : undefined}
       onLeft={() => page.pop()}
+      onAgain={() => void iii.nav.push('place', params)}
     />
   )
 }
@@ -237,7 +273,9 @@ export function ThreadPage(props: { params: JsonObject }) {
   const c = createMemo(() => conversation(id))
   const at = typeof props.params.at === 'string' ? props.params.at : null
   const talk = useTalk(id, root, 0, at)
-  const [editing, setEditing] = createSignal<Message | null>(null)
+  const left = takeLeft(root)
+  const [editing, setEditing] = createSignal<Message | null>(left?.message ?? null)
+  const [stands, setStands] = createSignal('')
   const writable = () => {
     const now = c()
     return !!now && canWrite(now)
@@ -252,14 +290,24 @@ export function ThreadPage(props: { params: JsonObject }) {
         <Show when={c()} keyed={false}>
           {(now) => (
             <Show when={canWrite(now())} fallback={<Closed conversation={now()} />}>
-              <Composer conversation={now()} thread={root} editing={editing()} onEdited={() => setEditing(null)} />
+              <Composer
+                conversation={now()}
+                thread={root}
+                editing={editing()}
+                resumed={left?.text}
+                onEdited={() => setEditing(null)}
+                onBack={() => void iii.nav.push('thread', { conversation: id, message: root })}
+                onUnder={setStands}
+              />
             </Show>
           )}
         </Show>,
       ]}
     >
       <Show when={talk.place()} keyed>
-        {(_) => <Messages talk={talk} thread conversation={c()} writable={writable()} onEdit={setEditing} />}
+        {(_) => (
+          <Messages talk={talk} thread conversation={c()} writable={writable()} under={stands()} onEdit={setEditing} />
+        )}
       </Show>
     </Page>
   )

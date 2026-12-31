@@ -1,7 +1,7 @@
-import { batch, createEffect, createRoot, createSignal, iii, on } from '@iii-dev/native-ui'
+import { batch, createEffect, createRoot, createSignal, iii, on, onCleanup } from '@iii-dev/native-ui'
 import { lastWins, oneAtATime } from '../../ui/src/reads'
 import type { Ask, ChatEvent, Conversation, Level, Machine, Person, Section, Status, ThreadItem } from './api'
-import { act, call, hear, heard, inside, inTheList, onlyLooks, say, touches } from './api'
+import { act, call, hear, heard, inside, inTheList, onlyLooks, say, silent, touches } from './api'
 import { forgetFiles } from './attached'
 import { readListOptions } from './list-options'
 import { readPrefs, showPrefs, used } from './own'
@@ -38,7 +38,7 @@ export const conversation = (id: string | null) => conversations().find((c) => c
 export const unreadThreads = () =>
   threads().reduce((sum, t) => sum + (t.muted ? 0 : (t.message.replies?.unread ?? 0)), 0)
 export const unreadTalks = () => conversations().filter((c) => c.member && !c.muted && c.unread > 0).length
-export const online = () => !!status()?.online
+export const online = () => !!status()?.online && !silent()
 export const me = () => status()?.me
 /** This machine was not let in yet: it shows the open channels, and nothing is written from it. */
 export const outside = () => onlyLooks(status())
@@ -192,6 +192,7 @@ const onEvent = (event: ChatEvent) => {
   else if (event.type === 'reminded') void readConversations()
 }
 
+const AGAIN = 5_000
 let started = false
 
 /** Listens first and reads then, so that nothing is missed in between. Once for all the pages. */
@@ -217,6 +218,16 @@ export function start() {
       ),
     )
     createEffect(on(open, used, { defer: true }))
+    // A worker that starts again may have nothing to tell: it is asked until it answers.
+    createEffect((was: boolean) => {
+      const now = !!silent()
+      if (was && !now) heard({ type: 'reload', conversation: '*' })
+      if (now) {
+        const again = setInterval(() => iii.env.visible && void refresh(), AGAIN)
+        onCleanup(() => clearInterval(again))
+      }
+      return now
+    }, false)
   })
 }
 
@@ -225,7 +236,7 @@ export const openWith = (names: string[]) =>
     const made = await call<Conversation>('conversation::open-direct', { people: names })
     await readLists()
     setOpen(made.id)
-  })
+  }, 'open-with')
 
 const HOW = [
   'Join our team chat:',

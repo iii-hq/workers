@@ -1,6 +1,7 @@
 import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
 import type { Day, Message, Person, PersonRef, TeamEmoji } from './api'
+import { isToday } from './days'
 import { literal, withLinks } from './links'
 import { named, withNames } from './names'
 import { firstName } from './parts'
@@ -63,6 +64,8 @@ export interface Row {
   at: number
   saved: boolean
   remind: number
+  /** Of another day the day is said, too. */
+  remindStyle: 'time' | 'dateTime'
   hasRemind: boolean
   pinned: string
   hasPinned: boolean
@@ -75,6 +78,7 @@ export interface Row {
   hasMenu: boolean
   /** Of kind 3: a day, or where new ones begin. */
   line: string
+  hasLine: boolean
   lineTone: Tone
   passed: Passed
   card0: Card
@@ -262,6 +266,12 @@ export interface Around {
 /** What was written, with the links and the people in it as one reads them. */
 const written = (text: string, { people, me }: Around) => withNames(withLinks(text), people, me)
 
+/** Where something was said that was passed on. A direct message is called by the other's name, who may have said it. */
+export const fromOf = ({ title }: Pick<NonNullable<Message['forward']>, 'title'>) => {
+  if (title === null) return 'from a private conversation'
+  return title.startsWith('#') ? `from ${title}` : 'in a direct message'
+}
+
 const passed = (m: Message, around: Around): Passed => {
   const { forward: f } = m
   if (!f || m.deleted) return NOT_PASSED
@@ -271,7 +281,7 @@ const passed = (m: Message, around: Around): Passed => {
   return {
     on: true,
     name: f.person.display_name,
-    from: f.title === null ? 'from a private conversation' : `from ${f.title}`,
+    from: fromOf(f),
     at: f.at,
     text,
     images,
@@ -344,6 +354,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     at: m.at,
     saved: m.saved,
     remind: m.reminder ?? 0,
+    remindStyle: isToday(m.reminder ?? 0) ? 'time' : 'dateTime',
     hasRemind: m.reminder !== null,
     pinned,
     hasPinned: pinned !== '',
@@ -353,6 +364,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     isEvent: !!m.happened,
     hasMenu: !m.happened && !m.deleted,
     line: '',
+    hasLine: false,
     lineTone: 'muted',
     passed: passed(m, around),
     card0: card(0),
@@ -422,6 +434,7 @@ const line = (key: string, words: string, tone: Tone): Row => ({
   key,
   kind: 3,
   line: words,
+  hasLine: words !== '',
   lineTone: tone,
 })
 
@@ -452,3 +465,10 @@ export function rows(messages: readonly Message[], newAfter: number, around: Aro
   })
   return out
 }
+
+/**
+ * A list at its end goes there again only when its last row is another one, and not when it has less room: a row that
+ * nobody sees, called by what stands under the list now.
+ */
+export const withEnd = (all: readonly Row[], under: string): readonly Row[] =>
+  under && all.length > 0 ? [...all, line(`end ${all[all.length - 1].key} ${under}`, '', 'muted')] : all

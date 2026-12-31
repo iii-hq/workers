@@ -101,7 +101,8 @@ export function useTalk(conversation: string, root: string | null, seen: number,
       setError(null)
       read()
     } catch (e) {
-      setError(say(e))
+      // What was read before stays.
+      if (messages().length === 0) setError(say(e))
     } finally {
       setLoading(false)
     }

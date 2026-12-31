@@ -29,10 +29,11 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/src/lists'
-import { type Conversation, inside, lockedWords, type Status } from '../api'
+import { type Conversation, inside, lockedWords, type Status, silent } from '../api'
 import { useConversationMenu, useSectionMenu } from '../conversation-menu'
 import { fold, listOptions, setListOptions } from '../list-options'
 import { named } from '../names'
+import { dot } from '../own'
 import { firstName, LEAD } from '../parts'
 import {
   conversation,
@@ -128,7 +129,7 @@ function line(c: Conversation, selected: boolean): Line {
     who: alone ? c.title : '',
     icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
     shape: c.kind === 'direct' ? 'circle' : 'rounded',
-    active: person?.active && person.active_now && status()?.can.people ? 'ok' : null,
+    active: person?.active ? dot(person) : null,
     at: c.last?.at ?? null,
     hasAt: !!c.last,
     count: String(called || c.unread),
@@ -455,11 +456,13 @@ export function RootPage() {
               testTag="offline"
               variant="warn"
               icon="wifi-off"
-              headline="Offline"
+              headline={silent() ?? 'Offline'}
               detail={
-                outside()
-                  ? "You read what this machine has; it can be let in when the team's server is back."
-                  : "You can read and write; messages go out when the team's server is back."
+                silent()
+                  ? 'You read what was here before. It goes on by itself when the chat runs again.'
+                  : outside()
+                    ? "You read what this machine has; it can be let in when the team's server is back."
+                    : "You can read and write; messages go out when the team's server is back."
               }
             />
           </Column>

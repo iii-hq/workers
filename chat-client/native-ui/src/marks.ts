@@ -1,6 +1,6 @@
 /**
- * Marks at the end of what is written. The app's field does not say where its caret is, so a mark goes where one
- * writes on: pressed once it begins, pressed again it ends.
+ * Marks at the end of what is written. The app's field does not say where its caret is or what is selected, so a mark
+ * goes around the last word. After a space it begins where one writes on, and pressed again it ends.
  */
 import { format, type Mark, marksAt } from '../../ui/src/format'
 
@@ -38,9 +38,32 @@ export function isOn(text: string, mark: Mark): boolean {
 export function withMark(text: string, mark: Mark): string {
   if (!isPair(mark)) return format(atEnd(text), mark).text
   const put = PAIRS[mark]
-  if (!isOn(text, mark)) return `${text}${/[^\s(*_~]$/.test(text) ? ' ' : ''}${put}`
   // Nothing was written in it: it goes away again.
-  return text.endsWith(put) ? text.slice(0, -put.length) : `${text.trimEnd()}${put}`
+  if (isOn(text, mark)) return text.endsWith(put) ? text.slice(0, -put.length) : `${text.trimEnd()}${put}`
+  const word = /\S*$/.exec(text)?.[0] ?? ''
+  const before = text.slice(0, text.length - word.length)
+  // Around it already: they go. Nothing to put them around: they begin.
+  const isMarked = word.length > 2 * put.length && word.startsWith(put) && word.endsWith(put)
+  if (isMarked) return before + word.slice(put.length, -put.length)
+  // What other marks begin before the word stays outside, as it ends after it.
+  const [, open, rest] = /^([(*_~`]*)(.*)$/s.exec(word) ?? ['', '', word]
+  if (!/[\p{L}\p{N}]/u.test(rest)) return `${text}${/[^\s(*_~`]$/.test(text) ? ' ' : ''}${put}`
+  return open && rest.endsWith(open) ? `${before}${put}${word}${put}` : `${before}${open}${put}${rest}${put}`
+}
+
+/** Ends the marks that were begun with a button and left open, in the line that each stands in. */
+export function closed(text: string, begun: ReadonlySet<Mark>): string {
+  const ends = [...begun].filter(isPair)
+  const close = (line: string) =>
+    (/^\s*```/.test(line) ? [] : ends)
+      .filter((mark) => isOn(line, mark))
+      // The last one that began ends first.
+      .sort((a, b) => line.lastIndexOf(PAIRS[b]) - line.lastIndexOf(PAIRS[a]))
+      .reduce((done, mark) => {
+        const put = PAIRS[mark]
+        return done.trimEnd().endsWith(put) ? done.trimEnd().slice(0, -put.length) : `${done.trimEnd()}${put}`
+      }, line)
+  return ends.length > 0 ? text.split('\n').map(close).join('\n').trim() : text
 }
 
 /** Null: that is no address. */

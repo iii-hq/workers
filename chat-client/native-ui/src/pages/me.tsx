@@ -18,7 +18,8 @@ import {
 import { SERVER_SEES } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Moment } from '../api'
 import { EmojiChoice } from '../emoji-sheet'
-import { known, mine, prefs, setPrefs } from '../own'
+import { dot, known, mine, prefs, setPrefs } from '../own'
+import { online } from '../state'
 import { pickTime, place, usualMoments, WhenChips } from '../when'
 
 const NEVER = "Don't clear"
@@ -101,6 +102,7 @@ async function pickPause() {
 /** What others see of them now, if the server tells anybody. */
 function standing(): string | undefined {
   const me = mine()
+  if (!online()) return 'Offline'
   if (!me || !known()) return me?.paused ? 'Paused' : undefined
   if (me.status) return `${me.status.emoji} ${me.status.text}`.trim()
   return me.paused ? 'Paused' : me.active_now ? 'Active' : 'Away'
@@ -136,7 +138,7 @@ export function OwnFace(props: { visible: boolean }) {
       }}
       visible={props.visible}
       name={mine()?.display_name ?? ''}
-      status={known() && mine()?.active_now ? 'ok' : null}
+      status={dot(mine())}
       size={28}
       alignSelf="center"
       onPress={() => void open()}
@@ -175,6 +177,7 @@ function StatusForm() {
   const [busy, setBusy] = createSignal(false)
   const now = () => draft() as Draft
   const save = async (status: { emoji: string; text: string }) => {
+    if (busy()) return
     const some = status.emoji !== '' || status.text !== ''
     const { after, other } = now()
     const until = after === null ? other?.at : moments()?.choices.find((c) => c.label === after)?.moment?.at

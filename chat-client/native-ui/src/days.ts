@@ -29,6 +29,12 @@ export async function askDays(moments: readonly number[]): Promise<void> {
   }
 }
 
+/** False also when nobody said yet which day it is. */
+export const isToday = (at: number) => {
+  const today = dayOf(Date.now())
+  return !!today && at >= today.from && at < today.to
+}
+
 /** Of a day before today. */
 export const past = (at: number) => {
   const day = dayOf(at)

@@ -3,6 +3,7 @@ import { type IconName, iii } from '@iii-dev/native-ui'
 import type { Conversation } from './api'
 import { call } from './api'
 import { online, open, outside, readLists, setOpen } from './state'
+import { textIn } from './writing'
 
 /** The conversation, and what an entry can use. */
 export interface OnConversation {
@@ -15,6 +16,20 @@ export interface OnConversation {
   shown?: boolean
 }
 export type Asks = 'section' | 'notifications'
+
+/** The one that the person leaves here themselves. */
+let leaving: string | null = null
+
+/** Somebody took the person out of the conversation that they have open. Who left knows it. */
+export async function tellOut({ id, title, kind }: Conversation) {
+  if (leaving === id) return
+  // What stood in the field a second ago is there, too.
+  const wrote = textIn(id).trim() !== ''
+  const says = `You are not in ${kind === 'direct' ? 'this conversation' : `#${title}`} any more.`
+  if (!wrote) iii.ui.toast(says)
+  else if (await iii.ui.toast(`${says} What you wrote is in Drafts & sent.`, { action: 'Open' }))
+    void iii.nav.push('drafts', { tab: 'drafts' })
+}
 
 /** Asks first. A private channel that the last one leaves is lost. */
 export async function leave({ conversation: c, left }: Pick<OnConversation, 'conversation' | 'left'>) {
@@ -30,6 +45,7 @@ export async function leave({ conversation: c, left }: Pick<OnConversation, 'con
     destructive: true,
   })
   if (!yes) return
+  leaving = c.id
   await call('conversation::leave', { conversation: c.id })
   left?.()
   if (open() === c.id) setOpen(null)

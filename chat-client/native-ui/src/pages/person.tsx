@@ -25,9 +25,9 @@ import {
 } from '@iii-dev/native-ui'
 import { inCommon } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Person } from '../api'
-import { known } from '../own'
+import { dot, known } from '../own'
 import { LEAD, Section, Tile } from '../parts'
-import { conversations, openWith, outside, people, readLists, setOpen } from '../state'
+import { conversations, online, openWith, outside, people, readLists, setOpen } from '../state'
 import { place } from '../when'
 
 export function PersonPage(props: { params: JsonObject }) {
@@ -68,7 +68,7 @@ function wordsOf(person: () => Person) {
 export function standing(p: Person): string | null {
   if (!p.active) return 'Left the team'
   if (!p.in_chat && !p.me) return 'Has not opened the chat yet'
-  return known() ? (p.active_now ? 'Active' : 'Away') : null
+  return known() && online() ? (p.active_now ? 'Active' : 'Away') : null
 }
 
 function About(props: { person: Person }) {
@@ -94,7 +94,7 @@ function About(props: { person: Person }) {
       <Scroll weight={1}>
         <Column padding={[0, 0, 16, 0]}>
           <Row gap={14} padding={[16, 16, 12, 16]} align="center">
-            <Avatar name={p().display_name} size={64} status={known() && p().active_now ? 'ok' : null} />
+            <Avatar name={p().display_name} size={64} status={dot(p())} />
             <Column gap={2} weight={1}>
               <Text testTag="person-title" role="title" text={p().title ?? handle()} />
               <Text
@@ -224,6 +224,7 @@ function TitleForm(props: { title: string; onDone: () => void }) {
   const [text, setText] = createSignal(props.title)
   const [busy, setBusy] = createSignal(false)
   const save = async () => {
+    if (busy()) return
     setBusy(true)
     const kept = await act(() => call('person::set-profile', { title: text().trim() }))
     setBusy(false)
