@@ -1796,7 +1796,6 @@ export function MessageList({
   // Without the focus: the person goes on typing.
   useImperativeHandle(
     followEndRef,
-  jumpToEndRef,
     () => () => {
       giveUpPlace()
       const container = containerRef.current
