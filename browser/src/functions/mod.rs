@@ -1355,7 +1355,8 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(SNAPSHOT_DESC),
+        .description(SNAPSHOT_DESC)
+        .observable(false),
     );
 }
 
@@ -1371,7 +1372,8 @@ fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 observe(&session).await
             }
         })
-        .description(ELEMENTS_DESC),
+        .description(ELEMENTS_DESC)
+        .observable(false),
     );
 }
 
@@ -1924,13 +1926,15 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(ACT_DESC),
+        .description(ACT_DESC)
+        .observable(false),
     );
 }
 
 /// One `browser::act` action; shared with `browser::run`. Page handles the
 /// action takes are released before it returns. `step`: an agent's, which has
-/// its name by then.
+/// its name by then, or is told without one. That is asked for once the act is
+/// done, and the answer waits for it: a few milliseconds (`steps::NAME`).
 async fn perform(
     session: &Session,
     req: &act::ActInput,
@@ -1952,16 +1956,16 @@ async fn perform(
     let done = perform_in(session, req, by, &group).await;
     // A picture of the page waits for the act alone, not for what follows.
     drop(acting);
+    let acts = matches!(req.action.as_str(), "click" | "type" | "select" | "press");
+    let settles = acts && done.is_ok();
     let settled = async {
-        match req.action.as_str() {
-            "type" if done.is_ok() => settle(session, true).await,
-            "click" | "select" | "press" if done.is_ok() => settle(session, false).await,
-            _ => {}
+        if settles {
+            settle(session, req.action == "type").await;
         }
     };
     let named = async {
         if let (Some(step), Some(pointed)) = (step, pointed) {
-            steps::name(session, pointed, step).await;
+            steps::name(session, pointed, step, settles).await;
         }
     };
     tokio::join!(settled, named);
@@ -2171,7 +2175,8 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 out
             }
         })
-        .description(RUN_DESC),
+        .description(RUN_DESC)
+        .observable(false),
     );
 }
 
@@ -3101,7 +3106,8 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(FIND_IN_PAGE_DESC),
+        .description(FIND_IN_PAGE_DESC)
+        .observable(false),
     );
 }
 
@@ -3838,7 +3844,7 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .map_err(|error| handler_err(format!("attach upload files failed: {error}")))?;
                 if let Some(step) = step {
                     let input = steps::Pointed::Node(described.node.backend_node_id);
-                    steps::name(&session, input, &step).await;
+                    steps::name(&session, input, &step, false).await;
                 }
                 session.touch();
                 Ok::<_, Error>(upload::UploadOutput {
@@ -4179,7 +4185,8 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(DOM_READ_DESC),
+        .description(DOM_READ_DESC)
+        .observable(false),
     );
 }
 
@@ -4888,6 +4895,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(FRAME_DESC)
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
 }

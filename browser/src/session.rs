@@ -67,6 +67,7 @@ pub mod steps;
 mod windows;
 
 use pose::Pose;
+pub(crate) use pose::patient;
 use windows::{Context, Windows};
 pub use windows::{Opened, Window};
 

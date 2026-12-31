@@ -3,7 +3,7 @@
 //! (`e1`, `e2`, …) that `browser::act` / `browser::evaluate` resolve back to
 //! CDP backend node ids. Text is what the model reads; refs are how it acts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chromiumoxide::cdp::browser_protocol::accessibility::{AxNode, AxPropertyName, AxValue};
@@ -72,30 +72,45 @@ fn is_editable(node: &AxNode) -> bool {
     property(node, AxPropertyName::Editable).is_some()
 }
 
+/// A button that opens a list: what is on it was chosen there.
+fn shows_a_choice(node: &AxNode) -> bool {
+    let opens = property(node, AxPropertyName::HasPopup).and_then(|opens| opens.value.as_ref());
+    opens.is_some_and(|opens| opens == "listbox")
+}
+
+fn related(node: &AxNode, name: AxPropertyName) -> impl Iterator<Item = BackendNodeId> {
+    let nodes = property(node, name).and_then(|value| value.related_nodes.as_ref());
+    let nodes = nodes.into_iter().flatten();
+    nodes.map(|node| node.backend_dom_node_id)
+}
+
 /// What this node has its name from, when that is elsewhere.
 fn labels(node: &AxNode) -> impl Iterator<Item = BackendNodeId> {
-    let labels = property(node, AxPropertyName::Labelledby);
-    let labels = labels.and_then(|labels| labels.related_nodes.as_ref());
-    labels
-        .into_iter()
-        .flatten()
-        .map(|label| label.backend_dom_node_id)
+    related(node, AxPropertyName::Labelledby)
 }
 
 /// The accessibility tree of a page, or a part of it.
 struct Tree<'a> {
     by_id: HashMap<&'a str, &'a AxNode>,
     by_element: HashMap<BackendNodeId, &'a AxNode>,
+    /// What stands elsewhere here than in the page.
+    owned: HashSet<BackendNodeId>,
 }
 
 impl<'a> Tree<'a> {
     fn new(nodes: impl IntoIterator<Item = &'a AxNode>) -> Self {
         let (mut by_id, mut by_element) = (HashMap::new(), HashMap::new());
+        let mut owned = HashSet::new();
         for node in nodes {
             by_id.insert(node.node_id.inner().as_str(), node);
             by_element.extend(node.backend_dom_node_id.map(|id| (id, node)));
+            owned.extend(related(node, AxPropertyName::Owns));
         }
-        Self { by_id, by_element }
+        Self {
+            by_id,
+            by_element,
+            owned,
+        }
     }
 
     /// The node, and those above it.
@@ -142,67 +157,122 @@ impl<'a> Tree<'a> {
         Element::of(role(on), if is_said { &name } else { "" })
     }
 
-    /// Its name has what is in a field or an editor: one that is in it, or in its
-    /// label, as in "Other: ____".
-    fn is_named_by_writing(&self, on: &'a AxNode, besides: &'a [AxNode]) -> bool {
+    /// What the name of this is made of, as far as it is there: what is in it, and in
+    /// its labels, and in theirs. True for a label. One more than anybody looks
+    /// through, at most.
+    fn parts(&self, on: &'a AxNode, besides: &'a [AxNode]) -> Vec<(&'a AxNode, bool)> {
         let is_field = steps::is_a_field(role(on));
-        // A field's own text is not its name, unless it is its own label, as in
-        // "Extend by ____ minutes".
-        let names_itself = labels(on).any(|label| on.backend_dom_node_id == Some(label));
+        let labels_of = |node| {
+            let there = labels(node).filter_map(|label| self.by_element.get(&label).copied());
+            there.map(|label| (label, true))
+        };
+        // A field's own text is not its name.
         let is_own = |node| self.above(node).any(|above| above.node_id == on.node_id);
-        let is_writing = |node| {
-            let is_written = steps::is_a_field(role(node)) || is_editable(node);
-            is_written && (!is_field || names_itself || !is_own(node))
-        };
-        let labels = labels(on).filter_map(|label| self.by_element.get(&label).copied());
-        let of = labels.chain((!is_field).then_some(on)).collect();
-        let mut of = self.within(of).chain(besides).enumerate();
-        of.any(|(n, node)| n == MOST || is_writing(node))
+        let own = (!is_field).then_some((on, false));
+        let besides = besides.iter().map(|node| (node, false));
+        let mut left: Vec<_> = labels_of(on).chain(own).chain(besides).collect();
+        let (mut parts, mut seen) = (Vec::new(), HashSet::new());
+        while let Some((node, is_label)) = left.pop() {
+            if !is_label && is_field && is_own(node) || !seen.insert(&node.node_id) {
+                continue;
+            }
+            parts.push((node, is_label));
+            if parts.len() > MOST {
+                break;
+            }
+            let children = node.child_ids.iter().flatten();
+            let children = children.filter_map(|id| self.by_id.get(id.inner().as_str()));
+            left.extend(children.map(|child| (*child, false)));
+            left.extend(labels_of(node));
+        }
+        parts
     }
 
-    /// The same in the tree of a whole page. None: its label is hidden, and the tree
-    /// doesn't tell what is in that. There may be a field.
+    /// Its name has what is in a field or an editor: one that is in it, or in its
+    /// label, as in "Other: ____", or around that.
+    fn is_named_by_writing(&self, on: &'a AxNode, besides: &'a [AxNode]) -> bool {
+        // A field can be a part of its own label, as in "Extend by ____ minutes", or
+        // have it in what is written there.
+        let is_around = |above: &AxNode| {
+            is_editable(above) || steps::is_a_field(role(on)) && above.node_id == on.node_id
+        };
+        let is_written = |&(node, is_label): &(&'a AxNode, bool)| {
+            let is_chosen = steps::is_a_field(role(node)) || shows_a_choice(node);
+            is_chosen || is_editable(node) || is_label && self.above(node).any(is_around)
+        };
+        let parts = self.parts(on, besides);
+        parts.len() > MOST || parts.iter().any(is_written)
+    }
+
+    /// The same in the tree of a whole page. None: that doesn't tell what its name is
+    /// made of, as with a hidden label, or a part that `aria-owns` took from where it
+    /// is. There may be a field, or an editor around it.
     fn known(&self, node: &'a AxNode) -> Option<Element> {
-        let is_there = |label| {
-            let label = self.by_element.get(&label).copied();
-            let mut in_label = self.within(Vec::from_iter(label)).take(MOST);
-            in_label.any(|node| !node.ignored)
+        let is_in_sight = |label| {
+            self.within(vec![label])
+                .take(MOST)
+                .any(|node| !node.ignored)
         };
-        let is_known = self.on(node).is_none_or(|on| labels(on).all(is_there));
-        is_known.then(|| self.acted_on(node, &[]))
+        let is_owned = |node: &AxNode| {
+            let id = node.backend_dom_node_id;
+            id.is_some_and(|id| self.owned.contains(&id))
+        };
+        let is_told = |on: &'a AxNode| {
+            let has_all = |node| labels(node).all(|label| self.by_element.contains_key(&label));
+            !self.above(on).any(is_owned)
+                && self.parts(on, &[]).iter().all(|&(node, is_label)| {
+                    let is_there =
+                        !is_label || is_in_sight(node) && !self.above(node).any(is_owned);
+                    is_there && !is_owned(node) && has_all(node)
+                })
+                && has_all(on)
+        };
+        let element = self.acted_on(node, &[]);
+        let is_known = !element.has_a_name() || self.on(node).is_none_or(is_told);
+        is_known.then_some(element)
     }
 
-    /// What of its name is not there.
-    fn left_out(&self, node: &'a AxNode) -> Vec<BackendNodeId> {
-        let is_named = |on: &&AxNode| {
-            let name = on.name.as_ref().and_then(|name| name.value.as_ref());
-            role(on) != "RootWebArea" && name.is_some_and(|name| *name != "")
-        };
-        let Some(on) = self.on(node).filter(is_named) else {
-            return Vec::new();
-        };
+    /// None: it has no name that is said, or none that anybody can ask about.
+    fn named(&self, node: &'a AxNode) -> Option<Named> {
+        let on = self.on(node)?;
+        let element = on.backend_dom_node_id?;
+        if role(on) == "RootWebArea" || ax_value_string(&on.name).is_empty() {
+            return None;
+        }
+        let is_field = steps::is_a_field(role(on));
         let is_there = |node: &AxNode| {
             let mut children = node.child_ids.iter().flatten();
             role(node) == "StaticText"
                 || children.all(|id| self.by_id.contains_key(id.inner().as_str()))
         };
-        let is_whole = steps::is_a_field(role(on)) || self.within(vec![on]).all(is_there);
-        let own = on.backend_dom_node_id.filter(|_| !is_whole);
-        labels(on).chain(own).collect()
+        let is_whole = is_field || self.within(vec![on]).all(is_there);
+        Some(Named {
+            on: element,
+            is_field,
+            left_out: labels(on).chain((!is_whole).then_some(element)).collect(),
+        })
     }
 }
 
+/// What an act is on, when it has a name.
+#[derive(Debug, PartialEq)]
+pub struct Named {
+    pub on: BackendNodeId,
+    pub is_field: bool,
+    /// What the name is made of and is not in the tree.
+    pub left_out: Vec<BackendNodeId>,
+}
+
 /// The same for the first node of `Accessibility.getPartialAXTree`, which brings
-/// those above it. `besides`: all that is in what `left_out_of_first` names.
+/// those above it. `besides`: all that is in what `named_first` says is left out.
 pub fn acted_on_first(nodes: &[AxNode], besides: &[AxNode]) -> Option<Element> {
     // A node that is in both says who is above it here.
     let tree = Tree::new(besides.iter().chain(nodes));
     Some(tree.acted_on(nodes.first()?, besides))
 }
 
-pub fn left_out_of_first(nodes: &[AxNode]) -> Vec<BackendNodeId> {
-    let first = nodes.first();
-    first.map_or_else(Vec::new, |node| Tree::new(nodes).left_out(node))
+pub fn named_first(nodes: &[AxNode]) -> Option<Named> {
+    Tree::new(nodes).named(nodes.first()?)
 }
 
 /// Serialize the flat `Accessibility.getFullAXTree` node list into an
@@ -484,6 +554,82 @@ mod tests {
         assert_eq!(acted_on_first(&many, &[]), Some(Element::of("tab", "Ana")));
     }
 
+    // Prevents: the same by a longer way. An editor is around the label and not in it, a
+    // label has a label, a button shows what was chosen, `aria-owns` took it from
+    // where it is.
+    #[test]
+    fn no_way_to_a_name_goes_past_what_somebody_wrote() {
+        let mut nodes = vec![
+            node(
+                "1",
+                "RootWebArea",
+                "Mail",
+                &["2", "4", "5", "7", "8", "9", "11", "13", "14"],
+                None,
+            ),
+            node("2", "generic", "", &["3"], Some(2)),
+            // It doesn't say that an editor is around it.
+            node("3", "generic", "Ana", &[], Some(3)),
+            node("4", "button", "Ana", &[], Some(4)),
+            node("5", "button", "Go to Ana", &["6"], Some(5)),
+            node("6", "image", "Ana", &[], Some(6)),
+            node("7", "button", "Ana", &[], Some(7)),
+            node("8", "button", "Mine", &[], Some(8)),
+            node("9", "textbox", "Ana", &["10"], Some(9)),
+            node("10", "heading", "Ana", &[], Some(10)),
+            node("11", "list", "", &["12"], Some(11)),
+            node("12", "link", "Ana", &[], Some(12)),
+            node("13", "button", "Mine", &[], Some(13)),
+            node("14", "generic", "Mine", &[], Some(14)),
+        ];
+        for at in 0..nodes.len() {
+            let (id, children) = (nodes[at].node_id.clone(), nodes[at].child_ids.clone());
+            let is_child = |n: &AxNode| children.iter().flatten().any(|c| *c == n.node_id);
+            for child in nodes.iter_mut().filter(|n| is_child(n)) {
+                child.parent_id = Some(id.clone());
+            }
+        }
+        let editable =
+            json!({ "name": "editable", "value": { "type": "token", "value": "richtext" } });
+        let popup = json!({ "name": "hasPopup", "value": { "type": "token", "value": "listbox" } });
+        let to = |name: &str, on: i64| {
+            let nodes = json!([{ "backendDOMNodeId": on }]);
+            json!({ "name": name, "value": { "type": "nodeList", "relatedNodes": nodes } })
+        };
+        for (at, property) in [
+            (2, editable.clone()),
+            (4, to("labelledby", 3)),
+            (6, to("labelledby", 3)),
+            (7, popup),
+            (8, to("labelledby", 14)),
+            (9, to("labelledby", 10)),
+            (11, to("owns", 12)),
+            (13, to("labelledby", 8)),
+        ] {
+            nodes[at - 1].properties = Some(serde_json::from_value(json!([property])).unwrap());
+        }
+        let tree = Tree::new(&nodes);
+        let (button, field) = (|name| Some(Element::of("button", name)), Element::a_field());
+        for (at, on) in [
+            (4, button("")),
+            (5, button("")),
+            (7, button("")),
+            (8, button("Mine")),
+            (9, Some(field.clone())),
+            (10, Some(field)),
+            // The page has to say.
+            (12, None),
+            (13, button("Mine")),
+        ] {
+            assert_eq!(tree.known(&nodes[at - 1]), on, "{at}");
+        }
+        // One label of a label is out of sight.
+        nodes[14 - 1].ignored = true;
+        let tree = Tree::new(&nodes);
+        assert_eq!(tree.known(&nodes[8 - 1]), None);
+        assert_eq!(tree.known(&nodes[13 - 1]), None);
+    }
+
     // What is asked for by an element has no more than those above it.
     #[test]
     fn what_a_name_is_made_of_is_asked_for_when_it_is_not_there() {
@@ -496,22 +642,24 @@ mod tests {
         let text = in_a("2", node("4", "StaticText", "Save", &["-1"], Some(4)));
         let field = in_a("2", node("5", "textbox", "", &["6"], Some(5)));
         let whole = [button(&["4"]), text.clone()];
-        assert_eq!(left_out_of_first(&whole), []);
+        let left_out = |nodes: &[AxNode]| named_first(nodes).map(|named| named.left_out);
+        assert_eq!(left_out(&whole), Some(vec![]));
         let save = |name| Some(Element::of("button", name));
         assert_eq!(acted_on_first(&whole, &[]), save("Save Ana"));
         let part = [icon, button(&["3", "4", "5"])];
-        assert_eq!(left_out_of_first(&part), [BackendNodeId::new(2)]);
+        assert_eq!(left_out(&part), Some(vec![BackendNodeId::new(2)]));
         assert_eq!(acted_on_first(&part, &[text]), save("Save Ana"));
         assert_eq!(
             acted_on_first(&part, std::slice::from_ref(&field)),
             save("")
         );
         // Nobody asks for all of a field, or of what has no name.
-        assert_eq!(left_out_of_first(&[field, button(&["5"])]), []);
-        assert_eq!(
-            left_out_of_first(&[node("1", "RootWebArea", "Ana", &["2"], None)]),
-            []
-        );
+        assert_eq!(left_out(&[field, button(&["5"])]), None);
+        let mut own = node("5", "textbox", "Which", &["6"], Some(5));
+        own.parent_id = Some(AxNodeId::new("2"));
+        assert_eq!(left_out(&[own, button(&["5"])]), Some(vec![]));
+        let page = node("1", "RootWebArea", "Ana", &["2"], Some(1));
+        assert_eq!(left_out(&[page]), None);
     }
 
     #[test]
