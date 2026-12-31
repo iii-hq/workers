@@ -74,8 +74,8 @@ const MAX_MESSAGES: usize = 24;
 const MAX_MESSAGE_FUNCTIONS: usize = 32;
 /// The catalogue that added messages of the Chat (`Message`).
 const MESSAGE_CATALOG: u64 = 10;
-/// The catalogue that added widgets of the Context (`places`, `context`).
-const CONTEXT_CATALOG: u64 = 10;
+/// The catalogue that added widgets of the Context (`places`, `context`): the same.
+const CONTEXT_CATALOG: u64 = MESSAGE_CATALOG;
 /// The file `buildNativeUi` writes the message declarations to, next to the bundle.
 pub const MESSAGES_FILE: &str = "native.messages.json";
 /// How often the dev watcher looks at the built bundle. Each look is one

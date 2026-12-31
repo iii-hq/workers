@@ -19,6 +19,7 @@ import {
 } from 'solid-js'
 import { Widget } from './components'
 import * as LIMITS from './generated/limits'
+import { MESSAGE_CATALOG } from './message'
 import { type Mount, mounts } from './runtime/message-support'
 import { ElementNode, setNamedProp, setPageRoot, warnOnce } from './runtime/tree'
 import { isVmStop, reportError } from './runtime/wire'
@@ -36,9 +37,6 @@ import {
 declare const __IIIUI_NS__: string | undefined
 
 const PLACES: readonly WidgetPlace[] = ['dashboard', 'context']
-
-/** The catalogue a widget of the Context needs at least. */
-const CONTEXT_CATALOG = 10
 
 /**
  * What a widget says of the Context: where it stands and what it asks about a conversation, and with no place on the
@@ -91,7 +89,7 @@ export function contextDeclaration(
   return {
     cell,
     said: {
-      catalog: Math.max(appCatalog, CONTEXT_CATALOG),
+      catalog: Math.max(appCatalog, MESSAGE_CATALOG),
       places,
       context: {
         of: own('of', c.of),
