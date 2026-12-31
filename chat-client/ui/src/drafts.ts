@@ -4,7 +4,7 @@
  * The words are on the person's other machines as well (draft-sync.ts); files stay in this tab.
  */
 
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { FileInfo, Message } from './api'
 import { DraftSync } from './draft-sync'
 import type { ChatModel } from './model'
@@ -157,6 +157,19 @@ export const hasDraft = (key: string): boolean => {
 /** Draws again when any draft begins or ends. */
 export const useDrafts = (keys: readonly string[]): string =>
   useSyncExternalStore(subscribe, () => keys.filter(hasDraft).join(' '))
+
+/** The words begun in a conversation and its threads, as this tab has them now: a message that is changed counts, too. */
+export const begunIn = (conversation: string): string[] =>
+  sync.keysOf(conversation).flatMap((key) => {
+    const { text, editing } = getDraft(key)
+    return [editing && editing.text !== editing.message.text ? editing.text : '', text].filter((words) => words.trim())
+  })
+
+export const useBegunIn = (conversation: string): readonly string[] => {
+  // One text for all of them: what is read must be the same until it changes.
+  const words = useSyncExternalStore(subscribe, () => JSON.stringify(begunIn(conversation)))
+  return useMemo(() => JSON.parse(words) as string[], [words])
+}
 
 /** Another team or person: nothing of the one before stays. */
 export function forgetDrafts(): void {

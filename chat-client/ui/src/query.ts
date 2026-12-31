@@ -50,6 +50,67 @@ export function put(query: string, filter: string, instead?: Filter): string {
   return `${query.trimEnd()} ${filter} `.trimStart()
 }
 
+/** The whole text: the filters that are chips, and what is in the field. */
+export const joined = (set: string, typed: string): string => (set ? `${set} ${typed}` : typed)
+
+const ONE = /([a-z]+):(["“”„][^"“”„]*["“”„]?|\S+)/gi
+
+/** The chips that are set. One that the worker did not tell of yet shows what is written in it. */
+export function chipsOf(set: string, known: readonly Filter[]): Filter[] {
+  return [...set.matchAll(ONE)].map((found) => {
+    const [text, is, value] = found
+    const label = value.replace(/["“”„]/g, '')
+    const said = known.find((f) => f.text === text)
+    const start = found.index
+    return {
+      ...(said ?? { is: is.toLowerCase() as Filter['is'], text, label, says: '', problem: null }),
+      start,
+      end: start + text.length,
+    }
+  })
+}
+
+/** Without the chip that was set last. */
+export const withoutLast = (set: string): string => without(set, chipsOf(set, []).slice(-1))
+
+/** Whether a filter is typed to its end: with more letters it would be another one that there is. */
+function isWhole(f: Filter, people: readonly Person[], conversations: readonly Conversation[]): boolean {
+  const value = bare(f.text.slice(f.text.indexOf(':') + 1))
+  if (DATES.includes(f.is)) return /^(today|yesterday|\d+d|\d{4}-\d{2}-\d{2})$/.test(value)
+  if (f.is === 'has' || f.is === 'is' || /^["“”„].+["“”„]$/.test(value)) return true
+  const names = people.map((p) => p.name)
+  const titles = conversations.filter((c) => c.kind !== 'direct').map((c) => c.title)
+  const all = { '@': names, '#': titles }[value.charAt(0)] ?? [
+    ...names,
+    ...titles,
+    ...people.map((p) => p.display_name),
+  ]
+  const name = value.replace(/^[@#]/, '')
+  return !all.some((other) => bare(other).startsWith(name) && bare(other) !== name)
+}
+
+/** The filters that are typed in full become chips, and leave the field. Null when there is none. */
+export function settled(
+  set: string,
+  typed: string,
+  filters: readonly Filter[],
+  people: readonly Person[],
+  conversations: readonly Conversation[],
+): { set: string; typed: string } | null {
+  const before = joined(set, '').length
+  const done = filters.filter(
+    (f) =>
+      // One that means nothing stays where it can be put right.
+      f.start >= before && !f.problem && (/\s/.test(typed.charAt(f.end - before)) || isWhole(f, people, conversations)),
+  )
+  if (done.length === 0) return null
+  let left = typed
+  for (const f of [...done].sort((a, b) => b.start - a.start)) {
+    left = left.slice(0, f.start - before) + left.slice(f.end - before).replace(/^\s/, '')
+  }
+  return { set: [...(set ? [set] : []), ...done.map((f) => f.text)].join(' '), typed: left }
+}
+
 /** The usual days. Which they are, the worker says: it is told where the person is. */
 export const DAYS: readonly { label: string; filter: string }[] = [
   { label: 'Today', filter: 'on:today' },

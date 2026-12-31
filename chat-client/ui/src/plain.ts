@@ -10,7 +10,8 @@ export function plain(source: string): string {
         'a message',
       )
       .replace(/(\*\*|~~|`)/g, '')
-      .replace(/^\s*(?:[>#]+|[-*•])\s+/gm, '')
+      // More than one: a quote stands in a quote, and a list in it.
+      .replace(/^\s*(?:(?:[>#]+|[-*•])\s+)+/gm, '')
       // As ./parse.ts takes them: not in `2*3*4` or `a_name_of`.
       .replace(/(?<![\p{L}\p{N}*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1')
       .replace(/(?<![\p{L}\p{N}~])~([^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{N}~])/gu, '$1')

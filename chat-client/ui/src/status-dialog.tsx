@@ -5,6 +5,7 @@ import { Glyph } from './custom'
 import { EmojiPicker } from './emoji-picker'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { Smile } from './icons'
+import { chosenFor } from './later'
 import { SERVER_SEES } from './people'
 import { useScreen } from './screen'
 import { PickTime, useChoices } from './when'
@@ -36,9 +37,13 @@ export function SetStatus({
   const choices = useChoices('status')?.choices
   const [emoji, setEmoji] = useState(status?.emoji ?? '')
   const [text, setText] = useState(status?.text ?? '')
-  /** Another moment than the usual ones: the one that is there, or one that was picked. */
-  const [other, setOther] = useState(status?.until ? { label: `Until ${until ?? 'then'}`, at: status.until } : null)
-  const [after, setAfter] = useState(other?.label ?? (status ? NEVER : 'Today'))
+  const [picked, setPicked] = useState<{ label: string; at: number } | null>(null)
+  const [chosen, setAfter] = useState<string | null>(null)
+  // What was chosen before stands there as it was chosen: "This week", not a date.
+  const before = chosenFor(status?.until, choices)
+  /** Another moment than the usual ones: one that was picked, or the one that is there. */
+  const other = picked ?? (status?.until && !before ? { label: `Until ${until ?? 'then'}`, at: status.until } : null)
+  const after = chosen ?? before ?? other?.label ?? (status ? NEVER : 'Today')
   const [picking, setPicking] = useState(false)
   const { busy, error, submit } = useSubmit(onClose)
   const set = (status: { emoji: string; text: string; until?: number }) => model.call('person::set-status', status)
@@ -48,10 +53,10 @@ export function SetStatus({
       <PickTime
         busyButton="Choose"
         button="Choose"
-        from={other?.at}
+        from={other?.at ?? status?.until}
         onChoose={async (moment) => {
           const label = moment.words.charAt(0).toUpperCase() + moment.words.slice(1)
-          setOther({ label, at: moment.at })
+          setPicked({ label, at: moment.at })
           setAfter(label)
         }}
         onClose={() => setPicking(false)}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Person } from '../src/api'
-import { asLink, hostOfLink, linkTo, readLink, storedAt, withBookmark, wordsOf } from '../src/links'
+import { asLink, hostOfLink, linkTo, pageAlone, readLink, storedAt, withBookmark, wordsOf } from '../src/links'
 import { daysAgo } from '../src/order'
 import { matches, nameAll, places, wentTo } from '../src/places'
 
@@ -31,6 +31,14 @@ describe('a link to a message', () => {
     ])
       expect(readLink(href)).toBe(null)
   })
+})
+
+it('once it is open the address is that of the page', () => {
+  const hash = (href: string) => href.slice(href.indexOf('#'))
+  expect(pageAlone(hash(link({ message: 'm1' })))).toBe('#/worker/chat-client/chat-client')
+  for (const other of ['', '#/worker/chat-client/chat-client', '#/worker/kanban/kanban?context=%7B%7D']) {
+    expect(pageAlone(other)).toBe(null)
+  }
 })
 
 describe('where a message can go', () => {

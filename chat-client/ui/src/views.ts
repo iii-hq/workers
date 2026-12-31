@@ -32,7 +32,8 @@ export const VIEWS: readonly View[] = [
     command: 'Everything unread',
     icon: Inbox,
     side: { is: 'unreads' },
-    when: (s) => unreadTalks(s) > 0,
+    // Always there: it would come and go all day, and move every row under it each time.
+    when: (s) => isIn(s) || unreadTalks(s) > 0,
     count: unreadTalks,
     plain: true,
   },

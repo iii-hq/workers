@@ -70,6 +70,10 @@ export function linkTo(context: unknown): LinkTo | null {
   return to.message || to.conversation ? to : null
 }
 
+/** The address of the page alone, once what a link asked for is open. Null: it asks for nothing, or is another page's. */
+export const pageAlone = (hash: string): string | null =>
+  /^(#\/worker\/chat-client\/chat-client)\?context=[^&]*$/.exec(hash)?.[1] ?? null
+
 /** Where a link leads, or null when it is one of the web. */
 export function readLink(href: string): LinkTo | null {
   const message = SHORT.exec(href)?.[1]

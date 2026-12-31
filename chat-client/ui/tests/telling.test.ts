@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from 'vitest'
 import type { ActivityItem, LaterItem, Mark, Message, UnreadItem, Unreads } from '../src/api'
-import { bringBack, did, inPlaceOf, laterPlace, laterWords, wordsOf } from '../src/telling'
+import { bringBack, changeOf, did, inPlaceOf, laterPlace, laterWords, wordsOf } from '../src/telling'
 import { changed, follow, marked, summary } from '../src/unreads'
 
 const who = (...names: string[]) => names.map((name) => ({ name, display_name: `${name} Lima` }))
@@ -42,6 +42,35 @@ test('people are named as the conversation names them', () => {
   expect(wordsOf({ text: '', files: [{ name: 'a.pdf' }, { name: 'b.csv' }] as Message['files'] })).toBe('a.pdf, b.csv')
 })
 
+describe('what somebody changed', () => {
+  const people = [
+    { display_name: 'Ana Souza', me: true },
+    { display_name: 'Bia Ramos', me: false },
+  ]
+  const says = (happened: string) => changeOf(happened, people).says
+  it('says "you" to who was added or removed', () => {
+    expect(says('added Ana Souza')).toBe('added you')
+    expect(says('added Bia Ramos, Ana Souza and Caio Lima')).toBe('added Bia Ramos, you and Caio Lima')
+    expect(says('created #launch and added Bia Ramos and Ana Souza')).toBe(
+      'created #launch and added Bia Ramos and you',
+    )
+    expect(says('removed Ana Souza')).toBe('removed you')
+  })
+  it('leaves what is about others, and names that two of them have', () => {
+    for (const other of ['added Ana Souza Lima', 'renamed the channel to #ana', 'joined', 'left']) {
+      expect(says(other)).toBe(other)
+    }
+    const twice = [...people, { display_name: 'Ana Souza', me: false }]
+    expect(changeOf('added Ana Souza', twice).says).toBe('added Ana Souza')
+  })
+  it('gives what was written as what this channel is for on its own', () => {
+    expect(changeOf('said what this channel is for: **All** of added Ana Souza', people)).toEqual({
+      says: 'said what this channel is for: ',
+      topic: '**All** of added Ana Souza',
+    })
+  })
+})
+
 const later = (more: Partial<LaterItem>): LaterItem => ({
   id: 'm1',
   message: null,
@@ -65,6 +94,7 @@ describe('later', () => {
     expect(laterPlace(later({ gone: 'left', title: null, kind: null }))).toBe('')
     const own = later({ text: 'Call the printer', reminder: 5, conversation: null, title: null })
     expect([laterWords(own), laterPlace(own)]).toEqual(['Call the printer', 'to yourself'])
+    expect(laterWords(later({ text: 'Answer iii://chat/m2 **today**' }))).toBe('Answer a message today')
   })
   it('what was removed comes back as it was', () => {
     expect(bringBack(later({ saved: 3, reminder: 5 }))).toEqual([

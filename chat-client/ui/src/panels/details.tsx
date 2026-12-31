@@ -2,17 +2,18 @@ import { Button, IconButton, Input, Select, SettingsField, SettingsList, Switch,
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { PenLine, UserPlus, X } from '@iii-workers/icons'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useRef, useState } from 'react'
 import type { Conversation } from '../api'
 import { ActButton } from '../bits'
 import { BookmarksGroup } from '../bookmarks'
 import { conversationButtons } from '../conversation-actions'
 import { mute, setLevel, useConversationMenu } from '../conversation-menu'
 import { AddPeople, channelName, isName } from '../dialogs'
-import { Field } from '../form'
+import { Field, useEscape } from '../form'
 import { Group } from '../invites'
 import { levels } from '../levels'
 import { useChat } from '../model'
+import { Line } from '../rich'
 import { type DetailsTab, type Screen, useScreen } from '../screen'
 import { Files } from './files'
 import { Panel, PanelTabs } from './panel'
@@ -64,6 +65,12 @@ function About({ conversation: c, onClose }: { conversation: Conversation; onClo
   const screen = useScreen()
   const { model, act, outside } = screen
   const [editing, setEditing] = useState(false)
+  /** The button the form came from: the keyboard goes on there. */
+  const edit = useRef<HTMLButtonElement>(null)
+  const edited = () => {
+    setEditing(false)
+    requestAnimationFrame(() => edit.current?.focus())
+  }
   const { on, dialogs } = useConversationMenu({ left: onClose })
   const usual = useChat(model, (s) => s.level)
   const format = useDateTimeFormat()
@@ -81,21 +88,23 @@ function About({ conversation: c, onClose }: { conversation: Conversation; onClo
       ) : editing ? (
         <EditChannel
           conversation={c}
-          onDone={() => setEditing(false)}
+          onDone={edited}
           onSave={(payload) => act(() => model.call('conversation::update', { conversation: c.id, ...payload }))}
         />
       ) : (
         <Group
           action={
             canChange(screen, c) && !c.main ? (
-              <Button onClick={() => setEditing(true)} size="sm" variant="secondary">
+              <Button onClick={() => setEditing(true)} ref={edit} size="sm" variant="secondary">
                 <PenLine size={16} /> Edit
               </Button>
             ) : null
           }
           title="Topic"
         >
-          <p className="tc-panel__text">{c.topic || 'Nobody has said what this channel is for yet.'}</p>
+          <p className="tc-panel__text" dir="auto">
+            {c.topic ? <Line text={c.topic} /> : 'Nobody has said what this channel is for yet.'}
+          </p>
           <p className="tc-panel__faint">
             {c.main ? null : `Created by ${c.created_by.display_name} on ${made}. `}
             {c.kind === 'private'
@@ -189,7 +198,7 @@ function People({ conversation: c }: { conversation: Conversation }) {
                       title: `Remove ${ref.display_name} from #${c.title}?`,
                       description:
                         c.kind === 'private'
-                          ? 'They keep what they already read, and cannot read what is said from now on.'
+                          ? 'They cannot read it any more. What they read here goes from their machines, too.'
                           : 'They can still read it, and join again.',
                       confirmLabel: 'Remove',
                       tone: 'danger',
@@ -223,6 +232,7 @@ function EditChannel({
   const [name, setName] = useState(c.title)
   const [topic, setTopic] = useState(c.topic)
   const [saving, setSaving] = useState(false)
+  const { onKeyDown, dialog } = useEscape(name !== c.title || topic !== c.topic, onDone)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (saving) return
@@ -236,23 +246,26 @@ function EditChannel({
     if (saved) onDone()
   }
   return (
-    <form className="tc-form" onSubmit={submit}>
-      <Field label="Name">
-        {(id) => (
-          <Input autoFocus id={id} maxLength={60} onChange={(next) => setName(channelName(next))} value={name} />
-        )}
-      </Field>
-      <Field label="What it is for">
-        {(id) => <Input id={id} maxLength={250} onChange={setTopic} value={topic} />}
-      </Field>
-      <div className="tc-form__foot">
-        <Button onClick={onDone} size="sm" type="button" variant="secondary">
-          Cancel
-        </Button>
-        <Button disabled={saving || !isName(name)} size="sm" type="submit" variant="primary">
-          {saving ? 'Saving…' : 'Save'}
-        </Button>
-      </div>
-    </form>
+    <>
+      {dialog}
+      <form className="tc-form" onKeyDown={onKeyDown} onSubmit={submit}>
+        <Field label="Name">
+          {(id) => (
+            <Input autoFocus id={id} maxLength={60} onChange={(next) => setName(channelName(next))} value={name} />
+          )}
+        </Field>
+        <Field label="What it is for">
+          {(id) => <Input id={id} maxLength={250} onChange={setTopic} value={topic} />}
+        </Field>
+        <div className="tc-form__foot">
+          <Button onClick={onDone} size="sm" type="button" variant="secondary">
+            Cancel
+          </Button>
+          <Button disabled={saving || !isName(name)} size="sm" type="submit" variant="primary">
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      </form>
+    </>
   )
 }

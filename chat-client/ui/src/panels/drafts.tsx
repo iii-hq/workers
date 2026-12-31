@@ -11,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   EmptyState,
+  IconButton,
   ShadcnTextarea,
   Skeleton,
   useConfirm,
@@ -29,15 +30,15 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { DraftItem, Hit as Found, Moment, Place, Scheduled } from '../api'
-import { Avatar, Tile, useWhen } from '../bits'
+import { Avatar, CopyButton, Tile, useWhen } from '../bits'
 import { getDraft, saveDraft, setDraft } from '../drafts'
 import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Hit, Hits, Undone } from '../hit'
 import { NEEDS_A_MACHINE } from '../later'
 import { useChat } from '../model'
-import { plain } from '../plain'
 import { say } from '../say'
 import { useScreen } from '../screen'
+import { wordsOf as said } from '../telling'
 import { PickTime, WhenItems } from '../when'
 import { Panel, PanelTabs } from './panel'
 
@@ -106,8 +107,11 @@ function useGone<T>(idOf: (item: T) => string, order: (a: T, b: T) => number) {
 
 const keyOf = (d: Pick<Place, 'conversation' | 'thread'>) => d.thread ?? d.conversation
 
+/** What the field here has is newer than the row. */
+const wordsOf = (d: DraftItem) => getDraft(keyOf(d)).text || d.text
+
 function Drafts() {
-  const { model, act } = useScreen()
+  const { model, people, act } = useScreen()
   const goTo = useGoTo()
   const when = useWhen()
   const begun = useChat(model, (s) => s.begun)
@@ -122,9 +126,7 @@ function Drafts() {
       void saveDraft(keyOf(draft))
     })
   const remove = async (draft: DraftItem) => {
-    // What the field here has is newer than the row.
-    const text = getDraft(keyOf(draft)).text || draft.text
-    gone.add({ ...draft, text })
+    gone.add({ ...draft, text: wordsOf(draft) })
     if (!(await put(draft, ''))) gone.drop(draft)
   }
   if (rows.length === 0) {
@@ -152,21 +154,31 @@ function Drafts() {
         ) : (
           <Hit
             actions={
-              <More>
-                <DropdownMenuItem onSelect={() => goTo(d)}>
-                  <PenLine size={16} /> Edit
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void remove(d)}>
-                  <Trash2 size={16} /> Delete
-                </DropdownMenuItem>
-              </More>
+              d.gone ? (
+                <>
+                  <CopyButton label="Copy" size="xs" text={wordsOf(d)} />
+                  <IconButton label="Delete" onClick={() => void remove(d)} size="xs">
+                    <Trash2 size={16} />
+                  </IconButton>
+                </>
+              ) : (
+                <More>
+                  <DropdownMenuItem onSelect={() => goTo(d)}>
+                    <PenLine size={16} /> Edit
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void remove(d)}>
+                    <Trash2 size={16} /> Delete
+                  </DropdownMenuItem>
+                </More>
+              )
             }
-            foot={when.short(d.at)}
+            at={d.gone ? when.short(d.at) : undefined}
+            foot={d.gone ? 'You are not in this conversation any more' : when.short(d.at)}
             glyph={<PlaceGlyph place={d} />}
             key={keyOf(d)}
-            onOpen={() => goTo(d)}
-            text={plain(d.text)}
+            onOpen={d.gone ? undefined : () => goTo(d)}
+            text={said({ text: d.gone ? wordsOf(d) : d.text, files: [] }, people)}
             where={d.thread ? 'in a thread' : undefined}
             who={d.title}
           />
@@ -218,7 +230,7 @@ function EditScheduled({ message, onClose }: { message: Scheduled; onClose: () =
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
 function Waiting() {
-  const { model, act } = useScreen()
+  const { model, people, act } = useScreen()
   const goTo = useGoTo()
   const { confirm, dialog } = useConfirm()
   const scheduled = useChat(model, (s) => s.scheduled)
@@ -315,7 +327,7 @@ function Waiting() {
               glyph={<PlaceGlyph place={s.place} />}
               key={s.id}
               onOpen={() => goTo(s.place)}
-              text={plain(s.text)}
+              text={said({ text: s.text, files: [] }, people)}
               where={s.place?.thread ? 'in a thread' : undefined}
               who={nameOf(s.place)}
             />
@@ -368,7 +380,7 @@ function Loading() {
 }
 
 function Sent() {
-  const { model, act, openConversation, openThread } = useScreen()
+  const { model, people, act, openConversation, openThread } = useScreen()
   const when = useWhen()
   const [hits, setHits] = useState<readonly Found[] | null>(null)
   const [more, setMore] = useState(false)
@@ -427,7 +439,7 @@ function Sent() {
               openConversation(m.conversation, m.thread ?? m.id)
               if (m.thread) openThread(m.thread)
             }}
-            text={plain(m.text) || m.files[0]?.name || ''}
+            text={said(m, people)}
             where={m.thread ? 'in a thread' : undefined}
             who={title}
           />

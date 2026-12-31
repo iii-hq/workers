@@ -19,7 +19,7 @@ import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
 import { askLink } from './link-chip'
-import { type LinkTo, linkTo } from './links'
+import { type LinkTo, linkTo, pageAlone } from './links'
 import { listOptions } from './list-options'
 import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
@@ -29,6 +29,7 @@ import { type Screen, ScreenContext, type Side, WIDE } from './screen'
 import { forgetSearches, useFind } from './search'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { TakenOut, TakenOutOfOpen } from './taken-out'
 import { askedToJoin, hostOf } from './team'
 import { VIEWS } from './views'
 import { usePlace } from './when'
@@ -38,6 +39,7 @@ const ONE_COLUMN = 640
 const TWO_COLUMNS = 1000
 
 const NONE: readonly ConversationInfo[] = []
+const MACHINES: Side = { is: 'machines' }
 
 /** Where the hands are, a caret is welcome; on a phone it would open the keyboard. */
 const typing = () => matchMedia('(pointer: fine)').matches
@@ -208,7 +210,21 @@ export function ChatPage({
     setSideState(null)
   }, [place])
   const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
-  const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
+  // Somebody took the person out of what is on screen. They are not taken elsewhere: here is where they are told.
+  const out = useChat(model, (s) => s.out.find((c) => c.id === selected))
+  // An open channel can still be read.
+  const lost = out && !conversations.some((c) => c.id === out.id) ? out : undefined
+  useEffect(() => {
+    if (lost) setSideState((now) => (now?.is === 'thread' ? null : now))
+  }, [lost])
+  const shown = useRef(selected)
+  useEffect(() => {
+    if (shown.current && shown.current !== selected) model.toldOut(shown.current)
+    shown.current = selected
+  }, [selected, model])
+  const current = lost
+    ? undefined
+    : (conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0])
   const currentId = current?.id
   useEffect(() => {
     if (ready && currentId && !model.state.talks[currentId]) void model.open(currentId)
@@ -220,9 +236,16 @@ export function ChatPage({
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
     const wanted = panelContext.context as { machines?: boolean; view?: string } | null
-    if (wanted?.machines && !outside) setSide({ is: 'machines' })
-    const view = VIEWS.find((v) => v.id === wanted?.view)
-    if (view) setSide(view.side)
+    // It was asked for once: a page that is loaded again stays where the person went since.
+    const opened = () => {
+      const alone = pageAlone(location.hash)
+      if (alone) history.replaceState(history.state, '', alone)
+    }
+    const view = VIEWS.find((v) => v.id === wanted?.view)?.side ?? (wanted?.machines && !outside ? MACHINES : null)
+    if (view) {
+      setSide(view)
+      opened()
+    }
     // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
     const to = linkTo(wanted)
     if (!to) return
@@ -231,14 +254,17 @@ export function ChatPage({
     if (conversation && known && !to.message) {
       openConversation(conversation)
       if (to.thread) openThread(to.thread)
+      opened()
       return
     }
-    void openLink(to).then((opened) => {
+    void openLink(to).then((found) => {
+      if (found) opened()
       // What a notice was about can be deleted by now; the conversation is still the one that was asked for.
-      if (opened || !conversation || !known) return
+      if (found || !conversation || !known) return
       setSelected(conversation)
       setListing(false)
       void model.open(conversation)
+      opened()
     })
   }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
@@ -429,6 +455,9 @@ export function ChatPage({
           variant="warn"
         />
       ) : null}
+      {ready && out && !lost ? (
+        <TakenOutOfOpen conversation={out} model={model} onSeen={() => model.toldOut(out.id)} show={setSide} />
+      ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
         {failure ? (
           <StatusPanel
@@ -483,6 +512,11 @@ export function ChatPage({
                   selected={showTalk ? (currentId ?? null) : null}
                   side={panelSide}
                 />
+              ) : null}
+              {showTalk && lost ? (
+                <PageMain>
+                  <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                </PageMain>
               ) : null}
               {showTalk && current ? (
                 <PageMain>

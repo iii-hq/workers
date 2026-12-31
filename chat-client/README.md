@@ -172,7 +172,8 @@ ADE offers to send a longer text as a file.
   alone: files stay in the page where you attached them. What you wrote in the
   last minute is not replaced by what another machine has, unless that goes on
   from it. When somebody takes you out of a conversation, what you began there
-  stays in **Drafts & sent**, to copy.
+  stays in **Drafts & sent**, to copy or delete. The ADE says that you are out,
+  with what you were writing.
 - **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
   the iii app **+** has **Photos and files**, in a version of the app that can
   choose them; an older one shows what others sent. Send at once if you like: the
@@ -239,6 +240,10 @@ the ADE and in the iii app they are also buttons, **From**, **In**, **Date** and
 | `on:today`, `on:2026-12-01` | One day, where you are |
 | `after:yesterday`, `after:7d`, `before:2026-12-01` | After or before a day; `7d` is seven days ago |
 
+In the ADE a filter that you typed in full leaves the field and becomes its
+button. What was found stays beside a message you open from it, and Escape
+anywhere in the search leaves it.
+
 A filter that names nobody, or no day, finds nothing and says why. **Files** has
 the pictures, documents and links by name, **People** the team. The files of one
 conversation are in its details.
@@ -304,7 +309,8 @@ less for everything in your preferences, or for one conversation:
 | Nothing | nothing at all |
 | Muted | only your name, `@channel`, and `@here` while you are active; the badge stays away for the rest |
 
-Badges count what you did not read, also what you were not told of. Notices and
+Badges count what you did not read, also what you were not told of. A keyword
+gives a notice and a line in **Activity**, and no number of its own. Notices and
 their sound come from the ADE, while it is open in a browser; the iii app gives
 none yet.
 

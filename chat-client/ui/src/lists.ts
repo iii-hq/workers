@@ -57,7 +57,7 @@ const ORDER = {
 }
 
 /** Whether it has a row at all: a channel nobody is in here is found by browsing. */
-const isListed = (c: Conversation) =>
+export const isListed = (c: Conversation): boolean =>
   c.kind === 'direct' ? !!c.last || c.unread > 0 || c.starred || c.section !== null : c.member && !c.archived
 
 /**
@@ -93,6 +93,21 @@ export function listed(
     part('channels', 'Channels'),
     part('directs', 'Direct messages'),
   ].filter((p) => p.rows.length > 0 || p.id === 'channels' || p.id === 'directs')
+}
+
+/**
+ * Those on the team that nothing was written to, each once: with the conversation of the two when it was opened. It
+ * stays at their place, for a row that moves as it is pressed is another one at the second click.
+ */
+export function notWrittenTo<P extends { name: string }>(
+  people: readonly P[],
+  all: readonly Conversation[],
+): { person: P; conversation: Conversation | undefined }[] {
+  const pairs = all.filter((c) => c.kind === 'direct' && c.people.length === 2)
+  return people.flatMap((person) => {
+    const conversation = pairs.find((c) => c.people.some((p) => p.name === person.name))
+    return conversation && isListed(conversation) ? [] : [{ person, conversation }]
+  })
 }
 
 /** The rows of a part that show: folded, only what is new and the one on screen. */

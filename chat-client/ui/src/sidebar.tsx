@@ -16,6 +16,7 @@ import {
   SearchField,
   Skeleton,
   uiClasses,
+  useConfirm,
 } from '@iii-dev/console-ui'
 import {
   ArrowDown,
@@ -39,7 +40,7 @@ import {
   VolumeX,
   X,
 } from '@iii-workers/icons'
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { type Conversation, lockedWords, type Person } from './api'
 import { Avatar } from './bits'
 import { KindGlyph } from './conversation'
@@ -47,11 +48,23 @@ import { ConversationMenu, SectionName, useConversationMenu } from './conversati
 import { Glyph } from './custom'
 import { hasDraft, useDrafts } from './drafts'
 import { fold, setListOptions, useListOptions } from './list-options'
-import { calls, isNew, type ListOptions, type ListPart, listed, rowsOf, type Stays, staying } from './lists'
+import {
+  calls,
+  isListed,
+  isNew,
+  type ListOptions,
+  type ListPart,
+  listed,
+  notWrittenTo,
+  rowsOf,
+  type Stays,
+  staying,
+} from './lists'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { OwnRow } from './own'
 import { useMenuPress } from './press'
+import { withoutLast } from './query'
 import { type Side, useScreen } from './screen'
 import { type Find, keepSearch, Search as Searching } from './search'
 import { VIEWS, type View } from './views'
@@ -206,17 +219,45 @@ export function Section({
   )
 }
 
+/**
+ * No row comes or goes while the pointer or the keyboard is in the list: the others would move, and the second click
+ * of a double click open another one. A draft is kept, and gets its row, as somebody goes from it to a conversation.
+ */
+function useStill(now: string): { still: string; within: (element: HTMLElement | null) => void } {
+  const [still, setStill] = useState(now)
+  const [list, setList] = useState<Element | null>(null)
+  const within = useCallback((element: HTMLElement | null) => setList(element?.closest('.tc-nav') ?? null), [])
+  useEffect(() => {
+    const settle = () => {
+      if (!list?.matches(':hover') && !list?.querySelector(':focus-visible')) setStill(now)
+    }
+    // They are out of it only after the event that says so.
+    const later = () => requestAnimationFrame(settle)
+    settle()
+    list?.addEventListener('pointerleave', later)
+    list?.addEventListener('focusout', later)
+    return () => {
+      list?.removeEventListener('pointerleave', later)
+      list?.removeEventListener('focusout', later)
+    }
+  }, [now, list])
+  return { still, within }
+}
+
 /** What there is across the conversations, above them. */
 function Views({ open }: { open: Side['is'] | null }) {
   const { model, narrow } = useScreen()
-  const shown = useChat(model, (s) =>
-    VIEWS.filter((view) => view.when(s))
-      .map((view) => view.id)
-      .join(' '),
-  ).split(' ')
+  const { still, within } = useStill(
+    useChat(model, (s) =>
+      VIEWS.filter((view) => view.when(s))
+        .map((view) => view.id)
+        .join(' '),
+    ),
+  )
+  const shown = still.split(' ')
   const views = VIEWS.filter((view) => shown.includes(view.id))
   return views.length > 0 ? (
-    <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
+    <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined} ref={within}>
       {views.map((view) => (
         <ViewRow key={view.id} selected={view.side.is === open} view={view} />
       ))}
@@ -297,7 +338,15 @@ function Options() {
 }
 
 /** What can be done with a section of one's own. */
-function SectionMenu({ section, onRename }: { section: ListPart; onRename: () => void }) {
+function SectionMenu({
+  section,
+  onRename,
+  onDelete,
+}: {
+  section: ListPart
+  onRename: () => void
+  onDelete: () => void
+}) {
   const { model, act } = useScreen()
   const sections = useChat(model, (s) => s.sections)
   const at = sections.findIndex((s) => s.id === section.id)
@@ -323,7 +372,7 @@ function SectionMenu({ section, onRename }: { section: ListPart; onRename: () =>
             <ArrowDown size={16} /> Move down
           </DropdownMenuItem>
         ) : null}
-        <DropdownMenuItem onSelect={() => void act(() => model.call('section::remove', { id: section.id }))}>
+        <DropdownMenuItem onSelect={onDelete}>
           <Trash2 size={16} /> Delete
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -343,7 +392,7 @@ function besideName(person: Person | null | undefined, known: boolean) {
   }
 }
 
-/** Somebody they have not written to. */
+/** Somebody they have not opened a conversation with. */
 function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {
   const { dot, after, moon, said } = besideName(p.in_chat ? p : null, useScreen().status.can.people)
   return (
@@ -439,7 +488,7 @@ export function Sidebar({
   useDrafts(conversations.map((c) => c.id))
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
-  const { query, open: finding, change, close } = find
+  const { query, set, typed, open: finding, change, close } = find
   const nav = useRef<HTMLDivElement>(null)
   // Nothing is typed, and the person goes on elsewhere: the list is back.
   const idle = finding && query.trim() === ''
@@ -456,26 +505,52 @@ export function Sidebar({
       document.removeEventListener('focusin', leave)
     }
   }, [idle, close])
+  /** Back to the list, and to the field one writes in. */
+  const leaveSearch = () => {
+    close()
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    if (!matchMedia('(pointer: fine)').matches) return
+    nav.current?.closest('.tc-page')?.querySelector<HTMLElement>('.tc-talk textarea')?.focus()
+  }
   const [renaming, setRenaming] = useState<ListPart | null>(null)
   const { on, dialogs } = useConversationMenu()
+  const { confirm, dialog } = useConfirm()
+  const removeSection = async ({ id, title }: ListPart) => {
+    // As many as there are, not as many as the list shows now.
+    const held = conversations.filter((c) => c.section === id && !c.starred && isListed(c)).length
+    const yes =
+      held === 0 ||
+      (await confirm({
+        title: `Delete the section “${title}”?`,
+        description: `${held === 1 ? 'The conversation in it goes' : `The ${held} conversations in it go`} back to Channels and Direct messages.`,
+        confirmLabel: 'Delete',
+      }))
+    if (yes) await act(() => model.call('section::remove', { id }))
+  }
   const options = useListOptions()
   const [stays, setStays] = useState<Stays>({ at: null, ids: new Set() })
   const stay = staying(stays, selected, conversations)
   if (stay !== stays) setStays(stay)
   const parts = listed(conversations, sections, options, selected, stay.ids)
   const only = options.show === 'unread'
-  const talkedTo = new Set(
-    conversations
-      .filter((c) => c.kind === 'direct' && c.people.length === 2 && c.last)
-      .flatMap((c) => c.people.map((p) => p.name)),
-  )
-  const rest = people.filter((p) => !p.me && p.active && !talkedTo.has(p.name))
-  const others = !only && people.filter((p) => p.active).length <= SHOW_EVERYBODY ? rest : []
+  const team = people.filter((p) => p.active)
+  const others =
+    !only && team.length <= SHOW_EVERYBODY && !options.folded.includes('directs')
+      ? notWrittenTo(
+          team.filter((p) => !p.me),
+          conversations,
+        )
+      : []
 
   /** From the search to what it found, and up and down the list. */
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     // The menus, and what a chip of the search opens, are drawn elsewhere and have keys of their own.
     if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return
+    if (e.key === 'Escape' && finding) {
+      e.stopPropagation()
+      leaveSearch()
+      return
+    }
     const inSearch = (e.target as Element).closest('[data-chat-search], .tc-nav__search') !== null
     if (e.altKey || e.metaKey || e.ctrlKey || (e.key === 'Enter' && !inSearch)) return
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
@@ -499,16 +574,21 @@ export function Sidebar({
     const head = {
       title: part.title,
       fold: { folded, toggle: () => fold(part.id) },
-      menu: part.own ? <SectionMenu onRename={() => setRenaming(part)} section={part} /> : undefined,
+      menu: part.own ? (
+        <SectionMenu onDelete={() => void removeSection(part)} onRename={() => setRenaming(part)} section={part} />
+      ) : undefined,
     }
-    const rows = rowsOf(part, options.folded, selected).map((c) => (
+    const row = (c: Conversation) => (
       <TalkRow
         conversation={c}
         key={c.id}
         menu={c.member && !outside ? <ConversationMenu on={on(c)} /> : undefined}
         selected={c.id === selected}
       />
-    ))
+    )
+    const rows = rowsOf(part, options.folded, selected)
+      .filter((c) => !others.some((o) => o.conversation?.id === c.id))
+      .map(row)
     if (part.id === 'channels') {
       return (
         <Section
@@ -539,16 +619,18 @@ export function Sidebar({
     return (
       <Section {...head} action={{ label: 'New message', onClick: () => create('direct') }} key={part.id}>
         {rows}
-        {folded
-          ? null
-          : others.map((p) => (
-              <PersonRow
-                key={p.name}
-                onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
-                person={p}
-              />
-            ))}
-        {!folded && people.filter((p) => p.active).length === 1 ? (
+        {others.map(({ person: p, conversation: c }) =>
+          c ? (
+            row(c)
+          ) : (
+            <PersonRow
+              key={p.name}
+              onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
+              person={p}
+            />
+          ),
+        )}
+        {!folded && team.length === 1 ? (
           <Row
             glyph={<UserPlus size={16} />}
             label="Invite your team"
@@ -583,19 +665,21 @@ export function Sidebar({
           <SearchField
             aria-label="Search messages, channels and people"
             data-chat-search=""
-            onChange={(query) => change({ query, open: true })}
+            onChange={(typed) => change({ typed, open: true })}
             onFocus={() => change({ open: true })}
             onKeyDown={(e) => {
+              if (e.key === 'Backspace' && !typed && set) {
+                change({ set: withoutLast(set) })
+                return
+              }
               if (e.key !== 'Escape' || !finding) return
               e.stopPropagation()
-              if (query) change({ query: '' })
-              else {
-                close()
-                e.currentTarget.blur()
-              }
+              // First what is looked for, then the search.
+              if (query) change({ set: '', typed: '' })
+              else leaveSearch()
             }}
             placeholder="Search"
-            value={query}
+            value={typed}
           />
           {finding ? null : <Options />}
         </div>
@@ -610,6 +694,7 @@ export function Sidebar({
       storageKey="chat-client:conversations"
     >
       {dialogs}
+      {dialog}
       {renaming ? (
         <SectionName
           label="Save"

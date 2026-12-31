@@ -2,13 +2,16 @@ import { describe, expect, it, test } from 'vitest'
 import type { Conversation, Filter, Person } from '../src/api'
 import {
   chipLabel,
+  chipsOf,
   goTo,
+  joined,
   looked,
   nothing,
   peopleFor,
   placesFor,
   put,
   remembered,
+  settled,
   snippet,
   standing,
   without,
@@ -119,4 +122,47 @@ test('the last searches are kept once each', () => {
   expect(remembered(['a', 'b', 'c', 'd', 'e'], ' c ')).toEqual(['c', 'a', 'b', 'd', 'e'])
   expect(remembered(['a', 'b', 'c', 'd', 'e'], 'f  g')).toEqual(['f g', 'a', 'b', 'c', 'd'])
   expect(remembered(['a'], '  ')).toEqual(['a'])
+})
+
+describe('a filter that is typed in full leaves the field', () => {
+  const people = [person('ana', 'Ana Souza', { me: true }), person('bia', 'Bia Ramos'), person('bianca', 'Bianca Reis')]
+  const talks = [talk('launch'), talk('launch-2'), talk('hiring')]
+  /** What is a chip and what is in the field, once the worker understood these. */
+  const after = (set: string, typed: string, ...filters: Filter[]) => {
+    const now = settled(set, typed, standing(joined(set, typed), filters), people, talks)
+    return now && [now.set, now.typed]
+  }
+  const of = (text: string, problem: string | null = null) => filter(text, text, 'x', '', problem)
+
+  it('at once when nothing longer can be meant', () => {
+    expect(after('', 'has:file', of('has:file'))).toEqual(['has:file', ''])
+    expect(after('', 'refund has:file', of('has:file'))).toEqual(['has:file', 'refund '])
+    expect(after('from:@bia', 'has:file twice', of('from:@bia'), of('has:file'))).toEqual([
+      'from:@bia has:file',
+      'twice',
+    ])
+    for (const text of ['from:@ana', 'in:#hiring', 'after:7d', 'on:2026-12-01', 'is:saved', 'from:"Ana Souza"']) {
+      expect(after('', text, of(text))).toEqual([text, ''])
+    }
+  })
+
+  it('with a space when it could go on', () => {
+    for (const text of ['from:@bia', 'from:ana', 'in:#launch', 'on:2026-12']) {
+      expect(after('', text, of(text))).toBeNull()
+      expect(after('', `${text} `, of(text))).toEqual([text, ''])
+    }
+  })
+
+  it('not when it means nothing: it can be put right', () => {
+    expect(after('', 'from:@zoe ', of('from:@zoe', 'Nobody is called so.'))).toBeNull()
+    expect(after('has:file', 'refund', of('has:file'))).toBeNull()
+  })
+
+  it('and its chip says what is written until the worker says more', () => {
+    const chips = chipsOf('from:"Bia Ramos" has:file', [of('has:file')])
+    expect(chips.map((f) => [f.is, f.label, f.start, f.end])).toEqual([
+      ['from', 'Bia Ramos', 0, 16],
+      ['has', 'x', 17, 25],
+    ])
+  })
 })

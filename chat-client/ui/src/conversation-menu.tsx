@@ -17,6 +17,7 @@ import { Plus } from '@iii-workers/icons'
 import { type ComponentType, Fragment, type ReactNode, useState } from 'react'
 import type { Conversation } from './api'
 import { type ConversationAction, conversationMenu, type OnConversation } from './conversation-actions'
+import { channelName, isName } from './dialogs'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { levelOf, levels } from './levels'
 import { useChat } from './model'
@@ -36,6 +37,7 @@ export function useConversationMenu(options: { open?: boolean; left?: () => void
   const screen = useScreen()
   const { confirm, dialog } = useConfirm()
   const [around, setAround] = useState<Conversation | null>(null)
+  const [renaming, setRenaming] = useState<Conversation | null>(null)
   const { model } = screen
   return {
     on: (conversation) => ({
@@ -45,6 +47,7 @@ export function useConversationMenu(options: { open?: boolean; left?: () => void
       open: options.open,
       left: options.left ?? (() => {}),
       newSection: () => setAround(conversation),
+      rename: () => setRenaming(conversation),
     }),
     dialogs: (
       <>
@@ -57,6 +60,7 @@ export function useConversationMenu(options: { open?: boolean; left?: () => void
             title="New section"
           />
         ) : null}
+        {renaming ? <RenameChannel conversation={renaming} onClose={() => setRenaming(null)} /> : null}
       </>
     ),
   }
@@ -89,6 +93,41 @@ export function SectionName({
         {(id) => <Input autoComplete="off" autoFocus id={id} maxLength={60} onChange={setName} value={name} />}
       </Field>
       <Foot busy={busy} busyLabel="Saving…" disabled={!name.trim()} error={error} label={label} onCancel={onClose} />
+    </FormDialog>
+  )
+}
+
+function RenameChannel({ conversation: c, onClose }: { conversation: Conversation; onClose: () => void }) {
+  const { model } = useScreen()
+  const [name, setName] = useState(c.title)
+  const { busy, error, submit } = useSubmit(onClose)
+  return (
+    <FormDialog
+      about="For everyone, not only for you."
+      onClose={onClose}
+      onSubmit={submit(() => model.call('conversation::update', { conversation: c.id, name }))}
+      title={`Rename #${c.title}`}
+    >
+      <Field label="Name">
+        {(id) => (
+          <Input
+            autoComplete="off"
+            autoFocus
+            id={id}
+            maxLength={60}
+            onChange={(next) => setName(channelName(next))}
+            value={name}
+          />
+        )}
+      </Field>
+      <Foot
+        busy={busy}
+        busyLabel="Saving…"
+        disabled={!isName(name) || name === c.title}
+        error={error}
+        label="Save"
+        onCancel={onClose}
+      />
     </FormDialog>
   )
 }

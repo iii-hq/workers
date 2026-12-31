@@ -102,6 +102,8 @@ describe('what people write', () => {
   })
   it('says a message in one line', () => {
     expect(plain('**Hi** [there](https://a.dev)\n- `x`\n> y')).toBe('Hi there x y')
+    // What a message that was passed on quotes is a quote in a quote.
+    expect(plain('Look\n\n> > yes\n> > - no\n>\n> then')).toBe('Look yes no then')
     expect(plain('the *second* one, _not_ 2*3*4 nor a_name_of')).toBe('the second one, not 2*3*4 nor a_name_of')
   })
   it('stays fast on a hostile text', () => {

@@ -270,6 +270,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The console puts the menu of a row where its count was. A row without a menu keeps its count under the pointer. */
+[data-iii-ui="chat-client"]
+  .iii-ui-tree:not([data-narrow])
+  button.tc-row:is(:hover, :focus-within)
+  .iii-ui-tree-item__trailing
+  > :not(.iii-ui-tree-item__actions) {
+  position: static;
+  opacity: 1;
+}
 /* While its menu is open a row looks as it did under the pointer. */
 [data-iii-ui="chat-client"] .tc-row[data-highlighted="true"] .iii-ui-tree-item__actions {
   position: static;

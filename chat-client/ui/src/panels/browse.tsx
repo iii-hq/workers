@@ -2,12 +2,13 @@
 
 import { Button, EmptyState, ListItem, SearchField, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
-import { ChevronDown, ChevronRight, Hash, Lock, Plus } from '@iii-workers/icons'
+import { ChevronDown, ChevronRight, Hash, List, Lock, Plus } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Channel } from '../api'
 import { ActButton, Tile, useWhen } from '../bits'
 import { say } from '../say'
 import { useScreen } from '../screen'
+import { wordsOf } from '../telling'
 import { Panel } from './panel'
 
 interface Found {
@@ -59,6 +60,7 @@ export function Browse({ onClose }: { onClose: () => void }) {
         )
       }
       flush
+      icon={<List size={16} />}
       onClose={onClose}
       title="Browse channels"
     >
@@ -128,14 +130,14 @@ export function Browse({ onClose }: { onClose: () => void }) {
 }
 
 function Row({ channel: c }: { channel: Channel }) {
-  const { model, act, openConversation, outside, status } = useScreen()
+  const { model, people, act, openConversation, outside, status } = useScreen()
   const when = useWhen()
   const joins = !c.joined && !c.archived && !outside
   return (
     <li>
       <ListItem
         className="tc-person tc-channel"
-        description={c.topic || 'Nobody has said what this channel is for yet.'}
+        description={wordsOf({ text: c.topic, files: [] }, people) || 'Nobody has said what this channel is for yet.'}
         label={c.name}
         leading={<Tile>{c.kind === 'private' ? <Lock size={16} /> : <Hash size={16} />}</Tile>}
         onClick={() => openConversation(c.id)}

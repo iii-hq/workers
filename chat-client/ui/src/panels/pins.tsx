@@ -6,11 +6,10 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Conversation, Message } from '../api'
 import { Avatar, firstName, Tile, useWhen } from '../bits'
 import { Hit, Hits } from '../hit'
-import { wordsOf } from '../message-actions'
-import { plain } from '../plain'
 import { lastWins } from '../reads'
 import { say } from '../say'
 import { useScreen } from '../screen'
+import { wordsOf } from '../telling'
 
 /** Undefined while they are read. */
 function usePins(conversation: string) {
@@ -42,7 +41,7 @@ export function Pins({ conversation }: { conversation: Conversation }) {
 }
 
 function List({ conversation: c }: { conversation: Conversation }) {
-  const { model, me, status, act, openLink } = useScreen()
+  const { model, me, status, people, act, openLink } = useScreen()
   const when = useWhen()
   const { pins, error, read } = usePins(c.id)
   const canUnpin = c.member && !c.archived && !c.blocked && status.can.pins
@@ -104,7 +103,7 @@ function List({ conversation: c }: { conversation: Conversation }) {
           }
           key={m.id}
           onOpen={() => openLink({ message: m.id })}
-          text={plain(wordsOf(m)) || m.files.map((f) => f.name).join(', ')}
+          text={wordsOf(m, people)}
           who={m.app?.name ?? m.person.display_name}
         />
       ))}

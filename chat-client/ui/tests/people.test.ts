@@ -1,7 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation, Person, Prefs } from '../src/api'
 import { twelveHours } from '../src/clock'
-import { inCommon, keywordsIn, overNight, pausedWords, presence, quietOf, withDay } from '../src/people'
+import {
+  inCommon,
+  isNotes,
+  keywordsIn,
+  overNight,
+  pausedWords,
+  presence,
+  quietOf,
+  untilWords,
+  withDay,
+} from '../src/people'
 
 const person = (display_name: string, more: Partial<Person> = {}): Person => ({
   name: display_name.split(' ')[0].toLowerCase(),
@@ -45,6 +55,21 @@ describe('what is said of people', () => {
     expect(presence({ ...bia, active: false }, true)).toBeNull()
     expect(presence({ ...bia, in_chat: false }, true)).toBeNull()
     expect(presence(undefined, true)).toBeNull()
+  })
+
+  it('until when a status is, when it ends', () => {
+    expect(untilWords('At the dentist', 'midnight')).toBe('At the dentist, until midnight')
+    expect(untilWords('', '15:00')).toBe('Until 15:00')
+    expect(untilWords('At the dentist', null)).toBe('At the dentist')
+  })
+
+  it('the notes to oneself are the conversation with nobody else', () => {
+    const talk = (kind: string, ...people: Person[]) => ({ kind, people }) as unknown as Conversation
+    expect(isNotes(talk('direct', ana))).toBe(true)
+    expect(isNotes(talk('direct', ana, bia))).toBe(false)
+    // A channel that only one person is in is a channel.
+    expect(isNotes(talk('private', ana))).toBe(false)
+    expect(isNotes(undefined)).toBe(false)
   })
 
   it('who takes no notices now, over the field of a direct message', () => {

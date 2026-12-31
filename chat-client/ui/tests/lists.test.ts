@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Section } from '../src/api'
 import { readKept } from '../src/list-options'
-import { isNew, type ListPart, listed, rowsOf, staying } from '../src/lists'
+import { isNew, type ListPart, listed, notWrittenTo, rowsOf, staying } from '../src/lists'
 
 const talk = (title: string, more: Partial<Conversation> = {}) =>
   ({
@@ -63,6 +63,22 @@ describe('the parts of the list', () => {
     const [channels] = listed(talks, [], { ...all, sort: 'name' }, 'c')
     expect(rowsOf(channels, ['channels'], 'c').map((c) => c.title)).toEqual(['b', 'c'])
     expect(rowsOf(channels, [], 'c')).toHaveLength(4)
+  })
+})
+
+describe('people nothing was written to', () => {
+  const people = ['ana', 'bia', 'caio'].map((name) => ({ name, display_name: name }))
+  const [me, bia, caio] = people
+  const names = (all: readonly Conversation[]) =>
+    notWrittenTo([bia, caio], all).map(({ person, conversation }) => `${person.name} ${conversation?.title ?? '-'}`)
+  it('stand there once, with the conversation that was opened', () => {
+    expect(names([])).toEqual(['bia -', 'caio -'])
+    expect(names([direct('Bia', { people: [me, bia], last: null })])).toEqual(['bia Bia', 'caio -'])
+  })
+  it('are not there once something was written, or their conversation has a place of its own', () => {
+    expect(names([direct('Bia', { people: [me, bia] })])).toEqual(['caio -'])
+    expect(names([direct('Bia', { people: [me, bia], last: null, starred: true })])).toEqual(['caio -'])
+    expect(names([direct('All', { people })])).toEqual(['bia -', 'caio -'])
   })
 })
 

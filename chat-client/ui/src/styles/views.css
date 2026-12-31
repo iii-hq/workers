@@ -37,6 +37,13 @@
   text-align: left;
   cursor: pointer;
 }
+/* It cannot be opened: only what is beside it can be used. */
+[data-iii-ui="chat-client"] .tc-hit--acts[data-still]:hover {
+  background: transparent;
+}
+[data-iii-ui="chat-client"] [data-still] .tc-hit__open {
+  cursor: default;
+}
 [data-iii-ui="chat-client"] .tc-hit__acts {
   display: flex;
   flex: none;
@@ -187,6 +194,17 @@
 [data-iii-ui="chat-client"] .tc-filter[data-set] .tc-filter__off {
   width: 20px;
   color: var(--color-ink-faint);
+}
+/* While one types, what Enter opens looks as it does under the pointer: the first place, else the first hit. */
+[data-iii-ui="chat-client"]
+  .tc-nav:has([data-chat-search]:focus)
+  .tc-nav__list:has(.tc-found-tabs)
+  :is(
+    .tc-section > .tc-section__head + .tc-row,
+    .tc-filters + .tc-found-tabs + .tc-hit,
+    .tc-filters + .tc-found-tabs + .tc-found-files > :first-child > .tc-person
+  ) {
+  background: var(--color-surface-hover);
 }
 [data-iii-ui="chat-client"] .tc-found-tabs {
   margin: 8px -8px 6px;
@@ -379,4 +397,24 @@
   top: 0;
   z-index: 2;
   background: var(--color-panel);
+}
+/* A link to what is not in one's chat leads nowhere, and does not look like something to press. */
+[data-iii-ui="chat-client"] .tc-link-chip[data-gone] {
+  padding: 0;
+  background: none;
+  color: var(--color-ink-faint);
+  font-weight: inherit;
+  cursor: default;
+}
+/* Where the keyboard is shows as plainly on what the lists add as on the kit's own rows. */
+[data-iii-ui="chat-client"] .tc-hit__open:focus-visible {
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-hit--acts:has(> .tc-hit__open:focus-visible),
+[data-iii-ui="chat-client"] .tc-filter:focus-visible,
+[data-iii-ui="chat-client"] .tc-filter button:focus-visible,
+[data-iii-ui="chat-client"] :is(.tc-section__head, .tc-hit__acts, .tc-people) button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-ink) 55%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
 }

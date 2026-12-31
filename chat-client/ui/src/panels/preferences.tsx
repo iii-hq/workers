@@ -167,7 +167,8 @@ function Keywords({ words }: { words: readonly string[] }) {
       />
       {wrong}
       <p className="tc-panel__faint tc-small">
-        Told as a mention when somebody writes one of them. Put a comma between two.
+        You get a notice when somebody writes one of them, and find it in Activity. The conversation shows no number for
+        it. Put a comma between two.
       </p>
     </Group>
   )

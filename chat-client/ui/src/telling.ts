@@ -1,6 +1,6 @@
 /** How Activity, Later and the files of a conversation say what they show. The same words in both pages. */
 
-import type { ActivityItem, Conversation, LaterItem, Message, PersonRef } from './api'
+import type { ActivityItem, Conversation, LaterItem, Message, Person, PersonRef } from './api'
 import { calledBy, namedAt } from './names'
 import { plain } from './plain'
 
@@ -31,6 +31,25 @@ export const wordsOf = (m: Pick<Message, 'text' | 'files'>, people: readonly Nam
 /** "#launch", or "direct message" as a place in a row. */
 export const place = (kind: Conversation['kind'] | null, title: string | null) =>
   kind === 'direct' ? 'direct message' : `#${title ?? ''}`
+
+const TOPIC = 'said what this channel is for: '
+
+/**
+ * What somebody changed in a conversation, after their name: "added Ana Souza" is "added you" to Ana. `topic` is what
+ * they wrote there, to be shown as words of theirs.
+ */
+export function changeOf(
+  happened: string,
+  people: readonly Pick<Person, 'display_name' | 'me'>[],
+): { says: string; topic: string } {
+  if (happened.startsWith(TOPIC)) return { says: TOPIC, topic: happened.slice(TOPIC.length) }
+  const me = people.find((p) => p.me)?.display_name
+  const [, what, names] = /^(created #\S+ and added |added |removed )(.+)$/.exec(happened) ?? []
+  // Of two with one name nobody knows which of them it was.
+  if (!names || !me || people.filter((p) => p.display_name === me).length > 1) return { says: happened, topic: '' }
+  const told = names.split(/(, | and )/).map((name) => (name === me ? 'you' : name))
+  return { says: what + told.join(''), topic: '' }
+}
 
 const inPlace = (it: ActivityItem) => (it.conversation_kind === 'direct' ? 'in a direct message' : `in #${it.title}`)
 
@@ -64,7 +83,7 @@ export const GONE = {
 
 /** The words of a row of Later. */
 export const laterWords = (it: LaterItem, people: readonly Named[] = []) =>
-  it.gone ? GONE[it.gone] : it.message ? wordsOf(it.message, people) : (it.text ?? '')
+  it.gone ? GONE[it.gone] : wordsOf(it.message ?? { text: it.text ?? '', files: [] }, people)
 
 /** Where it is from: "#launch", "direct message", "to yourself". */
 export const laterPlace = (it: LaterItem) =>

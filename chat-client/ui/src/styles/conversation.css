@@ -58,6 +58,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The topic takes what the name leaves. */
+[data-iii-ui="chat-client"] button.tc-bar__title:has(+ .tc-bar__topic) {
+  flex: 0 1 auto;
+}
+/* What a channel is for has links, wherever it is told: here, in the details, and in the line of who set it. */
+[data-iii-ui="chat-client"] :is(.tc-bar__topic, .tc-event, .tc-panel__text) a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+[data-iii-ui="chat-client"] .tc-bar > .tc-bar__topic {
+  line-height: 24px;
+  cursor: pointer;
+}
 [data-iii-ui="chat-client"] .tc-bar__topic {
   flex: 1 1 0;
   min-width: 0;
@@ -194,6 +208,12 @@
   min-width: 0;
   height: 28px;
   overflow: hidden;
+}
+/* The row and the bar cut what does not fit, and would cut a ring around: here it stands inside. */
+[data-iii-ui="chat-client"] .tc-marks button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-ink) 55%, transparent);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 [data-iii-ui="chat-client"] .tc-marks__one {
   position: relative;
