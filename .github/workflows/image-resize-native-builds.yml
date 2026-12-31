@@ -5,7 +5,10 @@ name: image-resize native builds
 # Linux x86-64 alone, and the release builds eight targets. This builds the
 # worker for the other seven, on the release's systems and cross-compilers,
 # when what decides the native build changes, so that a target which cannot
-# compile or link it fails the pull request and not the release.
+# compile or link it fails the pull request and not the release. Where the
+# runner can run the target, the image tests go through that system's SIMD and,
+# on Windows, its C runtime: libjpeg-turbo links the static one there, the
+# worker the DLL (LNK4098, a warning).
 on:
   workflow_dispatch:
   pull_request:
@@ -40,13 +43,13 @@ jobs:
         include:
           # The systems of TARGET_RUNNERS in .github/scripts/deployment_targets.py;
           # the glibc targets on the Ubuntu of the release's build container.
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04 }
-          - { target: armv7-unknown-linux-gnueabihf, os: ubuntu-24.04 }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-latest }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, runs: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, runs: true }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, runs: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04, runs: false }
+          - { target: armv7-unknown-linux-gnueabihf, os: ubuntu-24.04, runs: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, runs: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, runs: false }
     defaults:
       run:
         # Windows runners default to pwsh; the hosted images ship bash too.
@@ -100,3 +103,10 @@ jobs:
           SKIP_UI_BUILD: '1'
           BUILD_TARGET: ${{ matrix.target }}
         run: cargo build --locked --release --target "$BUILD_TARGET"
+
+      - name: Run the image tests
+        if: matrix.runs
+        env:
+          SKIP_UI_BUILD: '1'
+          BUILD_TARGET: ${{ matrix.target }}
+        run: cargo test --locked --release --target "$BUILD_TARGET" --lib processing
