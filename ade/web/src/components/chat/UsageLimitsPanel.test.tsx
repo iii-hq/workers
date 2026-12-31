@@ -12,6 +12,7 @@ import {
   setChatCapabilitiesForTests,
 } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import { useSlashEntries } from '@/lib/slash-lists'
 import { UsageLimitsPanel } from './UsageLimitsPanel'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -42,6 +43,27 @@ let listed: () => Promise<unknown>
 const call = vi.fn(async (fn: string) =>
   fn === 'harness::accounts::list' ? listed() : fresh(),
 )
+
+/** The account events, as the page observes them. */
+let changed: (() => void) | null
+const offObserver = vi.fn(() => {
+  changed = null
+})
+const client = {
+  call,
+  browserId: 'tab',
+  on: vi.fn((_fn: string, handler: () => void) => {
+    handlers.push(handler)
+    return () => {}
+  }),
+  observe: vi.fn((_source: string, _target: string) => {
+    changed = handlers[handlers.length - 1]
+    return offObserver
+  }),
+}
+let handlers: (() => void)[]
+const lists = () =>
+  call.mock.calls.filter(([fn]) => fn === 'harness::accounts::list').length
 
 let limits: ReturnType<typeof useUsageLimits>
 let current: string | null
@@ -74,7 +96,9 @@ beforeEach(() => {
     loaded: true,
     accounts: true,
   })
-  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  vi.mocked(getIiiClient).mockResolvedValue(client as never)
+  handlers = []
+  changed = null
   listed = async () => list()
   current = null
   fresh = async () => ({
@@ -289,6 +313,106 @@ describe('usage limits', () => {
     expect(limits.open).not.toBeNull()
   })
 
+  // Prevents: the command missing until a reload, after its agent was away for a
+  // moment or somebody signed in to the first account.
+  it('asks again when a menu opens, while the chat has no accounts', async () => {
+    let openMenu = () => {}
+    function Menu() {
+      openMenu = useSlashEntries({
+        harness: undefined,
+        compact: false,
+        leads: true,
+      }).refresh
+      return null
+    }
+    const page = () =>
+      act(async () =>
+        root.render(
+          <TooltipProvider>
+            <Chat on="acp-codex" />
+            <Menu />
+          </TooltipProvider>,
+        ),
+      )
+    listed = async () => ({ harnesses: [] })
+    await page()
+    expect(limits.open).toBeNull()
+    await act(async () => openMenu())
+    expect(limits.open).toBeNull()
+    expect(client.observe).not.toHaveBeenCalled()
+    listed = async () => list()
+    await act(async () => openMenu())
+    expect(limits.open).not.toBeNull()
+    // Known now: a menu asks nobody any more.
+    const before = lists()
+    await act(async () => openMenu())
+    expect(lists()).toBe(before)
+  })
+
+  // Prevents: an open panel that shows accounts as they were, and one that is
+  // closed and still has tmux look every second.
+  it('follows the accounts while it is open, and only then', async () => {
+    await show('acp-codex')
+    expect(client.observe).not.toHaveBeenCalled()
+    await act(async () => limits.open?.())
+    expect(client.observe).toHaveBeenCalledExactlyOnceWith(
+      'harness::accounts::on-changed',
+      expect.stringMatching(/^iii::console::accounts_changed::\w+::tab$/),
+    )
+    const later = list()
+    later.harnesses[0].accounts.push({ id: 'new', name: 'New', usage: null })
+    listed = async () => later
+    await act(async () => changed?.())
+    expect(accounts()).toHaveLength(3)
+    // Opened again, it is the same panel.
+    await act(async () => limits.open?.())
+    expect(client.observe).toHaveBeenCalledOnce()
+    await act(async () => limits.close())
+    expect(offObserver).toHaveBeenCalledOnce()
+  })
+
+  // Prevents: the last change lost, because the list that was on its way is from
+  // before it; and a reading for each of many.
+  it('reads once more for changes that come during a reading', async () => {
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    let arrive = (_: unknown) => {}
+    listed = () => new Promise((resolve) => (arrive = resolve))
+    const before = lists()
+    await act(async () => changed?.())
+    await act(async () => {
+      changed?.()
+      changed?.()
+    })
+    expect(lists()).toBe(before + 1)
+    const later = list()
+    later.harnesses[0].accounts.push({ id: 'new', name: 'New', usage: null })
+    listed = async () => later
+    await act(async () => arrive(list()))
+    expect(lists()).toBe(before + 2)
+    expect(accounts()).toHaveLength(3)
+  })
+
+  // Prevents: a panel that is gone from under the reader's eyes when the agent's
+  // worker starts anew.
+  it('stays open with its figures while its agent is away', async () => {
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    listed = async () => ({ harnesses: [] })
+    await act(async () => changed?.())
+    expect(accounts()[0]).toContain('100%')
+    fresh = async () => Promise.reject(new Error('timeout'))
+    await act(async () => limits.open?.())
+    expect(accounts()[0]).toContain('100%')
+    expect(host.textContent).toContain('Couldn’t be read just now')
+    // Closed, nothing holds it any more.
+    await act(async () => limits.close())
+    await show('openai')
+    expect(limits.open).toBeNull()
+    await show('acp-codex')
+    expect(limits.open).toBeNull()
+  })
+
   it('asks again when another model is picked that has no accounts either', async () => {
     listed = async () => ({ harnesses: [] })
     await show('openai')
@@ -303,8 +427,6 @@ describe('usage limits', () => {
     listed = async () => Promise.reject(new Error('timeout'))
     await show('acp-codex')
     expect(limits.pending).toBe(true)
-    const lists = () =>
-      call.mock.calls.filter(([fn]) => fn === 'harness::accounts::list').length
     await act(async () => vi.advanceTimersByTimeAsync(20_000))
     const before = lists()
     // The next one waits twice as long.

@@ -120,6 +120,17 @@ onCatalog((response) => {
   })
 })
 
+const menuReaders = new Set<() => void>()
+
+/** Calls `read` each time a menu opens, for what the page adds to it and no
+ *  event tells: somebody is about to look. */
+export function onMenuOpen(read: () => void): () => void {
+  menuReaders.add(read)
+  return () => {
+    menuReaders.delete(read)
+  }
+}
+
 function ofAgent(source: string): boolean {
   return source.startsWith('harness:')
 }
@@ -385,6 +396,7 @@ export function useSlashEntries({
     leads,
   ])
   const refreshAll = useCallback(() => {
+    for (const read of menuReaders) read()
     void refresh(SKILLS, fetchSkillEntries)
     void readCommands(other)
   }, [other])

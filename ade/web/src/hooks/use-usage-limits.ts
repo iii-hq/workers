@@ -1,7 +1,9 @@
 /**
  * `/usage-limits`: which accounts exist is read when a chat needs to know
  * whether the command makes sense for it, and again with the figures each time
- * somebody opens them. Reading costs nothing and starts no agent.
+ * somebody opens them. While it doesn't, a `/` menu that opens asks once more;
+ * an open panel follows `harness::accounts::on-changed`. Reading costs nothing
+ * and starts no agent.
  */
 import {
   useCallback,
@@ -20,11 +22,15 @@ import {
 } from '@/lib/account-limits'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import { onMenuOpen } from '@/lib/slash-lists'
 
 /** After a list that didn't come, while a chat still needs it: each time
  *  twice as long, up to the most. */
 const AGAIN_MS = 20_000
 const AGAIN_MOST_MS = 60_000
+const ACCOUNTS_CHANGED = 'harness::accounts::on-changed'
+/** iii:: keeps its deliveries out of the traces. */
+const CHANGED_FN = 'iii::console::accounts_changed'
 
 /** Null until the harness has said which accounts there are. */
 let families: readonly AccountFamily[] | null = null
@@ -33,10 +39,22 @@ let again: ReturnType<typeof setTimeout> | undefined
 let wait = AGAIN_MS
 let openings = 0
 const listeners = new Set<() => void>()
+/** The families on screen, one entry for each open panel. */
+const onScreen = new Set<{ id: string }>()
 
 function set(next: readonly AccountFamily[] | null): void {
   families = next
   for (const listener of listeners) listener()
+}
+
+/** `next`, and what is on screen of an owner that went away meanwhile: its
+ *  figures stay, with their age. */
+function withOnScreen(next: AccountFamily[]): AccountFamily[] {
+  const shown = new Set([...onScreen].map(({ id }) => id))
+  const gone = (families ?? []).filter(
+    ({ id }) => shown.has(id) && !next.some((family) => family.id === id),
+  )
+  return [...next, ...gone]
 }
 
 function readList(): Promise<void> {
@@ -46,7 +64,7 @@ function readList(): Promise<void> {
     .then(
       (next) => {
         wait = AGAIN_MS
-        set(mergeFamilies(families ?? [], next))
+        set(withOnScreen(mergeFamilies(families ?? [], next)))
       },
       () => {
         if (families || listeners.size === 0) return
@@ -58,6 +76,43 @@ function readList(): Promise<void> {
       reading = null
     })
   return reading
+}
+
+let late = false
+
+/** Reads the list for a change. A reading on its way can be from before it. */
+function readChanged(): void {
+  if (!reading) return void readList()
+  if (late) return
+  late = true
+  void reading.then(() => {
+    late = false
+    return readList()
+  })
+}
+
+/** Follows the accounts while a panel shows `id`. Never longer: tmux looks
+ *  every second while somebody observes them. */
+function follow(id: string): () => void {
+  const panel = { id }
+  onScreen.add(panel)
+  const offs: (() => void)[] = []
+  let over = false
+  void getIiiClient()
+    .then((client) => {
+      if (over) return
+      const fn = `${CHANGED_FN}::${Math.random().toString(36).slice(2, 10)}`
+      offs.push(client.on(fn, readChanged))
+      offs.push(client.observe(ACCOUNTS_CHANGED, `${fn}::${client.browserId}`))
+    })
+    .catch(() => {
+      // No engine: what was read stays, and opening it again reads.
+    })
+  return () => {
+    over = true
+    onScreen.delete(panel)
+    for (const off of offs) off()
+  }
 }
 
 /** The accounts of `id` and their figures, read now. */
@@ -110,10 +165,14 @@ export function useUsageLimits(
   const all = useSyncExternalStore(subscribe, getFamilies, getFamilies)
   const family = asks && all ? familyOf(all, runsOn) : null
   const id = family?.id ?? null
-  // An owner that was away when the list was read may be back.
+  // An owner that was away when the list was read may be back, or somebody has
+  // signed in since. For an agent without accounts that never comes, so nothing
+  // is observed for it: who opens the menu is told.
   const missing = asks && id === null ? runsOn : null
   useEffect(() => {
-    if (missing) void readList()
+    if (!missing) return
+    void readList()
+    return onMenuOpen(() => void readList())
   }, [missing])
   const [state, setState] = useState<{
     id: string
@@ -140,6 +199,8 @@ export function useUsageLimits(
     }
   }, [id])
   const close = useCallback(() => setState(null), [])
+  const openId = state?.id
+  useEffect(() => (openId ? follow(openId) : undefined), [openId])
   const shown = state && family?.id === state.id ? { ...state, family } : null
   return {
     shown,
@@ -154,5 +215,7 @@ export function resetUsageLimitsForTests(): void {
   wait = AGAIN_MS
   clearTimeout(again)
   reading = null
+  late = false
+  onScreen.clear()
   set(null)
 }
