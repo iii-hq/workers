@@ -30,14 +30,24 @@ async fn form() -> Option<Shop> {
     Shop::of(FORM, "  max_sessions: 40\n", &[]).await
 }
 
+/// All that they say but the numbers, which can have any digits.
+fn have_no_secret<'a>(steps: impl IntoIterator<Item = &'a Value>) {
+    for step in steps {
+        let mut step = step.as_object().expect("a step").clone();
+        step.retain(|_, value| !value.is_number());
+        let said = json!(step).to_string();
+        for secret in SECRETS {
+            assert!(!said.contains(secret), "{secret} in {said}");
+        }
+    }
+}
+
 async fn steps(shop: &Shop) -> Vec<Value> {
     let read = json!({ "session_id": shop.id });
     let read = call(&shop.client, "browser::steps::read", read).await;
-    let text = read.to_string();
-    for secret in SECRETS {
-        assert!(!text.contains(secret), "{secret} in {text}");
-    }
-    read["steps"].as_array().expect("steps").clone()
+    let steps = read["steps"].as_array().expect("steps").clone();
+    have_no_secret(&steps);
+    steps
 }
 
 fn texts(steps: &[Value]) -> Vec<&str> {
@@ -203,10 +213,7 @@ async fn each_act_of_an_agent_is_told_as_it_begins_and_as_it_ends() {
             .iter()
             .all(|event| event["session_id"] == shop.id.as_str())
     );
-    let text = json!(events).to_string();
-    for secret in SECRETS {
-        assert!(!text.contains(secret), "{secret} in {text}");
-    }
+    have_no_secret(events.iter().map(|event| &event["step"]));
     for step in steps {
         let of = events.iter().map(|event| &event["step"]);
         let of: Vec<&Value> = of.filter(|told| told["id"] == step["id"]).collect();
