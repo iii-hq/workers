@@ -59,8 +59,12 @@ Checked in this order, for each chat:
 5. **Free** otherwise.
 
 The question is a `held_message` card in the chat that would get the message,
-which the apps already draw. It is never written to the transcript, or the model
-would read the message before the person allows it.
+which the apps already draw. The person reads the message in the transcript, on
+a `harness::ask` call and its result whose `origin` is `{ person_only: true }`.
+No model reads those entries: the harness leaves them out of every read of a
+chat (the context, a compaction, a hand-off to another harness, a side chat), so
+an agent gets the message only when the person delivers it. A message that can't
+be shown there is not asked about, and the sender is told.
 
 - **Deliver** gives the message and lets these two chats write to each other
   from then on, both ways.

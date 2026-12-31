@@ -3,6 +3,7 @@
 //! another, all run by a harness that takes a message in the middle of a turn.
 use super::*;
 use crate::ask_store::{AnswerRequest, AskState, DismissRequest};
+use crate::clients::session::is_person_only;
 use crate::functions::ext_turn::tests::{Stack, request};
 use crate::functions::send;
 
@@ -84,9 +85,16 @@ async fn answer(
     crate::ask_store::answer(&stack.deps, answer).await.unwrap()
 }
 
-/// The last thing written in `chat`: its text and the whole entry.
+/// What was written in `chat` for its agent to read.
+fn agent_reads(stack: &Stack, chat: &str) -> Vec<Value> {
+    let mut entries = stack.appended(chat);
+    entries.retain(|entry| !is_person_only(entry));
+    entries
+}
+
+/// The last thing written in `chat` for its agent: its text and the whole entry.
 fn last(stack: &Stack, chat: &str) -> (String, Value) {
-    let entry = stack.appended(chat).pop().expect("a message");
+    let entry = agent_reads(stack, chat).pop().expect("a message");
     let text = entry["message"]["content"][0]["text"]
         .as_str()
         .unwrap()
@@ -183,7 +191,7 @@ async fn another_project_waits_for_the_person_once() {
     let stack = stack().await;
     works(&stack, "shop", "k1").await;
     works(&stack, "docs", "k2").await;
-    let before = stack.appended("docs").len();
+    let before = agent_reads(&stack, "docs").len();
 
     let told = tell(&stack, "shop", "docs", "The price page moved").await;
     assert_eq!(told.state, State::WaitingForPerson);
@@ -193,10 +201,12 @@ async fn another_project_waits_for_the_person_once() {
     );
 
     assert_eq!(
-        stack.appended("docs").len(),
+        agent_reads(&stack, "docs").len(),
         before,
         "nothing for the model to read"
     );
+    let loaded = stack.deps.session().await.messages("docs", true).await;
+    assert!(!json!(format!("{loaded:?}")).to_string().contains("moved"));
     let open = cards(&stack).await;
     let [card] = open.as_slice() else {
         panic!("one card: {open:?}")
@@ -209,11 +219,25 @@ async fn another_project_waits_for_the_person_once() {
         (&json!(true), &json!("other_project"))
     );
     assert_eq!(held["choices"][0]["label"], "Deliver");
+    // The person reads it in the chat, once, before they answer.
+    let mut shown = stack.appended("docs");
+    shown.retain(is_person_only);
+    let [call, result] = shown.as_slice() else {
+        panic!("a card and its result: {shown:?}")
+    };
+    let call = &call["message"]["content"][0];
+    assert_eq!(
+        (&call["id"], &call["function_id"]),
+        (&json!(card.question_id), &json!("harness::ask"))
+    );
+    assert_eq!(call["arguments"]["held_message"], json!(held));
+    assert_eq!(result["message"]["function_call_id"], card.question_id);
+    assert_eq!(result["message"]["details"]["held_message"], json!(held));
 
     let settled = answer(&stack, card, "Deliver").await;
     assert_eq!(settled.state, AskState::Answered);
     assert_eq!(settled.outcome, Some(crate::ask_store::Outcome::Answered));
-    let texts: Vec<String> = stack.appended("docs")[before..]
+    let texts: Vec<String> = agent_reads(&stack, "docs")[before..]
         .iter()
         .map(|e| e["message"]["content"][0]["text"].to_string())
         .collect();
@@ -249,7 +273,7 @@ async fn a_declined_message_is_told_and_not_sent_again_in_that_turn() {
 
     answer(&stack, &card, "Decline").await;
 
-    assert!(stack.appended("docs").is_empty());
+    assert!(agent_reads(&stack, "docs").is_empty());
     let (text, entry) = last(&stack, "shop");
     assert!(
         text.contains("declined your message to \"Docs site\""),
@@ -293,8 +317,23 @@ async fn a_dismissed_card_takes_its_messages_and_the_next_one_asks_again() {
         .collect();
     assert_eq!(open.len(), 1);
     answer(&stack, &open[0], "Deliver").await;
-    assert_eq!(stack.appended("docs").len(), 1);
+    assert_eq!(agent_reads(&stack, "docs").len(), 1);
     assert!(last(&stack, "docs").0.ends_with("Second"));
+}
+
+// Prevents: a person asked to let through a message they can't read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_can_not_be_shown_is_not_asked_about() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    stack.data.lock().unwrap().fail_append = true;
+
+    let told = tell(&stack, "shop", "docs", "Drop the old table").await;
+
+    assert_eq!(told.state, State::Refused, "{told:?}");
+    assert_eq!(cards(&stack).await[0].state, AskState::Withdrawn);
+    let pair = held::pair(&stack.deps, "docs", "shop").await.unwrap();
+    assert!(pair.waiting.is_empty());
 }
 
 // Prevents: a chat that asks the person using one that never asks to get

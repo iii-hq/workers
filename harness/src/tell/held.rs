@@ -1,21 +1,28 @@
 //! A message that waits for the person: the card in the chat that would get
 //! it, and what their answer does.
 //!
-//! The card is only in the ask store. In the transcript the model would read
-//! the message before the person allows it.
+//! The card stands in the transcript, where the person reads the message; its
+//! entries are [`PERSON_ONLY`], so no model reads it before they allow it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::chat::{Ask, Chat};
 use super::{Caller, Message, State};
-use crate::ask::{AskAbout, AskClass, AskOption, AskQuestion, AskRequest, CardObjects};
+use crate::ask::{
+    AskAbout, AskClass, AskOption, AskQuestion, AskRequest, AskResponse, AskStatus, CardObjects,
+};
 use crate::ask_store::{Entry, WithdrawRequest};
+use crate::clients::session::PERSON_ONLY;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::Marks;
 use crate::state::{state_delete, state_get, state_set};
-use crate::types::message::AgentMessage;
+use crate::types::content::ContentBlock;
+use crate::types::event::StopReason;
+use crate::types::message::{
+    AgentMessage, FunctionResultMessage, FunctionResultRoleTag, empty_assistant,
+};
 
 /// Who takes the answer: matched in [`crate::ask_store`].
 pub const DELIVER_TO: &str = "harness::tell";
@@ -141,25 +148,92 @@ pub(super) async fn hold(
     });
     // Before the card, so that no answer finds nothing to deliver.
     write(deps, &key, &pair).await?;
-    if open.is_none() {
-        let asked = crate::ask_store::accept_card(
-            deps,
-            &to.session_id,
-            &message.id,
-            &question_id,
-            &request,
-            &card,
-            Some(DELIVER_TO.into()),
-        )
-        .await;
-        if let Err(error) = asked {
-            pair.waiting.retain(|w| w.message.id != message.id);
-            write(deps, &key, &pair).await?;
-            return Err(error);
-        }
+    if open.is_none()
+        && let Err(error) = ask(deps, to, &question_id, request, card).await
+    {
+        pair.waiting.retain(|w| w.message.id != message.id);
+        write(deps, &key, &pair).await?;
+        return Err(error);
     }
     let detail = "The person is asked in that chat. The message goes when they say yes; you hear if they decline.";
     Ok((State::WaitingForPerson, Some(detail.into())))
+}
+
+/// Ask the person in the chat that would get the message: the card, and the
+/// two entries that show it there, as a harness worker writes its own.
+async fn ask(
+    deps: &Deps,
+    to: &Chat,
+    question_id: &str,
+    request: AskRequest,
+    card: CardObjects,
+) -> Result<(), HarnessError> {
+    let chat = to.session_id.as_str();
+    let turn_id = question_id;
+    let deliver_to = Some(DELIVER_TO.into());
+    crate::ask_store::accept_card(
+        deps,
+        chat,
+        turn_id,
+        question_id,
+        &request,
+        &card,
+        deliver_to,
+    )
+    .await?;
+    let mut arguments = json!(request);
+    arguments["held_message"] = json!(card.held_message);
+    let shown = AskResponse {
+        status: AskStatus::AwaitingAnswer,
+        question_id: question_id.into(),
+        session_id: chat.into(),
+        turn_id: turn_id.into(),
+        questions: request.questions,
+        about: request.about,
+        expires_in_min: None,
+        on_expiry: request.on_expiry,
+        card,
+    };
+    let function_id = crate::functions::ASK_ID;
+    let mut call = empty_assistant("harness", "");
+    call.stop_reason = StopReason::FunctionCall;
+    call.content = vec![ContentBlock::FunctionCall {
+        id: question_id.into(),
+        function_id: function_id.into(),
+        arguments,
+    }];
+    let result = FunctionResultMessage {
+        role: FunctionResultRoleTag::FunctionResult,
+        function_call_id: question_id.into(),
+        function_id: function_id.into(),
+        content: vec![ContentBlock::text("Waiting for the person's answer.")],
+        details: json!(shown),
+        is_error: false,
+        timestamp: AgentMessage::now_ms(),
+    };
+    let origin = json!({ PERSON_ONLY: true });
+    let entries = [
+        (
+            format!("e_{question_id}_card"),
+            AgentMessage::Assistant(call),
+        ),
+        (
+            format!("e_{question_id}_waits"),
+            AgentMessage::FunctionResult(result),
+        ),
+    ];
+    let session = deps.session().await;
+    for (id, entry) in &entries {
+        let written = session
+            .append(chat, entry, Some(id), None, Some(&origin))
+            .await;
+        if let Err(error) = written {
+            // Nobody says yes to a message they can't read.
+            withdraw(deps, chat, question_id).await;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// The question as the apps draw it (`held_message` v1).

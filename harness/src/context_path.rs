@@ -399,12 +399,7 @@ fn push_page(session_id: &str, page: &Value, out: &mut Vec<LoadedEntry>) {
         .into_iter()
         .flatten()
     {
-        match serde_json::from_value::<LoadedEntry>(item.clone()) {
-            Ok(entry) => out.push(entry),
-            Err(e) => {
-                tracing::warn!(session_id, error = %e, "skipping unparseable session entry")
-            }
-        }
+        out.extend(LoadedEntry::read(session_id, item.clone()));
     }
 }
 
