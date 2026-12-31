@@ -3,8 +3,33 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { callsOf, exists, FakeBrowser, shown, start, subsOf, TABS, tabObserver } from './fake'
 
-/** The RemoteScreen wire of the browser, as design §6.7 writes it. */
+/** The RemoteScreen wire of the browser, as design §6.7 and the live view's contract write it. */
 const WIRE = {
+  stream: {
+    start: {
+      fn: 'browser::stream::start',
+      args: {
+        session_id: '$session',
+        viewer_id: '$viewer',
+        scale: '$scale',
+        lease_ms: 20000,
+        screen_width: '$sw',
+        screen_height: '$sh',
+      },
+      renewMs: 6000,
+    },
+    answer: { fn: 'browser::stream::answer', args: { session_id: '$session', viewer_id: '$viewer', sdp: '$sdp' } },
+    renew: {
+      fn: 'browser::stream::renew',
+      args: { session_id: '$session', viewer_id: '$viewer', scale: '$scale', lease_ms: 20000 },
+    },
+    stop: { fn: 'browser::stream::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+  },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000 },
+    window: 2,
+  },
   frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'browser::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
@@ -16,6 +41,7 @@ const WIRE = {
   resize: {
     fn: 'browser::resize',
     args: {
+      by: 'person',
       session_id: '$session',
       width: '$w',
       height: '$h',
@@ -26,9 +52,34 @@ const WIRE = {
     debounceMs: 180,
     minChangeDp: 4,
   },
+  field: {
+    events: { fn: 'browser::on-field-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
+    edit: {
+      fn: 'browser::field::edit',
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', secret_edits: '$edits' },
+    },
+    step: {
+      fn: 'browser::field::step',
+      args: { by: 'person', session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
+  ask: {
+    events: { fn: 'browser::on-ask-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::ask::get', args: { by: 'person', session_id: '$session' } },
+    answer: {
+      fn: 'browser::ask::answer',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_answer: '$answer' },
+    },
+    file: {
+      fn: 'browser::ask::file',
+      args: { by: 'person', session_id: '$session', ask_id: '$ask', secret_file: '$file' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {
+      by: 'person',
       session_id: '$session',
       action: 'click',
       x: '$x',
@@ -38,6 +89,7 @@ const WIRE = {
       ghost_cursor: false,
     },
     scroll: {
+      by: 'person',
       session_id: '$session',
       action: 'scroll',
       x: '$x',
@@ -46,8 +98,8 @@ const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', key: '$key' },
+    type: { by: 'person', session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { by: 'person', session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 }
 
