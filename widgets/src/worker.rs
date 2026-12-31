@@ -210,6 +210,7 @@ what the person needs to know."
             observes: draft.observes.clone(),
             title: draft.title.clone(),
             text: draft.text.clone(),
+            page: draft.places.contains(&Place::Page),
             modules: false,
         };
         let built = self.compiler.compile(&draft.source, &options).await;

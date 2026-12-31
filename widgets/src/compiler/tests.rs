@@ -71,6 +71,35 @@ fn a_default_export_without_a_name_is_the_component_too() {
     }
 }
 
+/// The blocks of a page are spoken of by their names, and a part of the file that makes them gives those.
+#[test]
+fn a_page_without_the_names_of_its_blocks_is_told() {
+    let warned = |page: bool, body: &str| {
+        let source = format!(
+            "import {{ Column, Text }} from '@iii-dev/native-ui'\nconst Block = (its: {{ testTag: string }}) => \
+             <Text testTag={{its.testTag}}>1</Text>\nexport default function Main() {{ return <Column>{body}</Column> }}\n"
+        );
+        // The file's own component has one already.
+        let source = match body.contains("Block") {
+            true => source,
+            false => source.replace(" testTag={its.testTag}", ""),
+        };
+        let options = Options {
+            page,
+            ..with(&[], &[])
+        };
+        let warnings = build(&source, options).unwrap().warnings;
+        warnings
+            .iter()
+            .filter(|one| one.message.contains("testTag"))
+            .count()
+    };
+    assert_eq!(warned(true, "<Text>1</Text>"), 1);
+    assert_eq!(warned(false, "<Text>1</Text>"), 0);
+    assert_eq!(warned(true, "<Text testTag=\"one\">1</Text>"), 0);
+    assert_eq!(warned(true, "<Block testTag=\"one\" />"), 0);
+}
+
 #[test]
 fn a_title_stays_a_text() {
     let source = format!("{FINE}export default () => <Text>hi</Text>\n");
