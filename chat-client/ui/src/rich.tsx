@@ -3,6 +3,7 @@ import { CodeBlock } from './code'
 import { Custom, useTeamEmoji } from './custom'
 import { LinkChip } from './link-chip'
 import { readLink } from './links'
+import { calledBy } from './names'
 import { type Block, type Inline, inline, type Names, onlyEmoji, parse } from './parse'
 import { useScreen } from './screen'
 
@@ -11,7 +12,7 @@ export function useNames(): Names {
   const emoji = useTeamEmoji()
   return useMemo(
     () => ({
-      people: new Set(people.map((p) => p.name.toLowerCase())),
+      people: calledBy(people),
       channels: new Set(conversations.filter((c) => c.kind !== 'direct').map((c) => c.title.toLowerCase())),
       emoji: new Set(emoji.map((e) => e.name)),
     }),
@@ -69,7 +70,7 @@ function Words({ parts }: { parts: Inline[] }): ReactNode {
           </span>
         )
       case 'person': {
-        const person = people.find((p) => p.name.toLowerCase() === part.name.toLowerCase())
+        const person = people.find((p) => p.name === part.name)
         return (
           <button
             className="tc-mention"
