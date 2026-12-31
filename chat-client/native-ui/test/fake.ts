@@ -36,6 +36,10 @@ export function message(id: string, seq: number, text: string, more: Partial<Mes
     mine: more.person?.name === 'ana',
     at: 1_798_000_000_000 + seq * 1000,
     text,
+    said: text,
+    ask: null,
+    things: [],
+    voice: null,
     thread: null,
     files: [],
     mentions_me: false,
@@ -167,7 +171,7 @@ export function world() {
     max_file_bytes: 1000,
     code_not_kept: false,
     locked: null,
-    can: { pins: true, bookmarks: true, emoji: true, people: true },
+    can: { pins: true, bookmarks: true, emoji: true, people: true, things: false, voice: false, agents: false },
   }
   return {
     status,
