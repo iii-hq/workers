@@ -15,17 +15,15 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { findEmoji } from '../../../ui/src/emoji'
 import { SERVER_SEES } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Moment } from '../api'
+import { EmojiChoice } from '../emoji-sheet'
 import { known, mine, prefs, setPrefs } from '../own'
 import { pickTime, place, usualMoments, WhenChips } from '../when'
 
 const NEVER = "Don't clear"
 /** What they write is as short as others see it. */
 const MOST = 100
-/** As many as fit in a sheet; the others are found by their words. */
-const SHOWN = 36
 
 const SUGGESTIONS = [
   { emoji: '📅', text: 'In a meeting', after: '1 hour' },
@@ -283,36 +281,13 @@ function StatusForm() {
   )
 }
 
-function EmojiForm(props: { onPick: (emoji: string | null) => void }) {
-  const [query, setQuery] = createSignal('')
-  const found = () => findEmoji(query().trim()).slice(0, SHOWN)
-  return (
-    <Column gap={12} padding={[0, 0, 16, 0]}>
-      <Row gap={8} align="center">
-        <TextField
-          testTag="find-emoji"
-          weight={1}
-          clearable
-          leadingIcon="search"
-          autocorrect={false}
-          placeholder="Search emoji"
-          value={query()}
-          onChange={setQuery}
-        />
-        <Button testTag="emoji-back" kind="ghost" onPress={() => props.onPick(null)}>
-          Back
-        </Button>
-      </Row>
-      <Row wrap gap={8}>
-        <For each={found()}>
-          {({ emoji }) => (
-            <Button testTag={`emoji ${emoji}`} onPress={() => props.onPick(emoji)}>
-              {emoji}
-            </Button>
-          )}
-        </For>
-      </Row>
-      <Text visible={found().length === 0} role="small" tone="muted" text={`No emoji for “${query().trim()}”`} />
-    </Column>
-  )
-}
+const EmojiForm = (props: { onPick: (emoji: string | null) => void }) => (
+  <Column>
+    <Row padding={[0, 0, 8, 0]}>
+      <Button testTag="emoji-back" small kind="ghost" icon="chevron-left" onPress={() => props.onPick(null)}>
+        Back
+      </Button>
+    </Row>
+    <EmojiChoice each="emoji" onPick={props.onPick} />
+  </Column>
+)

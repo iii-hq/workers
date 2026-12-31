@@ -31,6 +31,7 @@ import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say } from '../api'
 import { type Attached, allThere, attach, canAttach, filesIn, takeFiles, takeOut } from '../attached'
 import { leave } from '../conversation-actions'
+import { askEmoji, findEmoji, type Known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
 import { isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
@@ -48,6 +49,15 @@ const chip = (c: Choice) => {
   if (c.emoji) return `${c.emoji} ${c.label.replace(/:/g, '')}`
   return c.command ? c.label.split(' ')[0] : c.label
 }
+
+/** Under the name that was begun, for one has several. */
+const emojiChoice = ({ emoji, names }: Known, begun: string): Choice => ({
+  key: emoji,
+  insert: `${emoji} `,
+  label: names.find((name) => name.startsWith(begun)) ?? names[0],
+  hint: '',
+  emoji,
+})
 
 /** A file on its way into the message. */
 function Waiting(props: { of: Attached; onOut: () => void }) {
@@ -161,22 +171,33 @@ export function Composer(props: {
   /* what completes the last word: the field does not say where its caret is */
 
   const word = () => (props.editing && text().startsWith('/') ? null : wordAt(text(), text().length))
-  const choices = createMemo(() =>
-    word()
-      ? choicesFor(
-          {
-            conversation: props.conversation,
-            people: people(),
-            conversations: conversations(),
-            emoji: emoji(),
-            commands: commands(),
-            presence: !!status()?.can.people,
-          },
-          text(),
-          text().length,
-        )
-      : [],
-  )
+  /** The name of an emoji that is being written. */
+  const named = () => {
+    const now = word()
+    return now?.mark === ':' && now.query.length > 1 ? now.query : null
+  }
+  createEffect(() => {
+    if (named()) void askEmoji()
+  })
+  const choices = createMemo(() => {
+    if (!word()) return []
+    const found = choicesFor(
+      {
+        conversation: props.conversation,
+        people: people(),
+        conversations: conversations(),
+        emoji: emoji(),
+        commands: commands(),
+        presence: !!status()?.can.people,
+      },
+      text(),
+      text().length,
+    )
+    const name = named()
+    return name
+      ? [...found.filter((c) => c.team), ...findEmoji(name).map((e) => emojiChoice(e, name))].slice(0, 8)
+      : found
+  })
   const choose = (choice: Choice) => {
     const from = word()?.start
     if (from !== undefined) change(text().slice(0, from) + choice.insert)
