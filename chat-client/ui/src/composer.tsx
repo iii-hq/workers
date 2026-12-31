@@ -5,11 +5,23 @@ import { type Ref, useImperativeHandle, useLayoutEffect, useMemo, useRef, useSta
 import { AlsoToChannel } from './also'
 import type { Conversation, Message, Ran } from './api'
 import { Avatar, useGoes } from './bits'
-import { commandLine, readCommand } from './commands'
+import { beginsCommand, commandLine, readCommand } from './commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from './complete'
 import { leave } from './conversation-actions'
 import { Custom, useTeamEmoji } from './custom'
-import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDraft, useDraft } from './drafts'
+import {
+  addFile,
+  type Draft,
+  getDraft,
+  lengthOf,
+  MAX_TEXT,
+  placeDraft,
+  saveDraft,
+  sendAsFile,
+  sendDraft,
+  setDraft,
+  useDraft,
+} from './drafts'
 import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { useEmoji } from './every-emoji'
@@ -136,14 +148,18 @@ export function Composer({
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }))
 
   const broken = !editing && draft.files.some((f) => f.error)
-  const mayBeCommand = !editing && /^\s*\/[a-z-]*(?:\s|$)/i.test(text)
+  const length = lengthOf(text)
+  const tooLong = length > MAX_TEXT
+  const mayBeCommand = !editing && beginsCommand(text)
   const commands = useCommands(model, conversation.id, mayBeCommand)
   // Before the list is here, the worker says what a line is.
   const line = mayBeCommand && commands ? commandLine(text, commands) : null
   const whole = !line || (line.is === 'known' && line.complete)
-  const ready = editing
-    ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
-    : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
+  const ready = tooLong
+    ? false
+    : editing
+      ? (editing.text.trim() !== '' || editing.message.forward !== null) && !saving
+      : (text.trim() !== '' || draft.files.length > 0) && !broken && !draft.sending && !saving && whole
 
   /** Whoever tells many people at once is asked before. */
   const mayTell = async () => {
@@ -185,8 +201,17 @@ export function Composer({
     if (getDraft(key).text === text) place('', 0)
   }
 
+  const sendFile = async () => {
+    setSaving(true)
+    await act(async () => {
+      if (await sendAsFile(model, key, conversation.id, thread)) onSent?.()
+    })
+    setSaving(false)
+    field.current?.focus()
+  }
+
   const send = async (asText = false) => {
-    if (!ready && !asText) return
+    if (!ready && (!asText || tooLong)) return
     if (editing) {
       const { message, text } = editing
       if (text.trim() !== message.text.trim()) {
@@ -280,7 +305,19 @@ export function Composer({
       {dialog}
       <Paused conversation={conversation} />
       {editing ? null : <GoesOut conversation={conversation.id} thread={thread} />}
-      {answer || line?.is === 'none' ? (
+      {tooLong ? (
+        <p className="tc-line" role="status">
+          <CircleAlert size={16} />
+          <span>
+            {length.toLocaleString()} characters. A message has up to {MAX_TEXT.toLocaleString()}.
+          </span>
+          {editing ? null : (
+            <button className="tc-link" disabled={saving} onClick={() => void sendFile()} type="button">
+              {saving ? 'Sending…' : 'Send as a file'}
+            </button>
+          )}
+        </p>
+      ) : answer || line?.is === 'none' ? (
         <p className="tc-line" role="status">
           {answer && !answer.wrong ? <Check size={16} /> : <CircleAlert size={16} />}
           <span>{answer?.words ?? (line?.is === 'none' ? line.why : '')}</span>
@@ -395,7 +432,7 @@ export function Composer({
               setCaret(at)
               setChosen(0)
               setHidden(null)
-              if (!editing && e.target.value.trim()) model.typing(conversation.id, thread)
+              if (!editing && value.trim() && !beginsCommand(value)) model.typing(conversation.id, thread)
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return

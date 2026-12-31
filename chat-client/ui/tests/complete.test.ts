@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Command, Conversation, Person, TeamEmoji } from '../src/api'
-import { begin, commandLine, commandsFor, readCommand } from '../src/commands'
+import { begin, beginsCommand, commandLine, commandsFor, readCommand } from '../src/commands'
 import { type Around, asksBefore, choicesFor, tells, told, wordAt } from '../src/complete'
 
 const person = (name: string, display_name: string, more: Partial<Person> = {}) =>
@@ -165,4 +165,9 @@ describe('a word that tells many', () => {
   it('counts who is on the team still, and not oneself', () => {
     expect(told(launch, people, false)).toBe(2)
   })
+})
+
+it('nobody is told that a command is written', () => {
+  for (const text of ['/', '/re', '/remind me at 10', ' /mute']) expect(beginsCommand(text)).toBe(true)
+  for (const text of ['/usr/bin is full', 'see /remind', 'hi']) expect(beginsCommand(text)).toBe(false)
 })

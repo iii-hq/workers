@@ -206,6 +206,29 @@ export function addFile(
   )
 }
 
+/** A message has up to so many letters; the worker refuses more. */
+export const MAX_TEXT = 12_000
+/** As the worker counts them: an emoji is one, not two. */
+export const lengthOf = (text: string) => (text.length > MAX_TEXT ? [...text.trim()].length : text.length)
+
+/** For a text that is too long for a message: it goes as a file, and stays in the field until that is uploaded. */
+export async function sendAsFile(
+  model: ChatModel,
+  key: string,
+  conversation: string,
+  thread: string | undefined,
+): Promise<boolean> {
+  const { text } = getDraft(key)
+  const file = new File([text], 'message.txt', { type: 'text/plain' })
+  const added = await upload(model, conversation, file, () => {}, new AbortController().signal)
+  // Written on meanwhile: what is there now is another text.
+  if (getDraft(key).text !== text) return false
+  const about = { name: file.name, mime: file.type, size: file.size }
+  const there: Pending = { ...about, key: `text-${Date.now()}`, progress: 1, added, error: null, preview: null }
+  setDraft(key, (d) => ({ ...d, text: '', files: [...d.files, there] }))
+  return sendDraft(model, key, conversation, thread)
+}
+
 /** Sends what is written, now or once its files are there. False when there is nothing that can go. */
 export function sendDraft(model: ChatModel, key: string, conversation: string, thread: string | undefined): boolean {
   placeDraft(key, conversation, thread)
