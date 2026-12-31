@@ -11,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   EmptyState,
+  IconButton,
   ShadcnTextarea,
   Skeleton,
   useConfirm,
@@ -29,7 +30,7 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { DraftItem, Hit as Found, Moment, Place, Scheduled } from '../api'
-import { Avatar, Tile, useWhen } from '../bits'
+import { Avatar, CopyButton, Tile, useWhen } from '../bits'
 import { getDraft, saveDraft, setDraft } from '../drafts'
 import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Hit, Hits, Undone } from '../hit'
@@ -106,6 +107,9 @@ function useGone<T>(idOf: (item: T) => string, order: (a: T, b: T) => number) {
 
 const keyOf = (d: Pick<Place, 'conversation' | 'thread'>) => d.thread ?? d.conversation
 
+/** What the field here has is newer than the row. */
+const wordsOf = (d: DraftItem) => getDraft(keyOf(d)).text || d.text
+
 function Drafts() {
   const { model, act } = useScreen()
   const goTo = useGoTo()
@@ -122,9 +126,7 @@ function Drafts() {
       void saveDraft(keyOf(draft))
     })
   const remove = async (draft: DraftItem) => {
-    // What the field here has is newer than the row.
-    const text = getDraft(keyOf(draft)).text || draft.text
-    gone.add({ ...draft, text })
+    gone.add({ ...draft, text: wordsOf(draft) })
     if (!(await put(draft, ''))) gone.drop(draft)
   }
   if (rows.length === 0) {
@@ -152,21 +154,31 @@ function Drafts() {
         ) : (
           <Hit
             actions={
-              <More>
-                <DropdownMenuItem onSelect={() => goTo(d)}>
-                  <PenLine size={16} /> Edit
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void remove(d)}>
-                  <Trash2 size={16} /> Delete
-                </DropdownMenuItem>
-              </More>
+              d.gone ? (
+                <>
+                  <CopyButton label="Copy" size="xs" text={wordsOf(d)} />
+                  <IconButton label="Delete" onClick={() => void remove(d)} size="xs">
+                    <Trash2 size={16} />
+                  </IconButton>
+                </>
+              ) : (
+                <More>
+                  <DropdownMenuItem onSelect={() => goTo(d)}>
+                    <PenLine size={16} /> Edit
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void remove(d)}>
+                    <Trash2 size={16} /> Delete
+                  </DropdownMenuItem>
+                </More>
+              )
             }
-            foot={when.short(d.at)}
+            at={d.gone ? when.short(d.at) : undefined}
+            foot={d.gone ? 'You are not in this conversation any more' : when.short(d.at)}
             glyph={<PlaceGlyph place={d} />}
             key={keyOf(d)}
-            onOpen={() => goTo(d)}
-            text={plain(d.text)}
+            onOpen={d.gone ? undefined : () => goTo(d)}
+            text={plain(d.gone ? wordsOf(d) : d.text)}
             where={d.thread ? 'in a thread' : undefined}
             who={d.title}
           />

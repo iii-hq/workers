@@ -37,6 +37,13 @@
   text-align: left;
   cursor: pointer;
 }
+/* It cannot be opened: only what is beside it can be used. */
+[data-iii-ui="chat-client"] .tc-hit--acts[data-still]:hover {
+  background: transparent;
+}
+[data-iii-ui="chat-client"] [data-still] .tc-hit__open {
+  cursor: default;
+}
 [data-iii-ui="chat-client"] .tc-hit__acts {
   display: flex;
   flex: none;

@@ -34,7 +34,8 @@ export function Hit({
   fresh?: boolean
   strong?: boolean
   selected?: boolean
-  onOpen: () => void
+  /** Without it there is nothing to open: the row still is one of the keyboard's. */
+  onOpen?: () => void
 }) {
   const inside = (
     <>
@@ -63,8 +64,8 @@ export function Hit({
       </button>
     )
   return (
-    <div {...data} className={`${uiClasses.listItem} tc-hit tc-hit--acts`}>
-      <button className="tc-hit__open" data-hit="" onClick={onOpen} type="button">
+    <div {...data} className={`${uiClasses.listItem} tc-hit tc-hit--acts`} data-still={onOpen ? undefined : ''}>
+      <button aria-disabled={!onOpen || undefined} className="tc-hit__open" data-hit="" onClick={onOpen} type="button">
         {inside}
       </button>
       <span className="tc-hit__acts">{actions}</span>

@@ -29,6 +29,7 @@ import { type Screen, ScreenContext, type Side, WIDE } from './screen'
 import { forgetSearches, useFind } from './search'
 import { JoinByLink, Setup } from './setup'
 import { Sidebar } from './sidebar'
+import { TakenOut, TakenOutOfOpen } from './taken-out'
 import { askedToJoin, hostOf } from './team'
 import { VIEWS } from './views'
 import { usePlace } from './when'
@@ -208,7 +209,21 @@ export function ChatPage({
     setSideState(null)
   }, [place])
   const ready = inside(status) && !(outside && lettingIn) && !recovery && !joining && known !== null
-  const current = conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0]
+  // Somebody took the person out of what is on screen. They are not taken elsewhere: here is where they are told.
+  const out = useChat(model, (s) => s.out.find((c) => c.id === selected))
+  // An open channel can still be read.
+  const lost = out && !conversations.some((c) => c.id === out.id) ? out : undefined
+  useEffect(() => {
+    if (lost) setSideState((now) => (now?.is === 'thread' ? null : now))
+  }, [lost])
+  const shown = useRef(selected)
+  useEffect(() => {
+    if (shown.current && shown.current !== selected) model.toldOut(shown.current)
+    shown.current = selected
+  }, [selected, model])
+  const current = lost
+    ? undefined
+    : (conversations.find((c) => c.id === selected) ?? conversations.find((c) => c.main) ?? conversations[0])
   const currentId = current?.id
   useEffect(() => {
     if (ready && currentId && !model.state.talks[currentId]) void model.open(currentId)
@@ -429,6 +444,9 @@ export function ChatPage({
           variant="warn"
         />
       ) : null}
+      {ready && out && !lost ? (
+        <TakenOutOfOpen conversation={out} model={model} onSeen={() => model.toldOut(out.id)} show={setSide} />
+      ) : null}
       <div className="tc-body" data-narrow={narrow ? '' : undefined} ref={body}>
         {failure ? (
           <StatusPanel
@@ -483,6 +501,11 @@ export function ChatPage({
                   selected={showTalk ? (currentId ?? null) : null}
                   side={panelSide}
                 />
+              ) : null}
+              {showTalk && lost ? (
+                <PageMain>
+                  <TakenOut conversation={lost} onBack={() => setListing(true)} />
+                </PageMain>
               ) : null}
               {showTalk && current ? (
                 <PageMain>

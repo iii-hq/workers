@@ -51,6 +51,11 @@ export class DraftSync {
     this.#places.set(key, { conversation, ...(thread ? { thread } : {}) })
   }
 
+  /** The fields of a conversation and of its threads, as far as something was written in them. */
+  keysOf(conversation: string): string[] {
+    return [...this.#places].flatMap(([key, where]) => (where.conversation === conversation ? [key] : []))
+  }
+
   synced = (key: string): string => this.#synced.get(key) ?? ''
 
   /** What the worker had when the page was closed. */

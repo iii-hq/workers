@@ -499,6 +499,8 @@ export interface Place {
 export interface DraftItem extends Place {
   text: string
   at: number
+  /** The person is not in the conversation any more: it can be copied, not sent. */
+  gone?: boolean
 }
 
 /** A message that waits for its time, or did not go. */

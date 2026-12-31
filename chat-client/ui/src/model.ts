@@ -28,6 +28,7 @@ import type {
 import { inside, inTheList, onlyLooks, touches } from './api'
 import { readingDrafts, saveDrafts, savesDrafts, takeDrafts } from './drafts'
 import { merge, withEvent, withNewer } from './order'
+import { Leaving, takenOut } from './out'
 import { asMessage, drop, keep, later, load, type Outbound } from './outbox'
 import { lastWins, oneAtATime } from './reads'
 import { say } from './say'
@@ -94,6 +95,8 @@ export interface State {
   begun: readonly DraftItem[]
   /** What goes out later: first what did not go, then the next. */
   scheduled: readonly Scheduled[]
+  /** Where somebody took this person out, as it was before. */
+  out: readonly Conversation[]
   /** The emoji that the team added. */
   emoji: readonly TeamEmoji[]
   /** Who writes, by conversation or thread. */
@@ -153,6 +156,7 @@ export class ChatModel {
     mine: [],
     begun: [],
     scheduled: [],
+    out: [],
     emoji: [],
     typing: {},
     recovery: null,
@@ -163,6 +167,7 @@ export class ChatModel {
   #personal = new Set<(keys: readonly string[]) => void>()
   #changed = new Set<(conversation: string) => void>()
   #events = new Set<(event: ChatEvent) => void>()
+  #leaving = new Leaving()
   #stop: (() => void) | null = null
   #typed = new Map<string, number>()
   #focus = 0
@@ -366,6 +371,7 @@ export class ChatModel {
         void this.#readLists()
         break
       case 'messages':
+        this.#leaving.hear(event)
         this.#take(event)
         for (const listener of this.#changed) listener(event.conversation)
         break
@@ -473,6 +479,7 @@ export class ChatModel {
       mine: [],
       begun: [],
       scheduled: [],
+      out: [],
       emoji: [],
       typing: {},
       recovery: null,
@@ -545,10 +552,25 @@ export class ChatModel {
     const turn = this.#turn
     try {
       const found = await read()
-      if (turn === this.#turn) this.#set(found)
+      if (turn === this.#turn) this.#list(found)
     } catch (error) {
       if (turn === this.#turn && errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
     }
+  }
+
+  #list(found: Partial<State>): void {
+    const { conversations: before, out, begun } = this.#state
+    const now = found.conversations
+    this.#set(before && now ? { ...found, out: takenOut(out, before, now, this.#leaving) } : found)
+    // Whether a draft can still be sent changed with it, and nobody says so.
+    const here = new Set(now?.map((c) => c.id))
+    if (now && begun.some((d) => !!d.gone === here.has(d.conversation))) void this.#readDrafts()
+  }
+
+  /** They have seen that they are not in it any more. */
+  toldOut(id: string): void {
+    const { out } = this.#state
+    if (out.some((c) => c.id === id)) this.#set({ out: out.filter((c) => c.id !== id) })
   }
 
   #take(event: Extract<ChatEvent, { type: 'messages' }>): void {
