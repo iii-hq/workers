@@ -145,7 +145,7 @@ export function WorkerMentionPill({
 
   if (!view || !hoverCard) return pill
   return (
-    <MentionHoverCard name={name} id={id}>
+    <MentionHoverCard name={name} id={id} entryId={entryId}>
       {pill}
     </MentionHoverCard>
   )
@@ -155,10 +155,12 @@ export function WorkerMentionPill({
 export function MentionHoverCard({
   name,
   id,
+  entryId,
   children,
 }: {
   name: string
   id: string
+  entryId?: string
   children: ReactElement
 }) {
   return (
