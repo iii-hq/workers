@@ -599,6 +599,20 @@ describe('what a message carries', () => {
     expect(text()).toContain('line 64')
   })
 
+  test('so is long code that was passed on', async () => {
+    const w = world()
+    const code = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join('\n')
+    const from = { conversation: 'general', message: 'x', title: '#general', person: caio, at: 1 }
+    const text = `\`\`\`\n${code}\n\`\`\``
+    w.messages = [message('a', 1, '', { forward: { ...from, note: '', text, can_open: true, deleted: false } })]
+    const { host } = await general(w)
+    const there = () => (host.items('messages')[0] as { passed: { text: string } }).passed.text
+    expect(host.items('messages')[0]).toMatchObject({ fold: 'Show all 30 lines', hasFold: true })
+    expect(there()).not.toContain('line 30')
+    await host.itemPress('messages', 'a', { testTag: 'unfold' })
+    expect(there()).toContain('line 30')
+  })
+
   test('who gave a reaction is told by a long press', async () => {
     const w = world()
     w.messages = [message('a', 1, 'done', { reactions: [{ emoji: '🎉', mine: true, people: [ana, caio] }] })]

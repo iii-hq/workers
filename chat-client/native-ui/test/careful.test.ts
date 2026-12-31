@@ -281,6 +281,17 @@ describe('a half-done edit', () => {
   })
 })
 
+test('of a channel that somebody archives it is told where the words are', async () => {
+  const w = world()
+  const { host, say } = await open(w)
+  await into(host, 'secret')
+  await type(host, 'nearly done')
+  w.conversations = w.conversations.map((c) => (c.id === 'secret' ? { ...c, archived: true } : c))
+  await say({ type: 'lists' })
+  await host.tick(20)
+  expect(host.prop('closed', 'detail')).toBe('It can be read, not written in. What you wrote is in Drafts & sent.')
+})
+
 describe('somebody took the person out', () => {
   test('of the channel that is open: it says so, and what was written stays', async () => {
     const w = world()

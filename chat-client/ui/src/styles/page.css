@@ -99,6 +99,9 @@
 [data-iii-ui="chat-client"] .tc-told > div:first-of-type {
   flex: 1 1 200px;
 }
+[data-iii-ui="chat-client"] .tc-told .tc-kept:not(:first-child) {
+  margin-top: 8px;
+}
 [data-iii-ui="chat-client"] .tc-failure {
   position: absolute;
   top: 52px;

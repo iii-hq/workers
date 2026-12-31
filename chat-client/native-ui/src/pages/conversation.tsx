@@ -29,6 +29,7 @@ import { showPerson } from '../names'
 import { dot } from '../own'
 import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
 import { type Talk, useTalk } from '../talk'
+import { textIn } from '../writing'
 import { Composer } from './composer'
 import { Messages } from './messages'
 import { standing } from './person'
@@ -79,7 +80,11 @@ export function Closed(props: { conversation: Conversation }) {
           testTag="closed"
           variant={c().archived ? 'info' : 'warn'}
           headline={c().archived ? 'This channel is archived' : 'You cannot write here now'}
-          detail={c().archived ? 'It can be read, not written in.' : c().blocked}
+          detail={
+            c().archived
+              ? `It can be read, not written in.${textIn(c().id).trim() ? ' What you wrote is in Drafts & sent.' : ''}`
+              : c().blocked
+          }
         />
       </Show>
     </Column>

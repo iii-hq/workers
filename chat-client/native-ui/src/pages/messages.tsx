@@ -310,8 +310,8 @@ export function Messages(props: {
         images={p.row.images}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
       />
-      <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
       <PassedOn of={p.row.passed} />
+      <Button testTag="unfold" visible={p.row.hasFold} small kind="ghost" text={p.row.fold} onPress={unfold} />
       <Image
         testTag="photo"
         visible={p.row.hasPicture}

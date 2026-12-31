@@ -272,12 +272,12 @@ export const fromOf = ({ title }: Pick<NonNullable<Message['forward']>, 'title'>
   return title.startsWith('#') ? `from ${title}` : 'in a direct message'
 }
 
-const passed = (m: Message, around: Around): Passed => {
+const passed = (m: Message, words: string, around: Around): Passed => {
   const { forward: f } = m
   if (!f || m.deleted) return NOT_PASSED
   const { text, images } = f.deleted
     ? { text: '_The message was deleted_', images: {} }
-    : withPictures(written(markdown(f.text), around), around.team)
+    : withPictures(written(markdown(words), around), around.team)
   return {
     on: true,
     name: f.person.display_name,
@@ -328,7 +328,10 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const who = m.app?.name ?? m.person.display_name
   const does = m.me && !m.deleted
   const words = m.forward?.note ?? m.text
-  const [cut, lines] = around.whole(m.id) || m.deleted ? [words, 0] : folded(words)
+  const short = (text: string): [string, number] => (around.whole(m.id) || m.deleted ? [text, 0] : folded(text))
+  const [cut, own] = short(words)
+  const [cutThere, there] = short(m.forward?.text ?? '')
+  const lines = Math.max(own, there)
   const said = does
     ? `_${literal(who)} ${written(m.text.replace(/\s+/g, ' ').trim(), around)}_`
     : written(markdown(cut), around)
@@ -338,7 +341,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const aspect = picture?.width && picture.height ? Math.min(3, Math.max(0.5, picture.width / picture.height)) : 1.5
   const answered = !inside && m.replies?.count ? m.replies : null
   const pinned = m.pinned && !m.deleted ? `Pinned by ${name(m.pinned, around.me)}` : ''
-  const there = also(m, around)
+  const beside = also(m, around)
   const status = m.app ? '' : around.status(m.person.name)
   return {
     key: m.id,
@@ -358,15 +361,15 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasRemind: m.reminder !== null,
     pinned,
     hasPinned: pinned !== '',
-    also: there,
-    hasAlso: there !== '',
+    also: beside,
+    hasAlso: beside !== '',
     me: does,
     isEvent: !!m.happened,
     hasMenu: !m.happened && !m.deleted,
     line: '',
     hasLine: false,
     lineTone: 'muted',
-    passed: passed(m, around),
+    passed: passed(m, cutThere, around),
     card0: card(0),
     card1: card(1),
     card2: card(2),
