@@ -21,7 +21,7 @@ pub struct FindInput {
     pub case_sensitive: Option<bool>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct FindOutput {
     pub ok: bool,
     /// Number of matches in the visible text of the page.

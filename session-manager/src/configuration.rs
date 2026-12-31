@@ -539,7 +539,7 @@ async fn call_configuration_with_retry(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../crates/config-client/tests/support/is_not_found_cases.rs"
@@ -590,7 +590,7 @@ mod tests {
     /// Build an `AppState` over an fs runtime rooted at `data_dir`. The engine
     /// handle never connects (no live engine in unit tests); these tests only
     /// exercise the build/swap mechanics, not delivery.
-    fn fs_state(data_dir: &std::path::Path) -> AppState {
+    pub(crate) fn fs_state(data_dir: &std::path::Path) -> AppState {
         let iii = Arc::new(iii_sdk::register_worker(
             TEST_URL,
             iii_sdk::InitOptions::default(),
@@ -606,7 +606,7 @@ mod tests {
         AppState::new(runtime, ctx)
     }
 
-    fn fs_config(data_dir: &std::path::Path) -> WorkerConfig {
+    pub(crate) fn fs_config(data_dir: &std::path::Path) -> WorkerConfig {
         WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: data_dir.display().to_string(),
