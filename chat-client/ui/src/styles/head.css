@@ -83,6 +83,11 @@
   line-height: 16px;
   text-overflow: ellipsis;
 }
+[data-iii-ui="chat-client"] .tc-head__sub > svg {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: top;
+}
 [data-iii-ui="chat-client"] .tc-head__open {
   padding: 0;
   border: 0;
