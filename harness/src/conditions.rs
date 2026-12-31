@@ -136,15 +136,15 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             ));
         }
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-        let raw = deps
-            .iii
-            .call(iii_sdk::protocol::CallRequest {
-                function_id: condition.function_id.clone(),
-                payload,
-                action: None,
-                timeout_ms: Some(timeout_ms),
-            })
-            .await;
+        let request: iii_sdk::protocol::CallRequestWithMetadata = iii_sdk::protocol::CallRequest {
+            function_id: condition.function_id.clone(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        }
+        .into();
+        let stamp = crate::clients::engine::check_stamp(&binding.owner.session_id);
+        let raw = deps.iii.call(request.metadata(stamp)).await;
 
         let decision = match raw {
             Ok(v) => parse_decision(&v),
