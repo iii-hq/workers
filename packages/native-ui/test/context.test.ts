@@ -235,6 +235,12 @@ describe('what it may do', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   }
+  /** What the build says against it. A host that came all the same is too large to print. */
+  const refusal = (made: ReturnType<typeof twins>) =>
+    made.then(
+      () => 'it was built',
+      (e: Error) => e.message,
+    )
   const video = (fn: string, tag: string) =>
     `<Video testTag="${tag}" src={{ fn: '${fn}' }} label="It" poster="${poster}" />`
   const put = [{ fn: 'demo::put', input: {}, output: {}, state: 'done' as const }]
@@ -246,7 +252,7 @@ describe('what it may do', () => {
     await h.mountMessage('a', put)
     expect(h.violations).toEqual([])
     // The build mounts a widget once, so it says so there already.
-    await expect(twins(image('demo::bytes'), image('demo::bytes'))).rejects.toThrow(
+    expect(await refusal(twins(image('demo::bytes'), image('demo::bytes')))).toMatch(
       /Image \d+ of the widget "a" of the Context shows a file of demo::bytes/,
     )
     const other = await twins(image('demo::cover'), image('demo::cover'))
@@ -272,7 +278,7 @@ describe('what it may do', () => {
   })
 
   it('has no RemoteScreen, whatever it declares', async () => {
-    await expect(twins(`<RemoteScreen session="s" wire={{}} />`, `<Column />`)).rejects.toThrow(
+    expect(await refusal(twins(`<RemoteScreen session="s" wire={{}} />`, `<Column />`))).toMatch(
       /RemoteScreen \d+ is in the widget "a" of the Context: it is in none/,
     )
   })
