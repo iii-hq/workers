@@ -588,6 +588,80 @@ async fn the_yes_to_live_words_goes_away_with_what_it_was_given_to() {
     assert!(!world.live().await, "an old copy");
 }
 
+/// The engine stores the whole record, and a choice brings the one it read.
+#[tokio::test]
+async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left() {
+    let words = json!({ "worker": "words" });
+    let world = World::new(json!({ "dictionary": words })).await;
+    for (minutes, theirs) in [
+        (7, None),
+        (8, Some(json!({ "worker": "others" }))),
+        (9, Some(words.clone())),
+    ] {
+        let mut left = world.kept();
+        left["dictionary"] = words.clone();
+        *world.bus.configuration.lock().unwrap() = left.clone();
+        match &theirs {
+            Some(theirs) => left["dictionary"] = theirs.clone(),
+            None => drop(left.as_object_mut().unwrap().remove("dictionary")),
+        }
+        *world.bus.stored_first.lock().unwrap() = Some(left);
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.unwrap();
+        let kept = world.kept();
+        assert_eq!(kept.get("dictionary"), theirs.as_ref());
+        assert_eq!(kept["unload_after_minutes"], minutes, "and the choice");
+        let live = world.state.cfg.read().await.to_json();
+        assert_eq!(live.get("dictionary"), theirs.as_ref());
+    }
+
+    let refused = async |minutes: u64| {
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.err().unwrap()
+    };
+    // Turned off again, and what they left can't be put back: it is said.
+    let mut left = world.kept();
+    left.as_object_mut().unwrap().remove("dictionary");
+    *world.bus.stored_first.lock().unwrap() = Some(left);
+    *world.bus.then_loses_the_schema.lock().unwrap() = true;
+    let why = refused(5).await;
+    assert!(
+        why.contains("the dictionary and the names to listen for as they were before"),
+        "{why}"
+    );
+    // Nothing is stored of one that the engine refuses each time.
+    let (kept, why) = (world.kept(), refused(6).await);
+    assert!(why.contains("could not be saved"), "{why}");
+    assert_eq!(world.kept(), kept);
+}
+
+/// The same for the names: turned off while a choice is on its way, they stay
+/// off, and the choice's own fields of `stt` are kept.
+#[tokio::test]
+async fn names_turned_off_while_a_choice_is_saved_stay_off() {
+    let world = World::new(json!({ "stt": { "listen_for_names": true } })).await;
+    for (minutes, theirs) in [(7, None), (8, Some(json!(false))), (9, Some(json!(true)))] {
+        let mut left = world.kept();
+        left["stt"]["listen_for_names"] = json!(true);
+        *world.bus.configuration.lock().unwrap() = left.clone();
+        match &theirs {
+            Some(theirs) => left["stt"]["listen_for_names"] = theirs.clone(),
+            None => {
+                let stt = left["stt"].as_object_mut().unwrap();
+                stt.remove("listen_for_names");
+            }
+        }
+        *world.bus.stored_first.lock().unwrap() = Some(left);
+        let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
+        choices::set(&world.state, request).await.unwrap();
+        let kept = world.kept();
+        assert_eq!(kept["stt"].get("listen_for_names"), theirs.as_ref());
+        assert_eq!(kept["unload_after_minutes"], minutes, "and the choice");
+        let on = world.state.cfg.read().await.stt.listen_for_names;
+        assert_eq!(on, theirs == Some(json!(true)));
+    }
+}
+
 #[tokio::test]
 async fn the_yes_to_live_words_holds_while_the_service_listens() {
     let world = World::said_yes().await;
@@ -2245,6 +2319,57 @@ async fn the_service_that_failed_is_the_one_that_is_named() {
     }
 }
 
+/// llm-router hands on what a provider says as it is, and a provider may write
+/// the router's own sentence around what the person said.
+#[tokio::test]
+async fn a_name_that_no_provider_has_is_not_repeated() {
+    let said = "router/no_speech_provider: provider \"what I said\" has no such surface";
+    let another = "router/no_speech_provider: provider \"acme\" has no such surface";
+    let acme = json!({ "providers": [{ "id": "acme", "display_name": "Acme" }] });
+    let named = json!({ "model": "elevenlabs::one" });
+    for (router, service) in [
+        (json!({}), None),
+        // Who was asked is in the settings.
+        (named, Some(Service::of("elevenlabs"))),
+    ] {
+        let world = World::new(json!({
+            "stt": { "backend": "router", "router": router },
+            "tts": { "backend": "router", "router": router },
+        }))
+        .await;
+        world.bus.answer("router::provider::list", acme.clone());
+        world
+            .bus
+            .answer("engine::functions::list", json!({ "functions": [] }));
+        let fails = async |why: &str| {
+            world.bus.fail("router::speak", why);
+            world.bus.fail("router::transcribe", why);
+            let [speak, transcribe, _] = with_yes(&world, None).await;
+            [speak.unwrap(), transcribe.unwrap()]
+        };
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+            assert_eq!(problem.service, service);
+        }
+        // One that only the router knows is named as before.
+        for problem in fails(another).await {
+            assert_eq!(problem.service.unwrap().name, "Acme");
+        }
+        // Nor when the list of the providers cannot be read.
+        world.bus.fail("router::provider::list", "router/busy: no");
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+        }
+        // Then the engine knows it too.
+        let functions = json!({ "functions": [{ "function_id": "provider::acme::voices" },
+            { "function_id": "provider::acme::speak" }] });
+        world.bus.answer("engine::functions::list", functions);
+        for problem in fails(another).await {
+            assert_eq!(problem.service, Some(Service::of("acme")));
+        }
+    }
+}
+
 /// A sentence that is tidied has a limit, and the end of its dictation waits
 /// for it.
 #[tokio::test]
@@ -2974,8 +3099,9 @@ async fn a_model_that_takes_long_does_not_hold_the_message() {
             (&json!(REPORT), &json!("timed_out"))
         );
         let took = began.elapsed();
+        // A second, and a timer may be a hair early.
         assert!(
-            took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+            took >= Duration::from_millis(950) && took < Duration::from_secs(4),
             "{slow}: {took:?}"
         );
         // The question that nobody waits for is taken back, and no other.
@@ -3090,6 +3216,40 @@ async fn a_variable_does_not_slip_by_while_the_settings_change() {
         .await
         .unwrap();
     assert_eq!(cfg.tts.summary.instructions, "One sentence.");
+}
+
+/// The settings change twice, and the answer to the first read comes last.
+#[tokio::test]
+async fn a_slow_old_read_does_not_replace_newer_settings() {
+    const GET: &str = "configuration::get";
+    let world = World::new(json!({ "max_sessions": 1 })).await;
+    let reload = || {
+        let (iii, cfg) = (world.state.iii.clone(), world.state.cfg.clone());
+        tokio::spawn(async move { voice::configuration::reload(&iii, &cfg).await.unwrap() })
+    };
+    world.bus.slows(GET, Duration::from_millis(300));
+    let older = reload();
+    soon("the first read", || !world.bus.asked(GET).is_empty()).await;
+    // Its answer is on the way, with the settings of now.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    world.bus.slows(GET, Duration::ZERO);
+    world.wrote(json!({ "max_sessions": 2 })).await;
+    let newer = reload();
+    assert_eq!(older.await.unwrap().max_sessions, 1);
+    assert_eq!(newer.await.unwrap().max_sessions, 2);
+    assert_eq!(world.state.cfg.read().await.max_sessions, 2);
+}
+
+#[tokio::test]
+async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
+    const SET: &str = "configuration::set";
+    let world = World::new(json!({})).await;
+    world.bus.slows(SET, Duration::from_secs(6));
+    let settings = json!({ "max_sessions": 2 });
+    voice::configuration::store(&world.state.iii, settings)
+        .await
+        .unwrap();
+    assert_eq!(world.bus.asked(SET).len(), 1);
 }
 
 /// A thread of the engine's calls has 2 MiB, and a debug build carries a future

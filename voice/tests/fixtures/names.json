@@ -1,0 +1,27 @@
+{
+  "names": ["Tadpole", "Acme Web", "Kestrel API", "Ledgerly", "Zürich Portal", "Kubernetes", "Deploy", "Moss"],
+  "misheard": [
+    { "said": "please look at the build of that pole before noon", "name": "Tadpole" },
+    { "said": "um can you open the acne web project and check the footer", "name": "Acme Web" },
+    { "said": "the kestral a p i returns a five hundred when the token is empty", "name": "Kestrel API" },
+    { "said": "ledger lee needs a new icon in the sidebar", "name": "Ledgerly" },
+    { "said": "move the login page of the zurick portal to the new server", "name": "Zürich Portal" },
+    { "said": "we moved it to cooper netties last week", "name": "Kubernetes" },
+    { "said": "write a short readme for tad pole and link it from the docs", "name": "Tadpole" },
+    { "said": "why does ledgerlee send two mails after a refund", "name": "Ledgerly" }
+  ],
+  "nobody_named_one": [
+    "please look at the login page today",
+    "actually please look at the footer of the start page today",
+    "can you check why the tests are so slow today",
+    "write a mail to the team that the meeting moves to friday",
+    "um the button is too small on my phone make it bigger",
+    "the web page loads twice when i press back",
+    "I need the list of all open invoices from last month",
+    "the ledger of last month has a wrong total",
+    "most of the tests are green now",
+    "please deploy it on friday after lunch",
+    "the portal is down for everybody in the office",
+    "send the report when the numbers are ready and not before"
+  ]
+}

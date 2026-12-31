@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { type JsonObject, patchConfig, readConfig, setPath } from './config'
+import { type JsonObject, dictionarySetting, patchConfig, readConfig, setPath } from './config'
 
 describe('voice configuration identity', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -64,4 +64,12 @@ describe('booleanAt', () => {
     expect(booleanAt({ tts: { chat_controls: 'yes' } }, ['tts', 'chat_controls'], false)).toBe(false)
     expect(booleanAt(undefined, ['stt', 'cleanup', 'enabled'], true)).toBe(true)
   })
+})
+
+it('only saves a plain dictionary worker name and removes the setting when cleared', () => {
+  expect(dictionarySetting('  MyWords ')).toEqual({ worker: 'MyWords' })
+  expect(dictionarySetting('   ')).toBeUndefined()
+  for (const name of ['two words', 'words::list', 'iii-cli:123', 'bad\u0000name']) {
+    expect(dictionarySetting(name)).toBeNull()
+  }
 })

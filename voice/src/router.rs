@@ -29,7 +29,7 @@ use crate::compose::{Added, Project, Standing};
 use crate::config::WorkerConfig;
 use crate::engine::{Segment, Transcript};
 use crate::live;
-use crate::problem::{Fault, Problem, Service, Side};
+use crate::problem::{Fault, Problem, Service, Side, known};
 
 const PROVIDERS: &str = "router::provider::list";
 const TRANSCRIBE_TIMEOUT_MS: u64 = 300_000;
@@ -290,9 +290,10 @@ fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Prob
 
 fn failed(side: Side, service: Service, function_id: &str, error: &Error) -> Problem {
     let text = text_of(error);
-    let code = code_in(&text).unwrap_or("no code");
-    tracing::warn!(function_id, code, "a speech service failed");
-    Problem::service(side, service, fault(&text))
+    // Even a code-shaped token can repeat the recognizer prompt.
+    let problem = Problem::service(side, service, fault(&text));
+    tracing::warn!(function_id, code = %problem.code, "a speech service failed");
+    problem
 }
 
 /// Who a call was for.
@@ -317,14 +318,16 @@ impl<'a> Asked<'a> {
         }
     }
 
-    /// The one that the router took by itself, in its own sentence.
-    fn taken(self, error: &'a str) -> Self {
+    /// The one that the router took by itself, in its own sentence. It hands on
+    /// what a provider says as it is, so the sentence may be a provider's, with
+    /// words of the person in it: only a name that `is_one` counts.
+    fn taken(self, error: &'a str, is_one: impl Fn(&str) -> bool) -> Self {
         let id = error
             .split_once("provider \"")
-            .and_then(|(_, it)| it.split_once('"'));
-        match (id, self) {
-            (Some((id, _)), _) if !id.is_empty() => Self::Provider(id),
-            (_, Self::Provider(id)) => Self::Provider(id),
+            .and_then(|(_, it)| it.split_once('"'))
+            .map(|(id, _)| id);
+        match (id.filter(|id| is_one(id)), self) {
+            (Some(id), _) | (None, Self::Provider(id)) => Self::Provider(id),
             _ => Self::Unknown,
         }
     }
@@ -343,14 +346,16 @@ async fn untaken(
 ) -> Problem {
     let problem = problem_of(side, model, function_id, error);
     let (text, asked) = (text_of(error), Asked::by(model, only));
-    let asked = match code_in(&text) {
-        Some("router/no_speech_provider") => asked.taken(&text),
-        Some("router/no_provider_for_model" | "router/unknown_provider") => asked,
-        _ if problem.code == "worker_missing" => asked,
+    let took = match code_in(&text) {
+        Some("router/no_speech_provider") => Some(text.as_str()),
+        Some("router/no_provider_for_model" | "router/unknown_provider") => None,
+        _ if problem.code == "worker_missing" => None,
         _ => return problem,
     };
-    let why = tokio::time::timeout_at(deadline, nobody(iii, side, asked)).await;
-    why.unwrap_or_else(|_| match asked {
+    let why = tokio::time::timeout_at(deadline, nobody_took(iii, side, asked, took)).await;
+    // Without the engine only the providers that Voice knows by itself count.
+    let by_itself = || took.map_or(asked, |it| asked.taken(it, |id| known(id).is_some()));
+    why.unwrap_or_else(|_| match by_itself() {
         _ if is_not_found(error) => Problem::not_here(side, None, None),
         Asked::Provider(id) => Problem::not_here(side, Some(Service::of(id)), None),
         Asked::Anybody | Asked::Unknown => Problem::nobody(side),
@@ -359,16 +364,29 @@ async fn untaken(
 
 /// Why the router has nobody for `side`.
 pub async fn nobody(iii: &IIIClient, side: Side, asked: Asked<'_>) -> Problem {
+    nobody_took(iii, side, asked, None).await
+}
+
+/// [`nobody`], with what the router says when it `took` somebody by itself.
+async fn nobody_took(iii: &IIIClient, side: Side, asked: Asked<'_>, took: Option<&str>) -> Problem {
     let project = Project::default();
     let (listed, serves, added) = tokio::join!(
         invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS),
         speech_functions(iii),
         project.look(iii),
     );
+    let listed = listed.map(|reply| {
+        serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
+    });
+    let is_one = |id: &str| {
+        known(id).is_some()
+            || serves.iter().any(|(it, _)| it == id)
+            || added.has(&format!("provider-{id}"))
+            || listed.iter().flatten().any(|it| it.id == id)
+    };
+    let asked = took.map_or(asked, |it| asked.taken(it, is_one));
     let listed = match listed {
-        Ok(reply) => {
-            serde_json::from_value(reply).map_or_else(|_| vec![], |it: WireProviders| it.providers)
-        }
+        Ok(listed) => listed,
         Err(e) if is_not_found(&e) => {
             return Problem::not_here(side, None, added.standing("llm-router"));
         }
@@ -436,6 +454,14 @@ fn for_one(mut payload: Value, only: &Option<String>) -> Value {
     payload
 }
 
+/// Without words to listen for the request is the one of before: a service may
+/// charge more for a recording with them.
+fn put_terms(payload: &mut Value, terms: &[String]) {
+    if !terms.is_empty() {
+        payload["terms"] = json!(terms);
+    }
+}
+
 fn non_empty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
@@ -444,6 +470,7 @@ fn non_empty(value: &str) -> Option<&str> {
 /// `router::transcribe_live`, one call a sentence.
 pub struct LiveSpeech {
     iii: Arc<IIIClient>,
+    cfg: Arc<WorkerConfig>,
     model: String,
     only: Option<String>,
     language: Option<String>,
@@ -456,12 +483,13 @@ struct WirePartial {
 }
 
 impl LiveSpeech {
-    pub fn new(iii: Arc<IIIClient>, cfg: &WorkerConfig, language: Option<String>) -> Self {
+    pub fn new(iii: Arc<IIIClient>, cfg: Arc<WorkerConfig>, language: Option<String>) -> Self {
         Self {
             iii,
             model: cfg.stt.router.model.trim().to_string(),
             only: cfg.stt.router.only.clone(),
             language: language.or_else(|| non_empty(&cfg.stt.router.language).map(str::to_string)),
+            cfg,
         }
     }
 }
@@ -475,7 +503,7 @@ impl live::Writer for LiveSpeech {
         const FUNCTION: &str = "router::transcribe_live";
         const CREATE: &str = "engine::channels::create";
         let (iii, model, language) = (self.iii.clone(), self.model.clone(), self.language.clone());
-        let only = self.only.clone();
+        let (only, cfg) = (self.only.clone(), self.cfg.clone());
         Box::pin(async move {
             let pipe = json!({ "buffer_size": null });
             let pipe = call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS).await?;
@@ -484,13 +512,15 @@ impl live::Writer for LiveSpeech {
             let mut partials = InputStream::from_ref(read, &iii)
                 .map_err(|e| e.to_string())?
                 .messages::<WirePartial>();
-            let payload = json!({
+            let terms = crate::names::for_live_words(&cfg, language.as_deref()).await;
+            let mut payload = json!({
                 "model": model,
                 "audio": InputStream::from_stream(sound),
                 "sample_rate": TARGET_SAMPLE_RATE,
                 "partials": pipe["writer"],
                 "language": language,
             });
+            put_terms(&mut payload, &terms);
             let payload = for_one(payload, &only);
             let writing = invoke(&iii, FUNCTION, payload, LIVE_TIMEOUT_MS);
             tokio::pin!(writing);
@@ -538,20 +568,27 @@ pub async fn transcribe_within(
     let language = language
         .and_then(non_empty)
         .or_else(|| non_empty(&cfg.stt.router.language));
+    // The dictionary's words, as hints for providers that take a prompt, and
+    // with the person's names for those that listen for words.
+    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
+    let prompt = dictionary.hints(language);
+    let terms = crate::names::for_request(cfg, &dictionary, language).await;
     let router = &cfg.stt.router;
+    let mut payload = json!({
+        "model": non_empty(&router.model),
+        "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
+        "mime": "audio/wav",
+        "language": language,
+    });
+    if let Some(prompt) = prompt {
+        payload["prompt"] = json!(prompt);
+    }
+    put_terms(&mut payload, &terms);
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let reply = invoke(
         iii,
         "router::transcribe",
-        for_one(
-            json!({
-                "model": non_empty(&router.model),
-                "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
-                "mime": "audio/wav",
-                "language": language,
-            }),
-            &router.only,
-        ),
+        for_one(payload, &router.only),
         timeout_ms,
     )
     .await;
@@ -1056,7 +1093,34 @@ mod tests {
     }
 
     #[test]
-    fn a_service_that_fails_says_why_and_what_to_do_never_what_it_answered() {
+    fn a_request_without_words_to_listen_for_is_the_one_of_before() {
+        let mut payload = json!({ "language": "en" });
+        put_terms(&mut payload, &[]);
+        assert_eq!(payload, json!({ "language": "en" }));
+        put_terms(&mut payload, &["Acme Web".to_owned()]);
+        assert_eq!(payload["terms"], json!(["Acme Web"]));
+    }
+
+    #[test]
+    fn service_errors_keep_known_codes_and_omit_private_text_from_replies_and_logs() {
+        struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let buffer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(buffer.clone()))
+            .finish();
+        // Exercise the shared warning callsite under one scoped subscriber.
+        let _guard = tracing::subscriber::set_default(subscriber);
         for (error, code) in [
             (
                 "provider/not_configured: no api_key in the llm-router entry",
@@ -1102,6 +1166,8 @@ mod tests {
                 "provider/invalid_input: HTTP 422: secret-tail provider/quota_exceeded",
                 "service_failed",
             ),
+            ("provider/private_name", "service_failed"),
+            ("router/private_name", "service_failed"),
             ("secret-tail", "service_failed"),
         ] {
             let problem = problem_of(
@@ -1114,6 +1180,7 @@ mod tests {
             assert_eq!(problem.service, Some(Service::of("elevenlabs")));
             assert!(problem.message.contains("ElevenLabs"), "{problem}");
             assert!(!problem.to_string().contains("secret-tail"), "{problem}");
+            assert!(!problem.to_string().contains("private_name"), "{problem}");
         }
         let unknown = Error::Remote {
             code: "router/unknown_provider".into(),
@@ -1123,6 +1190,11 @@ mod tests {
         let of = |e: &Error| problem_of(Side::Listening, "elevenlabs::scribe_v3", "f", e).code;
         assert_eq!(of(&unknown), "worker_missing");
         assert_eq!(of(&Error::Timeout), "service_failed");
+
+        let output = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("service_failed") && output.contains("offline"));
+        assert!(!output.contains("private_name"));
+        assert!(!output.contains("secret-tail"));
     }
 
     #[test]
@@ -1288,8 +1360,10 @@ mod tests {
             ),
         ] {
             assert_eq!(Asked::by(model, only), asked, "{model}");
-            assert_eq!(asked.taken(named), taken, "{model}");
-            assert_eq!(asked.taken(nameless), untold, "{model}");
+            assert_eq!(asked.taken(named, |id| id == "sarvam"), taken, "{model}");
+            assert_eq!(asked.taken(nameless, |_| true), untold, "{model}");
+            // No provider has that name.
+            assert_eq!(asked.taken(named, |_| false), untold, "{model}");
         }
     }
 

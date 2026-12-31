@@ -12,6 +12,11 @@
   the model, the style and the rules, per kind and per scope. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **Words to listen for.** `router::transcribe` and `router::transcribe_live`
+  take `terms`, names and terms the speaker may say, and pass them on to a
+  provider whose recogniser can listen for them: ElevenLabs, and Sarvam's
+  `saaras:v4`. A provider that can't ignores them. Without `terms` a request
+  goes out as before.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in

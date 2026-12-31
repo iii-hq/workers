@@ -35,13 +35,14 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::speak` accepts `text_format: markdown` (default) to read prose without Markdown markers, hidden link URLs or block code; `plain` preserves literal text. Chat selections use plain because they are already rendered. The character cap applies after conversion. No messages are modified and no remote links are fetched.
 - Every `voice::speak` backend returns `audio_base64` and `mime` to the caller. `host` generates WAV using say/espeak in file-output mode, never server playback. The requesting browser plays/stops its own audio; other clients are unaffected.
 - Dictation sessions idle past `session_idle_secs` are closed by the worker.
+- Leave the choice of `dictionary.worker` to the person in Voice settings. Warn them that it can change dictated text in any app, including terminals, and what a voice call sends to the agent.
 
 ## Functions
 
 - `voice::transcribe` — a WAV file (path or base64) to text with timestamped segments.
 - `voice::dictation::start` — open a session; transcript events go to `output_function_id`. `language` is a BCP-47 tag; `live_words` says whether `partial` events come.
 - `voice::dictation::push` — feed one base64 PCM chunk. `seq` starts at 1 and counts one by one: a chunk after a skipped number waits 250 ms for it. Send one push at a time and nothing is lost: a chunk that arrives behind its place is refused, its sound is lost and the session goes on. When no answer came, send the same chunk again; refused then, it had arrived.
-- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone. `cleanup_problem` says what a person can do when it was not tidied.
+- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone; with `stt.listen_for_names` on, the clean-up's model also sees the person's project names and dictionary words. `cleanup_problem` says what a person can do when it was not tidied.
 - `voice::dictation::list` — open sessions.
 - `voice::cleanup` — the clean-up of a dictation, for a `text` you have. It goes to a chat model that may be paid.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for. `stop` has the last words written; with `discard: true` they are dropped, and their sound goes to nobody.

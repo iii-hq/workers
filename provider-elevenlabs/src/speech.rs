@@ -12,6 +12,7 @@ use base64::Engine as _;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::terms::{TermLimits, fitting};
 use llm_router::speech::SpokenWord;
 use llm_router::types::credential::Credential;
 use llm_router::types::events::ErrorKind;
@@ -88,7 +89,21 @@ pub struct TranscribeRequest {
     /// Accepted for the shared contract; Scribe takes no prompt.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Names and terms Scribe listens for. ElevenLabs charges 20% more for a
+    /// recording with them. At most 100 of at most 50 characters and 5 words
+    /// go out, without `<>{}[]\`; the others are left out.
+    #[serde(default)]
+    pub terms: Vec<String>,
 }
+
+/// Over 100 of them every recording is billed as 20 seconds or more.
+const TERMS: TermLimits = TermLimits {
+    count: 100,
+    chars: 50,
+    words: 5,
+    refused: REFUSED_IN_TERMS,
+};
+pub(crate) const REFUSED_IN_TERMS: &[char] = &['<', '>', '{', '}', '[', ']', '\\'];
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TranscriptSegment {
@@ -578,6 +593,13 @@ pub(crate) async fn resolve(iii: &IIIClient, cache: &ScaffoldCache) -> Result<Re
     })
 }
 
+/// A field for each term, as their own clients send the list.
+fn with_terms(form: reqwest::multipart::Form, terms: &[String]) -> reqwest::multipart::Form {
+    fitting(terms, TERMS)
+        .into_iter()
+        .fold(form, |form, term| form.text("keyterms", term))
+}
+
 async fn write_down(
     http: &reqwest::Client,
     resolved: &Resolved,
@@ -644,6 +666,7 @@ pub async fn transcribe(
     if let Some(language) = language_code(req.language.as_deref()) {
         form = form.text("language_code", language);
     }
+    form = with_terms(form, &req.terms);
     let wire = write_down(http, &resolved, form).await?;
     let duration_secs = wire
         .words
@@ -706,6 +729,31 @@ mod tests {
             credential: "test-key".into(),
             api_url: format!("{host}/v1"),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recording_goes_with_a_field_for_each_term_that_fits() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let resolved = at(move |asked: &Asked| {
+            log.lock().unwrap().push(asked.body.clone());
+            (200, r#"{"text":"Acme web","words":[]}"#.to_string()).into()
+        })
+        .await;
+        let (_bus, iii) = Bus::start(&resolved.api_url, Vec::new()).await;
+        let (http, cache) = (crate::register::http_client(), ScaffoldCache::new());
+        for terms in [
+            serde_json::json!(["Acme web", "one two three four five six", "x[0]"]),
+            serde_json::json!([]),
+        ] {
+            let ask = serde_json::json!({ "audio_base64": "UklGRg==", "terms": terms });
+            let ask = serde_json::from_value(ask).unwrap();
+            transcribe(&iii, &http, &cache, ask).await.unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        let fields = |body: &str| body.matches("name=\"keyterms\"").count();
+        assert_eq!((fields(&seen[0]), fields(&seen[1])), (1, 0), "{seen:?}");
+        assert!(seen[0].contains("\r\n\r\nAcme web\r\n"), "{}", seen[0]);
     }
 
     /// What speaking and writing answer there.

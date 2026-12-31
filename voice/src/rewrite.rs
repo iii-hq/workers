@@ -418,6 +418,39 @@ pub fn compared_words(text: &str) -> Vec<String> {
     with_days(with_points(words(&spoken(text))))
 }
 
+/// Those of `names` that `cleaned` has in the place of something that sounds
+/// like them. Nobody chose them for this dictation, as its `hints` are, so one
+/// that is only added, or stands for another word, was made up by the model.
+pub fn put_right(raw: &str, cleaned: &str, names: &[String]) -> Vec<String> {
+    let (said, kept) = (words(raw), words(cleaned));
+    let (there, was_said) = in_order(&said, &kept);
+    // The words that are in both, as the places of each in the two.
+    let places = |both: &[bool]| (0..both.len()).filter(|at| both[*at]).collect::<Vec<_>>();
+    let same: Vec<(usize, usize)> = places(&there).into_iter().zip(places(&was_said)).collect();
+    // What was said between the two words around `from..to` that are in both.
+    let instead_of = |from: usize, to: usize| {
+        let before = same.iter().rev().find(|(_, at)| *at < from);
+        let after = same.iter().find(|(_, at)| *at >= to);
+        let first = before.map_or(0, |(at, _)| at + 1);
+        said[first..after.map_or(said.len(), |(at, _)| *at)].concat()
+    };
+    let stands = |name: &&String| {
+        let name = words(name);
+        let sound = name.concat();
+        let new: Vec<usize> = (0..(kept.len() + 1).saturating_sub(name.len().max(1)))
+            .filter(|at| kept[*at..].starts_with(&name))
+            .filter(|at| !was_said[*at..at + name.len()].iter().all(|said| *said))
+            .collect();
+        !new.is_empty()
+            && new.iter().all(|at| {
+                let heard = instead_of(*at, at + name.len());
+                // "Web" is only a part of "Acme Web".
+                2 * heard.chars().count() >= sound.chars().count() && alike(&heard, &sound)
+            })
+    };
+    names.iter().filter(stands).cloned().collect()
+}
+
 /// `cleaned` when every difference from `raw` has a reason. `hints` may stand
 /// for words that were misheard.
 pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
@@ -1455,6 +1488,50 @@ mod tests {
 
     fn takes(raw: &str, cleaned: &str) -> bool {
         accept(raw, cleaned, &[]).is_some()
+    }
+
+    #[test]
+    fn a_name_may_stand_for_what_was_misheard_and_is_never_added() {
+        let names = ["Ship It".to_string(), "Tadpole".into(), "Acme Web".into()];
+        let after = |raw: &str, cleaned: &str| {
+            let allowed = put_right(raw, cleaned, &names);
+            accept(raw, cleaned, &allowed).is_some()
+        };
+        let raw = "please look at the build of that pole before noon";
+        assert!(after(
+            raw,
+            "Please look at the build of Tadpole before noon."
+        ));
+        // Nothing went for it.
+        let raw = "please look at the login page today";
+        assert!(!after(
+            raw,
+            "Please ship it and look at the login page today."
+        ));
+        assert!(!after(raw, "Please look at the Acme Web login page today."));
+        // Half a name is no name.
+        let raw = "please look at the build of the axe today";
+        assert!(put_right(raw, "Please look at the build of Acme today.", &names).is_empty());
+        // A word that went for another reason makes no room for a name.
+        assert!(!after(
+            "actually please look at the login page today",
+            "Please look at the Tadpole login page today."
+        ));
+        let deploy = ["Deploy".to_string()];
+        let raw = "please look at the login page today";
+        assert!(put_right(raw, "Please deploy the login page today.", &deploy).is_empty());
+        let raw = "please look at the web login page today";
+        assert!(put_right(raw, "Please look at the Acme Web login page today.", &names).is_empty());
+        // Two words heard as one, and one as two.
+        for (heard, name) in [("acmeweb", "Acme Web"), ("tad pole", "Tadpole")] {
+            let raw = format!("please look at the build of {heard} before noon");
+            let cleaned = format!("Please look at the build of {name} before noon.");
+            assert_eq!(put_right(&raw, &cleaned, &names), [name]);
+        }
+        // What was misheard makes room for one name.
+        let raw = "please look at that pole before noon";
+        let both = "Please look at Tadpole and Acme Web before noon.";
+        assert_eq!(put_right(raw, both, &names), ["Tadpole"]);
     }
 
     #[test]

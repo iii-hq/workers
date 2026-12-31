@@ -3815,7 +3815,7 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
             Ok::<Value, Error>(json!({
                 "model": input["model"],
                 "text": format!("heard {heard} chars of {}", input["mime"].as_str().unwrap_or("?")),
-                "segments": [{ "text": "heard", "start_secs": 0.0, "end_secs": 1.0 }],
+                "segments": [{ "text": format!("for {}", input["terms"]), "start_secs": 0.0, "end_secs": 1.0 }],
                 "language": input["language"],
             }))
         }),
@@ -3893,14 +3893,14 @@ async fn speech_surfaces_forward_to_the_provider_and_stay_out_of_the_chat_list()
     let heard = call(
         &router_iii,
         "router::transcribe",
-        json!({ "model": "listen-1", "audio_base64": "UklGRg==", "language": "en" }),
+        json!({ "model": "listen-1", "audio_base64": "UklGRg==", "language": "en", "terms": ["Acme web"] }),
     )
     .await
     .expect("transcribe");
     assert_eq!(heard["provider"], json!("speech"));
     assert_eq!(heard["model"], json!("listen-1"));
     assert_eq!(heard["text"], json!("heard 8 chars of audio/wav"));
-    assert_eq!(heard["segments"][0]["text"], json!("heard"));
+    assert_eq!(heard["segments"][0]["text"], json!(r#"for ["Acme web"]"#));
     assert_eq!(heard["language"], json!("en"));
 
     // speak by provider alone picks that provider's tts model.
@@ -4198,6 +4198,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
         sample_rate: u32,
         partials: OutputStream,
         language: Option<String>,
+        terms: Vec<String>,
     }
 
     let engine = engine_or_skip!();
@@ -4219,7 +4220,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
             live.partials.close().await?;
             Ok::<Value, Error>(json!({
                 "model": live.model.unwrap_or("own-choice".into()),
-                "text": format!("{heard} at {} in {}", live.sample_rate, live.language.unwrap_or_default()),
+                "text": format!("{heard} at {} in {} for {}", live.sample_rate, live.language.unwrap_or_default(), live.terms.join(", ")),
                 "duration_secs": 0.2,
             }))
         }),
@@ -4249,7 +4250,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
     let mut partials = InputStream::from_ref(read, &caller)
         .expect("a stream")
         .messages::<Value>();
-    let payload = json!({ "model": "hearer-1", "language": "pt-BR",
+    let payload = json!({ "model": "hearer-1", "language": "pt-BR", "terms": ["Acme web"],
         "audio": InputStream::from_stream(said), "partials": pipe["writer"] });
     let live = tokio::spawn({
         let caller = caller.clone();
@@ -4270,7 +4271,7 @@ async fn live_speech_goes_to_its_provider_and_its_text_comes_back_while_it_is_sa
     let reply = live.await.unwrap().expect("the final text");
     assert_eq!(
         reply,
-        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR",
+        json!({ "provider": "hearer", "model": "hearer-1", "text": "4800 at 16000 in pt-BR for Acme web",
             "duration_secs": 0.2 })
     );
 

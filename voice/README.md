@@ -27,6 +27,7 @@ Three surfaces, one worker:
    lands in the composer when you stop, ready to edit before sending. `As I said
    it`, right above the composer, puts the words you said in its place, and
    another click puts it back.
+   Escape throws the recording away.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
@@ -38,8 +39,8 @@ Three surfaces, one worker:
    word, beside the text.
    The model is asked to change nothing else, and its reply is compared with
    what you said, [word by word](#what-the-clean-up-may-change).
-   With the clean-up on, the text and the hints leave for that model; the
-   sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
+   With the clean-up on, the text and the hints leave for that model, and
+   [your names](#names-to-listen-for) if you turned them on; the sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
    An app that has a dictated text already gets the same from
    [`voice::cleanup`](#a-text-you-already-have).
@@ -721,6 +722,137 @@ are shown rather than claiming playback succeeded. Piper loads its model per
 request and returns the completed WAV, so there is a generation delay. The
 configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
 
+## Vocabulary from a dictionary
+
+The dictionary is off by default. In Voice settings, enter a trusted
+worker name under **Dictionary** or set `dictionary: { worker: words }`
+in the Voice configuration. Clear the field or omit `dictionary` to turn
+it off. Replacements can change text typed into any focused app, including
+a terminal. In a voice call they can change what the agent receives
+without an edit step. Recogniser hints can send words to a remote provider.
+A [talk](#talks-a-side-chat-in-real-time) does not use the dictionary: its
+model listens and speaks by itself.
+[`voice::cleanup`](#a-text-you-already-have) does not use it either.
+
+Before rolling back to a Voice version without dictionary support, clear
+the field and save. Remove `dictionary` from any seed file too. Older
+versions reject the key even if the producer has stopped. If the old
+worker already fails to start, restore a compatible configuration or
+run the newer Voice version to clear the field before retrying.
+
+Only the operator should grant or change this trust. Anyone who can write
+the Voice configuration can choose this worker. The repository's
+[`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/iii-permissions.yaml) denies agents the four
+configuration writes when its rules apply. In a deployment with agents,
+use the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md#permission-model) with
+`never: ["configuration::*"]` to keep configuration calls out of agent
+hands even in full mode. This also blocks reads. Keep direct engine access,
+configuration files and other ways to write them outside agent control.
+Voice receives the stored value and cannot tell who wrote it.
+
+The `agreed` list on a transcription request limits which service may
+receive the audio, the dictionary hints and the names. It does not select a
+dictionary.
+
+Voice checks that the configured worker serves `dictionary::list` in the
+same namespace before and after fetching its list. Both checks must return
+the same worker ID. These registry checks rely on the engine controlling
+who can connect and claim the name. They do not authenticate the provider.
+
+The reply is `{entries: [...]}` or a bare array of `{word, replaces?, say?:
+{respell?}, languages?, status?, uses?, added_at?}` (`replaces` and
+`languages` take one string or a list). Voice considers the first 2,048
+rows and keeps at most 4,096 replacement forms across them. Words, forms
+and respellings over 512 bytes are skipped.
+
+- **Hints.** For whole recordings and the second pass of dictated sentences,
+  `openai` sends a `prompt` directly to the configured endpoint. The `router`
+  backend passes it through llm-router. Hints only help when the provider
+  uses them. The ElevenLabs and Sarvam workers ignore the prompt; they can
+  [listen for the words](#names-to-listen-for) instead.
+  Voice still applies replacements to their transcripts.
+  The prompt includes words in the requested language and words with no
+  language. Without a known language, only the latter qualify. Voice picks
+  the most used and most recently added words, each once, up to 50 words
+  and 600 characters. The most important come last because Whisper keeps
+  the end of a long prompt.
+  Streaming `router::transcribe_live` gets no prompt, only the names to
+  listen for. Replacements still
+  apply to its final words.
+- **Replacements.** Each `replaces` form becomes its word in
+  `voice::transcribe`'s text and segments, and in each dictated sentence as
+  it settles, so its `final` event and the `voice::dictation::stop` reply
+  (before the clean-up pass) carry it: whole words, ignoring case, the
+  longest match first, once, from every active entry whatever its language.
+  Matching uses Unicode simple case folding, one character at a time.
+  For a recording, a match across timed segments puts the corrected word
+  in the first segment. Later segments keep their times and can become
+  empty. If the provider gives different words for the recording and its
+  segments, Voice returns a corrected recording as one segment spanning
+  the original intervals. Without a match the provider's text stays intact.
+- **Pronunciation.** `voice::speak` replaces each word that has a
+  `say.respell` with the respelling before synthesis, unless that would
+  take the text past `tts.max_speak_chars`. Entries without a language
+  always qualify. With `language` set, entries matching its primary
+  language also qualify (for example, `de` for `de-CH`).
+
+Only entries whose `status` is `active` (or absent) apply. Voice fetches
+in the background on startup and configuration reload, then on use after
+30 seconds. The cache can serve the previous list until the background
+refresh checks ownership. A reload drops the old list. A request or dictation still
+using the previous configuration loses access to the dictionary. Restart
+dictation to use the new settings. Work already sent cannot be recalled.
+If changed settings can't be read, Voice turns the dictionary off, and the
+[names](#names-to-listen-for) too. They are back once the settings are read: at their next change, or when Voice connects or
+starts again.
+A missing function, failed ownership check or change of worker ID clears
+the old list on refresh. Only the same verified worker can keep its last
+list after a failed call, a malformed reply or a nonempty list with no valid
+rows. The next use after five seconds retries. A valid empty list clears
+it. Voice uses the valid rows of a partial reply and logs rejection
+counts by reason without recording the words. A warning names the worker
+and what is wrong. Identical warnings
+are suppressed until the outcome or counts change.
+A form split across two dictated sentences is not replaced.
+
+Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine`
+with iii 0.28.0 and Node 22 as in CI. The test starts Voice on isolated
+engines. A local test worker serves the dictionary and echoes the text
+sent to the router. It also receives synthetic audio. The test checks
+pronunciation, prompts, transcripts and final events with both the trusted
+worker and another owner.
+No model or speech account is needed.
+
+## Names to listen for
+
+A recogniser writes the name of your project the way it sounds. With **Listen
+for my names** on (`stt.listen_for_names`), Voice sends the names it may hear:
+
+- the names of your projects, from `harness::projects::list`,
+- the words of the [dictionary](#vocabulary-from-a-dictionary), when one is set,
+- the phrases of your skills, from `directory::skills::list`, once iii-directory
+  answers them.
+
+They are up to 100, each once: 25 projects, the dictionary's words, the other
+projects, then the phrases. They go as `terms` with each
+recording and sentence, and with the live words, to `router::transcribe` and
+`router::transcribe_live`. Of the providers here, ElevenLabs and Sarvam's
+`saaras:v4` listen for them. A recogniser that only reads a text as context, as
+Whisper does, never gets project names or phrases: it may write a name that
+nobody said. With a local model or Whisper they help in the clean-up. Its model
+sees the projects and the dictionary's words (up to 40 with the caller's `hints`),
+never the phrases, and may put one only where a misheard word was.
+
+It is off by default, because names leave the machine that did not before, and
+ElevenLabs charges 20 % more for a recording with terms. The lists are read in
+the background once a minute while you dictate; nothing waits for them.
+A voice call listens for them too. `voice::cleanup` and a
+[talk](#talks-a-side-chat-in-real-time) don't get them.
+
+Before going back to a version of Voice without this setting, turn it off in the
+form and save, and take `listen_for_names` out of a seed file: an older one
+refuses the key, also with `false`.
+
 ## Dictation over the bus
 
 A dictation session is a live recognizer stream. The caller names a function
@@ -1043,9 +1175,17 @@ temporary file that is deleted at once.
 What it sends is below, and what the engine's traces keep of it is in
 [What the traces keep](#what-the-traces-keep).
 
+- **Dictionary words** can go to a transcription provider as hints for
+  whole recordings or sentences. With `stt.listen_for_names` on they also go with
+  the live words and to the model of the clean-up. [Replacements](#vocabulary-from-a-dictionary)
+  can change what a voice call sends to the agent.
+- **Names of your projects and phrases of your skills** go to the service that
+  listens, and the names to the model of the clean-up too, only with
+  `stt.listen_for_names` on ([names to listen for](#names-to-listen-for)).
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  `stt.cleanup.model`, through llm-router, with the names and dictionary words
+  above when they are on. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
   sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
@@ -1088,9 +1228,11 @@ endpointing change reloads the recognizer on next use.
 | `models_dir` | `data/voice/models` | Where models live (relative to the project directory). |
 | `unload_after_minutes` | `5` | Minutes without use after which a model leaves [memory](#memory). `0` keeps it. |
 | `added` | empty | What Voice's own page put on the engine (workers, names of keys), so that taking a service out knows what is its to remove. Never a key. |
+| `dictionary.worker` | unset | [Trusted dictionary worker](#vocabulary-from-a-dictionary). Can change dictation and the words sent to an agent in a voice call. |
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
+| `stt.listen_for_names` | `false` | Send project names, dictionary words and skill phrases to a service that [listens for them](#names-to-listen-for), and all but the phrases to the model of the clean-up. ElevenLabs charges 20 % more for it. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |
@@ -1214,7 +1356,8 @@ or the dictation goes as it was said:
   start again ("actually, let me do it"). Besides those, one word for each eight
   said.
 - **What may come:** a word written right, an article or a preposition, a name
-  or term from `hints`, and digits and signs for what you said: "R$ 250", "10%",
+  or term from `hints`, one of [your names](#names-to-listen-for) where a word that
+  sounds like it was, and digits and signs for what you said: "R$ 250", "10%",
   "12:30", "1,5 GB", "23/12". No other new word.
 - **Numbers, amounts, dates and times** are compared with the ones you said,
   with their fraction and their unit: "um vírgula cinco por cento" is "1,5%" and
@@ -1271,12 +1414,14 @@ which the engine keeps on its machine, for 30 days unless `iii-observability`
 says otherwise. This worker never records them, whatever
 `III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
 error names the field it refuses instead of repeating it, and of a speech
-service's error it keeps the status, type, code and field, not the message,
-which may repeat the text. What a speech command prints is left out as soon as a
+service's error it keeps the status and only known diagnostic types, codes
+and field names. Even with the dictionary off, the message and unfamiliar
+codes are omitted because they can repeat the input. What a speech command prints is left out as soon as a
 word of its input is in it; the error then names the setting it ran with
 (`voice`, the model) and the command to run by hand on this machine.
 
-Other workers still record what this one sends them. `voice::doctor` says what
+Other workers can record what this one sends them, including dictionary
+hints in an llm-router transcription prompt and names to listen for. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:
 
 ```json

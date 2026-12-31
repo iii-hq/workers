@@ -39,6 +39,14 @@
           "string",
           "null"
         ]
+      },
+      "terms": {
+        "default": [],
+        "description": "Names and terms Scribe listens for. ElevenLabs charges 20% more for a recording with them. At most 100 of at most 50 characters and 5 words go out, without `<>{}[]\\`; the others are left out.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

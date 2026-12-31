@@ -12,6 +12,7 @@ use futures::{FutureExt, SinkExt, Stream, StreamExt};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InputStream, OutputStream};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::terms::{TermLimits, fitting};
 use llm_router::speech::LIVE_TIMEOUT_MS;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,19 @@ pub struct TranscribeLiveRequest {
     /// Language code; detected when omitted.
     #[serde(default)]
     pub language: Option<String>,
+    /// As in `transcribe`, at most 50 of at most 20 characters.
+    #[serde(default)]
+    pub terms: Vec<String>,
 }
+
+/// Their own clients name these limits, their guide wider ones: the narrower
+/// ones are safe, as one term too long would end the session.
+const TERMS: TermLimits = TermLimits {
+    count: 50,
+    chars: 20,
+    words: 5,
+    refused: crate::speech::REFUSED_IN_TERMS,
+};
 
 #[derive(Debug, Serialize)]
 struct Partial<'a> {
@@ -123,7 +136,11 @@ struct Ask {
     model: &'static str,
     rate: u32,
     language: Option<String>,
+    terms: Vec<String>,
 }
+
+/// Of the terms in an address; servers take one of 8 KB.
+const MOST_TERMS_BYTES: usize = 4096;
 
 impl Ask {
     fn of(model: Option<&str>, rate: Option<u32>, language: Option<&str>) -> Result<Self, Error> {
@@ -147,7 +164,13 @@ impl Ask {
             model: live,
             rate,
             language,
+            terms: Vec::new(),
         })
+    }
+
+    fn listening_for(mut self, terms: &[String]) -> Self {
+        self.terms = fitting(terms, TERMS);
+        self
     }
 
     fn bytes(&self, millis: usize) -> usize {
@@ -165,14 +188,31 @@ impl Ask {
             model,
             rate,
             language,
+            terms,
         } = self;
         let language = language
             .as_ref()
             .map(|code| format!("&language_code={code}"))
             .unwrap_or_default();
+        // One field for each, as their own clients send the list. The first ones
+        // that fit into the address: a letter of some scripts takes nine there.
+        let field = |term: &String| {
+            let url = reqwest::Url::parse_with_params("wss://terms", [("keyterms", term)]);
+            url.ok().and_then(|url| Some(format!("&{}", url.query()?)))
+        };
+        let mut room = MOST_TERMS_BYTES;
+        let terms: String = terms
+            .iter()
+            .filter_map(field)
+            .take_while(|field| {
+                let fits = field.len() <= room;
+                room = room.saturating_sub(field.len());
+                fits
+            })
+            .collect();
         format!(
             "{address}/speech-to-text/realtime?model_id={model}&audio_format=pcm_{rate}\
-             &commit_strategy=manual{language}"
+             &commit_strategy=manual{language}{terms}"
         )
     }
 }
@@ -629,7 +669,8 @@ pub async fn transcribe_live(
             req.model.as_deref(),
             req.sample_rate,
             req.language.as_deref(),
-        )?;
+        )?
+        .listening_for(&req.terms);
         let resolved = resolve(iii, cache).await?;
         let left = || reader.left();
         write_live(&resolved, &ask, req.audio, &so_far, left, LIMITS).await
@@ -1101,6 +1142,7 @@ mod tests {
             "audio": end("sound", "read"),
             "partials": end("words", "write"),
             "language": language,
+            "terms": ["Acme web"],
         }))
         .unwrap();
         req.audio.bind(iii);
@@ -1119,7 +1161,7 @@ mod tests {
                 true => vec![committed("O pedido saiu.")],
             })
         });
-        let (resolved, _) = service(None, says).await;
+        let (resolved, log) = service(None, says).await;
         let sound: Vec<u8> = sound(2.0, 5_000)
             .into_iter()
             .flat_map(Result::unwrap)
@@ -1128,6 +1170,8 @@ mod tests {
         let cache = ScaffoldCache::new();
         let written = call(&bus, &iii, &cache, "pt").await.unwrap();
         assert_eq!(written.text, "O pedido saiu.");
+        let path = log.lock().unwrap().path.clone();
+        assert!(path.ends_with("&keyterms=Acme+web"), "{path}");
         let words = std::mem::take(&mut *bus.words.lock().unwrap());
         assert_eq!(words.last(), Some(&json!({ "text": "O pedido saiu." })));
 
@@ -1568,6 +1612,33 @@ mod tests {
             ask.url("https://api.elevenlabs.io/v1"),
             "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime\
              &audio_format=pcm_48000&commit_strategy=manual"
+        );
+    }
+
+    #[test]
+    fn a_session_listens_for_the_terms_that_fit() {
+        let ask = |terms: &[&str]| {
+            let terms: Vec<String> = terms.iter().map(|term| term.to_string()).collect();
+            let ask = Ask::of(None, None, None).unwrap().listening_for(&terms);
+            ask.url("https://api.elevenlabs.io/v1")
+        };
+        let plain = ask(&[]);
+        assert!(plain.ends_with("&commit_strategy=manual"), "{plain}");
+        assert_eq!(ask(&["a term longer than theirs", "<b>"]), plain);
+        assert_eq!(
+            ask(&["Acme web", "a&b=c"]),
+            format!("{plain}&keyterms=Acme+web&keyterms=a%26b%3Dc")
+        );
+        let many: Vec<String> = (0..50)
+            .map(|i| format!("東京都港区虎ノ門一丁目{i}"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let long = ask(&many);
+        assert!(long.contains("&keyterms="), "{long}");
+        assert!(
+            long.len() <= plain.len() + MOST_TERMS_BYTES,
+            "{}",
+            long.len()
         );
     }
 }

@@ -47,6 +47,14 @@
           "string",
           "null"
         ]
+      },
+      "terms": {
+        "default": [],
+        "description": "Names and terms the speaker may say, the most important first, for a recogniser that can listen for words. They make a word likelier where it was said, and a provider that can't, or takes fewer, leaves them out. Some services charge more for a recording with them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
