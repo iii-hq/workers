@@ -19,29 +19,37 @@ const SHOP: &str = "<!doctype html><title>Cart</title><meta name=viewport conten
 const HURRY: &[(&str, &str)] = &[("BROWSER_TEST_HOLDS_FASTER", "60")];
 
 /// One engine: those who call are told apart by what their calls carry.
-struct Shop {
-    h: Harness,
-    client: IIIClient,
-    id: String,
+pub struct Shop {
+    pub h: Harness,
+    pub client: IIIClient,
+    pub id: String,
 }
 
 /// The agent of a conversation, as the harness makes its calls.
-struct Agent<'a>(&'a Shop, &'static str);
+pub struct Agent<'a>(pub &'a Shop, pub &'static str);
 
 impl Shop {
     async fn with(seed: &str, env: &[(&str, &str)]) -> Option<Self> {
+        Self::of(SHOP, seed, env).await
+    }
+
+    pub async fn of(page: &'static str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
+        Self::at(&serve_html(page), seed, env).await
+    }
+
+    pub async fn at(url: &str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
         let h = boot_with(seed, env).await?;
         let client = connect(&h).await;
-        let id = open(&client, &serve_html(SHOP)).await;
+        let id = open(&client, url).await;
         Some(Self { h, client, id })
     }
 
-    async fn new() -> Option<Self> {
+    pub async fn new() -> Option<Self> {
         Self::with("  max_sessions: 40\n", &[]).await
     }
 
     /// Time goes sixty times as fast: seconds for minutes.
-    async fn in_a_hurry() -> Option<Self> {
+    pub async fn in_a_hurry() -> Option<Self> {
         Self::with(
             "  max_sessions: 40\n",
             &[("BROWSER_TEST_HOLDS_FASTER", "60")],
@@ -50,7 +58,7 @@ impl Shop {
     }
 
     /// The worker stops, as for its update, and comes back.
-    async fn start_again(&mut self) {
+    pub async fn start_again(&mut self) {
         let worker = &mut self.h.worker;
         // SAFETY: plain libc call on the child pid we spawned.
         unsafe { libc::kill(worker.id() as i32, libc::SIGTERM) };
@@ -69,7 +77,7 @@ impl Shop {
     }
 
     /// With the page's own keys.
-    fn on(&self, id: &str, args: Value) -> Value {
+    pub fn on(&self, id: &str, args: Value) -> Value {
         let mut payload = json!({ "session_id": id });
         let args = args.as_object().expect("args").clone();
         payload.as_object_mut().unwrap().extend(args);
@@ -77,18 +85,18 @@ impl Shop {
     }
 
     /// Who says nothing of itself: `iii call` in a shell.
-    async fn shell(&self, function: &str, args: Value) -> Value {
+    pub async fn shell(&self, function: &str, args: Value) -> Value {
         call(&self.client, function, self.on(&self.id, args)).await
     }
 
     /// What a screen of the worker's own calls.
-    async fn person(&self, function: &str, args: Value) -> Value {
+    pub async fn person(&self, function: &str, args: Value) -> Value {
         let mut payload = self.on(&self.id, args);
         payload["by"] = json!("person");
         call(&self.client, function, payload).await
     }
 
-    async fn watch(&self, id: &str, viewer: &str) {
+    pub async fn watch(&self, id: &str, viewer: &str) {
         let start =
             json!({ "session_id": id, "viewer_id": viewer, "lease_ms": 60_000, "scale": 1.0 });
         call(&self.client, "browser::screencast::start", start).await;
@@ -99,19 +107,19 @@ impl Shop {
         call(&self.client, "browser::screencast::stop", stop).await;
     }
 
-    async fn take(&self) {
+    pub async fn take(&self) {
         let taken = self
             .person("browser::sessions::take", json!({ "viewer_id": "phone" }))
             .await;
         assert_eq!(taken["holder"]["kind"], "person", "{taken}");
     }
 
-    async fn give_back(&self) {
+    pub async fn give_back(&self) {
         let given = self.person("browser::sessions::give_back", json!({})).await;
         assert_eq!(given["ok"], true, "{given}");
     }
 
-    async fn row(&self, id: &str) -> Value {
+    pub async fn row(&self, id: &str) -> Value {
         let list = call(&self.client, "browser::sessions::list", json!({})).await;
         let mut rows = list["sessions"].as_array().expect("sessions").iter();
         rows.find(|row| row["session_id"] == id)
@@ -120,7 +128,7 @@ impl Shop {
     }
 
     /// The holder's kind, once it is as wanted.
-    async fn is_held_by(&self, id: &str, kind: Value, within: Duration) {
+    pub async fn is_held_by(&self, id: &str, kind: Value, within: Duration) {
         let start = Instant::now();
         loop {
             let row = self.row(id).await;
@@ -140,7 +148,7 @@ impl Shop {
     }
 
     /// What a function that observers hear of is called with from now on.
-    async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
+    pub async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
         let (heard, events) = tokio::sync::mpsc::unbounded_channel();
         let hears = format!("iii::browser-test::{}", function.replace("::", "-"));
         self.client.register_function(
@@ -164,7 +172,7 @@ impl Shop {
 }
 
 impl Agent<'_> {
-    async fn try_on(&self, id: &str, function: &str, args: Value) -> Result<Value, String> {
+    pub async fn try_on(&self, id: &str, function: &str, args: Value) -> Result<Value, String> {
         let request = CallRequest {
             function_id: function.to_string(),
             payload: self.0.on(id, args),
@@ -176,16 +184,16 @@ impl Agent<'_> {
         called.map_err(|error| error.to_string())
     }
 
-    async fn on(&self, id: &str, function: &str, args: Value) -> Value {
+    pub async fn on(&self, id: &str, function: &str, args: Value) -> Value {
         let called = self.try_on(id, function, args).await;
         called.unwrap_or_else(|error| panic!("{function}: {error}"))
     }
 
-    async fn calls(&self, function: &str, args: Value) -> Value {
+    pub async fn calls(&self, function: &str, args: Value) -> Value {
         self.on(&self.0.id, function, args).await
     }
 
-    async fn clicks(&self, what: &str) -> Value {
+    pub async fn clicks(&self, what: &str) -> Value {
         let elements = self.calls("browser::elements", json!({})).await;
         let mut all = elements["elements"].as_array().expect("elements").iter();
         let found = all.find(|element| element["label"] == what);
@@ -252,7 +260,8 @@ async fn no_agent_acts_in_a_page_that_a_person_has() {
     shop.watch(&shop.id, "phone").await;
     shop.take().await;
     let to_wait = format!(
-        "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{}\"}}`.",
+        "To wait for it, call `browser::handoff` with `{{\"session_id\": \"{}\"}}`, or end your \
+         turn: the conversation gets a message once they are done.",
         shop.id
     );
     for (function, args) in acts() {

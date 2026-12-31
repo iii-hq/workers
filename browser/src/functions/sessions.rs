@@ -65,8 +65,9 @@ pub struct StartInput {
     pub preview: Option<bool>,
     /// The conversation this tab belongs to: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself, and
-    /// that wins. It says whose page this is to whoever watches it, never what
-    /// may be done with it.
+    /// that wins. It says whose page this is to whoever watches it, and which
+    /// conversation hears once a person is done with it, never what may be done
+    /// with it.
     #[serde(default)]
     pub conversation_id: Option<String>,
 }
@@ -124,6 +125,9 @@ pub struct SessionInfo {
     pub last_used_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
+    /// Things that went wrong on the page since it was opened, each counted
+    /// once however often it happened (`browser::wrong::read`); 0 while asleep.
+    pub wrong: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
     /// The conversation the tab was opened for, if any. Not a permission: any

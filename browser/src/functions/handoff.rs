@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use super::{get_session, get_tab, in_page_confirm, no_tab};
 use crate::caller::Caller;
 use crate::field::ask::Went;
-use crate::holder::{Ended, How, Place, words};
+use crate::holder::{Ended, How, Place, Who, words};
 use crate::session::{Session, Sessions, now_ms};
 
 /// The page-global function (`Runtime.addBinding`) the continue control
@@ -270,7 +270,7 @@ fn show_in_page(sessions: &Arc<Sessions>, session: Arc<Session>, id: &str) {
         let id = waiting.handoff_id.as_str();
         tokio::select! {
             () = in_page_confirm(&session, &waiting) => {
-                sessions.confirm_handoff(Some(id), None, true, How::InPage);
+                sessions.confirm_handoff(Some(id), None, None, How::InPage);
             }
             _ = until_it_ends(&sessions, id) => {}
         }
@@ -315,7 +315,7 @@ pub(super) async fn wait_for_person(
         && let Some(ended) = handoff_id.as_ref().and_then(ended_with_tab)
     {
         let over = Some(Over::Ended(ended));
-        return Ok(told(sessions, &req.session_id, handoff_id, over).await);
+        return Ok(told(sessions, &req.session_id, &None, handoff_id, over).await);
     }
     let tab = get_tab(sessions, &req.session_id)?;
     let who = sessions.agent_of(&Caller::of_call(false, None), &tab.id);
@@ -339,14 +339,14 @@ pub(super) async fn wait_for_person(
         }
         waits_for = Some(id);
     } else if waits_for.is_none() && handoff_id.is_some() {
-        return Ok(told(sessions, &tab.id, handoff_id, Some(Over::Unknown)).await);
+        return Ok(told(sessions, &tab.id, &who, handoff_id, Some(Over::Unknown)).await);
     }
     let is_for_page = waits_for.is_none();
     // What it asked for itself comes first.
     let mut id =
         waits_for.or_else(|| sessions.read_holds(|holds| holds.own_request(&tab.id, &who)));
     tab.touch();
-    let waits = id.as_deref().map(|id| sessions.waits_for(id));
+    let waits = sessions.waits_for(&tab.id, &who, id.as_deref());
     let over = {
         let ends = async {
             match id.clone().filter(|_| !is_for_page) {
@@ -363,14 +363,15 @@ pub(super) async fn wait_for_person(
             () = tokio::time::sleep_until(until) => None,
         }
     };
-    drop(waits);
     tab.touch();
     // One that ended at that very moment.
     let ended = || sessions.read_holds(|holds| holds.ended(id.as_deref()?).cloned());
     let over = over.or_else(|| ended().map(Over::Ended));
     let is_free = matches!(over, Some(Over::Free));
-    let mut told = told(sessions, &tab.id, id, over).await;
+    let gave_up = over.is_none();
+    let mut told = told(sessions, &tab.id, &who, id, over).await;
     if told.confirmed {
+        sessions.hears(&tab.id, &who);
         let (person_acted, news) = sessions.news(&tab.id, &who);
         // What else it waited for says so itself.
         if let Some(news) = news.filter(|_| is_free) {
@@ -378,6 +379,14 @@ pub(super) async fn wait_for_person(
             told.person_acted = person_acted.then_some(true);
         }
     }
+    // It has the page neither way, and its turn may end now.
+    if (told.confirmed || gave_up)
+        && let Some(held) = sessions.held(&tab.id)
+    {
+        sessions.stops(&tab.id, &who, &held.id);
+    }
+    // Until here it was to hear by this call.
+    drop(waits);
     Ok(told)
 }
 
@@ -385,6 +394,7 @@ pub(super) async fn wait_for_person(
 async fn told(
     sessions: &Sessions,
     tab: &str,
+    who: &Who,
     handoff_id: Option<String>,
     over: Option<Over>,
 ) -> HandoffOutput {
@@ -429,8 +439,8 @@ async fn told(
         None => {
             let own = |id: &String| sessions.read_holds(|holds| holds.is_open(id));
             let detail = match handoff_id.as_ref().is_some_and(own) {
-                true => words::NOT_DONE_YET.to_string(),
-                false => words::not_back_yet(held.as_ref(), now_ms()),
+                true => words::not_done_yet(who.is_some()),
+                false => words::not_back_yet(held.as_ref(), who.is_some(), now_ms()),
             };
             (false, "timeout", None, detail)
         }

@@ -3,6 +3,8 @@
 //! binary (`CARGO_BIN_EXE_harness`) is unavailable.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use approval_gate::testkit::{BootOpts, call, hook_input, state_get, state_set, with_stack};
 use harness::types::TurnRecord;
@@ -278,6 +280,88 @@ async fn another_worker_cannot_settle_what_the_gate_holds() {
             .await
             .expect("resolve");
             assert_eq!(res["resolved"], json!(true));
+        },
+    )
+    .await;
+}
+
+/// A folder request stored under the key of a call the gate holds: allowing it,
+/// with or without its `pending_at`, neither runs the call nor opens the folder.
+/// The call runs once its own card is allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_answer_leaves_a_call_the_gate_holds_waiting() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            let runs = Arc::new(AtomicUsize::new(0));
+            let counter = runs.clone();
+            iii.register_function(
+                "shell::run",
+                RegisterFunction::new_async(move |_req: Value| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    async { Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true })) }
+                }),
+            );
+            seed_held_turn(&stack, "s_4", "c_4").await;
+
+            for pending_at in [Value::Null, json!(100)] {
+                let request = json!({
+                    "session_id": "s_4",
+                    "turn_id": "t_1",
+                    "function_call_id": "c_4",
+                    "function_id": "shell::run",
+                    "kind": "filesystem_access",
+                    "access_request": {
+                        "requested_root": "/a/b",
+                        "attempted_path": "/a/b/x",
+                        "error_code": "S215",
+                    },
+                    "pending_at": 100,
+                });
+                state_set(iii, "approval_pending", "s_4/c_4", request).await;
+                let answer = json!({
+                    "session_id": "s_4",
+                    "function_call_id": "c_4",
+                    "decision": "allow",
+                    "access_duration": "session",
+                    "pending_at": pending_at,
+                });
+                call(iii, "approval::resolve", answer)
+                    .await
+                    .expect("resolve");
+                let turn = state_get(iii, "harness_turn", "s_4").await;
+                let held = &turn["calls"]["c_4"];
+                assert_eq!(held["state"], json!("pending"), "{pending_at}");
+                assert_eq!(held["held_by"], json!("approval::gate"), "{pending_at}");
+                assert_eq!(runs.load(Ordering::SeqCst), 0, "{pending_at}");
+            }
+            let grants = call(
+                iii,
+                "harness::filesystem::grants",
+                json!({ "session_id": "s_4" }),
+            )
+            .await
+            .expect("grants");
+            assert_eq!(grants["roots"], json!([]));
+
+            let gate = call(
+                iii,
+                "approval::gate",
+                hook_input("s_4", "c_4", "shell::run"),
+            )
+            .await
+            .expect("gate hold");
+            assert_eq!(gate["decision"], json!("hold"));
+            let res = call(
+                iii,
+                "approval::resolve",
+                json!({ "session_id": "s_4", "function_call_id": "c_4", "decision": "allow" }),
+            )
+            .await
+            .expect("resolve");
+            assert_eq!(res["resolved"], json!(true));
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
         },
     )
     .await;

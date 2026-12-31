@@ -27,7 +27,8 @@ use crate::call_card::{self, Always, CallCard, function_name};
 use crate::configuration::{chat_config_id, config_id};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::observe::agents_never_call;
+use crate::functions::observe::{agents_never_call, own_turn_only};
+use crate::functions::send::is_compact_command;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
@@ -156,6 +157,52 @@ fn writes_files(function_id: &str) -> bool {
         || function_of("shell::turns::", function_id) == Some("revert")
 }
 
+/// Whether `function_id` changes what a chat holds: its messages, its files,
+/// its metadata, whether it exists. One that is added to the session-manager
+/// counts until it is listed here among those that don't. `devin::session::*`
+/// are the conversations of Devin's cloud, not chats.
+fn writes_session(function_id: &str) -> bool {
+    const OPEN: [&str; 19] = [
+        "get",
+        "list",
+        "messages",
+        "messages-range",
+        "messages-tail",
+        "get-message",
+        "search",
+        "sizes",
+        "get-attachment",
+        "list-attachments",
+        "read-attachment",
+        "upload-status",
+        "config-status",
+        "mention::search",
+        "mention::get",
+        "attachments::mention::search",
+        "attachments::mention::get",
+        // They can be undone: the chat's mode says who decides.
+        "archive",
+        "unarchive",
+    ];
+    function_of("devin::session::", function_id).is_none()
+        && function_of("session::", function_id).is_some_and(|function| {
+            // Its events, which a shell's `iii observe` may name.
+            !OPEN.contains(&function) && !function.starts_with("on-")
+        })
+}
+
+/// Whether the call has a chat compacted by a message, now or when its schedule
+/// is due.
+fn sends_compact(function_id: &str, payload: &Value) -> bool {
+    if function_of("harness::", function_id) == Some("send") {
+        return is_compact_command(payload);
+    }
+    let schedule = function_of("cron::schedules::", function_id);
+    let prompt = payload["target"]["agent"]["prompt"].as_str();
+    matches!(schedule, Some("create" | "update"))
+        && prompt.is_some_and(crate::compaction::compacts_somewhere)
+}
+
 /// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
 /// whole names: a scope that only begins alike is the agent's own.
 const WORKFLOW_SCOPES: [&str; 5] = [
@@ -206,10 +253,10 @@ fn is_permission_entry(id: &str) -> bool {
 }
 
 /// Why no agent makes this call, whatever its policy says and whoever would
-/// allow it: it changes what only a person changes, in the console, or a call
-/// it doesn't name (`queue::replace`). In every namespace: another one's
-/// harness answers to the same person. A payload that can't be read for that
-/// ([`judged::by_place`]) is refused too.
+/// allow it: it changes what only a person changes, in the console, the
+/// agent's own chat included, or a call it doesn't name (`queue::replace`). In
+/// every namespace: another one's harness answers to the same person. A payload
+/// that can't be read for that ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
     if judged::by_place(function_id, payload) {
         return Some(format!(
@@ -228,13 +275,28 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
              queue::discard, or ask the person to correct it."
         ));
     }
+    if sends_compact(function_id, payload) {
+        return Some(format!(
+            "{function_id} was not called: `/compact` is the person's command, and no approval \
+             lets an agent send it, in any conversation. Ask the person to send it."
+        ));
+    }
     let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
     let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()
     } else if is("harness::chat-settings::", &["set"]) {
         "the Chat settings".to_string()
-    } else if is("harness::filesystem::", &["grant"]) {
+    } else if is("harness::filesystem::", &["grant", "revoke"]) {
         "the folders a chat may use".to_string()
+    } else if is("harness::", &["compact"]) {
+        "what a chat holds".to_string()
+    } else if writes_session(function_id) {
+        "what a chat holds (`session::*`, on any machine)".to_string()
+    } else if function_of("harness::side-chat::", function_id)
+        // Which a side chat's own agent reads.
+        .is_some_and(|function| !function.starts_with("source::"))
+    {
+        "the side chats".to_string()
     } else if is("configuration::", &["set", "register", "ensure", "migrate"]) {
         let ids = ["id", "from_id", "to_id"].map(|key| payload[key].as_str());
         let id = ids
@@ -271,6 +333,76 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
         payload,
     };
     judged::persons_only(call, in_folder, 0)
+}
+
+/// Refuse a call that puts in a queue what the conversation could not call
+/// itself, with limits or without: what its policy refuses, and what
+/// approval-gate denies. The queue calls it later, where neither is asked.
+/// What only its own turn calls ([`own_turn_only`]) is refused to a queue too,
+/// and so is a call of a function that can't be read: an agent of a schedule, or
+/// what another step's result names.
+/// `policy` is `None` where the conversation's is not known. What the gate
+/// would only ask about is left to what it says of the call to the queue.
+pub(crate) async fn queues(
+    deps: &Deps,
+    session_id: &str,
+    policy: Option<&CompiledPolicy>,
+    function_id: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let queued = queued(function_id, payload)?;
+    let mut called = queued.iter();
+    if let Some(reason) = called.find_map(|inner| own_turn_only(&inner.function_id)) {
+        return Err(format!(
+            "{function_id} was not called: {reason}, not from a queue."
+        ));
+    }
+    if let Some(reason) = policy.and_then(|policy| queues_refused(policy, function_id, payload)) {
+        return Err(reason);
+    }
+    let limited = policy.is_some_and(CompiledPolicy::asks);
+    for inner in queued {
+        let denied = crate::functions::observe::approval_denies(
+            deps,
+            &inner.function_id,
+            &inner.namespace,
+            session_id,
+            &inner.payload,
+            limited,
+        );
+        if let Some(reason) = denied.await {
+            return Err(format!(
+                "{function_id} was not called: a queue doesn't call {} for you either. {reason}",
+                inner.function_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The half of [`queues`] that `policy` says.
+pub(crate) fn queues_refused(
+    policy: &CompiledPolicy,
+    function_id: &str,
+    payload: &Value,
+) -> Option<String> {
+    let refused = |inner: &judged::Inner| !policy.offers_in(&inner.namespace, &inner.function_id);
+    match queued(function_id, payload) {
+        Err(reason) => Some(reason),
+        Ok(queued) => queued
+            .into_iter()
+            .find(refused)
+            .map(|inner| judged::not_allowed(&inner.function_id)),
+    }
+}
+
+fn queued(function_id: &str, payload: &Value) -> Result<Vec<judged::Inner>, String> {
+    let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
+    judged::queued(Called {
+        function_id,
+        namespace,
+        payload,
+    })
 }
 
 /// What no agent calls, whatever it would give it.
@@ -370,6 +502,12 @@ pub async fn pre_call(
     if let Some(reason) = persons_only(function_id, arguments) {
         return PreCallOutcome::Deny(reason);
     }
+    // Before the hooks, so that nobody is asked about what is then refused.
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let session_id = &record.session_id;
+    if let Err(reason) = queues(deps, session_id, Some(&policy), function_id, arguments).await {
+        return PreCallOutcome::Deny(reason);
+    }
     let hooked = consulted::pre_call(
         deps,
         record,
@@ -449,11 +587,16 @@ async fn judge(
     let PreCallOutcome::Continue { arguments, .. } = &hooked else {
         return hooked;
     };
-    let policy = record.options.functions.as_ref();
-    if !policy.is_some_and(|policy| policy.asks()) {
+    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    // As the hooks left it, and by what the conversation allows by now.
+    let session_id = &record.session_id;
+    if let Err(reason) = queues(deps, session_id, Some(&policy), function_id, arguments).await {
+        return PreCallOutcome::Deny(reason);
+    }
+    let functions = record.options.functions.as_ref();
+    if !functions.is_some_and(FunctionPolicy::asks) {
         return hooked;
     }
-    let policy = CompiledPolicy::from(policy);
     // A tool of the turn, which reaches nothing but it.
     if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
         && call_card::is_here(function_id, namespace)

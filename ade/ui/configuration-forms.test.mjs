@@ -349,6 +349,8 @@ test('ide declares commit-message controls: a model with its thinking level, and
   assert.equal(model.thinkingKey, 'thinking')
   assert.equal(model.thinkingDefault, 'low')
   assert.equal(model.optional, true)
+  // Unset, the router's small model writes: not the chat's, as in other forms.
+  assert.equal(model.placeholder, 'Default')
   assert.equal(instructions.kind, 'text')
   assert.equal(instructions.multiline, true)
   assert.equal(instructions.optional, true)

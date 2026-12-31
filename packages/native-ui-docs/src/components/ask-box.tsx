@@ -2,7 +2,8 @@
 
 import { ArrowRight } from '@iii-workers/icons'
 import { useState } from 'react'
-import { IDEAS } from '@/lib/ideas'
+import { track } from '@/lib/analytics'
+import { IDEAS, ideaOf } from '@/lib/ideas'
 import { Figure } from './figure'
 
 const PLAYGROUND = '/components/playground'
@@ -11,6 +12,7 @@ const PLAYGROUND = '/components/playground'
 export function AskBox() {
   const [text, setText] = useState('')
   const go = (ask: string) => {
+    if (ask.trim()) track('playground_asked', { idea: ideaOf(ask) })
     window.location.href = ask.trim() ? `${PLAYGROUND}#ask=${encodeURIComponent(ask.trim())}` : PLAYGROUND
   }
   return (
