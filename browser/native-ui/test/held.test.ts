@@ -93,10 +93,14 @@ it('what goes to the Chat says where, what, and what is wanted', () => {
 
 describe('the link that is held', () => {
   /** The expression, on a page of a few elements: which is at the finger, and what each is a part of. */
-  const link = (part: Partial<Picked>, page: { at: number | null; html: string[]; hrefs: (string | null)[] }) => {
+  const link = (
+    part: Partial<Picked>,
+    page: { at: number | null; html: string[]; hrefs: (string | null)[]; inside?: string[] },
+  ) => {
     const all = page.html.map((outerHTML, i) => ({
       outerHTML,
       closest: () => (page.hrefs[i] === null ? null : { href: page.hrefs[i] }),
+      querySelectorAll: () => (page.inside ?? []).map((href) => ({ href })),
     }))
     const document = {
       elementFromPoint: () => (page.at === null ? null : all[page.at]),
@@ -109,6 +113,11 @@ describe('the link that is held', () => {
     expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...page, at: 2 })).toBe('/3')
     expect(link({ tag: 'b', html: '<b>"One"</b>' }, { ...page, at: 2 })).toBe('/1')
     expect(link({ tag: 'b', html: '<b>"One"</b>' }, { ...page, at: null })).toBe('/1')
+  })
+  it('is the one in it, where there is only one', () => {
+    const line = { ...page, at: 1, hrefs: [null, null, null] }
+    expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...line, inside: ['/in'] })).toBe('/in')
+    expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...line, inside: ['/in', '/too'] })).toBe('')
   })
   it('is empty where there is none, or what was held is gone', () => {
     expect(link({ tag: 'b', html: '<b>Two</b>' }, { ...page, at: 1, hrefs: ['/1', null, '/3'] })).toBe('')

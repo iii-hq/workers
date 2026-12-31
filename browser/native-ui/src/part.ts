@@ -68,13 +68,15 @@ export function toChange(url: string, tab: string, held: Held, wish: string): st
 }
 
 /**
- * What the page is asked for the address of the link that is held, or that it
- * is a part of: the worker tells of the part alone. It is the one at the
- * finger's place, or, on a page that moved since, the first that is the same.
+ * What the page is asked for the address of the link that is held: the worker
+ * tells of the part alone, which may be inside of one, or hold the only one
+ * there is. The part is the one at the finger's place, or, on a page that moved
+ * since, the first that is the same.
  */
 export function linkOf(held: Held): string {
   const { x, y, html } = held
   const it = `(e) => e.outerHTML.startsWith(${JSON.stringify(html.slice(0, 500))})`
   const all = `[document.elementFromPoint(${x}, ${y}), ...document.querySelectorAll(${JSON.stringify(held.tag)})]`
-  return `${all}.filter(Boolean).find(${it})?.closest('a[href]')?.href ?? ''`
+  const link = `(e) => e.closest('a[href]') ?? ((all) => all.length === 1 ? all[0] : null)(e.querySelectorAll('a[href]'))`
+  return `${all}.filter(Boolean).filter(${it}).slice(0, 1).map(${link})[0]?.href ?? ''`
 }
