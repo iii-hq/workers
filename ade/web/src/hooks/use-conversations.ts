@@ -201,7 +201,6 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
-import { useDraftCatchUp } from './use-draft-catch-up'
 import {
   type ArchivedConversations,
   useArchivedConversations,
@@ -214,6 +213,7 @@ import {
   useChatPlacement,
   useChatPlaces,
 } from './use-chat-placement'
+import { useDraftCatchUp } from './use-draft-catch-up'
 import { type DraftGroups, useDraftGroups } from './use-draft-groups'
 import {
   type SingleConversations,

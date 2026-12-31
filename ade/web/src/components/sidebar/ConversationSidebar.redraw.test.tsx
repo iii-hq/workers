@@ -9,8 +9,8 @@ import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
-import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 
