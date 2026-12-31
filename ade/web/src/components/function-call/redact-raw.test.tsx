@@ -311,25 +311,46 @@ describe('a throwing redactRaw', () => {
 })
 
 describe('rawRedactor', () => {
-  it('picks the first renderer that both claims the id and declares redactRaw', () => {
+  it('runs every renderer that both claims the id and declares redactRaw', () => {
     const renderers: FunctionCallRenderer[] = [
       { id: 'a', isMatch: () => true, tryRender: () => null },
       {
         id: 'b',
         isMatch: (f) => f === FN,
         tryRender: () => null,
-        redactRaw: () => 'b',
+        redactRaw: (value) => `${value} b`,
       },
       {
         id: 'c',
         isMatch: () => true,
         tryRender: () => null,
-        redactRaw: () => 'c',
+        redactRaw: (value) => `${value} c`,
       },
     ]
-    expect(rawRedactor(renderers, FN)?.({})).toBe('b')
-    expect(rawRedactor(renderers, 'other::fn')?.({})).toBe('c')
+    expect(rawRedactor(renderers, FN)?.('a')).toBe('a b c')
+    expect(rawRedactor(renderers, 'other::fn')?.('a')).toBe('a c')
     expect(rawRedactor(renderers.slice(0, 1), FN)).toBeUndefined()
+  })
+
+  it('what one worker hides stays hidden behind another that hides nothing', () => {
+    register({ redactRaw: (value) => value })
+    register({ redactRaw: maskDeep })
+    expect(html()).not.toContain(SECRET)
+    for (const text of copyTexts()) expect(text).not.toContain(SECRET)
+  })
+
+  it('stays withheld once one of them fails, whoever comes after', () => {
+    const later = vi.fn((value: unknown) => value)
+    register({
+      redactRaw: () => {
+        throw new Error('no')
+      },
+    })
+    register({ redactRaw: later })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const redact = rawRedactor(functionCallRenderers(injected), FN)
+    expect(redact?.({ key: SECRET })).toBe(RAW_REDACTION_FAILED)
+    expect(later).not.toHaveBeenCalled()
   })
 })
 

@@ -134,15 +134,21 @@ export function firstRenderedObserverActivitySlot(
   return null
 }
 
-/** Redactor declared by the first renderer that claims this observed function. */
+/** What every renderer that claims this observed function hides, one after the other. */
 export function observerActivityRawRedactor(
   renderers: readonly ObserverActivityRenderer[],
   functionId: string,
 ): ((value: unknown) => unknown) | undefined {
-  for (const renderer of renderers) {
-    if (renderer.redactRaw && renderer.isMatch(functionId)) {
-      return (value) => renderer.redactRaw?.(value)
-    }
-  }
-  return undefined
+  const claiming = renderers.filter(
+    (renderer) => renderer.redactRaw && renderer.isMatch(functionId),
+  )
+  if (claiming.length === 0) return undefined
+  return (value) =>
+    claiming.reduce(
+      (left, renderer) =>
+        left === OBSERVER_RAW_REDACTION_FAILED
+          ? left
+          : renderer.redactRaw?.(left),
+      value,
+    )
 }

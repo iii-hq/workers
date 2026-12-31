@@ -171,17 +171,17 @@ export function firstRendered(
 }
 
 /**
- * The redactor of the first renderer that declares `redactRaw` and claims
- * `functionId`; `undefined` when none does.
+ * The redactors of every renderer that declares `redactRaw` and claims
+ * `functionId`, one after the other; `undefined` when none does.
  */
 export function rawRedactor(
   renderers: readonly FunctionCallRenderer[],
   functionId: string,
 ): ((value: unknown) => unknown) | undefined {
-  for (const renderer of renderers) {
-    if (renderer.redactRaw && renderer.isMatch(functionId)) {
-      return (value) => renderer.redactRaw?.(value)
-    }
-  }
-  return undefined
+  const claiming = renderers.filter(
+    (renderer) => renderer.redactRaw && renderer.isMatch(functionId),
+  )
+  if (claiming.length === 0) return undefined
+  return (value) =>
+    claiming.reduce((left, renderer) => renderer.redactRaw?.(left), value)
 }
