@@ -250,8 +250,8 @@ iii call eval::configure --json '{
   refused by the Harness, so a transcript it reads cannot make it write a
   file, run a shell, start or message a session, start an E2E execution or
   record a review. `fp::pipe` is deliberately absent: its steps run with the
-  `fp` worker's authority, outside this policy (analysts had used it to read
-  `session::messages`, now allowed directly). Without a code directory the
+  `fp` worker's authority, and nothing here needs one (analysts had used it to
+  read `session::messages`, now allowed directly). Without a code directory the
   policy stays deny-all. With `approval-gate` installed five pass without a
   human (`iii-permissions.yaml` allows them); `session::messages` stays at
   that file's `needs_approval` default for session reads, so each call waits
