@@ -240,6 +240,9 @@ fn what_is_written_again_doesnt_make_its_own_room() {
     assert_eq!(last.version(), 6);
 }
 
+/// Forty full ones leave room.
+const _: () = assert!(40 * SHARE < WHOLE);
+
 #[test]
 fn a_conversation_has_its_share_and_leaves_the_others_theirs() {
     let (_folder, mut shelf) = shelf();
@@ -252,7 +255,6 @@ fn a_conversation_has_its_share_and_leaves_the_others_theirs() {
     for _ in 0..2 {
         assert!(shelf.write(draft("s2", "one()")).unwrap().gone.is_empty());
     }
-    assert!(EACH * SHARE < WHOLE, "forty full ones leave room");
 }
 
 #[test]
