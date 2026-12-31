@@ -86,10 +86,7 @@ pub(super) fn itself(
         return Err(reason);
     }
     match policy.verdict(namespace, id) {
-        Verdict::Refuse => Err(format!(
-            "{id} is not allowed in this conversation. Tell the person if you need it; do not \
-             look for another way."
-        )),
+        Verdict::Refuse => Err(not_allowed(id)),
         // They reach the harness as the person's own: a sub-agent or a message
         // without this conversation's limits.
         _ if from_outside && is_harness_control(id) => Ok(asks(true, true)),
@@ -99,6 +96,13 @@ pub(super) fn itself(
         }
         Verdict::Ask { each } => Ok(asks(true, each)),
     }
+}
+
+pub(super) fn not_allowed(id: &str) -> String {
+    format!(
+        "{id} is not allowed in this conversation. Tell the person if you need it; do not look \
+         for another way."
+    )
 }
 
 fn at_depth(
@@ -187,11 +191,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         ));
     }
     let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
-    let made = inside(call).into_iter().flat_map(|inner| match inner {
-        Inside::Call(inner) => vec![inner],
-        Inside::Unread(_) | Inside::Refused(_) => among(call),
-    });
-    made.into_iter().find_map(|inner| {
+    makes(call).into_iter().find_map(|inner| {
         if depth == DEEPEST {
             return Some(TOO_DEEP.into());
         }
@@ -213,6 +213,86 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         };
         persons_only(call, in_folder, depth + 1)
     })
+}
+
+/// The calls that `call`, or one its payload names, puts in a queue, and those
+/// that they make here. A queue makes them later, where nobody judges them.
+/// `Err`: why `call` is refused, when one of them calls a function that can't be
+/// read.
+pub(super) fn queued(call: Called) -> Result<Vec<Inner>, String> {
+    fn gather(
+        call: Called,
+        landing: Option<&str>,
+        queued: bool,
+        depth: usize,
+        found: &mut Vec<Inner>,
+    ) -> Result<(), String> {
+        let queued = queued || bare(call.function_id) == QUEUE;
+        // Of the deepest call too: only what it makes is not read any more.
+        if queued && calls_unread(call, landing) {
+            return Err(format!(
+                "which function `{}` would call can't be read, and a queue calls only what can: \
+                 write its name in the message, or make the call from a turn",
+                call.function_id
+            ));
+        }
+        if depth == DEEPEST {
+            return Ok(());
+        }
+        for inner in makes(call) {
+            let call = Called {
+                function_id: &inner.function_id,
+                namespace: &inner.namespace,
+                payload: &inner.payload,
+            };
+            gather(call, inner.landing.as_deref(), queued, depth + 1, found)?;
+            if queued && !inner.elsewhere {
+                found.push(inner);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    gather(call, None, false, 0, &mut found)
+        .map_err(|reason| format!("{} was not called: {reason}.", call.function_id))?;
+    Ok(found)
+}
+
+/// Whether the payload of `call` leaves out which function it calls: an agent
+/// says it, or another step's result, which lands at `landing`.
+fn calls_unread(call: Called, landing: Option<&str>) -> bool {
+    let agent = |inner: &Inside| matches!(inner, Inside::Unread(AN_AGENT));
+    inside(call).iter().any(agent)
+        || landing.is_some_and(|landing| names_a_call(call.function_id, call.payload, landing))
+}
+
+/// Whether what lands at `landing` in `payload` says which function
+/// `function_id` calls.
+fn names_a_call(function_id: &str, payload: &Value, landing: &str) -> bool {
+    let mut parts = landing.splitn(3, '/').skip(1);
+    let field = parts.next().unwrap_or_default();
+    let named: &[&str] = match bare(function_id) {
+        "fp::pipe" => &["through"],
+        "fp::batch" => &["calls"],
+        "cron::schedules::create" | "cron::schedules::update" => &["target"],
+        QUEUE if field == "data" => {
+            let landing = format!("/{}", parts.next().unwrap_or_default());
+            let inner = payload["function_id"].as_str();
+            return inner.is_some_and(|id| names_a_call(id, &payload["data"], &landing));
+        }
+        QUEUE => &["function_id", "namespace"],
+        _ => return false,
+    };
+    field.is_empty() || named.contains(&field)
+}
+
+/// The calls that `call` makes, as far as they can be read.
+fn makes(call: Called) -> Vec<Inner> {
+    let made = inside(call).into_iter().flat_map(|inner| match inner {
+        Inside::Call(inner) => vec![inner],
+        Inside::Unread(_) | Inside::Refused(_) => among(call),
+    });
+    made.collect()
 }
 
 /// Why `id` is refused to a call that reaches it through another program, when
@@ -238,10 +318,10 @@ enum Inside {
     Refused(&'static str),
 }
 
-struct Inner {
-    function_id: String,
-    namespace: String,
-    payload: Value,
+pub(super) struct Inner {
+    pub function_id: String,
+    pub namespace: String,
+    pub payload: Value,
     /// Where another step's result lands in its payload: a JSON pointer.
     landing: Option<String>,
     /// It runs on another engine.
@@ -258,6 +338,11 @@ fn inside(call: Called) -> Vec<Inside> {
         namespace,
         payload,
     } = call;
+    // The queue calls there what names no namespace, wherever it is itself.
+    let namespace = match bare(function_id) {
+        QUEUE => "default",
+        _ => namespace,
+    };
     let named = |value: &Value, id: &str, input: &str| {
         let function_id = value[id].as_str().filter(|id| !id.trim().is_empty())?;
         let named = value["namespace"].as_str();
@@ -308,7 +393,7 @@ fn inside(call: Called) -> Vec<Inside> {
             target if target["agent"].is_null() => one(named(target, "function_id", "input")),
             _ => vec![Inside::Unread(AN_AGENT)],
         },
-        "queue::enqueue" => one(named(payload, "function_id", "data")),
+        QUEUE => one(named(payload, "function_id", "data")),
         "bridge.invoke" | "bridge.invoke_async" => {
             let mut inner = named(payload, "function_id", "data");
             if let Some(inner) = &mut inner {
@@ -358,11 +443,13 @@ fn typed(call: shell::Call) -> Inner {
     }
 }
 
+const QUEUE: &str = "queue::enqueue";
+
 /// The functions that make other calls, which [`inside`] reads.
 pub(super) const CARRIERS: [&str; 9] = [
     "bridge.invoke",
     "bridge.invoke_async",
-    "queue::enqueue",
+    QUEUE,
     "fp::pipe",
     "fp::batch",
     "cron::schedules::create",
@@ -415,7 +502,7 @@ fn hides(function_id: &str, landing: &str) -> bool {
     let read: &[&str] = match bare(function_id) {
         "shell::exec" | "shell::exec_bg" => &["command", "args", "env", "stdin"],
         "cron::schedules::create" | "cron::schedules::update" => &["target"],
-        "bridge.invoke" | "bridge.invoke_async" | "queue::enqueue" => &["function_id", "data"],
+        "bridge.invoke" | "bridge.invoke_async" | QUEUE => &["function_id", "data"],
         id if is_state(id) => &["scope"],
         _ => return false,
     };
