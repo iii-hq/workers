@@ -76,9 +76,9 @@ before you send.
   use `held::offer` in place of `message::send`: it waits where they write.
 - To let people decide, send an `ask` with 2 to 5 `options` instead of a list in
   the text.
-- `ticket::make` refuses a message of a private conversation (`LEAVES_PRIVATE`),
-  for whoever sees the board reads its words. Pass `sure: true` only after the
-  user agreed to it.
+- `ticket::make` refuses you a message of a private conversation (`PERSON_ONLY`),
+  for whoever sees the board reads its words. The user can make it in Team chat,
+  in the menu of the message.
 - `message::forward` refuses to take a private message to an open channel
   (`EVERYONE_READS`). Pass `anyway: true` only after the user agreed to it.
 - Reading here does not mark anything as read for the person.

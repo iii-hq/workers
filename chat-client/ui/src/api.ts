@@ -424,6 +424,26 @@ export interface Spoken {
   words: string
 }
 
+/** What `chat-client::voice::agree` answers, with the `id` of a recording and the `service` that it asked for. */
+export type Heard = Pick<Recording, 'words' | 'why'>
+
+/** What `chat-client::voice::agreed` answers. `voice::forget` with a `service` takes a yes back, and answers `{}`. */
+export interface Agreed {
+  services: Writer[]
+}
+
+/**
+ * The code of an error of `voice::end` as `words`: nothing was heard. The recording is as it was, and can still be ended
+ * as `voice` or `drop`. So it is after `NO_ANSWER`.
+ */
+export const NO_WORDS = 'NO_WORDS'
+
+/**
+ * The code of an error of `chat-client::file::drop`, which takes away a file that was added and not sent, by its `id`,
+ * and answers `{}`: a message has it, or one that waits to go out.
+ */
+export const FILE_IN_USE = 'FILE_IN_USE'
+
 /** What an agent wrote for the person to send. */
 export interface Held {
   id: string
@@ -444,7 +464,7 @@ export interface Agents {
 
 /**
  * The code of an error of `ticket::make` and `agent::give`: the words of a private conversation would go to another
- * worker. The message says where they go; `sure: true` does it.
+ * worker. The message says where they go; `sure: true` does it, from the person only.
  */
 export const LEAVES_PRIVATE = 'LEAVES_PRIVATE'
 

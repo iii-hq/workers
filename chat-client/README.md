@@ -99,8 +99,12 @@ card.
 - **A voice message** has up to 5 minutes, and is a WAV file of the conversation.
   When [`voice`](https://github.com/iii-hq/workers/tree/main/voice) runs on your
   machine, what you say is written down, too, by whom you chose in its settings,
-  and stands under the sound. What you began and left is thrown away after 5
-  minutes.
+  and stands under the sound. A service outside your machine hears nothing before
+  you say yes to it in the chat: until then the message is its sound alone. The yes
+  is kept on this machine for the next ones (`voice::agree`), `voice::agreed` lists
+  yours, and `voice::forget` takes one back, also while you speak. When no words
+  were heard, the sound is still there to send. What you began and left is thrown
+  away after 5 minutes.
 
   In the ADE the microphone is in the field. While you talk, choose whether it goes
   as **Voice** or whether only its **Words** come into the field. Enter uses it and
@@ -136,7 +140,8 @@ and in its menu. Over the field you see that it is at it, and open its chat.
 It sends nothing. What it writes waits where you write, on this machine only, and
 you send, change or drop it. Any agent can leave words there with `held::offer`; at
 most 5 wait in one place. They go when the message they answer is deleted. A chat
-that was given a message can leave its answer in that conversation only.
+that was given a message can leave its answer in that conversation only, and
+nowhere once the message is deleted.
 
 A program that posts for you, such as a deploy script, gives its name and one
 emoji. They stand in place of your name and picture, with the badge **app** and
@@ -173,7 +178,9 @@ iii call chat-client::message::send --json '{
 `kind`; one that the page does not know shows its title, text, state and link.
 `thing::search` and `thing::get` find and make those of the workers above.
 `ticket::make` and `agent::give` refuse a private conversation with the code
-`LEAVES_PRIVATE` until they are called with `sure: true`.
+`LEAVES_PRIVATE` until they are called with `sure: true`. That is yours to say: an
+agent is refused with `PERSON_ONLY`, as it is for `agent::give` and `voice::*`
+everywhere.
 
 ### Your other machines
 
@@ -264,7 +271,8 @@ text as a file.
   the iii app **+** has **Photos, camera and files**, on a computer **Files from
   this computer**, in a version of the app that can choose them; an older one shows
   what others sent. Send at once if you like: the message goes when its files are
-  there.
+  there. One that you take out again is taken from the server, too (`file::drop`),
+  and what was never sent goes after 7 days.
 - **Something to press**: write "Thursday, Friday or Monday?" and press **Make it
   something they can press** over the buttons, or press **+** and **Make it**. The
   question then stands in the field, where you change its words and answers. **+**
