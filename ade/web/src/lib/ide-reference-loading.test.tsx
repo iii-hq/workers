@@ -467,6 +467,7 @@ describe('explorer Open preview', () => {
       await act(async () =>
         root.render(<PreviewPage path={path} request={{ path, seq: 1 }} />),
       )
+      await drawn()
       expectPrepared()
       await act(async () =>
         container
@@ -479,6 +480,7 @@ describe('explorer Open preview', () => {
           .querySelector<HTMLButtonElement>('[aria-label="Show preview"]')
           ?.click(),
       )
+      await drawn()
       expectPrepared()
     },
   )
