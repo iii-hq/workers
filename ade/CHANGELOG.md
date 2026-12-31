@@ -82,6 +82,12 @@
 
 ### Added
 
+- **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
+  end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
+  about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
+  hidden, a marked button under New chat has the same question. The notice's menu stops the
+  question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
+  `provider-claude-code` with `claude-code::terminals::list`.
 - **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
   Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
   with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took

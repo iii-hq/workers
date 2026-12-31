@@ -813,6 +813,9 @@ pub(crate) fn is_note(text: &str) -> bool {
     NOTES.is_match(text)
 }
 
+/// Before a command typed in the terminal, in what the Chat says of it.
+pub(crate) const TYPED: &str = "Command in the terminal: ";
+
 /// What the Chat says of the slash command `text` files, typed in the
 /// terminal.
 pub(crate) fn command_line(text: &str) -> Option<String> {
@@ -827,8 +830,8 @@ pub(crate) fn command_line(text: &str) -> Option<String> {
     };
     let name = said(&NAME)?;
     Some(match said(&ARGS) {
-        Some(args) => format!("Command in the terminal: {name} {args}"),
-        None => format!("Command in the terminal: {name}"),
+        Some(args) => format!("{TYPED}{name} {args}"),
+        None => format!("{TYPED}{name}"),
     })
 }
 

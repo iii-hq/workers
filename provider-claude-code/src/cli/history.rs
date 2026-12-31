@@ -23,7 +23,7 @@ use crate::cli::chat::{
 use crate::cli::config::{NS, PROVIDER};
 use crate::cli::labels::LabelCtx;
 use crate::cli::mirror::{
-    command_line, command_printed, compacted_line, is_command, is_command_output, is_note,
+    TYPED, command_line, command_printed, compacted_line, is_command, is_command_output, is_note,
     result_content,
 };
 
@@ -156,6 +156,35 @@ pub fn has_messages(file: &Path) -> bool {
             matches!(entry["type"].as_str(), Some("user" | "assistant"))
                 && entry["isSidechain"] != true
         })
+}
+
+/// What the session of the transcript `file` began with: the person's first
+/// words, or the command they typed before them, once Claude answered it.
+pub fn first_prompt(file: &Path) -> Option<String> {
+    let ctx = LabelCtx {
+        cwd: None,
+        home: None,
+    };
+    let mut command = None;
+    std::io::BufReader::new(std::fs::File::open(file).ok()?)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .filter(|entry| entry["isSidechain"] != true)
+        .find_map(|entry| match said(entry["type"].as_str()?, &entry, &ctx)? {
+            Said::User(text) => Some(text),
+            Said::Assistant { blocks, .. } if blocks.iter().any(|b| b["type"] == "text") => {
+                command.take()
+            }
+            Said::Notice(line) => {
+                if let Some(typed) = line.strip_prefix(TYPED) {
+                    command = Some(typed.to_string());
+                }
+                None
+            }
+            _ => None,
+        })
+        .map(|text| text.chars().take(FIRST_MESSAGE_CHARS).collect())
 }
 
 /// What the Chat shows of `entry`, as `mirror.rs` reads it live.
