@@ -83,6 +83,27 @@ function useFollowed<T>(
   return answer?.key === key ? answer.value : null
 }
 
+/** The longest a timer can wait; a longer wait is looked at again by then. */
+const TIMER_MOST_MS = 2 ** 31 - 1
+
+/** `wait` until its time has come. */
+function useUntilOver(wait: LimitWait | null): LimitWait | null {
+  const until = wait?.until_ms
+  const [over, setOver] = useState<number>()
+  useEffect(() => {
+    if (until === undefined) return
+    let timer: ReturnType<typeof setTimeout>
+    const look = () => {
+      const left = until - Date.now()
+      if (left <= 0) setOver(until)
+      else timer = setTimeout(look, Math.min(left, TIMER_MOST_MS))
+    }
+    look()
+    return () => clearTimeout(timer)
+  }, [until])
+  return until === over ? null : wait
+}
+
 /** The limits of the account a chat runs on; read only while `enabled`. */
 export function useChatLimits(
   conversation: Pick<
@@ -129,5 +150,5 @@ export function useChatLimits(
       return wait && wait.until_ms > Date.now() ? wait : null
     },
   )
-  return { usage, wait }
+  return { usage, wait: useUntilOver(wait) }
 }
