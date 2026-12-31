@@ -158,6 +158,8 @@ curl --proxy socks5h://127.0.0.1:PORT https://example.com   # the `proxy` from t
 
 `status` returns the route's `proxy`: its port is 1055 for the first route, and another one when another route has that. The proxy forwards only while the route is up: its node is running, and its exit node is online and in use. Otherwise it refuses connections, and it cuts open ones when the route goes down. Two things can still leave directly from this machine: name lookups, when the exit node offers no DNS, and what is sent in the brief moment between the route's node stopping, its exit node withdrawing its offer, or someone else changing its exit node, and the daemon reporting it. After such a moment, a route with an HTTP port starts its daemon again, since its HTTP proxy may have kept a direct connection. The worker holds the port from the moment the route is defined. When `up` is false, `reason` says why.
 
+**An exit node can drop a new connection without an answer.** Tailscale's userspace network stack does so when the connection repeats one, from the same port to the same destination, that the destination closed first less than a minute ago ([tailscale#22083](https://github.com/tailscale/tailscale/issues/22083)). The route's node picks its ports at random, so it happens by chance. If a connection through the SOCKS5 port is not open after a second, the worker asks the node for a second one and uses whichever opens first. What the program sends goes over that one alone. The destination may see the other open and close without a byte. A destination that cannot be reached is reported as soon as without the second. The HTTP port does not do this.
+
 A route is a setting, so it can also be written in the configuration:
 
 ```yaml

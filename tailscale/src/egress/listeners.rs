@@ -136,7 +136,7 @@ impl Listeners {
             for (kind, port) in missing {
                 match bind(port).await {
                     Ok(listener) => {
-                        let task = tokio::spawn(gate::serve(listener, upstream(name, kind)));
+                        let task = tokio::spawn(gate::serve(listener, kind, upstream(name, kind)));
                         let mut held = self.held.lock().unwrap();
                         let entry = held.entry(name.clone()).or_default();
                         let slot = match kind {
