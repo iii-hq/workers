@@ -1,5 +1,5 @@
 /**
- * vectors/files.json (gen-vectors.mjs says what each list holds): media.files and media.pieces of catalogue 10. Each case
+ * vectors/files.json (gen-vectors.mjs says what each list holds): media.files and media.pieces of catalogue 11. Each case
  * says what comes in and, written by hand, what must come out; the rules as the test host has them (src/testing/person-files.mjs)
  * must find the same, or nothing is written.
  */

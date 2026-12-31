@@ -200,7 +200,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session, { text? })\`: the app's Chat (catalogue 6; the \`text\` of \`open\`, 9). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
-| \`iii.files\` | \`pick({ accept?, max?, maxBytes?, preview? })\`: the person's own photos and files, each sent in pieces to a function of the worker (catalogue 10). |
+| \`iii.files\` | \`pick({ accept?, max?, maxBytes?, preview? })\`: the person's own photos and files, each sent in pieces to a function of the worker (catalogue 11). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
 | \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. \`iii.env.catalog\`: the catalogue the app draws, for an app that also runs on older ones. |
 | \`iii.clipboard\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard (\`writeText\`; \`writeFile\` from catalogue 7), browser, share sheet and files. From a [widget](/widget) all but \`writeText\` are \`forbidden\`. |
@@ -298,7 +298,7 @@ api-mic
 
 ## The person's files
 
-Catalogue 10, for an app that declares any: ask \`iii.env.catalog >= 10\`. \`iii.files.pick\` lets the person choose photos, videos and files in the system's own way, and **a file goes from the app to a function of the worker, never to the script**, which hears its name, its type and its size:
+Catalogue 11, for an app that declares any: ask \`iii.env.catalog >= 11\`. \`iii.files.pick\` lets the person choose photos, videos and files in the system's own way, and **a file goes from the app to a function of the worker, never to the script**, which hears its name, its type and its size:
 
 \`\`\`tsx
 const { files, refused } = await iii.files.pick({ accept: ['image/*', '.pdf'], max: 10, preview: true })

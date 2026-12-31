@@ -142,8 +142,8 @@ function badChatText(value) {
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
 
-/** Those of catalogue 10. */
-const CATALOG_10_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
+/** Those of catalogue 11. */
+const CATALOG_11_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
 
 /** The requests that take a file of the worker from catalogue 7 on. */
 const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
@@ -830,7 +830,7 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
-    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_10_METHODS.has(name) ? 10 : 1
+    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
     if (this.catalog < since) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }

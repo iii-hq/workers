@@ -1,5 +1,5 @@
 /**
- * Catalogue 10, the person's own files: an app that declares none of it and
+ * Catalogue 11, the person's own files: an app that declares none of it and
  * asks what the iii app draws. The person chooses, sees what they chose and
  * what couldn't be taken, and each file goes to the worker or is dropped.
  */
@@ -68,7 +68,7 @@ function Root() {
   return (
     <Page title="Files">
       <Column gap={8}>
-        <Text testTag="there">{iii.env.catalog >= 10 ? 'Choose files' : 'No files here'}</Text>
+        <Text testTag="there">{iii.env.catalog >= 11 ? 'Choose files' : 'No files here'}</Text>
         <Button testTag="choose" text="Choose" onPress={() => void choose()} />
         <Text testTag="said">{said()}</Text>
         <For each={files()}>{(file) => <File file={file} />}</For>

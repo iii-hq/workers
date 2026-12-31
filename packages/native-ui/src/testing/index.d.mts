@@ -172,7 +172,7 @@ export interface TestRecording {
   } | null
 }
 
-/** A file of the person's, as the test says it is there to be chosen (catalogue 10). */
+/** A file of the person's, as the test says it is there to be chosen (catalogue 11). */
 export interface ChosenFile {
   /**
    * What the system calls it: the script is told what the rules leave of it (never a path). Missing: a photo, a video
@@ -194,7 +194,7 @@ export interface ChosenFile {
   unreadable?: boolean
 }
 
-/** The person's own files (`iii.files`, catalogue 10): what they choose, and what the app keeps and sends. */
+/** The person's own files (`iii.files`, catalogue 11): what they choose, and what the app keeps and sends. */
 export interface TestFiles {
   /**
    * What the next pick chooses, in this order, held to the rules of `accept`, `max`, `maxBytes` and what the app keeps;

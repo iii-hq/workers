@@ -1,4 +1,4 @@
-/** Catalogue 10 (the person's own files) in the SDK and the test host: the schema, then an app that asks for files and declares none of it. */
+/** Catalogue 11 (the person's own files) in the SDK and the test host: the schema, then an app that asks for files and declares none of it. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -33,7 +33,7 @@ interface Asked {
 async function app({ options, to = TO, add }: Asked = {}, more: Partial<TestHostOptions> = {}) {
   const got: Got[] = []
   const h = await createTestHost({
-    bundle: await fixture('files10'),
+    bundle: await fixture('files11'),
     calls: {
       'demo::add': (payload, host) => {
         const { data, ...rest } = payload as { data: string }
@@ -66,9 +66,9 @@ async function having(files: ChosenFile[], how: Asked = {}, more: Partial<TestHo
 }
 const PNG = `data:image/png;base64,${Buffer.from('a small picture').toString('base64')}`
 
-describe('what catalogue 10 adds to the schema', () => {
+describe('what catalogue 11 adds to the schema', () => {
   it('three requests after the storage, their limits, an error and why a file is refused', () => {
-    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(10)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(11)
     expect([METHOD.filesPick, METHOD.filesSend, METHOD.filesDrop]).toEqual([44, 45, 46])
     expect(LIMITS).toMatchObject({
       maxFilesPicked: 20,
@@ -99,14 +99,16 @@ describe('what catalogue 10 adds to the schema', () => {
 })
 
 describe('iii.files.pick', () => {
-  it('is there for an app that declares nothing, in an iii app that draws 10, and nobody warns it', async () => {
+  it('is there for an app that declares nothing, in an iii app that draws 11, and nobody warns it', async () => {
     const { h } = await having([{ name: 'a.txt', bytes: 'hello' }])
     expect(h.ready?.catalog).toBe(1)
     expect(picked(h)).toEqual({ files: [{ id: 1, name: 'a.txt', mime: 'text/plain', size: 5 }], refused: [] })
     expect(h.logs.filter((l) => l.level === 'warn' || l.level === 'error')).toEqual([])
   })
 
-  it.each([1, 5, 9])('is refused by the SDK itself where the iii app draws %i, and nothing is asked', async (draws) => {
+  it.each([
+    1, 5, 9, 10,
+  ])('is refused by the SDK itself where the iii app draws %i, and nothing is asked', async (draws) => {
     const { h } = await app({}, { catalog: draws })
     h.files.next([{ name: 'a.txt', bytes: 'hello' }])
     await h.press('pick')
@@ -273,7 +275,7 @@ describe('iii.files.pick', () => {
   })
 
   it('is forbidden from a widget', async () => {
-    const h = await createTestHost({ bundle: await fixture('files10') })
+    const h = await createTestHost({ bundle: await fixture('files11') })
     await h.mountWidget('ask')
     await h.press('widget-pick')
     expect(h.prop('widget-log', 'text')).toBe('pick forbidden')

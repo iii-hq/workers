@@ -386,7 +386,7 @@ export interface PickedFiles {
   refused: RefusedFile[]
 }
 
-/** The person's own photos and files (catalogue 10). */
+/** The person's own photos and files (catalogue 11). */
 export interface Files {
   /**
    * Lets the person choose, in the system's own way: photos, the camera and
@@ -398,9 +398,9 @@ export interface Files {
    * when the app keeps too many files of this worker (40, or 1 GiB: send or
    * drop them), `invalid` for an `accept` it can't read.
    *
-   * The app draws it from catalogue 10 on, whatever `defineApp` declares;
+   * The app draws it from catalogue 11 on, whatever `defineApp` declares;
    * in an older one this fails with `unsupported`, so ask first:
-   * `iii.env.catalog >= 10`.
+   * `iii.env.catalog >= 11`.
    */
   pick(opts?: PickOptions): Promise<PickedFiles>
 }
@@ -836,7 +836,7 @@ function pickedFile(told: PickedFile): PickedFile {
 
 const files: Files = {
   async pick(opts) {
-    const old = older(10, 'iii.files')
+    const old = older(11, 'iii.files')
     if (old) throw old
     const max = within(opts?.max, 1, LIMITS.maxFilesPicked)
     const maxBytes = within(opts?.maxBytes, 1, LIMITS.maxFileBytes)

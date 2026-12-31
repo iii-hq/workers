@@ -128,13 +128,13 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
-`catalog: 10` for catalogue 10 (`iii.files`), and give the worker's descriptor the same
+`catalog: 11` for catalogue 11 (`iii.files`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
 (`unsupported`): a file given to a request, which needs 7 both declared and
 drawn; a `text` given to `iii.chat.open`, in an iii app that draws less than 9;
-and `iii.files.pick`, in one that draws less than 10. The last two ask nothing
+and `iii.files.pick`, in one that draws less than 11. The last two ask nothing
 of what the app declared. An app that needs none of it keeps 1, as the browser
 does, and runs on older apps too.
 
@@ -150,7 +150,7 @@ const under = () => iii.env.catalog >= 9
 
 An app that asks isn't warned where the app draws the piece, and is where it
 uses one that the app doesn't. A host does what a catalogue added for every
-app, whatever it declares, where this README says so: catalogues 9 and 10, all
+app, whatever it declares, where this README says so: catalogues 9 and 11, all
 of them.
 Read it in a component or a handler: as the bundle loads, the app hasn't said
 it yet and it is 1.
@@ -1447,9 +1447,13 @@ const ask = async (step: number) => {
 }
 ```
 
-### Catalogue 10: the person's own photos and files
+### Catalogue 11: the person's own photos and files
 
-For an app of any catalogue too: ask `iii.env.catalog >= 10`. The person
+Number 10 is kept for the messages a worker draws in the Chat, which come in a
+change of their own: nothing here is of 10, and an iii app says 11 only once it
+draws those too.
+
+For an app of any catalogue too: ask `iii.env.catalog >= 11`. The person
 chooses in the system's own way, the script hears names, types and sizes, and
 each file goes to a function of the worker in pieces. **The script never gets
 the bytes**, nor a path. The rules every host follows are in `catalog.json`:
@@ -1476,7 +1480,7 @@ const send = (file: PickedFile) =>
     { onProgress: (part) => setPart(file.id, part) },   // 0 to 1, about once a second
   )                                                     // what the function answered to the last piece
 
-<Show when={iii.env.catalog >= 10}>
+<Show when={iii.env.catalog >= 11}>
   <IconButton icon="paperclip" label="Attach" onPress={() => void attach().catch(explain)} />
 </Show>
 ```
@@ -1704,7 +1708,7 @@ the host checks:
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
-| `iii.files` | Catalogue 10. `pick({ accept?, max?, maxBytes?, preview? })` → `{ files, refused }`: what the person chose, each `{ id, name, mime, size, width?, height?, preview?, sendTo(to, { onProgress? }), drop() }` (above). `sendTo` has the app send it in pieces to a function of the app's namespace. One touch of the person opens one; `unsupported` in an older app, `forbidden` from a widget. |
+| `iii.files` | Catalogue 11. `pick({ accept?, max?, maxBytes?, preview? })` → `{ files, refused }`: what the person chose, each `{ id, name, mime, size, width?, height?, preview?, sendTo(to, { onProgress? }), drop() }` (above). `sendTo` has the app send it in pieces to a function of the app's namespace. One touch of the person opens one; `unsupported` in an older app, `forbidden` from a widget. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
@@ -2133,7 +2137,7 @@ await host.drag('live', 'up')                      // a finger scrolls the page 
 An app that asks `iii.env.catalog` is tested on both sides of it:
 `createTestHost({ bundle, catalog: 8 })` is an older iii app.
 
-The catalogue 10 ones, for `iii.files`:
+The catalogue 11 ones, for `iii.files`:
 
 ```ts
 host.files.next([                                  // what the next pick chooses, held to the same rules as on a device
@@ -2217,7 +2221,7 @@ Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the later flows run on the
-SDK's (their `init` says its version, 10, and the `timeZone`). `widget` replays a
+SDK's (their `init` says its version, 11, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -2268,7 +2272,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog8-tiles.json` | Catalogue 8: a Tiles with a layout per width and a child that comes later, a Spine, Lanes with marks and a folded one that opens, a Sentence that counts up to its end |
 | `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
 | `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
-| `catalog10-files.json` | Catalogue 10, in an app that declares 1 and asks: files chosen and refused, a photo sent in one request and a film in two, a document dropped as it goes, nothing chosen, two picks at once, a file that changed since |
+| `catalog11-files.json` | Catalogue 11, in an app that declares 1 and asks: files chosen and refused, a photo sent in one request and a film in two, a document dropped as it goes, nothing chosen, two picks at once, a file that changed since |
 
 Seven more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
