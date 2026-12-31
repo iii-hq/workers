@@ -363,7 +363,10 @@ describe('NoticesHost', () => {
     '%s: waits for somebody, and has its whole time once they are back',
     async (kind) => {
       await mount()
-      await show(notice({ kind }))
+      const told = notice({ kind })
+      // The harness goes on naming it: nobody has settled it.
+      mocks.call.mockResolvedValue({ ok: true, open: [told] })
+      await show(told)
       await pass(LONG_TOAST_MS * 3 + 700)
       expect(readable()).toHaveLength(1)
       await used()
@@ -378,6 +381,7 @@ describe('NoticesHost', () => {
     await mount()
     await used()
     const asked = notice()
+    mocks.call.mockResolvedValue({ ok: true, open: [asked] })
     await show(asked)
     await pass(LONG_TOAST_MS + 1_500)
     expect(readable()).toEqual([])
