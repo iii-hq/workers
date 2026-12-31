@@ -330,7 +330,8 @@ async fn hooks_read_without_the_gate_do_not_judge_a_call_that_needs_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_for_another_harness_does_not_judge_a_call_that_needs_one() {
     for (harnesses, judges) in [(json!(["claude-code"]), false), (json!(["*"]), true)] {
-        let gate = json!({ "id": "o_gate", "target": GATE, "args": { "harnesses": harnesses } });
+        let gate = json!({ "id": format!("o_{PRE_CALL}#{GATE}"), "target": GATE,
+            "args": { "harnesses": harnesses } });
         let hooks = json!({ PRE_CALL: { "decision": "continue", "observers": [gate] } });
         let drive = |deps: Deps| async move {
             let record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
