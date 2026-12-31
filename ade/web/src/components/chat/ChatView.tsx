@@ -1566,6 +1566,9 @@ export function ChatView({
     releasing: heldQueue.releasing,
   })
   const queuedStripRef = useRef<ReturnType<typeof queuedStripRows>>([])
+  // The waiting `/clear`s this page has seen: one can have run by the time a
+  // message that stood before it is sent anew.
+  const clearRowsRef = useRef(new Set<string>())
   const {
     rows: serverQueued,
     setRows: setServerQueued,
@@ -1985,6 +1988,9 @@ export function ChatView({
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
   queuedStripRef.current = queuedStrip
+  for (const row of queuedStrip) {
+    if (isClearCommand(row.text)) clearRowsRef.current.add(row.id)
+  }
 
   const orderedQueue = useMemo(() => {
     if (queueOrder.length === 0) return queuedStrip
@@ -2062,22 +2068,23 @@ export function ChatView({
   /** One that was sent anew in place of a waiting one goes back to where that stood. */
   const keepPlace = useCallback(
     async (from: string, id: string, behind: readonly string[]) => {
+      let missed: string | undefined
       for (const next of behind) {
         const moved = await backend
           .moveQueued?.(from, id, next)
           .catch(() => false)
-        if (!moved) continue
+        if (!moved) {
+          if (clearRowsRef.current.has(next)) missed ??= next
+          continue
+        }
         const others = stripOrderRef.current.filter((other) => other !== id)
         const at = others.indexOf(next)
         if (at >= 0)
           setQueueOrder([...others.slice(0, at), id, ...others.slice(at)])
-        return
+        break
       }
-      // One the person removed meanwhile starts nothing.
-      const clear = queuedStripRef.current.find(
-        (row) => behind.includes(row.id) && isClearCommand(row.text),
-      )
-      if (!clear || (await backend.hasMessage?.(from, clear.id)) === false) {
+      // One the person removed meanwhile started nothing.
+      if (!missed || (await backend.hasMessage?.(from, missed)) === false) {
         return
       }
       onAppendMessage(
