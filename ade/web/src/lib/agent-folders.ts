@@ -163,8 +163,9 @@ class Trail {
 
   script(written: string, from: string | null): void {
     // A line that goes on in the next one, but no comment does.
-    const script = written.replace(/(?:^|\s)#[^\n]*|\\\n/g, (text) =>
-      text === '\\\n' ? '' : text,
+    const script = written.replace(
+      /"(?:[^"\\]|\\[\s\S])*"|'[^']*'|(?:^|\s)#[^\n]*|\\\n/g,
+      (text) => (text === '\\\n' ? '' : text),
     )
     if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
     let at = from
@@ -234,8 +235,9 @@ class Trail {
         const twice = /[&|]/.test(token) && following === token
         if (twice || (token === '|' && following === '&')) skipped = index + 1
         if (token === '(') {
-          if (words.length > 0 && /^\(\s*\)/.test(script.slice(index)))
-            defines = true
+          // `files=()` is an empty list.
+          const named = /[^=]$/.test(words.at(-1) ?? '')
+          if (named && /^\(\s*\)/.test(script.slice(index))) defines = true
           end('(')
           outer.push({ before: { at, ...stands }, groups })
           groups = []
@@ -245,6 +247,9 @@ class Trail {
           if (back) {
             ;({ at, list, pipe, piped } = back.before)
             groups = back.groups
+          } else if (groups.length > 0) {
+            // Each branch of a `case` begins where the `case` did.
+            at = list = pipe = groups[groups.length - 1].at
           }
         } else end(twice ? token + token : token)
       } else if (redirected) redirected = false

@@ -78,6 +78,15 @@ describe('foldersOfCall', () => {
       ['/a', '/a/src'],
     ],
     [{ command: 'cd /b # so \\\ncd src' }, ['/b', '/b/src']],
+    [
+      { command: 'git commit -m "fix #12" && \\\n cd /b && cd src' },
+      ['/b', '/b/src'],
+    ],
+    [
+      { command: 'case $x in a) cd /b;; b) cd src;; esac', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [{ command: 'files=(); cd /b && cd src' }, ['/b', '/b/src']],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
