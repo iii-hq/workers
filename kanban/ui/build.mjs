@@ -12,6 +12,7 @@ await buildWorkerUi({
       'src/plan-rules.ts',
       'src/shared.tsx',
       'src/subtask-rules.ts',
+      'src/team/backups.tsx',
       'src/team/inbox.tsx',
       'src/ui/avatar.tsx',
       'src/ui/glyphs.tsx',
