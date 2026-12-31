@@ -570,10 +570,12 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                         }
                         Ok(out)
                     })();
-                    nodes.insert(
-                        entry_id.to_owned(),
-                        (text(&row, "parentUuid").map(str::to_owned), projected),
-                    );
+                    // A summary starts the tree anew; what came before it hangs on this one.
+                    let before = (text(&row, "subtype") == Some("compact_boundary"))
+                        .then(|| text(&row, "logicalParentUuid").map(str::to_owned))
+                        .flatten();
+                    let parent = text(&row, "parentUuid").map(str::to_owned);
+                    nodes.insert(entry_id.to_owned(), (parent, before, projected));
                 }
                 Ok(())
             })?;
@@ -584,13 +586,14 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
                     visited.insert(entry_id.clone()),
                     "The history contains a parent cycle"
                 );
-                let (parent, projected) = nodes
+                let (parent, before, projected) = nodes
                     .remove(&entry_id)
                     .context("The history has a missing parent message")?;
                 // The walk is leaf-first; reversing each row's own messages here keeps
                 // them in order once the whole list is reversed below.
                 messages.extend(projected?.into_iter().rev());
-                leaf = parent;
+                // A copy of a session may leave out what its summary stands for.
+                leaf = parent.or(before.filter(|id| nodes.contains_key(id)));
             }
             messages.reverse();
             // A parallel batch is filed one assistant row per call, so a call's result can sit
@@ -598,7 +601,7 @@ fn parse(source: Source, id: &str, reader: impl BufRead, modified_at: i64) -> Re
             // exactly those: put each result right after the call it answers.
             let mut sibling_results: HashMap<String, ExternalMessage> = nodes
                 .into_values()
-                .filter_map(|(_, projected)| projected.ok())
+                .filter_map(|(_, _, projected)| projected.ok())
                 .flatten()
                 .filter(|message| message.role == "function_result")
                 .filter_map(|message| Some((message.call_id.clone()?, message)))
@@ -1146,6 +1149,50 @@ mod tests {
         assert_eq!(result.messages[0].text, result.messages[4].text);
         assert_eq!(result.messages[0].timestamp, 1789473600000);
         assert_eq!(result.conversation.title, "repeat");
+    }
+
+    #[test]
+    fn claude_goes_back_past_every_summary() {
+        // Claude Code starts the tree anew at each summary and names the row before it apart.
+        let boundary = |id: &str, before: &str| json!({"type":"system","subtype":"compact_boundary","uuid":id,"parentUuid":null,"logicalParentUuid":before,"timestamp":"2026-09-15T12:00:00Z"});
+        let summary = |id: &str, parent: &str| {
+            let mut row = claude(id, Some(parent), "user", json!("what was said so far"));
+            row["isCompactSummary"] = json!(true);
+            row
+        };
+        let after = |rows: Vec<Value>| {
+            let bytes = jsonl(rows);
+            let result = parse(Source::ClaudeCode, ID, bytes.as_slice(), 0).unwrap();
+            result
+                .messages
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        let whole = vec![
+            claude("first", None, "user", json!("first")),
+            claude("one", Some("first"), "assistant", json!("one")),
+            boundary("cut-1", "one"),
+            summary("summary-1", "cut-1"),
+            claude("second", Some("summary-1"), "user", json!("second")),
+            claude("two", Some("second"), "assistant", json!("two")),
+            boundary("cut-2", "two"),
+            summary("summary-2", "cut-2"),
+            claude("third", Some("summary-2"), "user", json!("third")),
+        ];
+        assert_eq!(
+            after(whole.clone()),
+            ["first", "one", "second", "two", "third"]
+        );
+        // The row before a summary isn't in the file, or lies behind it: what is there comes.
+        assert_eq!(after(whole[6..].to_vec()), ["third"]);
+        let mut circle = whole[2..].to_vec();
+        circle[0]["logicalParentUuid"] = json!("third");
+        assert_eq!(after(circle), ["second", "two", "third"]);
+        // Any other row without a parent is a beginning.
+        let mut other = whole;
+        other[2]["subtype"] = json!("informational");
+        assert_eq!(after(other), ["second", "two", "third"]);
     }
 
     #[test]
