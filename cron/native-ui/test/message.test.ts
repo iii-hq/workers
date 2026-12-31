@@ -160,7 +160,9 @@ describe('what is shown of a schedule', () => {
     expect(line?.items).toHaveLength(12)
     expect(line?.items[0].state).toBe('done')
     expect(line?.axis).toEqual(['13:00', '19:00', '01:00', '07:00', '13:00'])
-    expect(standsOf(s, fires(hours(at(0), 24, 2)), clock, NOW)).toBe('Next one today at 16:00. 1 ran today, none failed')
+    expect(standsOf(s, fires(hours(at(0), 24, 2)), clock, NOW)).toBe(
+      'Next one today at 16:00. 1 ran today, none failed',
+    )
   })
 
   it('four times a day: each with its time', () => {
@@ -194,7 +196,14 @@ describe('what is shown of a schedule', () => {
     const all = hours(at(0), 96, 0.25)
     const line = lineOf(s, fires(all, [{ id: 'r', at: at(0, 11, 30), status: 'failed' }]), clock, NOW, 8)
     expect(line?.items).toHaveLength(24)
-    expect(line?.items.map((i) => i.state).slice(10, 16)).toEqual(['done', 'failed', 'done', 'done', 'pending', 'pending'])
+    expect(line?.items.map((i) => i.state).slice(10, 16)).toEqual([
+      'done',
+      'failed',
+      'done',
+      'done',
+      'pending',
+      'pending',
+    ])
   })
 
   it('a run that is skipped is there, faint', () => {

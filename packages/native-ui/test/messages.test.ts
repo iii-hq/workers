@@ -49,10 +49,7 @@ describe('the declaration of a message', () => {
   it.each([
     ['[{ id: "file" }]', 'message 0: is not a defineMessage(…) result'],
     [`[defineMessage({ id: 'File', ${MADE} })]`, 'message "File": the id must match [a-z][a-z0-9-]{0,31}'],
-    [
-      `[defineMessage({ id: 'a', ${MADE} }), defineMessage({ id: 'a', ${MADE} })]`,
-      'message "a": the id appears twice',
-    ],
+    [`[defineMessage({ id: 'a', ${MADE} }), defineMessage({ id: 'a', ${MADE} })]`, 'message "a": the id appears twice'],
     [
       `[defineMessage({ id: 'a', ${MADE} }), defineMessage({ id: 'b', ${MADE} })]`,
       'message "b": of: demo::put already has the message "a"',
@@ -131,7 +128,10 @@ describe('a mounted message', () => {
     expect(lines(h).slice(0, 3)).toEqual(['b.png 1 put 0', 'a.png 1 put 0', 'b.png 2 put 0'])
     expect(h.messageShows(inst)).toEqual({ shows: 'view', text: 'Kept 3 files', left: [2] })
     // The answer of that one came whole: it isn't left any more.
-    await h.setMessageCalls(inst, calls.map((c, i) => (i === 2 ? put('c.png') : c)))
+    await h.setMessageCalls(
+      inst,
+      calls.map((c, i) => (i === 2 ? put('c.png') : c)),
+    )
     expect(h.messageShows(inst)).toEqual({ shows: 'view', text: 'Kept 4 files', left: [] })
   })
 
@@ -139,7 +139,7 @@ describe('a mounted message', () => {
     const h = await host()
     const calls = [put('a.png')]
     const inst = await h.mountMessage('file', calls)
-    const counts = () => h.tree(inst)?.props.calls
+    const counts = () => h.tree(inst)?.props?.calls
     expect(counts()).toBe(1)
     await h.setMessageCalls(inst, [...calls, put('a.png')])
     expect(counts()).toBe(2)
@@ -250,7 +250,9 @@ describe('what a message may ask', () => {
     await h.mountMessage('job', [{ fn: 'demo::run', input: { name: 'Nightly' }, state: 'started' }])
     expect(h.prop('job', 'text')).toBe('1 jobs idle')
     expect(calls).toEqual([])
-    expect(h.errors.map((e) => e.message).join()).toMatch(/demo::keep: a message calls by itself only what its reads names/)
+    expect(h.errors.map((e) => e.message).join()).toMatch(
+      /demo::keep: a message calls by itself only what its reads names/,
+    )
     await h.mountMessage('file', [put('a.png')])
     await h.press('keep')
     expect(calls).toEqual(['keep'])
@@ -337,7 +339,10 @@ describe('useSurface', () => {
 describe('the pieces of a message', () => {
   const put = { fn: 'demo::move', input: {}, output: { key: 'ACME-23', title: 'Gift cards', status: 'todo' } }
   const pieces = async () => {
-    const h = await createTestHost({ bundle: await fixture('../../conformance/apps/catalog10-pieces'), calls: { 'demo::move': () => ({}) } })
+    const h = await createTestHost({
+      bundle: await fixture('../../conformance/apps/catalog10-pieces'),
+      calls: { 'demo::move': () => ({}) },
+    })
     await h.mountMessage('ticket', [put])
     return h
   }

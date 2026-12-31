@@ -60,12 +60,23 @@ export const didText = (t: Told): string => DID[t.did]
 /** The pull requests in words: what is found, copied and read aloud. */
 export const words = (told: readonly Told[]): string =>
   latest(told)
-    .map((t) => [`${t.repo} #${t.number}`, t.title].filter(Boolean).join(' ').concat(`: ${didText(t)}`))
+    .map((t) =>
+      [`${t.repo} #${t.number}`, t.title]
+        .filter(Boolean)
+        .join(' ')
+        .concat(`: ${didText(t)}`),
+    )
     .join('\n')
 
 /** `52 lines more, 12 less`. */
 export const changeText = (more: number, less: number): string =>
-  more ? (less ? `${count(more, 'line')} more, ${less} less` : `${count(more, 'line')} more`) : less ? `${count(less, 'line')} less` : ''
+  more
+    ? less
+      ? `${count(more, 'line')} more, ${less} less`
+      : `${count(more, 'line')} more`
+    : less
+      ? `${count(less, 'line')} less`
+      : ''
 
 /** The strip at the end: how it stands, and the one thing to do about it. */
 export interface Foot {

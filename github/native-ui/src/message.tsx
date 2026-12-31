@@ -91,12 +91,7 @@ function One(props: { told: Told; width: number }) {
           </Text>
         </Column>
         <Show when={crew().length}>
-          <Crew
-            label={said()}
-            items={crew()}
-            size={named() ? 28 : 16}
-            testTag="checks"
-          />
+          <Crew label={said()} items={crew()} size={named() ? 28 : 16} testTag="checks" />
         </Show>
       </Column>
       <Show when={foot()}>

@@ -1351,7 +1351,8 @@ class TestHost {
     }
     return calls
       .map(({ fn, input = {}, output = null, state = 'done' }) => {
-        if (!decl.of.includes(fn)) throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
+        if (!decl.of.includes(fn))
+          throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
         return { fn, input: cut(input), output: cut(output), state }
       })
       .filter((c) => c.state !== 'started' || decl.when === 'started')
