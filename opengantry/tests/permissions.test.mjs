@@ -73,6 +73,12 @@ test('this worker denies agents both registration hooks', () => {
   for (const id of HOOKS) assert.equal(decide(rules, id), 'deny', id);
 });
 
+test('this worker denies agents the middleware and leaves verify to a person', () => {
+  const rules = rulesOf(WORKER_FILE);
+  assert.equal(decide(rules, 'gantry::middleware'), 'deny');
+  assert.equal(decide(rules, 'gantry::verify'), 'needs_approval');
+});
+
 test('the repository-root policy the harness loads denies them too', () => {
   const rules = rulesOf(ROOT_FILE);
   assert.ok(rules.length > 0, 'the root file has rules');

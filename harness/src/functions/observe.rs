@@ -617,6 +617,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
         || function_id == crate::functions::TEARDOWN_ID
+        // The person's choice on a failed turn, of any session too.
+        || function_id == crate::accounts::RETRY_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -638,6 +640,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // It calls what an MCP client from outside names, with that worker's
         // authority: no conversation is in it.
         || crate::limits::function_of("mcp-server::", function_id) == Some("handler")
+        // The same of opengantry's governed port, for who is connected there.
+        || crate::limits::function_of("gantry::", function_id) == Some("middleware")
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
@@ -3456,6 +3460,8 @@ pub(crate) mod tests {
         "engine::observers::dispose",
         "mcp-server::handler",
         "laptop::mcp-server::handler",
+        "gantry::middleware",
+        "laptop::gantry::middleware",
         "harness::child-report",
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
@@ -3491,6 +3497,7 @@ pub(crate) mod tests {
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,
+        crate::accounts::RETRY_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
         // permissions. The probe and the session preview start processes.
@@ -4031,6 +4038,9 @@ pub(crate) mod tests {
         for id in [
             "acme-mcp-server::handler",
             "laptop::acme-mcp-server::handler",
+            "acme-gantry::middleware",
+            // An agent may ask for it.
+            "gantry::verify",
         ] {
             assert!(!agents_never_call(id), "{id}");
             assert_eq!(validate_call_target(id, &policy_allowing(&["*"])), Ok(()));

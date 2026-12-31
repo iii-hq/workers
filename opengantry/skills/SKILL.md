@@ -39,7 +39,7 @@ Install and use these ecosystem workers instead of writing custom equivalents:
 ## Functions
 
 - `gantry::verify` — run `verifyMission` for the active mission; a pass binds the mission to the lease and mints the verdict token
-- `gantry::middleware` — governed-port gate; promote-class calls need a token whose claims are recomputed at promote time
+- `gantry::middleware` — governed-port gate; promote-class calls need a token whose claims are recomputed at promote time. The listener calls it for each call made on that port; an agent cannot call it itself
 - `gantry::on-function-registration` — block `gantry::` / `opengantry::` namespace squatting and reserved suffixes
 - `gantry::on-observer-registration` — block observers on the governed port whose target is in the `gantry::` namespace
 - `gantry::on-verdict` — private event source called after every verify (pass or fail) with `{ status, error_code, repo_root, msn_id, mission_rel_path }`; observe it (no args, filter on `input.*`) for audit/notifications

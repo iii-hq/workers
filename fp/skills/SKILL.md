@@ -50,7 +50,7 @@ for small values).
   `chat-server::status`), model spend via
   `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
   and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
-  internals (with `queue::publish`, what changes a queue, `bridge.invoke`/`bridge.invoke_async` and `mcp-server::handler`), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::talk::*`, `voice::models::download`/`remove`, terminals and console UI, and every
+  internals (with `queue::publish`, what changes a queue, `bridge.invoke`/`bridge.invoke_async`, `mcp-server::handler` and `gantry::middleware`), event hooks (`*::on-*`, `*::on_*`), `voice::choices::set`/`remove`/`check`, `voice::voices::sample`, `voice::talk::*`, `voice::models::download`/`remove`, terminals and console UI, and every
   other call the agent policy denies) — call those directly. So is `workflow::start`, which needs the
   caller stamp a direct call gets; `workflow::status`/`stop` are allowed. Session reads (`session::get-attachment`,
   `session::read-attachment`, `session::messages-tail`, …), `state::*` and the kanban planning writes
