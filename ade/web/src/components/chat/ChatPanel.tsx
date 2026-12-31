@@ -331,13 +331,12 @@ export function ChatPanel({
     // A chat picked from the last visit's list may be gone: following it would
     // bring back what `ownGone` has just let go.
     const activeGone =
-      activeId !== null &&
-      missingConversationIds.has(activeId) &&
-      !conversations.some((c) => c.id === activeId)
+      activeId !== null && !active && missingConversationIds.has(activeId)
     if (activeId && activeId !== own && !activeGone) setOwnId(activeId)
   }, [
     ownKey,
     activeId,
+    active,
     select,
     conversations,
     missingConversationIds,
@@ -742,10 +741,10 @@ export function ChatPanel({
     return [
       ...since,
       ...savedList.conversations.filter(
-        ({ id }) =>
-          !known.has(id) &&
-          !missingConversationIds.has(id) &&
-          directory(id) !== 'archived',
+        (row) =>
+          !known.has(row.id) &&
+          !missingConversationIds.has(row.id) &&
+          directory(row.id, row) !== 'archived',
       ),
     ]
   }, [savedList, listedConversations, missingConversationIds, directory])
