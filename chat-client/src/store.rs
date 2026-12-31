@@ -19,6 +19,9 @@ use serde::de::DeserializeOwned;
 /// What brings the data from one version to the next, oldest first: a file says in `user_version` how many of them it
 /// had. A step that was released never changes; what is new is a new step at the end. A new table with something that
 /// was said goes into [`PRIVATE`] as well.
+///
+/// The release before opens these files, too, when a machine goes back to it, and 0.1 fills most tables by the order of
+/// their columns: only `messages` can have more of them.
 const STEPS: &[&str] = &[
     // What the releases without a version made, so that it does nothing to their files.
     "
@@ -91,8 +94,10 @@ INSERT INTO again (conversation) SELECT id FROM conversations WHERE cursor > 0;
     // What happened when, over all conversations, and which reminders this machine told. What happened before a machine
     // that was in had an Activity is not new in it.
     "
-ALTER TABLE reactions ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX reaction_times ON reactions (at);
+CREATE TABLE reaction_times (
+  target TEXT NOT NULL, emoji TEXT NOT NULL, person TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (target, emoji, person)) WITHOUT ROWID;
+CREATE INDEX reacted ON reaction_times (at);
 CREATE INDEX message_times ON messages (at);
 CREATE INDEX message_sent ON messages (at) WHERE files <> '[]' OR instr(text, 'http');
 CREATE TABLE reminded (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
@@ -109,6 +114,7 @@ const PRIVATE: &[&str] = &[
     "messages",
     "reactions",
     "reactions_off",
+    "reaction_times",
     "pinned",
     "bookmarks",
     "emoji",
@@ -772,7 +778,7 @@ impl Store {
             "DELETE FROM words WHERE rowid = (SELECT n FROM messages WHERE id = ?1)",
             [&target.id],
         )?;
-        for table in ["reactions", "reactions_off"] {
+        for table in ["reactions", "reactions_off", "reaction_times"] {
             let sql = format!("DELETE FROM {table} WHERE target = ?1");
             self.run(&sql, [&target.id])?;
         }
@@ -808,11 +814,18 @@ impl Store {
         (seq, at): (u64, i64),
     ) -> Res<()> {
         if on {
-            self.run(
-                "INSERT OR IGNORE INTO reactions (target, emoji, person, seq, at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (
+            let new = self.run(
+                "INSERT OR IGNORE INTO reactions (target, emoji, person, seq) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
                    SELECT 1 FROM reactions_off WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND seq > ?4)",
-                params![target, emoji, person, seq, at],
+                params![target, emoji, person, seq],
             )?;
+            if new > 0 {
+                // One that an older version took back left its time here.
+                self.run(
+                    "INSERT OR REPLACE INTO reaction_times (target, emoji, person, at) VALUES (?1, ?2, ?3, ?4)",
+                    params![target, emoji, person, at],
+                )?;
+            }
             return Ok(());
         }
         let which = params![target, emoji, person, seq];
@@ -831,7 +844,8 @@ impl Store {
     /// An older version kept a reaction without its time.
     pub fn reacted_at(&self, target: &str, emoji: &str, person: &str, at: i64) -> Res<()> {
         self.run(
-            "UPDATE reactions SET at = ?4 WHERE target = ?1 AND emoji = ?2 AND person = ?3 AND at = 0",
+            "INSERT OR IGNORE INTO reaction_times (target, emoji, person, at)
+             SELECT target, emoji, person, ?4 FROM reactions WHERE target = ?1 AND emoji = ?2 AND person = ?3",
             params![target, emoji, person, at],
         )
         .map(drop)

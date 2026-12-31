@@ -171,10 +171,11 @@ impl Store {
     /// Reactions of others to what `me` wrote since `from`, the last one first: on which message, whose, which and when.
     fn reactions_to(&self, me: &str, from: i64) -> Res<Vec<(String, String, String, i64)>> {
         self.rows(
-            "SELECT r.target, r.person, r.emoji, r.at FROM reactions r JOIN messages m ON m.id = r.target
-             JOIN conversations c ON c.id = m.conversation
-             WHERE r.at > ?2 AND r.person <> ?1 AND m.person = ?1 AND NOT m.deleted AND NOT c.gone
-             ORDER BY r.at DESC, r.seq DESC",
+            "SELECT r.target, r.person, r.emoji, t.at FROM reaction_times t
+             JOIN reactions r ON r.target = t.target AND r.emoji = t.emoji AND r.person = t.person
+             JOIN messages m ON m.id = r.target JOIN conversations c ON c.id = m.conversation
+             WHERE t.at > ?2 AND r.person <> ?1 AND m.person = ?1 AND NOT m.deleted AND NOT c.gone
+             ORDER BY t.at DESC, r.seq DESC",
             params![me, from],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )

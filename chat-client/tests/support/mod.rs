@@ -333,7 +333,7 @@ pub fn as_the_first_release(folder: &Path) {
         "uploads",
     ];
     db.execute_batch(
-        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX reaction_times; DROP INDEX message_sent;
+        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX message_sent;
          DELETE FROM reactions WHERE length(emoji) > 16",
     )
     .unwrap();
@@ -347,7 +347,6 @@ pub fn as_the_first_release(folder: &Path) {
         "messages.more",
         "messages.previews",
         "messages.previews_seq",
-        "reactions.at",
     ] {
         let (table, column) = column.split_once('.').unwrap();
         db.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))

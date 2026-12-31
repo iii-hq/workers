@@ -132,6 +132,39 @@ fn the_data_of_the_first_release_opens_with_everything_in_it() {
     }
 }
 
+/// The release before fills these tables by the order of their columns, and names those of `messages`.
+#[test]
+fn a_machine_can_go_back_to_the_first_release() {
+    let released = Connection::open_in_memory().unwrap();
+    released.execute_batch(RELEASED).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    drop(Store::open(folder.path()).unwrap());
+    let now = Connection::open(folder.path().join("chat.db")).unwrap();
+    let columns = |db: &Connection, table: &str| -> Vec<(String, bool)> {
+        db.prepare("SELECT name, \"notnull\" AND dflt_value IS NULL FROM pragma_table_info(?1)")
+            .unwrap()
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let tables: Vec<String> = released
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'words%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tables.len(), 10);
+    for table in tables {
+        let (was, is) = (columns(&released, &table), columns(&now, &table));
+        assert!(is.starts_with(&was), "{table}");
+        let more = &is[was.len()..];
+        let filled = table == "messages" && more.iter().all(|(_, needed)| !needed);
+        assert!(more.is_empty() || filled, "{table}: {more:?}");
+    }
+}
+
 #[test]
 fn a_new_machine_has_nothing_to_read_again() {
     let folder = tempfile::tempdir().unwrap();
