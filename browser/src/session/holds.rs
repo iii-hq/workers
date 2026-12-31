@@ -138,6 +138,9 @@ impl Sessions {
         tab: &str,
         who: &Who,
     ) -> Result<Option<(Act, Leave)>, Held> {
+        if self.unseen_tab(tab) {
+            return Ok(None);
+        }
         let Some(begun) = self.of_tab(tab, |holds, now| holds.acts(tab, who, now)) else {
             // Whatever calls for a tab that is not there fails by itself.
             return Ok(None);
@@ -172,7 +175,9 @@ impl Sessions {
     }
 
     pub fn agent_looks(&self, tab: &str, who: &Who) {
-        self.holds().looks(tab, who, Now::read());
+        if !self.unseen_tab(tab) {
+            self.holds().looks(tab, who, Now::read());
+        }
     }
 
     pub fn held(&self, tab: &str) -> Option<Held> {

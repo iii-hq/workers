@@ -39,21 +39,27 @@ const OTHERS: [&str; 5] = [
     "iii::x",
     "iii::a::console-",
     "x::iii::a::console-12345678",
-    "harness::observer::deliver",
+    AN_AGENTS,
 ];
+/// Where an agent's observers deliver, and what takes none of them.
+const AN_AGENTS: &str = "harness::observer::deliver";
+const NOT_FOR_AGENTS: [&str; 2] = [events::ON_FRAME_EVENT_FN, events::ON_FIELD_EVENT_FN];
 const BY_SESSION: [&str; 3] = [
     events::ON_FRAME_EVENT_FN,
     events::ON_FIELD_EVENT_FN,
     events::ON_ASK_EVENT_FN,
 ];
-const FUNCTIONS: [&str; 6] = [
+const FUNCTIONS: [&str; 5] = [
     events::ON_NAVIGATED_FN,
     events::ON_FRAME_EVENT_FN,
     events::ON_FIELD_EVENT_FN,
     events::ON_ASK_EVENT_FN,
     functions::NAVIGATE_ID,
-    functions::ACT_ID,
 ];
+
+fn may_hear(who: &str, function: &str) -> bool {
+    who != AN_AGENTS || !NOT_FOR_AGENTS.contains(&function)
+}
 
 /// What each target was told, in the order it came.
 type Told = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -117,6 +123,7 @@ async fn told_of(
         let told = told.lock().unwrap();
         everybody()
             .flat_map(|who| FUNCTIONS.map(|function| (who, function)))
+            .filter(|(who, function)| may_hear(who, function))
             .filter(|(who, function)| {
                 let wanted = 1 + usize::from(BY_SESSION.contains(function));
                 times(&told, who, function, open) < wanted
@@ -170,19 +177,24 @@ async fn a_closed_profile_is_told_of_to_the_persons_screens_alone() {
             }),
         );
         let one_tab = |tab: &Value| {
-            BY_SESSION.map(|id| Source::function(id).args(json!({ "session_id": tab })))
+            BY_SESSION.map(|id| (id, Source::function(id).args(json!({ "session_id": tab }))))
         };
         let sources = FUNCTIONS
-            .map(Source::function)
+            .map(|id| (id, Source::function(id)))
             .into_iter()
             .chain(one_tab(private))
             .chain(one_tab(open));
-        for source in sources {
+        for (function, source) in sources {
             let observer = somebody.observe(source, target);
-            timeout(Duration::from_secs(30), observer.ready())
+            let ready = timeout(Duration::from_secs(30), observer.ready())
                 .await
-                .expect("the observer in time")
-                .unwrap_or_else(|error| panic!("{target}: {error}"));
+                .expect("the observer in time");
+            if !may_hear(target, function) {
+                let refused = ready.expect_err(function).to_string();
+                assert!(refused.contains("NOT_FOR_AGENTS"), "{function}: {refused}");
+                continue;
+            }
+            ready.unwrap_or_else(|error| panic!("{target}: {error}"));
             observers.push(observer);
         }
     }
@@ -201,7 +213,7 @@ async fn a_closed_profile_is_told_of_to_the_persons_screens_alone() {
             }
             for who in OTHERS {
                 let heard = times(&told, who, function, private);
-                if closed {
+                if closed || !may_hear(who, function) {
                     assert_eq!(heard, 0, "{who}, {function}");
                 } else {
                     assert!(heard > usize::from(keyed), "{who}, {function}: {heard}");
