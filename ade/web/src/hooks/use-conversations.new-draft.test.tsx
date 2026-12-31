@@ -205,7 +205,7 @@ describe('the new chat across a browser restart', () => {
   it('stores a file that is attached meanwhile, and only that one', async () => {
     const next = { id: 'next', name: 'next.txt', size: 1, type: 'text/plain' }
     vi.mocked(uploadAttachments).mockResolvedValue({
-      uploaded: [{ attachmentId: 'a_next' }],
+      uploaded: [{ id: 'next', attachmentId: 'a_next', name: 'next.txt' }],
       failures: [],
     } as never)
     const id = await writeWhileItStarts((id) =>
