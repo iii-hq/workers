@@ -39,6 +39,8 @@ interface ChatCommandsHost {
   inSideChat: boolean
   /** The engine keeps side chats; without them `/side` says so. */
   sideChats: boolean
+  /** The agent that runs this chat allows them (`capabilities.side_chats`). */
+  agentHasSideChats: boolean
   hasReply: boolean
   /** Why the model can't be changed now. */
   modelFixed: string | null
@@ -80,7 +82,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     host.harness && host.harness !== DEFAULT_HARNESS_ID,
   )
   const { openModelPicker, clearFixed, armFreshSession } = host
-  const { modelIsTheAgents } = host
+  const { modelIsTheAgents, agentHasSideChats } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
@@ -90,8 +92,8 @@ export function useChatCommands(host: ChatCommandsHost): {
       ? 'This is already a side chat. Ask in it directly.'
       : !sideChats
         ? 'Needs a newer harness worker.'
-        : otherAgent
-          ? 'So far only a chat that iii runs itself can have side chats.'
+        : otherAgent && !agentHasSideChats
+          ? "This chat's agent can't have side chats."
           : hasReply
             ? undefined
             : 'A side chat starts from a reply, and this chat has none yet.'
@@ -132,6 +134,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     loading,
     inSideChat,
     otherAgent,
+    agentHasSideChats,
     sideChats,
     hasReply,
     modelFixed,

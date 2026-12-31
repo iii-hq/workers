@@ -65,6 +65,12 @@ export interface HarnessCapabilities {
   background: boolean
   /** A message sent while a turn runs can join it (H24). */
   steer: boolean
+  /**
+   * Its conversations can have side chats (`harness::side-chat::open`): one
+   * that consults the conversation (`side_chats`), or a copy that goes on in
+   * the same agent (`fork`). iii's own always can.
+   */
+  side_chats?: boolean
 }
 
 export interface HarnessEntry {
@@ -163,6 +169,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_to: row.switch_to === true,
     background: row.background === true,
     steer: row.steer === true,
+    ...(row.side_chats === true || row.fork === true
+      ? { side_chats: true }
+      : {}),
   }
 }
 
