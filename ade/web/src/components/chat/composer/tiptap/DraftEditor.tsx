@@ -43,6 +43,14 @@ import {
   insertPastedText,
   pastedText,
 } from './paste'
+import {
+  choicesChanged,
+  openAsOwn,
+  recallDraft,
+  rememberDraft,
+  skillsOfDraft,
+  takeBackAtCaret,
+} from './skill-phrases'
 import { useEditable } from './use-editable'
 import { wrapSelection } from './wrap-selection'
 import './draft-editor.css'
@@ -51,8 +59,17 @@ export interface DraftEditorHandle {
   focus: () => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
-  /** Open another draft; it starts its own undo history. */
-  load: (text: string, chips?: readonly DraftChip[]) => void
+  /** The skills whose phrases are lit and go along with the message. */
+  skills: () => string[]
+  /** The person took one of them back, or picked one, since the draft opened. */
+  choseSkills: () => boolean
+  /** Open another draft; it starts its own undo history. `sentWith`: it is a
+   *  message of the person's that waits, and these skills go with it. */
+  load: (
+    text: string,
+    chips?: readonly DraftChip[],
+    sentWith?: readonly string[],
+  ) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
   insertText: (text: string, chips?: DraftChip[]) => void
   /**
@@ -84,6 +101,8 @@ export interface DraftEditorHandle {
 
 interface DraftEditorProps {
   ref: Ref<DraftEditorHandle>
+  /** The chat the draft belongs to. Without one nothing of it is remembered. */
+  chatId?: string
   initialText: string
   initialChips: readonly DraftChip[]
   placeholder: string
@@ -237,7 +256,7 @@ export function DraftEditor(props: DraftEditorProps) {
             composing.current = false
             return false
           },
-          keydown: (_view, event) => {
+          keydown: (view, event) => {
             const { key, shiftKey, altKey, metaKey, ctrlKey } = event
             lastKey.current = { key, shiftKey, altKey, metaKey, ctrlKey }
             if (key !== 'Escape') return false
@@ -247,7 +266,8 @@ export function DraftEditor(props: DraftEditorProps) {
             const ime =
               composing.current || event.isComposing || event.keyCode === 229
             if (ime) event.stopPropagation()
-            else if (latest.current.keys.menu(event)) event.preventDefault()
+            else if (latest.current.keys.menu(event) || takeBackAtCaret(view))
+              event.preventDefault()
             return true
           },
           copy: (view, event) => copy(view.state, event),
@@ -302,6 +322,11 @@ export function DraftEditor(props: DraftEditorProps) {
     const { tr, doc } = editor.state
     editor.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
     showEnd(editor)
+    const { chatId } = latest.current
+    recallDraft(chatId, editor.view)
+    return () => {
+      if (onPage(editor)) rememberDraft(chatId, editor.state)
+    }
   }, [editor])
 
   useEffect(() => {
@@ -328,11 +353,18 @@ export function DraftEditor(props: DraftEditorProps) {
       focus: () => onPage(editor)?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
-      load: (text, placed = []) => {
+      skills: () => (onPage(editor) ? skillsOfDraft(editor.view) : []),
+      choseSkills: () =>
+        onPage(editor) !== null && choicesChanged(editor.state),
+      load: (text, placed = [], sentWith) => {
         if (!onPage(editor)) return
         for (const finish of compositionWaits.current) finish()
+        const { chatId } = latest.current
+        rememberDraft(chatId, editor.state)
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
+        if (sentWith) openAsOwn(editor.view, sentWith)
+        else recallDraft(chatId, editor.view)
         known.current = { text, ids: attachmentIds(opened.current.doc) }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)

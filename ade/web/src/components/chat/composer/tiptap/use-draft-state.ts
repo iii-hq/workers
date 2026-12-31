@@ -50,9 +50,14 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 
 const WAITS_FOR_FILES = 'This goes out as soon as its files are here.'
 
-/** A send that waits: what was written then. */
-interface HeldSend {
+/** What was written when it was sent, and the skills that were lit then. */
+interface Written {
   text: string
+  skills: readonly string[]
+}
+
+/** A send that waits. */
+interface HeldSend extends Written {
   /** The person's Enter; false for an insert that asked to be sent. */
   own: boolean
   /** How many texts of pages waited already: they go first. */
@@ -140,7 +145,7 @@ export function useDraftState(
   // How many pastes and drops still have files on their way, and the draft whose
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
-  const waitsForFiles = useRef<string | null>(null)
+  const waitsForFiles = useRef<Written | null>(null)
   // The send came while an input method was writing a word: finishing that word
   // changes the draft, and is no change of mind.
   const sentInWord = useRef(false)
@@ -159,31 +164,41 @@ export function useDraftState(
     [],
   )
 
-  const read = useCallback((): ComposerSubmitPayload => {
-    // An unchanged draft keeps its own spelling, unless files sit in it:
-    // their places are measured in the document's.
-    const sent: SentDraft | undefined =
-      filesRef.current.length > 0 ? editorRef.current?.read() : undefined
-    const written = sent?.text ?? textRef.current
-    const text = written.trim()
-    const lead = written.length - written.trimStart().length
-    const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
-    const inOrder = chipsInOrder(filesRef.current, [...places.keys()])
-    return {
-      text,
-      attachments: inOrder.map((file) => {
-        const at = places.get(file.id)
-        return at === undefined || text === ''
-          ? file
-          : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
-      }),
-    }
-  }, [editorRef])
+  /** `held`: the skills that were lit when it was sent. One that lit up since
+   *  stays here, one that was taken back since too. */
+  const read = useCallback(
+    (held?: readonly string[]): ComposerSubmitPayload => {
+      // An unchanged draft keeps its own spelling, unless files sit in it:
+      // their places are measured in the document's.
+      const sent: SentDraft | undefined =
+        filesRef.current.length > 0 ? editorRef.current?.read() : undefined
+      const written = sent?.text ?? textRef.current
+      const text = written.trim()
+      const lead = written.length - written.trimStart().length
+      const places = new Map(sent?.chips.map((c) => [c.id, c.offset]))
+      const inOrder = chipsInOrder(filesRef.current, [...places.keys()])
+      const skills = (editorRef.current?.skills() ?? []).filter(
+        (id) => !held || held.includes(id),
+      )
+      return {
+        text,
+        ...(skills.length > 0 ? { skills } : {}),
+        attachments: inOrder.map((file) => {
+          const at = places.get(file.id)
+          return at === undefined || text === ''
+            ? file
+            : { ...file, offset: Math.min(Math.max(at - lead, 0), text.length) }
+        }),
+      }
+    },
+    [editorRef],
+  )
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
+    (beforeSend?: () => void, held?: readonly string[]) => {
       const { send: now, queue } = hostRef.current
-      const payload = read()
+      const payload = read(held)
+      const asked = { text: textRef.current, skills: payload.skills ?? [] }
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
       // First its files, then the chat: with one of them missing it would be
@@ -191,7 +206,7 @@ export function useDraftState(
       if (arriving.current > 0 && (canSendRef.current || now.holdSubmit)) {
         // One wait at a time: an earlier one would outlive a file that is gone.
         setWaiting(null)
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = asked
         sentInWord.current =
           editorRef.current?.editor()?.view.composing ?? false
         setNotice(WAITS_FOR_FILES)
@@ -200,7 +215,7 @@ export function useDraftState(
       if (!canSendRef.current) {
         if (now.holdSubmit && (browsed !== null || !empty)) {
           setWaiting({
-            text: textRef.current,
+            ...asked,
             own: true,
             behind: now.heldSends.current.length,
           })
@@ -230,7 +245,7 @@ export function useDraftState(
    *  an edit whose Enter waits is the host's to keep, as if it had gone. */
   const drop = useCallback(() => {
     const id = browsedRef.current
-    const edit = read()
+    const edit = read((waiting.current ?? waitsForFiles.current)?.skills)
     const from = loaded.current
     const files = filesRef.current
     const changed =
@@ -281,7 +296,8 @@ export function useDraftState(
   // Without a model the person's own goes too: the chat says what is missing,
   // as for any Enter then.
   useEffect(() => {
-    if (canSend && !ready && waiting.current?.own) submit()
+    const held = waiting.current
+    if (canSend && !ready && held?.own) submit(undefined, held.skills)
   }, [canSend, ready, submit])
   // What waited goes once the composer can send and has a model.
   useEffect(() => {
@@ -300,7 +316,10 @@ export function useDraftState(
     sendBeside(beside.splice(0, held?.behind ?? 0))
     const decided = held?.text ?? claimed
     // The person's own can be files alone, or a queued message emptied.
-    if (held?.own || (decided?.trim() && decided === textRef.current)) submit()
+    if (held?.own || (decided?.trim() && decided === textRef.current)) {
+      // Of a send decided before this composer nobody saw a phrase light up.
+      submit(undefined, held?.skills ?? [])
+    }
     sendBeside(beside)
   }, [ready, submit])
 
@@ -310,8 +329,10 @@ export function useDraftState(
       textRef.current = text
       setHasText(text.trim() !== '')
       if (waiting.current?.text !== text) setWaiting(null)
-      if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
-        waitsForFiles.current = sentInWord.current ? text : null
+      if (waitsForFiles.current && waitsForFiles.current.text !== text) {
+        waitsForFiles.current = sentInWord.current
+          ? { ...waitsForFiles.current, text }
+          : null
         if (!sentInWord.current) setNotice(null)
       }
       if (browsedRef.current === null) {
@@ -400,7 +421,7 @@ export function useDraftState(
       arriving.current -= 1
       // The files change the draft themselves; only the person's own changes
       // take the send back.
-      const sends = waitsForFiles.current !== null
+      const sends = waitsForFiles.current
       const whole = take(found ?? []) !== false
       waitsForFiles.current = null
       const gone = found === null || found.includes(null)
@@ -410,11 +431,11 @@ export function useDraftState(
       if (gone) {
         setNotice('A file is gone. Attach it again, or send without it.')
       } else if (sends && arriving.current > 0) {
-        waitsForFiles.current = textRef.current
+        waitsForFiles.current = { ...sends, text: textRef.current }
         setNotice(WAITS_FOR_FILES)
       } else if (sends) {
         setNotice(null)
-        submitRef.current()
+        submitRef.current(undefined, sends.skills)
       }
     },
     [editorRef, setWaiting],
@@ -537,7 +558,8 @@ export function useDraftState(
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
       setHasText(target.text.trim() !== '')
-      editorRef.current?.load(target.text, target.attachments)
+      const sentWith = target.id === null ? undefined : (target.skills ?? [])
+      editorRef.current?.load(target.text, target.attachments, sentWith)
       if (target.id !== null) {
         void hostRef.current.queue?.onReserve(target.id).then((reserved) => {
           if (reserved || browseCount.current !== count) return
@@ -653,7 +675,7 @@ export function useDraftState(
           textRef.current = text
           setHasText(true)
           seed.onTextChange(text)
-          setWaiting({ text, own: false })
+          setWaiting({ text, own: false, skills: [] })
         }
       }, composerId),
     ]

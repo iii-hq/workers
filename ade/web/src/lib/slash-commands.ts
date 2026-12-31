@@ -232,16 +232,26 @@ export function loadedSkillIds(
  * A skill in `loaded` (see `loadedSkillIds`) expands to a short pointer
  * instead of refetching the body — the full block is already in context, so
  * a repeat invocation shouldn't cost another copy of it.
+ *
+ * `said`: skills the person asked for in words of their own (`skill-phrases`).
+ * They go the same way.
  */
 export async function expandSlashInvocations(
   text: string,
   loaded?: ReadonlySet<string>,
+  said: readonly string[] = [],
 ): Promise<SlashExpansion[]> {
-  const offered = dynamicSlashEntries
-  if (!offered) return []
-  const invocations = parseSlashInvocations(text).filter((inv) =>
+  const offered = dynamicSlashEntries ?? []
+  const typed = parseSlashInvocations(text).filter((inv) =>
     offered.some((e) => e.command === invocationCommand(inv)),
   )
+  const ids = new Set(typed.map((inv) => inv.id))
+  const invocations = [
+    ...typed,
+    ...said
+      .filter((id) => !ids.has(id))
+      .map((id): SlashInvocation => ({ kind: 'skill', id })),
+  ]
   return Promise.all(invocations.map((inv) => expandOne(inv, loaded)))
 }
 

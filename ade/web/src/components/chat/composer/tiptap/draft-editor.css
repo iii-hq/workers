@@ -139,6 +139,22 @@
   display: none;
 }
 
+/* The phrase of a skill that goes along, and one that only offers it. */
+.composer-rich :is(.composer-phrase, .composer-phrase-offer) {
+  border-radius: var(--radius-sm);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.composer-rich .composer-phrase {
+  background: color-mix(in oklab, var(--color-accent-ink) 14%, transparent);
+}
+
+.composer-rich .composer-phrase-offer {
+  text-decoration: underline dotted var(--muted-foreground);
+  text-underline-offset: 0.2em;
+}
+
 .composer-rich .composer-chip-range-selected {
   border-radius: var(--radius-sm);
   background: Highlight;
