@@ -172,6 +172,60 @@ export interface TestRecording {
   } | null
 }
 
+/** A file of the person's, as the test says it is there to be chosen (catalogue 11). */
+export interface ChosenFile {
+  /**
+   * What the system calls it: the script is told what the rules leave of it (never a path). Missing: a photo, a video
+   * or a file without a name, which gets one of the moment it is chosen.
+   */
+  name?: string
+  /** The system's word; missing, it goes by the name's ending. */
+  mime?: string
+  /** What is in it: bytes, or text in UTF-8. */
+  bytes?: Uint8Array | string
+  /** Or only how large it is, all of it zeros. */
+  size?: number
+  /** A picture's, in pixels. */
+  width?: number
+  height?: number
+  /** Its small picture, a `data:` URI of a JPEG or a PNG, told only when the pick asks for one. */
+  preview?: string
+  /** It can't be opened, or it is a folder: refused, when no check before says no. */
+  unreadable?: boolean
+}
+
+/** The person's own files (`iii.files`, catalogue 11): what they choose, and what the app keeps and sends. */
+export interface TestFiles {
+  /**
+   * What the next pick chooses, in this order, held to the rules of `accept`, `max`, `maxBytes` and what the app keeps;
+   * asked again, what the one after it does. `[]`: nothing, as a pick that no `next` was said for. A Promise: the person
+   * is choosing until it resolves; when the page goes before, nothing was chosen.
+   */
+  next(files: ChosenFile[] | Promise<ChosenFile[]>): void
+  /** A pick is open: another is `busy`. */
+  readonly open: boolean
+  /** The files the app keeps: chosen, and neither sent whole nor dropped. `sent`: how much of it a function answered for. */
+  readonly kept: {
+    id: number
+    name: string
+    mime: string
+    size: number
+    width?: number
+    height?: number
+    preview?: string
+    sent: number
+  }[]
+  /** How long each piece takes on the fake clock, in ms (default 0: a file goes at once, whatever its size). */
+  pace: number
+  /**
+   * The next piece fails with `code`, or the next one at `offset`; `times` of them (default 1). It never leaves, or with
+   * `arrives` the function gets it and only its answer is lost: the SDK sends it again, and it comes twice.
+   */
+  fail(code: string, options?: { offset?: number; times?: number; arrives?: boolean }): void
+  /** File `id` changed since it was chosen, or is gone: its next piece fails with `unreadable`. */
+  change(id: number): void
+}
+
 /** Bytes the worker has, as Image, Video, HtmlView and Markdown name them (catalogue 6). */
 export interface FileSource {
   fn: string
@@ -211,6 +265,11 @@ export interface TestHost {
   readonly chats: ({ text: string } | { session: string })[]
   /** The recordings the app made, the last one maybe still running. */
   readonly recordings: readonly TestRecording[]
+  /**
+   * The person's own files (`iii.files`): `files.next([...])` says what the next pick chooses. A pick needs a touch, as
+   * a recording, and its pieces go to the function of `calls` that `sendTo` names.
+   */
+  readonly files: TestFiles
   /** The observers the app holds, by subscription id. */
   readonly subscriptions: Map<number, { fn: string; args: Json; filters: Json }>
   readonly storage: Map<string, Json>

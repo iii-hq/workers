@@ -84,9 +84,11 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable_file(candidate))
 }
 
-/// What a start of Claude Code says on a computer without it: a pane
-/// running `claude` there would only die at once.
-pub const CLAUDE_MISSING: &str = "Claude Code is not installed on this computer: no `claude` program on PATH or in ~/.local/bin. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.";
+/// What a start of Claude Code, or a sign-in, says on a computer without
+/// it: a pane running `claude` there would only die at once. Agents read it
+/// too, and may not call the ADE's install: it says who can, and names no
+/// function.
+pub const CLAUDE_MISSING: &str = "Claude Code is not installed on this computer: no `claude` program on PATH or in ~/.local/bin. A person can install it in the ADE (its setup or its Claude sign-in) or by running `curl -fsSL https://claude.ai/install.sh | bash`, then try again.";
 
 /// Where `claude` is, as [`find_program`] finds it; `None` when Claude
 /// Code is not installed.
