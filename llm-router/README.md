@@ -1152,7 +1152,7 @@ when it says something else. The suggested next message is tried with the
 harness's own rules, `harness/prompts/next-prompt.txt`. Run them before and
 after a change to a prompt.
 `run.sh` starts an engine of its own with the released `llm-router` and
-`provider-anthropic`, and makes about 230 short calls:
+`provider-anthropic`, and makes about 240 short calls:
 
 ```bash
 ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
