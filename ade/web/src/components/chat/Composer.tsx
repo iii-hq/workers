@@ -644,7 +644,11 @@ function addToDraft(editor: LexicalEditor | null, text: string): void {
       const paragraph = $createParagraphNode().append($createTextNode(text))
       const root = $getRoot()
       const last = root.getLastChild()
-      if (last && last.getTextContent().trim() === '') last.replace(paragraph)
+      // A line that holds only a file has no text either.
+      const isBlank =
+        last?.getTextContent().trim() === '' &&
+        $attachmentIdsInDraft().size === 0
+      if (last && isBlank) last.replace(paragraph)
       else root.append(paragraph)
       paragraph.selectEnd()
     },

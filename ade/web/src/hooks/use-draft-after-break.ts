@@ -6,6 +6,7 @@ import {
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import { lastQueued } from '@/lib/backend/harness-send'
 import {
   asksIfSent,
   type DraftContent,
@@ -55,6 +56,9 @@ interface Break {
   /** The entries the chat had when the connection went. A closed one hears of
    *  no new ones, so some that it doesn't know can be older, too. */
   known: ReadonlySet<string>
+  /** The messages that waited for the agent already: none of them is this
+   *  draft, whatever it says. */
+  waited: ReadonlySet<string>
   /** What its composer showed then: reading the list again changes the chat's
    *  own copy, not the composer. */
   shown: HeldDraft
@@ -162,6 +166,8 @@ export function useDraftAfterBreak(drafts: {
     if (how === 'closed' && isBlank && shown.attachments.length === 0) return
     breaks.current.set(id, {
       known: new Set(entries(id)),
+      // Opened after the break, what was asked last can be from after it.
+      waited: how === 'opening' ? new Set() : lastQueued(id),
       isSaving: attempts(id).length > 0,
       shown,
       confirmed,
@@ -172,17 +178,26 @@ export function useDraftAfterBreak(drafts: {
   /** What was sent to the chat since the break. The queue first: a message
    *  only ever moves from there to the others. */
   const readNew = useCallback(
-    async (id: string, known: Break['known']): Promise<NewMessages> => {
+    async (
+      id: string,
+      { known, waited }: Pick<Break, 'known' | 'waited'>,
+    ): Promise<NewMessages> => {
       const queued = await readQueued(id, READ_MS)
       for (const limit of TAIL_LIMITS) {
         const { items, hasMore } = await latest.current.newest(id, {
           limit,
           timeoutMs: READ_MS,
         })
-        const isAll = !hasMore || items.some(({ entry_id: e }) => known.has(e))
+        const lastKnown = items
+          .map(({ entry_id: e }) => known.has(e))
+          .lastIndexOf(true)
+        const isAll = !hasMore || lastKnown >= 0
         if (isAll || limit === TAIL_LIMITS.at(-1)) {
-          const news = items.filter(({ entry_id: e }) => !known.has(e))
-          return { messages: transcriptToMessages([...news, ...queued]), isAll }
+          // What stands before one that is known is older than the break.
+          const news = [...items.slice(lastKnown + 1), ...queued].filter(
+            ({ entry_id: e }) => !waited.has(e),
+          )
+          return { messages: transcriptToMessages(news), isAll }
         }
       }
       return { messages: [], isAll: false }
@@ -237,7 +252,7 @@ export function useDraftAfterBreak(drafts: {
           news && (isSameDraft(news.asked, there) || round > ROUNDS_MOST)
         if (!isAsked && asksIfSent(facts)) {
           news = {
-            ...(await readNew(id, since.known).catch((error: unknown) => {
+            ...(await readNew(id, since).catch((error: unknown) => {
               if (failures < READ_TRIES) throw error
               return { messages: [], isAll: false }
             })),

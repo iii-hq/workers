@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { setConnectionGone } from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
@@ -69,6 +70,16 @@ it('keeps the file when a page inserts text', async () => {
   expect(editor()).toContain('look at `ade::status`')
   expect(onAttachmentsChange).not.toHaveBeenCalled()
   expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('keeps the file when an answer has to wait for the connection', async () => {
+  await render({ initialAttachments: [plan] })
+  await act(async () => setConnectionGone(true))
+  await insert('Tree: Pear', { submit: true })
+  expect(editor()).toContain('plan.txt')
+  expect(editor()).toContain('Tree: Pear')
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  await act(async () => setConnectionGone(false))
 })
 
 it('knows of text inserted before anybody was in the editor', async () => {

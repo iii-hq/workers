@@ -132,6 +132,21 @@ describe('whether a draft was sent', () => {
     const sent = said(text, { attachments: [plan] })
     expect(isDraftSent(words('see this now', 'plan'), [sent])).toBe(true)
     expect(isDraftSent(words('see this now!', 'plan'), [sent])).toBe(false)
+    const quoted = said(`> look\n\n${text}`, {
+      attachments: [{ ...plan, offset: 17 }],
+    })
+    expect(isDraftSent(words('see this now', 'plan'), [quoted])).toBe(true)
+  })
+
+  it('does not take other words for it that differ in a space', () => {
+    const draft = words('send now here')
+    expect(isDraftSent(draft, [said('send nowhere')])).toBe(false)
+    expect(isDraftSent(words('send nowhere'), [said('send now here')])).toBe(
+      false,
+    )
+    expect(joinTexts('', 'send now here', 'send nowhere')).toBe(
+      'send nowhere\n\nsend now here',
+    )
   })
 
   it('wants its files, too', () => {

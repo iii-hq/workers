@@ -1,5 +1,4 @@
-import type { Message } from '@/types/chat'
-import { isLetter, textBesides } from './text-besides'
+import type { Message, UserMessage } from '@/types/chat'
 
 /** What waits in a chat's composer, or went out of it: words and stored files. */
 export interface DraftContent {
@@ -15,12 +14,61 @@ export const isSameDraft = (a: DraftContent, b: DraftContent) =>
   a.files.length === b.files.length &&
   a.files.every((id) => b.files.includes(id))
 
+const isLetter = (char: string | undefined) =>
+  char !== undefined && /[\p{L}\p{N}]/u.test(char)
+
 const endsWithWords = (text: string, words: string) =>
   text.endsWith(words) && !isLetter(text.at(-words.length - 1))
 
+const NOWHERE: ReadonlySet<number> = new Set()
+
+/** Where `words` can end in `text` when they begin at `start`. At `added` it
+ *  may have a character that they don't. */
+function endsOf(
+  words: string,
+  text: string,
+  start: number,
+  added: ReadonlySet<number>,
+): ReadonlySet<number> {
+  let ends = new Set([start])
+  for (let n = 0; n < words.length && ends.size > 0; n++) {
+    const next = new Set<number>()
+    for (const at of ends) {
+      if (text[at] === words[n]) next.add(at + 1)
+      if (added.has(at) && text[at + 1] === words[n]) next.add(at + 2)
+    }
+    ends = next
+  }
+  return ends
+}
+
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
-const hasWords = (text: string, words: string) =>
-  words === '' || textBesides(text, words) !== null
+function hasWords(text: string, words: string, added = NOWHERE): boolean {
+  if (words === '') return true
+  for (const end of endsOf(words, text, 0, added))
+    if (!isLetter(text[end])) return true
+  const last = text.length - words.length
+  for (let start = Math.max(0, last - added.size); start <= last; start++)
+    if (
+      !isLetter(text[start - 1]) &&
+      endsOf(words, text, start, added).has(text.length)
+    )
+      return true
+  return false
+}
+
+/** The spaces of a sent message that can be the send's own: it puts one between
+ *  a word and a file right behind it (`writeMarks`). */
+function spacesBeforeFiles({ content, attachments = [] }: UserMessage) {
+  const lead = content.length - content.trimStart().length
+  return new Set<number>(
+    attachments.flatMap(({ offset }) =>
+      offset !== undefined && content[offset - 1] === ' '
+        ? [offset - 1 - lead]
+        : [],
+    ),
+  )
+}
 
 /** Written by a person, not by an agent, an observer or a reaction. */
 export const isFromPerson = (message: Message) =>
@@ -39,8 +87,11 @@ export function isDraftSent(
     if (message.role !== 'user' || !isFromPerson(message)) return false
     const files = message.attachments?.map((a) => a.attachmentId) ?? []
     return (
-      hasWords(message.content.trim(), draft.text.trim()) &&
-      draft.files.every((id) => files.includes(id))
+      hasWords(
+        message.content.trim(),
+        draft.text.trim(),
+        spacesBeforeFiles(message),
+      ) && draft.files.every((id) => files.includes(id))
     )
   })
 }

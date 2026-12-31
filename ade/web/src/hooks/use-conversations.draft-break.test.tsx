@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { getTurnStatus } from '@/lib/backend/harness-send'
 import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { setConnectionGone } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
@@ -433,6 +434,45 @@ it('drops what arrived without its answer, and was sent from another device', as
   expect(text()).toBe('')
   expect(draft).toBe('')
 })
+
+it('keeps words that repeat a message from before the ones it had loaded', async () => {
+  messages = [
+    { id: 'early', text: 'continue' },
+    ...Array.from({ length: 80 }, (_, n) => ({ id: `agent-${n}`, text: '…' })),
+  ]
+  await start()
+  expect(
+    api.conversations[0].messages.some(({ id }) => id.startsWith('early')),
+  ).toBe(false)
+  await type('continue')
+  await goes()
+  draft = ''
+  for (let n = 80; n < 100; n++)
+    messages.push({ id: `agent-${n}`, text: 'Done.' })
+  await comes()
+  expect(text()).toBe('continue')
+})
+
+it.each(['still waits', 'was taken in the break'])(
+  'keeps words that repeat a message which %s',
+  async (what) => {
+    queue = [{ entry_id: 'waits', channel: 'direct', text: 'continue' }]
+    await start()
+    // The strip over the composer asks what waits.
+    await act(async () => {
+      await getTurnStatus(await getIiiClient(), 's_1')
+    })
+    await type('continue')
+    await goes()
+    draft = ''
+    if (what !== 'still waits') {
+      queue = []
+      messages.push({ id: 'waits', text: 'continue' })
+    }
+    await comes()
+    expect(text()).toBe('continue')
+  },
+)
 
 it('keeps words that only repeat an older message', async () => {
   messages.push({ id: 'older', text: 'continue' })
