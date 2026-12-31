@@ -155,8 +155,9 @@ the same order. `session::pin { session_id, above?, below? }` sets it and
 session's write lock, without bumping `updated_at`, and with
 `session::on-meta-updated` only when something changed. A new pin goes on top;
 `above` or `below` puts it right beside another pinned conversation, also one
-that is pinned already. When the one named is not pinned any more, it is as if
-it had not been named. Only a root can be pinned, archiving leaves the pin, and
+that is pinned already. When the one named is not pinned, the conversation is
+pinned all the same, as if none had been named, and the answer says which one it
+was (`neighbour_missing`): two devices may sort the pins at once. Only a root can be pinned, archiving leaves the pin, and
 `session::fork` drops it. The two functions are the only writers of the key, as
 with `archived_at`. `session::list { pinned: true }` keeps only pinned
 sessions, however old they are.

@@ -247,8 +247,10 @@ session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[
 // session::pin / session::unpin — set or remove a ROOT conversation's metadata.pinned
 // { at (epoch ms), position (number, the lowest on top) }, as archive does. The only writers
 // of pinned; every other writer refuses it or keeps the stored value. Without a neighbour a
-// new pin goes on top and a pinned one stays; one that is not pinned any more is ignored.
-{ session_id, above?, below? } -> { meta, changed: boolean }     // unpin: { session_id }
+// new pin goes on top and a pinned one stays; so it is with one that is not pinned, which the
+// answer then names in neighbour_missing.
+{ session_id, above?, below? } -> { meta, changed: boolean, neighbour_missing? }
+                                                 // unpin: { session_id } -> { meta, changed }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as

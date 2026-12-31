@@ -6,7 +6,7 @@ use super::placement::{meta_updated, refuse_child};
 use super::{ServiceResult, SessionService};
 use crate::error::SessionError;
 use crate::events::EmittableEvent;
-use crate::functions::pin::PinRequest;
+use crate::functions::pin::{PinRequest, PinResponse};
 use crate::pins::{self, PINNED_KEY, Pin, pin_of};
 use crate::types::SessionMeta;
 
@@ -14,12 +14,14 @@ impl SessionService {
     /// Pin a root conversation, or move its pin. Usually one write; only when
     /// no number is left between two neighbours the pins are numbered anew,
     /// each write with its event in `events` at once, for the caller to
-    /// publish whatever became of the rest.
+    /// publish whatever became of the rest. A neighbour that is not pinned is
+    /// no reason to lose the pin, since two clients sort at once: the answer
+    /// names it.
     pub async fn pin(
         &self,
         req: PinRequest,
         events: &mut Vec<EmittableEvent>,
-    ) -> Result<(SessionMeta, bool), SessionError> {
+    ) -> Result<PinResponse, SessionError> {
         if req.above.is_some() && req.below.is_some() {
             return Err(SessionError::InvalidRequest(
                 "name one neighbour, above or below".into(),
@@ -35,19 +37,28 @@ impl SessionService {
             others.iter().position(|(at, _)| *at == neighbour)
         };
         let named = place_of(&req.above).or_else(|| place_of(&req.below).map(|at| at + 1));
+        let neighbour_missing = match named {
+            Some(_) => None,
+            None => req.above.clone().or_else(|| req.below.clone()),
+        };
+        let answer = |meta, changed| PinResponse {
+            meta,
+            changed,
+            neighbour_missing,
+        };
         let current = all.iter().position(|(at, _)| *at == id);
         let place = named.or(current).unwrap_or(0);
         if current == Some(place) {
             let meta = self.meta_or_not_found(id).await?;
             if pin_of(&meta).is_some() {
-                return Ok((meta, false));
+                return Ok(answer(meta, false));
             }
         }
 
         let above = place.checked_sub(1).map(|at| others[at].1.position);
         let below = others.get(place).map(|(_, pin)| pin.position);
         if let Some(position) = pins::between(above, below) {
-            return Ok((self.write_pin(id, position, events).await?, true));
+            return Ok(answer(self.write_pin(id, position, events).await?, true));
         }
         // Above every number in use and from the top down: whenever this
         // stops, those already written stand in order above the rest.
@@ -64,7 +75,7 @@ impl SessionService {
             }
         }
         let meta = written.ok_or_else(|| SessionError::NotFound(id.to_string()))?;
-        Ok((meta, true))
+        Ok(answer(meta, true))
     }
 
     /// Take a conversation's pin off, whatever became of it since.
@@ -217,6 +228,26 @@ mod tests {
         service.unpin(b).await.unwrap();
         pin(&service, json!({ "session_id": b, "below": c })).await;
         assert_eq!(order(&service).await, [b.clone(), a.clone(), d.clone()]);
+    }
+
+    // Prevents: a client that never learns why its pin is not where it was put.
+    #[tokio::test]
+    async fn a_neighbour_that_is_not_pinned_is_named_in_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(&dir).await;
+        let (a, b) = (conversation(&service).await, conversation(&service).await);
+        let missing = async |request: serde_json::Value| {
+            let request = serde_json::from_value(request).unwrap();
+            let answer = service.pin(request, &mut Vec::new()).await.unwrap();
+            (answer.changed, answer.neighbour_missing)
+        };
+        let beside = |side: &str| json!({ "session_id": a, side: b });
+        // A new pin, then one that stays where it is.
+        assert_eq!(missing(beside("above")).await, (true, Some(b.clone())));
+        assert_eq!(missing(beside("below")).await, (false, Some(b.clone())));
+        assert_eq!(missing(json!({ "session_id": b })).await, (true, None));
+        assert_eq!(missing(beside("above")).await, (true, None));
+        assert_eq!(order(&service).await, [a, b]);
     }
 
     // Prevents: a list whose order stops changing after many moves to one

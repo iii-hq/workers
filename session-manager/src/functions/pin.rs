@@ -20,7 +20,7 @@ pub struct PinRequest {
     pub session_id: String,
     /// Put it right above this pinned conversation. Without `above` and
     /// `below` a new pin goes on top and a pinned one stays where it is, and
-    /// so it is when the one named here is not pinned any more.
+    /// so it is when the one named here is not pinned (`neighbour_missing`).
     #[serde(default)]
     pub above: Option<String>,
     /// Put it right below this pinned conversation. Not together with
@@ -35,6 +35,11 @@ pub struct PinResponse {
     pub meta: SessionMeta,
     /// False when it was already pinned at this place (no event fires).
     pub changed: bool,
+    /// The conversation named in `above` or `below`, when it is not pinned, so
+    /// that the place asked for could not be used. Read the pins again to pick
+    /// another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbour_missing: Option<String>,
 }
 
 pub async fn handle(deps: &Deps, req: PinRequest) -> Result<PinResponse, SessionError> {
@@ -42,6 +47,5 @@ pub async fn handle(deps: &Deps, req: PinRequest) -> Result<PinResponse, Session
     let mut events = Vec::new();
     let pinned = deps.service.pin(req, &mut events).await;
     deps.sink.publish_all(&events).await;
-    let (meta, changed) = pinned?;
-    Ok(PinResponse { meta, changed })
+    pinned
 }
