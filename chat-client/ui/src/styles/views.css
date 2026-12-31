@@ -303,12 +303,17 @@
 }
 /* On a phone how many there are and when goes under what it is for. */
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel {
-  flex-wrap: wrap;
-  align-content: center;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
   row-gap: 0;
   padding-block: 6px;
 }
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel > :first-child {
+  grid-row: 1 / span 2;
+}
 [data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-channel > :last-child {
-  flex-basis: 100%;
-  padding-left: 42px;
+  grid-column: 2;
+  justify-self: start;
+  margin: 0;
+  padding: 0;
 }

@@ -306,7 +306,7 @@
 /* A name that somebody chose does not make a menu wider than a phone. */
 [data-iii-ui="chat-client"] .tc-menu__name {
   overflow: hidden;
-  max-width: 220px;
+  max-width: min(280px, 60vw);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -319,4 +319,14 @@
   top: calc(50% - 8px);
   right: 10px;
   color: var(--color-ink-faint);
+}
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"]
+    .tc-menu
+    :is(
+      [data-slot="dropdown-menu-radio-item"],
+      [data-slot="dropdown-menu-checkbox-item"]
+    ) {
+    min-height: 44px;
+  }
 }

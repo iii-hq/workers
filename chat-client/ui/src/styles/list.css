@@ -303,7 +303,7 @@
     position: static;
     opacity: 1;
   }
-  [data-iii-ui="chat-client"] :is(.tc-section__menu, .tc-section__fold svg) {
+  [data-iii-ui="chat-client"] .tc-section__menu {
     opacity: 1;
   }
 }
