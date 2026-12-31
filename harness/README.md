@@ -2288,7 +2288,9 @@ the worker they came from: it is `owner_unavailable`, and the client reads
 
 Agents may call the first three, which are public. The rest are internal and
 need the person's approval when an agent calls them; `resolve` is denied to
-agents (`iii-permissions.yaml`). A client gates on
+agents (`iii-permissions.yaml`). The `sign_in` steps carry a sign-in's link and
+its code: they cannot be observed (`NOT_OBSERVABLE`), and their input and
+answer stay out of the harness's traces. A client gates on
 `harness::accounts::list` being registered, and draws each family from its
 `sign_in` and `can`: it never probes one function at a time.
 
