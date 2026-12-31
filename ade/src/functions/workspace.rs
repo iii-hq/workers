@@ -815,9 +815,9 @@ pub struct OpenInput {
     /// itself: `ext:browser`, `ext:ide` and `ext:ide-terminal` are the chat's,
     /// and so is any page registered as such once a browser has loaded it;
     /// every other screen is shared. A page a tab already shares is reused
-    /// there, and `traces` and `workers` are always shared. An explicit `chat` is refused with `placement:
-    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
-    /// off.
+    /// there, and `traces` and `workers` are always shared. An explicit `chat`
+    /// is refused for those, with `placement: new-tab`, without a known
+    /// conversation, and while `tabs.follow_chat` is off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
 }
@@ -982,6 +982,7 @@ async fn chat_to_open_for(
     input: &OpenInput,
 ) -> Result<Option<String>, Error> {
     let layout = load_layout(store).await?.value;
+    check_shared_screen(input.screen.trim(), input.belongs_to)?;
     if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to, &layout) {
         return Ok(None);
     }
@@ -997,6 +998,20 @@ async fn chat_to_open_for(
         calling_chat(input.conversation_id.as_deref()),
         input.belongs_to,
     )
+}
+
+/// Refuse an explicit `belongs_to: "chat"` for a screen of the console's own.
+fn check_shared_screen(screen: &str, asked: Option<BelongsTo>) -> Result<(), Error> {
+    if asked != Some(BelongsTo::Chat) || screen.starts_with(EXT_SCREEN_PREFIX) {
+        return Ok(());
+    }
+    Err(remote(
+        CODE_INVALID_PLACEMENT,
+        format!(
+            "`belongs_to: \"chat\"` is for a worker's page (`ext:<page-id>`): `{screen}` is \
+             always every conversation's. Leave `belongs_to` out."
+        ),
+    ))
 }
 
 /// Refuse an explicit `belongs_to: "chat"` that something else rules out.
@@ -1936,6 +1951,16 @@ mod tests {
         assert!(refused(true, false));
         assert!(refused(false, false));
         assert!(check_chat_wish(chat, false, true).is_ok());
+        for screen in ["traces", "workers", "chat", "chat:s_1"] {
+            let error = check_shared_screen(screen, chat).unwrap_err();
+            assert!(
+                matches!(&error, Error::Remote { code, .. } if code == CODE_INVALID_PLACEMENT),
+                "{screen}"
+            );
+            assert!(check_shared_screen(screen, None).is_ok());
+            assert!(check_shared_screen(screen, Some(BelongsTo::Workspace)).is_ok());
+        }
+        assert!(check_shared_screen("ext:kanban", chat).is_ok());
         // Nobody asked: a new tab, or the switch, wins as it always did.
         assert!(check_chat_wish(None, true, false).is_ok());
         assert!(check_chat_wish(Some(BelongsTo::Workspace), true, false).is_ok());
