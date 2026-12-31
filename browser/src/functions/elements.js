@@ -24,9 +24,17 @@
   const hidden = (e) =>
     !!e.closest('[aria-hidden="true"],[inert],[id^="iii-"]') ||
     !e.checkVisibility({ checkVisibilityCSS: true });
+  // What somebody wrote: all that is in an editor, also what can't be edited
+  // there, and an SVG link, which doesn't say that it can.
+  const inEditor = (e) => {
+    for (; e; e = e.parentElement) if (e.isContentEditable) return true;
+    return false;
+  };
+  let written = false;
   const name = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
+    written ||= !!e.isContentEditable;
     const referenced = (e.getAttribute('aria-labelledby') || '')
       .split(/\s+/)
       .map((id) => name(document.getElementById(id), seen))
@@ -92,7 +100,9 @@
       omitted++;
       continue;
     }
+    written = inEditor(e);
     const el = { ref: 'n' + identity(e), role: rname, label: cap(name(e) || rname, 120), operations: [] };
+    if (written) el.written = true;
     for (const key of ['checked', 'selected', 'expanded']) {
       const value = e.getAttribute('aria-' + key);
       if (value !== null) el[key] = value;

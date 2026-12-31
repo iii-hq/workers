@@ -142,6 +142,11 @@ pub struct Element {
     pub selected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expanded: Option<String>,
+    /// The label may be what somebody wrote, as that of a link in an editor. For
+    /// the worker alone.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub written: bool,
     /// `click`, `type` and/or `select`.
     pub operations: Vec<String>,
     /// `<input>` type when not `text` (`email`, `password`, `tel`, …).

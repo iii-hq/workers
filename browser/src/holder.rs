@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::caller::Conversation;
 use crate::session::now_ms;
+use crate::steps::Step;
 
 /// An agent has a page until this long after its last act.
 const RESTS: Duration = Duration::from_secs(2 * 60);
@@ -62,6 +63,10 @@ pub struct Holder {
     /// `person`: the screen the page was taken on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_id: Option<String>,
+    /// `agent`: the newest of its steps. `browser::on-step` tells the next ones, and
+    /// `browser::on-session-updated` has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -514,6 +519,7 @@ impl Holds {
                 since: agent.since,
                 request: None,
                 viewer_id: None,
+                step: None,
             });
         };
         let first = hold.requests.first();
@@ -532,6 +538,7 @@ impl Holds {
             since: held.since,
             request,
             viewer_id: hold.taken.as_ref().map(|taken| taken.viewer_id.clone()),
+            step: None,
         })
     }
 

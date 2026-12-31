@@ -115,8 +115,8 @@ sandbox:
   enabled: true              # false -> every target: sandbox call returns S210
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
-  model: null                # router model id ("provider::model" or bare); null = the small model of the `writing` worker, or the chat's model without that worker
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the `writing` worker has its own setting
+  model: null                # router model id ("provider::model" or bare); null = the router's small model, or the chat's model with an llm-router too old for that
+  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the router's `writing` settings have their own
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 code:
@@ -228,8 +228,8 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::write` | Write a file. Simplest form passes inline string `content` (host target only): `{ path, content: "file text" }`, with `mode` (octal, default `"0644"`) and `parents: true` to create parents. A `ContentRef` object in `content` instead streams large/staged payloads through an SDK channel (temp file + atomic rename) and is **required** for sandbox targets — an inline string on a sandbox target returns `S210`. Batch form: pass `files: [{ path, content, mode?, parents? }, ...]` (host, inline per file) to write several files in one call; the response then carries per-file `files: [{ path, bytes_written }]`. A single-file write leaves `files` empty and returns `{ bytes_written, path }`. Supplying both single `path`/`content` and `files` returns `S210`. |
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
-| `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `writing::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
+| `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `router::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `router::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
 | `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null }`, from its git remote `origin`; both or neither. The remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
@@ -352,8 +352,8 @@ no output arrived from one whose frames the browser dropped.
 ## Commit messages (`shell::scm::*`)
 
 The Commit panel's **Generate** button writes a commit message for the ticked
-changes. By default the [`writing`](https://github.com/iii-hq/workers/blob/main/writing/README.md)
-worker writes it: one small model, in the style you set there. The page runs git
+changes. By default [`llm-router`](https://github.com/iii-hq/workers/blob/main/llm-router/README.md)
+writes it with a small model, in the style you set there. The page runs git
 and prepares the diff text, and this worker brings the rules for a commit
 message. Both functions are console-only (`internal: true`, denied to agents in
 `iii-permissions.yaml`: a call spends model budget outside the harness loop's
@@ -362,9 +362,10 @@ accounting). Every way needs a provider on `llm-router`.
 Who writes:
 
 1. The model in `commit_messages.model`, when you set one.
-2. `writing::draft`, with its own model, thinking and style.
-3. The chat's model (`fallback_model`), when no `writing` worker runs. `writing`
-   is not a dependency of this worker.
+2. `router::draft`, with the model, thinking and style of the router's `writing`
+   settings.
+3. The chat's model (`fallback_model`), when `llm-router` is too old to have
+   `router::draft`.
 
 After a message was written, **Shorter** and **Try again** under the field change
 it, and **Undo** steps back through the versions to what you had typed. When you
@@ -378,7 +379,7 @@ draft** swaps it with what you had typed before.
 
 - **Change a message**: `previous` is the message, `change` says how: `shorter`,
   or `again` for another version. Without `previous`, `change` is ignored.
-- **Settings of a project or repository**: `scope` goes to `writing` as it is. The
+- **Settings of a project or repository**: `scope` goes to `router::draft` as it is. The
   page sends `["project:<id>", "repo:<owner>/<name>"]`: the chat project whose
   folder holds the checkout (for a worktree, the main checkout) and the
   repository of the remote `origin`. Without a harness, a project or such a remote
@@ -389,7 +390,7 @@ draft** swaps it with what you had typed before.
   sends the name and not the content.
 - **Rules**: an imperative summary of at most 72 characters, an optional
   72-column body, in the style of `recent_subjects`. They are the kind `commit` of
-  `writing`, so its settings for that kind count too.
+  `router::draft`, so the router's `writing` settings for that kind count too.
   `commit_messages.instructions` win over all of these.
 - **Your own model, or the chat's**: asked through `router::complete` (120 s
   timeout, at most 1024 output tokens). `provider::model` is split on the first
@@ -397,7 +398,7 @@ draft** swaps it with what you had typed before.
   `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
 - **A long diff**: 60000 characters are read, and the page sends no more: it keeps
   the start and marks the cut with `[diff truncated]`. Of a longer `changes` from
-  another caller, `writing` keeps the start and the end, the other ways the start.
+  another caller, `router::draft` keeps the start and the end, the other ways the start.
 
 ### Other texts
 
@@ -409,7 +410,7 @@ something to write from:
   commit it starts at or the stash it unpacks;
 - a new name for a branch, from the subjects of its own commits.
 
-Only `writing` writes these. Of a protected file (`code.non_accessible_globs`)
+Only `router::draft` writes these. Of a protected file (`code.non_accessible_globs`)
 the page sends the name and never the content, for a commit message too.
 
 | Function | Kind | What `text` holds | What comes back |
@@ -424,11 +425,11 @@ Errors carry `{ code, message }`:
 
 | Code | Meaning |
 |---|---|
-| `NO_MODEL` | Nothing can write now: `writing` found no model that answers, or it doesn't run and no model was set or passed. |
+| `NO_MODEL` | Nothing can write now: `router::draft` found no model that answers, or it doesn't exist and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
 | `EMPTY_TEXT` | `text` is empty or whitespace. |
-| `NO_WRITER` | No `writing` worker runs, and only it writes this kind. |
-| `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `writing` only a code, never your text. |
+| `NO_WRITER` | There is no `router::draft`, and only it writes this kind: start or update `llm-router`. |
+| `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |
 | `EMPTY_MESSAGE` | The model answered with no usable text. |
 
 ## Two surfaces, one contract

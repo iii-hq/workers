@@ -385,7 +385,8 @@ Observe the worker's event functions when something should react to browser
 activity as it happens instead of polling the read functions. Each returns
 the event it is called with: `browser::on-session-started`,
 `browser::on-session-stopped`, `browser::on-session-updated`,
-`browser::on-navigated`, `browser::on-console-event` (one captured entry per
+`browser::on-step` (what an agent does in a tab, in words for the person who
+watches), `browser::on-navigated`, `browser::on-console-event` (one captured entry per
 call; high volume), `browser::on-network-event`, `browser::on-picked` (a
 human picked an element in the console UI; the event carries a ref that
 `browser::act` accepts directly), `browser::on-handoff-requested` (an agent
