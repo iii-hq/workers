@@ -32,8 +32,9 @@ Only computers of the iii cloud teams you accepted to be in are asked. Each says
 itself whether you are on its chat, and one that says so opens without a question.
 
 To bring others, press the pencil and **Invite people** in the iii app, which
-hands over how to come in, or copy the **team link** under **Team** in the ADE. It is
-one for everybody, with the team's address and no secret, on a team that takes
+hands over how to come in, or copy the **team link** in the ADE: press **Team
+chat** over the list, then **People**. It is one for everybody, with the team's
+address and no secret, on a team that takes
 accounts (see
 [`identity`](https://github.com/iii-hq/workers/tree/main/identity)). It opens the
 ADE at `http://localhost:3113`; with yours somewhere else, or in the iii app,
@@ -56,8 +57,9 @@ and reactions:
 - **Pin** keeps it in the details of the conversation, for everyone in it. Who
   can write there can pin, and take down any pin.
 - **Quote** puts its first words and the link to it into the field.
-- An answer in a thread can go to the channel, too: check **Also send to** under
-  the field. It is one message, read in one place it is read in the other.
+- An answer in a thread can go to the channel, too: check **Also send to** at the
+  field, in the ADE once you wrote something. It is one message, read in one
+  place it is read in the other.
 
 Who can read the first message sees its own words in every copy: as they are now
 when it was edited, and none once it was deleted. Everybody else reads them as
@@ -134,19 +136,22 @@ You arrange the list for yourself, on all your machines:
   moving it takes the star off. Take a section away and its conversations are
   back under Channels. An empty one is not shown, though it is still there to
   move to; to delete it, put something in it first. There can be 50.
-- **List options**, beside Search, show what is unread only, and sort by name. In
-  the iii app they are behind the chat's own tile, before its title. That and what
-  you fold stay in this browser, or on this device in the iii app.
+- The list can show what is unread only, and sort by name: behind **Team chat**
+  over it, in the iii app behind the chat's tile there. That and what you fold
+  stay in this browser, or on this device in the iii app.
 - Right-click a conversation, or hold it in the iii app, for its menu. It is also
-  behind **…** over the conversation, and on a computer in the iii app behind its
-  title.
+  behind the name over the conversation, and on a phone behind **…** there. In the
+  ADE a part of your own has one, too: right-click its name, or hold it.
+- **Team chat** over the list has what is yours and the team's: your status, a
+  pause, people, your machines, preferences and settings. The pen beside it
+  begins a message, and in the ADE the **+** at **Channels** makes a channel.
 
 **Browse channels** finds the channels you are not in, with or without the
 accents. Archived ones stand at its end. A private channel is there only for who
 is in it.
 
-The name of a conversation opens its details: what it is for, what you are told
-of, its people, pins and files. Whoever writes there can put up to 20
+The details of a conversation say what it is for, what you are told of, its
+people, pins and files. Whoever writes there can put up to 20
 **bookmarks** over it, for everyone: links that begin with `https://`, `http://`
 or `iii://`. When two people change them at once, the one who saves second is
 told and looks again; when neither machine could know, the last one wins. Without
