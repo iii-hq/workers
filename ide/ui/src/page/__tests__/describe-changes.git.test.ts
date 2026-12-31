@@ -109,6 +109,21 @@ it('leaves a protected file out where a file has become its folder', async () =>
   expect(text).not.toContain('HIDDEN')
 })
 
+it('leaves a protected file out that was moved away from a folder which is a file now', async () => {
+  put('conf/.env', 'HIDDEN')
+  commit()
+  git('mv', 'conf/.env', 'settings.txt')
+  rmSync(join(repo, 'conf'), { recursive: true, force: true })
+  put('conf', 'shown')
+  git('add', '-A', '-f')
+  const text = await describeChanges(host, repo, [
+    { path: 'settings.txt', status: 'renamed', renameFrom: 'conf/.env' },
+    { path: 'conf', status: 'added' },
+  ])
+  expect(text).toContain('+shown')
+  expect(text).not.toContain('HIDDEN')
+})
+
 it('protects what any of the base paths protects, through a link too', async () => {
   commit()
   bases = [repo, join(repo, 'app')]
@@ -127,7 +142,16 @@ it('protects what any of the base paths protects, through a link too', async () 
   }
 })
 
-it('names a file that was or becomes a protected one, and shows neither side', async () => {
+it('names a file that becomes a protected one, and shows neither side', async () => {
+  put('settings.txt', 'HIDDEN')
+  commit()
+  git('mv', 'settings.txt', 'app/new.env')
+  globs = ['**/*.env']
+  const text = await describeChanges(host, repo, [{ path: 'app/new.env', status: 'renamed', renameFrom: 'settings.txt' }])
+  expect(text).toBe('Changed too, but not shown here:\n- app/new.env')
+})
+
+it('names a file that was a protected one, and shows neither side', async () => {
   commit()
   git('mv', '.env', 'settings.txt')
   put('settings.txt', 'HIDDEN')

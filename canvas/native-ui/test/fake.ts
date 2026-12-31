@@ -30,16 +30,26 @@ const odd: string[] = []
 
 /** Functions that answer nothing of their own accord: `let(fn)` lets the oldest call through. */
 export class Held {
-  private waiting = new Map<string, (() => void)[]>()
+  private waiting = new Map<string, { say: () => void; fail: () => void }[]>()
   constructor(readonly fns: string[]) {}
   pass(fn: string, said: unknown): unknown {
     if (!this.fns.includes(fn)) return said
-    return new Promise((resolve) => {
-      this.waiting.set(fn, [...(this.waiting.get(fn) ?? []), () => resolve(said)])
+    return new Promise((resolve, reject) => {
+      const one = { say: () => resolve(said), fail: () => reject(new HostError('timeout', 'no answer')) }
+      this.waiting.set(fn, [...(this.waiting.get(fn) ?? []), one])
     })
   }
   async let(host: TestHost, fn: string): Promise<void> {
-    this.waiting.get(fn)?.shift()?.()
+    this.waiting.get(fn)?.shift()?.say()
+    await host.settle()
+  }
+  /** The newest one, before those that were asked earlier. */
+  async letLast(host: TestHost, fn: string): Promise<void> {
+    this.waiting.get(fn)?.pop()?.say()
+    await host.settle()
+  }
+  async fail(host: TestHost, fn: string): Promise<void> {
+    this.waiting.get(fn)?.shift()?.fail()
     await host.settle()
   }
 }
