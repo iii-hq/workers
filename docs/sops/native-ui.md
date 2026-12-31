@@ -142,7 +142,8 @@ first line:
   never from `windowClass`.
 - The VM has no DOM, network, `URL`, `TextEncoder`, `Intl` or `eval`.
   Everything outside the tree goes through `iii` (`call`, `on`, `nav`, `ui`,
-  `storage`, `clipboard`, `openUrl`, `share`, `saveFile`).
+  `storage`, `clipboard`, `openUrl`, `share`, `saveFile`, `chat`, `mic`,
+  `files`).
 - Long lists are `List` with `createList` (items on the host, templates
   bound to item fields), never a `For` of a thousand rows.
 - Compute the strings a row shows into the item: the host formats nothing.
@@ -154,7 +155,8 @@ first line:
   (`useObserve` takes `enabled`).
 - Frames, pictures, video, sound and anything streaming never go through
   the script: a component (`RemoteScreen`, `Image` with `file`, `Video`,
-  `HtmlView`) or `iii.mic` moves them between the app and the worker (§8).
+  `HtmlView`), `iii.mic` or `iii.files` moves them between the app and the
+  worker (§8).
 
 ### Pitfalls
 
@@ -297,9 +299,11 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard; catalogue 8:
   `Ring`, `Road`, `Tiles`, `Spine`, `Timeline` spans, `Chart` cone and marks,
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
-  and `onDrag`, `Image.mark`); an iii app with an older catalogue then shows
+  and `onDrag`, `Image.mark`; catalogue 11: `iii.files`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
-  (from `ready`).
+  (from `ready`). An app that asks `iii.env.catalog` and has another way where
+  a piece is missing keeps the lower number (the SDK's README, "The catalogue
+  an app needs").
 
 ### Workers in TypeScript or Python
 
@@ -437,8 +441,9 @@ and send at most one update a second.
 ## 8. Files and sound
 
 From catalogue 6 on the iii app itself calls two kinds of functions of the
-worker, that the script only names. Both are plain functions of its
-namespace; register them `internal`, as nobody else should be offered them.
+worker, that the script only names, and from catalogue 11 a third, which takes
+the person's own files. All are plain functions of its namespace; register them
+`internal`, as nobody else should be offered them.
 
 - **A file** (`Image`, `Video`, `HtmlView`, a `Markdown`'s pictures; from
   catalogue 7 a `Canvas`'s boards and the page that plays, a `Compare`,
@@ -490,11 +495,33 @@ namespace; register them `internal`, as nobody else should be offered them.
   - `$last` is true in the last one, which may be empty. When a device goes
     away it never comes: drop a session that has been quiet for a while.
   - Answer when the chunk is stored or queued, not when it is transcribed.
+- **The person's files** (`iii.files`, catalogue 11) arrive at the function in
+  `to`, a piece of at most 768 KiB in each call, in order and one at a time for
+  a file, with `args` filled in: `$data` its base64, `$offset` where it begins,
+  `$more` whether others follow, `$name`, `$mime` and `$size` the file's.
+  - **A piece may come twice, and so may those before it**, when the connection
+    went as one was on its way: write it at its `$offset`, or pass over one
+    that ends within what you have, and answer the same to both. Never only add
+    it to the end.
+  - An empty file is one call, with empty `$data`. The answer to the last piece
+    is what the script gets from `sendTo`: put the file's id or its path there.
+  - Two files go at once: tell them apart by an id that the script puts in
+    `args`, never by `$name`.
+  - `$name` and `$mime` are a stranger's text. The app takes off folders and
+    control characters, and an engine can be called by others too: give the file
+    a name of your own on the disk, look at its first bytes before you trust its
+    type, and hold it to a size of your own.
+  - Whoever sends may go away and never come back: drop what is half there once
+    it has been quiet for a while.
+  - Answer within 60 s, once the piece is stored.
 
 Test the first with the harness's `host.readFile(target)`, which asks as the
-app does and throws at an answer it could not use, and the second with
-`host.speak(ms)` and `host.recordings`. `packages/native-ui/examples/catalog6/fixtures.mjs`
-has both sides without an engine.
+app does and throws at an answer it could not use, the second with
+`host.speak(ms)` and `host.recordings`, and the third with
+`host.files.next([…])`, which says what the person chooses, and
+`host.files.fail('connection_lost', { arrives: true })`, after which a piece
+comes twice. `packages/native-ui/examples/catalog6/fixtures.mjs`
+has both sides of the first two without an engine.
 
 The functions of a `RemoteScreen`'s `input` (in any catalogue, from the iii app
 that draws catalogue 6 on) get what the person did in the order it was done,
@@ -538,3 +565,5 @@ before it.
   calls `.widgets(…)`, and each `param.from` function answers `{ options }`.
 - With files (§8): the function answers any part alone, and refuses a
   `payload` that leaves its folder.
+- With the person's files (§8): a piece that comes twice leaves the file as it
+  should be, and a test says so.
