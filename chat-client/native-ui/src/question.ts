@@ -25,12 +25,27 @@ async function howMany(option: string, before: number | null): Promise<number | 
   return null
 }
 
+interface Press {
+  option: number
+  on: boolean
+  number?: number
+}
+/** By the message: the answer that is on its way, and those that go after it. */
+const presses = new Map<string, { now: Press; next: Press[] }>()
+
+const isSame = (a: Press, b: Press) => a.option === b.option && a.on === b.on && a.number === b.number
+
 /** The person pressed one of its answers. One that is theirs is taken back. */
 export async function answerTo(m: Message, option: number): Promise<void> {
   const chosen = m.ask?.options[option]
   if (!m.ask || !chosen || m.seq === 0) return
-  let on = !chosen.mine
-  if (m.ask.count && chosen.mine) {
+  const { several, count } = m.ask
+  const goes = presses.get(m.id)
+  const last = goes && (goes.next[goes.next.length - 1] ?? goes.now)
+  // Of one answer only: another that was pressed since took its place, whatever still stands there.
+  const isMine = chosen.mine && (several || !last || last.option === option)
+  let on = !isMine
+  if (count && isMine) {
     const what = await iii.ui.actionMenu(null, {
       title: chosen.text,
       actions: [
@@ -41,21 +56,33 @@ export async function answerTo(m: Message, option: number): Promise<void> {
     if (what < 0) return
     on = what === 0
   }
-  const number = on && m.ask.count ? await howMany(chosen.text, chosen.my_number) : undefined
+  const number = on && count ? await howMany(chosen.text, chosen.my_number) : undefined
   if (number === null) return
-  await act(async () => {
-    const { message } = await call<{ message: Message | null }>('message::answer', {
-      message: m.id,
-      option,
-      on,
-      ...(number ? { number } : {}),
-    })
-    const now = message?.ask?.options[option]
-    // The team's server refused it: the worker shows how it stands without it.
-    if (now && now.mine !== on) throw new Error('Your answer did not get there. Press it again.')
-    if (!online()) iii.ui.toast('Your answer goes out once the team can be reached.')
-  }, `answer ${m.id}`)
+  const press: Press = { option, on, ...(number ? { number } : {}) }
+  const before = presses.get(m.id)
+  if (before) {
+    // Of one answer only the last press counts, of several each.
+    const others = several ? before.next.filter((p) => p.option !== option) : []
+    before.next = isSame(before.now, press) ? others : [...others, press]
+    return
+  }
+  const all = { now: press, next: [] as Press[] }
+  presses.set(m.id, all)
+  for (let now: Press | undefined = press; now; now = all.next.shift()) {
+    all.now = now
+    await send(m.id, now)
+  }
+  presses.delete(m.id)
 }
+
+const send = (id: string, press: Press) =>
+  act(async () => {
+    const { message } = await call<{ message: Message | null }>('message::answer', { message: id, ...press })
+    const now = message?.ask?.options[press.option]
+    // The team's server refused it: the worker shows how it stands without it.
+    if (now && now.mine !== press.on) throw new Error('Your answer did not get there. Press it again.')
+    if (!online()) iii.ui.toast('Your answer goes out once the team can be reached.')
+  })
 
 /* in the field */
 

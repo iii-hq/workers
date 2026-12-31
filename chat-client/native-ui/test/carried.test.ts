@@ -139,6 +139,69 @@ describe('a question', () => {
     expect(did('message::answer').at(-1)).toEqual({ message: 'm', option: 2, on: false })
   })
 
+  test('pressed again while an answer is on its way, the last press goes after it', async () => {
+    const pressed = async (several: boolean, ...tags: string[]) => {
+      const answers: (() => void)[] = []
+      const { host, did } = await one(
+        { ask: question({ several }) },
+        {},
+        {
+          'message::answer': () =>
+            new Promise((done) => {
+              answers.push(() => done({ message: null }))
+            }),
+        },
+      )
+      for (const tag of tags) await press(host, tag)
+      expect(did('message::answer').length).toBe(1)
+      for (let i = 0; i < tags.length; i++) {
+        answers[i]?.()
+        await host.tick(20)
+      }
+      return did('message::answer').map((p) => [p.option, p.on])
+    }
+    expect(await pressed(false, 'choice-0', 'choice-1')).toEqual([
+      [0, true],
+      [1, true],
+    ])
+    // Of one answer only the last press counts; the same one twice is one.
+    expect(await pressed(false, 'choice-0', 'choice-1', 'choice-2')).toEqual([
+      [0, true],
+      [2, true],
+    ])
+    expect(await pressed(false, 'choice-0', 'choice-1', 'choice-0')).toEqual([[0, true]])
+    expect(await pressed(false, 'choice-0', 'choice-0')).toEqual([[0, true]])
+    // Of several each does.
+    expect(await pressed(true, 'choice-0', 'choice-1', 'choice-2')).toEqual([
+      [0, true],
+      [1, true],
+      [2, true],
+    ])
+  })
+
+  test('back to the first answer before the second got there is the first again', async () => {
+    const answers: (() => void)[] = []
+    const { host, did } = await one(
+      { ask: question({ answered: 1 }, { 'Thu 15:00': { mine: true, people: [ana] } }) },
+      {},
+      {
+        'message::answer': () =>
+          new Promise((done) => {
+            answers.push(() => done({ message: null }))
+          }),
+      },
+    )
+    await press(host, 'choice-1')
+    // The list still shows it as theirs.
+    await press(host, 'choice-0')
+    answers[0]()
+    await host.tick(20)
+    expect(did('message::answer').map((p) => [p.option, p.on])).toEqual([
+      [1, true],
+      [0, true],
+    ])
+  })
+
   test('says when the answer did not get there, and when it waits', async () => {
     const still = { message: message('m', 3, '', { ask: question() }) }
     const w = world()
