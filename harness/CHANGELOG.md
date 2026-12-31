@@ -249,6 +249,14 @@
 
 ### Changed
 
+- **An agent observes a function only where it could call it without asking.** An observer of a
+  function hears the calls others make of it, with what they asked and what they got. So
+  `harness::observe` asks the approval gate about a function that is not an event, as it does about
+  a target, and refuses one that the gate denies, would ask a person about, or cannot answer for.
+  The gate, and the limits the conversation has by then, are asked again before each delivery, for
+  the observers made before this update too: a call the agent may no longer hear is held back, with
+  one entry in the timeline that says why, and the observer stays. The gate's own calls are not
+  delivered. Events (`<worker>::on-<event>`, `publish`) are observed as before.
 - **Permission settings and chat projects are changed by a person, in the console.** An agent's
   call is refused in every chat and every mode, with no card, and the refusal says what to ask
   the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,

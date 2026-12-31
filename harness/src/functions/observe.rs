@@ -86,7 +86,7 @@ const DEFAULT_OBSERVER_EXPIRY_MS: i64 = 600_000;
 pub struct ObserveRequest {
     /// The function to observe: `state::on-changed`, `cron::on-tick`,
     /// `harness::on-timer`, `database::on-row-changed`, or any other
-    /// function. What it returns is the event.
+    /// function you may call without asking. What it returns is the event.
     pub function_id: String,
     /// Where the function is hosted; omitted: this harness's namespace, then
     /// `default`, then Compose's.
@@ -1255,6 +1255,20 @@ async fn handle(
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    if subscriptions::hears_others_calls(&req.function_id) {
+        // Boxed: its future is deep, and it is polled inside a turn.
+        Box::pin(approval_allows(
+            deps,
+            &req.function_id,
+            host.namespace.as_deref(),
+            session_id,
+            &json!({}),
+            policy.asks(),
+            SOURCE_ADVICE,
+        ))
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
+    }
 
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -1918,6 +1932,7 @@ async fn observe_post_turn(
     approval_allows(
         deps,
         &validator,
+        None,
         session_id,
         &template,
         limited,
@@ -2106,6 +2121,7 @@ pub(crate) async fn approval_allows_unattended(
     approval_allows(
         deps,
         target,
+        None,
         session_id,
         arguments,
         limited,
@@ -2131,17 +2147,26 @@ pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the 
      another validator, check the result yourself before you end the turn, or have an operator \
      allow it.";
 
-/// [`approval_allows_unattended`], telling the agent `advice` when the gate
-/// withholds the call.
+/// The same, of the function an observer listens to. The gate is asked about it
+/// with no arguments, as an observer hears calls with any: a rule that allows only
+/// some of them does not allow it.
+pub(crate) const SOURCE_ADVICE: &str = "An observer hears the calls others make of a function, the \
+     console's for the person too, so it has to be one that runs without asking. Observe an event \
+     of its worker (`<worker>::on-<event>`), call the function yourself on a turn, or have an \
+     operator allow it.";
+
+/// [`approval_allows_unattended`] in `namespace` (the implicit one when none),
+/// telling the agent `advice` when the gate withholds the call.
 pub(crate) async fn approval_allows(
     deps: &Deps,
     target: &str,
+    namespace: Option<&str>,
     session_id: &str,
     arguments: &Value,
     limited: bool,
     advice: &str,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, None, session_id, arguments, limited).await {
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. {advice}"
@@ -2149,8 +2174,8 @@ pub(crate) async fn approval_allows(
         Err(problem) => {
             tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
             Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing a call \
-                 that would run unattended"
+                "could not check whether `{target}` needs approval ({problem}); refused while that \
+                 is not known"
             ))
         }
     }
@@ -2285,7 +2310,8 @@ fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> 
 pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
 /// An observer-delivered call runs with no namespace, so both namespace fields
-/// are its implicit one: a grant stored with a namespace still matches.
+/// are its implicit one: a grant stored with a namespace still matches. An
+/// observed function has the one it is observed in.
 fn approval_probe_payload(
     session_id: &str,
     target: &str,
@@ -2354,7 +2380,7 @@ impl SourceHost {
 
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
 /// unless the policy allows calling it there.
-fn authorize_source(
+pub(crate) fn authorize_source(
     policy: &CompiledPolicy,
     namespace: Option<&str>,
     function_id: &str,

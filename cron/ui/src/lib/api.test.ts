@@ -1,10 +1,11 @@
 import type { Host } from '@iii-dev/console-ui'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  allowScheduleCalls,
   createSchedule,
   listAllSchedules,
+  releaseScheduleCalls,
   scheduleSessionAllow,
+  sendToSession,
   waitForSchedule,
 } from './api'
 
@@ -38,8 +39,9 @@ describe('createSchedule', () => {
     expect(scheduleSessionAllow()).toEqual(['harness::observe', 'harness::unobserve', 'cron::on-tick'])
     expect(scheduleSessionAllow('state::get')).toContain('state::get')
 
-    const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1' }) })
-    await createSchedule(host, { title: 't', instruction: 'i', model: 'm', target: 'state::get' })
+    const { host, call } = fakeHost({ 'harness::send': () => ({ session_id: 's1', turn_id: 't1' }) })
+    const sent = await createSchedule(host, { title: 't', instruction: 'i', model: 'm', target: 'state::get' })
+    expect(sent).toEqual({ sessionId: 's1', turnId: 't1' })
     const payload = call.mock.calls[0][1] as { options: { functions: { allow: string[] } } }
     expect(payload.options.functions.allow).toEqual([
       'harness::observe',
@@ -50,50 +52,123 @@ describe('createSchedule', () => {
   })
 })
 
-describe('allowScheduleCalls', () => {
-  it('calls nothing of the approval gate when no worker provides it', async () => {
-    const { host, call } = fakeHost({
-      'engine::functions::list': () => ({ functions: [{ function_id: 'state::get' }] }),
+describe('sendToSession', () => {
+  it.each([
+    [{}, 't1'],
+    [{ merged: true }, undefined],
+    [{ queued: true }, undefined],
+    [{ deduplicated: true }, undefined],
+  ])('names the turn it started, not one it joined: %j', async (how, turnId) => {
+    const { host } = fakeHost({ 'harness::send': () => ({ session_id: 's1', turn_id: 't1', ...how }) })
+    expect(await sendToSession(host, 's1', 'later, please')).toEqual({ sessionId: 's1', turnId })
+  })
+})
+
+describe('releaseScheduleCalls', () => {
+  const sleep = async () => {}
+  const sent = { sessionId: 's1', turnId: 't1' }
+  const held = (id: string, function_id: string, args?: Record<string, unknown>, turn_id = 't1') => ({
+    function_call_id: id,
+    turn_id,
+    function_id,
+    arguments_excerpt: args,
+    pending_at: 7,
+  })
+  const registered =
+    (...ids: string[]) =>
+    () => ({ functions: ids.map((function_id) => ({ function_id })) })
+  /** One turn: the gate holds `calls` until each is released, then it ends.
+      `statuses` are what the chat says first. */
+  function gate(calls: ReturnType<typeof held>[], statuses: string[] = []) {
+    const waiting = [...calls]
+    return fakeHost({
+      'engine::functions::list': registered('approval::approve-always', 'approval::list-pending', 'approval::resolve'),
+      'approval::approve-always': () => ({}),
+      'approval::list-pending': () => ({ pending: [...waiting] }),
+      'approval::resolve': ({ function_call_id }) => {
+        const at = waiting.findIndex((row) => row.function_call_id === function_call_id)
+        waiting.splice(at, 1)
+        return { resolved: true }
+      },
+      'session::get': () => ({ meta: { status: statuses.shift() ?? (waiting.length > 0 ? 'working' : 'done') } }),
     })
-    await allowScheduleCalls(host, 's1')
+  }
+  const answers = (call: ReturnType<typeof fakeHost>['call']) =>
+    call.mock.calls.filter(([id]) => id === 'approval::resolve').map(([, payload]) => payload)
+  const released = (call: ReturnType<typeof fakeHost>['call']) =>
+    answers(call).map((payload) => payload?.function_call_id)
+
+  it('calls nothing of the approval gate when no worker provides it', async () => {
+    const { host, call } = fakeHost({ 'engine::functions::list': registered('state::get') })
+    await releaseScheduleCalls(host, sent, {}, { sleep })
     expect(call.mock.calls.map(([id]) => id)).toEqual(['engine::functions::list'])
   })
 
-  it('grants both calls when the gate is there', async () => {
-    const { host, call } = fakeHost({
-      'engine::functions::list': () => ({
-        functions: ['approval::approve-always', 'approval::list-pending', 'approval::resolve'].map((function_id) => ({
-          function_id,
-        })),
-      }),
-      'approval::approve-always': () => ({}),
-      'approval::list-pending': () => ({ pending: [] }),
-    })
-    await allowScheduleCalls(host, 's1')
-    expect(call.mock.calls.filter(([id]) => id === 'approval::approve-always')).toHaveLength(2)
+  it('releases the call that makes the schedule, and grants nothing for good', async () => {
+    const { host, call } = gate([held('c1', 'harness::observe', { function_id: 'cron::on-tick' })], ['idle', 'working'])
+    await releaseScheduleCalls(host, sent, {}, { sleep })
+    expect(answers(call)).toEqual([{ session_id: 's1', function_call_id: 'c1', decision: 'allow', pending_at: 7 }])
+    expect(call.mock.calls.filter(([id]) => id === 'approval::approve-always')).toEqual([])
   })
 
-  it('releases a held call with the listed pending_at', async () => {
-    const gate = ['approval::approve-always', 'approval::list-pending', 'approval::resolve']
-    const { host, call } = fakeHost({
-      'engine::functions::list': () => ({ functions: gate.map((function_id) => ({ function_id })) }),
-      'approval::approve-always': () => ({}),
-      'approval::list-pending': () => ({
-        pending: [
-          { function_id: 'harness::observe', function_call_id: 'c1', pending_at: 7 },
-          // An older gate sends no pending_at.
-          { function_id: 'harness::observe', function_call_id: 'c2' },
-        ],
-      }),
-      'approval::resolve': () => ({ resolved: true }),
-    })
-    await allowScheduleCalls(host, 's1')
-    const answers = call.mock.calls.filter(([id]) => id === 'approval::resolve')
-    const allow = { session_id: 's1', decision: 'allow' }
-    expect(answers.map(([, payload]) => payload)).toEqual([
-      { ...allow, function_call_id: 'c1', pending_at: 7 },
-      { ...allow, function_call_id: 'c2' },
+  it('answers an older gate, which lists no pending_at', async () => {
+    const { pending_at: _, ...older } = held('c1', 'harness::observe', { function_id: 'cron::on-tick' })
+    const { host, call } = gate([older as ReturnType<typeof held>])
+    await releaseScheduleCalls(host, sent, {}, { sleep })
+    expect(answers(call)).toEqual([{ session_id: 's1', function_call_id: 'c1', decision: 'allow' }])
+  })
+
+  it('leaves every call the person did not ask for to the person', async () => {
+    const { host, call } = gate([
+      held('source', 'harness::observe', { function_id: 'session::on-message-added' }),
+      held('target', 'harness::observe', { function_id: 'cron::on-tick', target: { function_id: 'shell::exec' } }),
+      held('other', 'harness::unobserve', { id: 'sub_other' }),
+      held('call', 'shell::exec', {}),
+      held('unread', 'harness::observe'),
     ])
+    await releaseScheduleCalls(host, sent, { replaces: 'sub_1' }, { sleep, timeoutMs: 5_000 })
+    expect(released(call)).toEqual([])
+  })
+
+  it('leaves the same call to the person when another turn makes it', async () => {
+    const { host, call } = gate([
+      held('before', 'harness::observe', { function_id: 'cron::on-tick' }, 't0'),
+      held('after', 'harness::unobserve', { id: 'sub_1' }, 't2'),
+    ])
+    const asked = { replaces: 'sub_1' }
+    await releaseScheduleCalls(host, sent, asked, { sleep, timeoutMs: 5_000 })
+    // Nor any when the message joined a turn that was running.
+    await releaseScheduleCalls(host, { sessionId: 's1' }, asked, { sleep, timeoutMs: 5_000 })
+    expect(released(call)).toEqual([])
+  })
+
+  it('releases the asked target, and the observer that is replaced', async () => {
+    const target = { function_id: 'state::set' }
+    const { host, call } = gate([
+      held('new', 'harness::observe', { function_id: 'cron::on-tick', target }),
+      held('old', 'harness::unobserve', { id: 'sub_1' }),
+    ])
+    await releaseScheduleCalls(host, sent, { target: 'state::set', replaces: 'sub_1' }, { sleep })
+    expect(released(call)).toEqual(['new', 'old'])
+  })
+
+  it('waits for the turn in a chat whose last one is done', async () => {
+    const { host, call } = gate([held('c1', 'harness::observe', { function_id: 'cron::on-tick' })], ['done'])
+    const answer = host.iii.call
+    let reads = 0
+    host.iii.call = (async (id: string, payload?: Record<string, unknown>) =>
+      id === 'approval::list-pending' && reads++ === 0 ? { pending: [] } : answer(id, payload)) as typeof answer
+    await releaseScheduleCalls(host, sent, {}, { sleep })
+    expect(released(call)).toEqual(['c1'])
+  })
+
+  it('stops where the gate does not take its word', async () => {
+    const { host, call } = fakeHost({
+      'engine::functions::list': registered('approval::list-pending', 'approval::resolve'),
+      'approval::list-pending': () => ({ pending: [held('c1', 'harness::observe', { function_id: 'cron::on-tick' })] }),
+    })
+    await releaseScheduleCalls(host, sent, {}, { sleep })
+    expect(released(call)).toEqual(['c1'])
   })
 })
 

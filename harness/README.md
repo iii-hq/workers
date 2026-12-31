@@ -3424,7 +3424,13 @@ and its sub-agents did themselves, nor of its own `session::*` events (`own-call
 would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
+accessors, `harness::observer::deliver`) are refused either way. An observer of a
+function that is not an event (`<worker>::on-<event>`, `publish`) hears the calls
+others make of it, so the approval gate must allow that function too: it is asked
+when the agent observes and again before each delivery. One the gate would ask
+about, or cannot answer for, is not observed; a delivery it no longer allows is
+held back, with one entry in the timeline that says why, and the observer stays.
+`workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

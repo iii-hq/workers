@@ -20,7 +20,7 @@
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → spent check → source check → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -38,12 +38,13 @@ use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bindings::Binding;
+use crate::bindings::{Binding, SourceSpec};
 use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
+use crate::hooks::gate::GATE_WORKER;
 use crate::policy::CompiledPolicy;
-use crate::subscriptions::fired;
+use crate::subscriptions::{fired, hears_others_calls};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions};
 
@@ -173,7 +174,7 @@ pub struct Origin {
 }
 
 /// pub/sub's function: a topic crosses sessions by design.
-const PUBLISH_FN: &str = "publish";
+pub(crate) const PUBLISH_FN: &str = "publish";
 
 /// How many parents [`admits`] walks up from a calling session.
 const MAX_LINEAGE: usize = 64;
@@ -280,6 +281,66 @@ async fn is_its_own_echo(
             parent_session(deps, session)
         })
         .await
+}
+
+/// The gate of the record [`hears_source`] leaves.
+const SOURCE_GATE: &str = "source";
+
+/// Whether the owner may still hear what others call of the function it observes:
+/// asked before each delivery, as about a target, for what the agent may do can have
+/// changed, and nobody asked about a binding an earlier harness stored. The binding
+/// stays: the function may be allowed again, and a state worker that is away for a
+/// moment takes nothing from the agent.
+async fn hears_source(
+    deps: &Deps,
+    binding: &Binding,
+    origin: Option<&Origin>,
+) -> Result<(), DeliverResult> {
+    use crate::functions::observe::{SOURCE_ADVICE, approval_allows, authorize_source};
+    let hears = |source: &&SourceSpec| hears_others_calls(&source.function_id);
+    let Some(source) = binding.source.as_ref().filter(hears) else {
+        return Ok(());
+    };
+    // The gate reads the session's settings to answer. Told of that read, this
+    // would ask again.
+    if origin.and_then(|origin| origin.worker_name.as_deref()) == Some(GATE_WORKER) {
+        return Err(DeliverResult::stopped(
+            "caller",
+            "the approval gate's own calls are not delivered",
+        ));
+    }
+    let (function_id, namespace) = (&source.function_id, source.namespace.as_deref());
+    let session_id = &binding.owner.session_id;
+    let allowed = async {
+        let now = crate::limits::read_now(deps, session_id).await?;
+        let limits = now.filter(FunctionPolicy::asks);
+        if let Some(limits) = &limits {
+            authorize_source(&CompiledPolicy::from(Some(limits)), namespace, function_id)
+                .map_err(|e| e.to_string())?;
+        }
+        let limited = limits.is_some();
+        let nothing = json!({});
+        approval_allows(
+            deps,
+            function_id,
+            namespace,
+            session_id,
+            &nothing,
+            limited,
+            SOURCE_ADVICE,
+        )
+        .await
+    };
+    let Err(reason) = allowed.await else {
+        return Ok(());
+    };
+    let skip = Skip {
+        gate: SOURCE_GATE,
+        reason,
+        retire: false,
+    };
+    // Nothing of the call goes on the record.
+    Err(record_stop(deps, binding, &Value::Null, skip, None).await)
 }
 
 /// The parent session of `session_id`, from its turn record; an error when
@@ -476,6 +537,11 @@ async fn fire(
     let now = AgentMessage::now_ms();
     if binding.is_exhausted(now) {
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
+    }
+
+    // Boxed: its future is deep.
+    if let Err(stopped) = Box::pin(hears_source(deps, &binding, origin)).await {
+        return Ok(stopped);
     }
 
     // A child report's event only points at an ending: the gate rebuilds the report.
@@ -789,10 +855,10 @@ pub(crate) async fn as_agents_call(
     crate::limits::inner_calls(deps, session_id, policy.as_ref(), target, None, payload).await?;
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
-    approval_allows(deps, target, session_id, payload, limited, advice).await?;
+    approval_allows(deps, target, None, session_id, payload, limited, advice).await?;
     if let Some(adds) = adds {
         let nothing = json!({});
-        approval_allows(deps, adds, session_id, &nothing, limited, advice).await?;
+        approval_allows(deps, adds, None, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -1299,6 +1365,11 @@ fn condition_failure_entry_id(binding_id: &str) -> String {
 }
 
 fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
+    // One for the binding, however many calls it does not hear: session-manager is
+    // idempotent on entry ids.
+    if gate == SOURCE_GATE {
+        return format!("e_obsskip_{binding_id}_{gate}");
+    }
     format!(
         "e_obsskip_{binding_id}_{gate}_{}",
         uuid::Uuid::new_v4().simple()
@@ -1495,6 +1566,7 @@ mod tests {
     async fn a_standing_observer_is_not_told_of_what_its_conversation_did() {
         use crate::side_chat::tests::{Fake, MAIN, main_record};
         let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().open = ["shop::restock".to_string()].into();
         let mut child = main_record();
         child.session_id = "s_child".into();
         child.parent = serde_json::from_value(json!({
