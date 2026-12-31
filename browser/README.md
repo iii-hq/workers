@@ -1688,6 +1688,14 @@ keep the video path close to a local window:
   1.7 s after a tab is back from sleep. A page busy with its own script holds
   none of it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
+- **A page that turned, not the one before.** A page at rest paints nothing, so
+  after a resize the host asks the capture for a picture. One made before the
+  page got there is cut out of the page as it was, at the size of the new one,
+  and the page's own could be lost just after it: a track with a frame rate of
+  its own leaves out what comes less than 5 ms later, and now and then Chromium
+  sends none. The viewer then kept the old one for as long as the page rested.
+  The rate is the capture's alone now, and the host asks until a picture was
+  made of the page in its new shape.
 - **One capture of a tab, never lost.** Chromium captures a tab once at a
   time, so all its viewers share one, also one still on its way, and each
   starts and stops without touching the others. A capture that begins while
