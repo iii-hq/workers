@@ -53,7 +53,8 @@ interface ShellLauncherProps {
   onOpenChanges: () => void
   onOpenGit: () => void
   onOpenTimeline: () => void
-  onOpenTerminal: () => void
+  /** Absent where the page offers no terminal (`transient`). */
+  onOpenTerminal?: () => void
   onOpenFiles: () => void
 }
 
@@ -221,7 +222,9 @@ export function ShellLauncher({
         },
       ],
     },
-    {
+  ]
+  if (onOpenTerminal) {
+    groups.push({
       id: 'run',
       label: 'Run',
       rows: [
@@ -234,8 +237,8 @@ export function ShellLauncher({
           onSelect: onOpenTerminal,
         },
       ],
-    },
-  ]
+    })
+  }
   // Rows count up across the groups so the stagger runs down the page.
   let order = 0
 

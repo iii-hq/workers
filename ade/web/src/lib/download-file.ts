@@ -33,7 +33,10 @@ function decode(content: string): Uint8Array<ArrayBuffer> {
 }
 
 /** What `~/` stands for, only the worker on that machine knows. */
-async function withHome(client: IiiClient, path: string): Promise<string> {
+export async function withHome(
+  client: IiiClient,
+  path: string,
+): Promise<string> {
   if (!path.startsWith('~/')) return path
   const { home } = await client.call<{ home?: string | null }>(
     WORKSPACE_ROOTS_FUNCTION_ID,

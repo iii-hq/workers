@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextFilePath, parseShellPanelContext } from '../panel-context'
+import { contextFilePath, parseShellPanelContext, shownFileContext } from '../panel-context'
 
 describe('parseShellPanelContext', () => {
   it('accepts file and exact-diff events', () => {
@@ -51,6 +51,14 @@ describe('parseShellPanelContext', () => {
     expect(contextFilePath({ type: 'file', path: '/repo/a.md' }, null)).toBe('/repo/a.md')
   })
 
+  it('carries the turn whose change is meant', () => {
+    const file = { type: 'file', path: '/repo/a.ts', turn: { sessionId: 's', turnId: 't' } }
+    expect(parseShellPanelContext(file)).toEqual(file)
+    for (const turn of [{ sessionId: 's' }, 't', null]) {
+      expect(parseShellPanelContext({ ...file, turn })).toEqual({ type: 'file', path: '/repo/a.ts' })
+    }
+  })
+
   it('rejects malformed or worker-foreign context', () => {
     expect(parseShellPanelContext(null)).toBeNull()
     expect(parseShellPanelContext({ type: 'file', path: '' })).toBeNull()
@@ -77,5 +85,14 @@ describe('parseShellPanelContext', () => {
     expect(parseShellPanelContext({ type: 'commit', cwd: '/repo', sha: '--oops' })).toBeNull()
     expect(parseShellPanelContext({ type: 'commit', cwd: '', sha: 'abc1234' })).toBeNull()
     expect(parseShellPanelContext({ type: 'commit', cwd: '/repo' })).toBeNull()
+  })
+})
+
+describe('shownFileContext', () => {
+  it('names the file by its absolute path, as a context that opens it', () => {
+    const context = shownFileContext('/repo', 'src/a.ts')
+    expect(context).toEqual({ type: 'file', path: '/repo/src/a.ts' })
+    expect(parseShellPanelContext(context)).toEqual(context)
+    expect(shownFileContext('/repo', '/elsewhere/b.ts')).toEqual({ type: 'file', path: '/elsewhere/b.ts' })
   })
 })

@@ -1,5 +1,5 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Copy, Download, FolderOpen, X } from '@iii-workers/icons'
+import { Copy, Download, FileDiff, FolderOpen, X } from '@iii-workers/icons'
 import {
   type ComponentProps,
   type MouseEvent,
@@ -22,6 +22,10 @@ import { PictureOverChat } from './PictureOverChat'
 /** Archives, disk images and installers: the IDE has nothing to show of them. */
 const NOTHING_TO_SHOW =
   /\.(?:zip|7z|rar|tar|tgz|tbz2?|txz|gz|bz2|xz|zst|dmg|iso|img|pkg|deb|rpm|msi|exe|apk|aab|ipa|jar|vsix)$/i
+
+/** How long the menu waits to know whether there is a diff. A row that came
+    later would move the others away from under the pointer. */
+const DIFF_WAIT_MS = 200
 
 type Anchor = ComponentProps<typeof DropdownMenuContent>['anchor']
 
@@ -56,7 +60,11 @@ export function useFileLinkMenu(
   const actions = useFileLinkActions()
   const openFile = useOpenMessageFile()
   // Not drawn before it is asked for: a reply can have a hundred links.
-  const [menu, setMenu] = useState<{ open: boolean; anchor: Anchor }>()
+  const [menu, setMenu] = useState<{
+    open: boolean
+    anchor: Anchor
+    openDiff: (() => void) | null
+  }>()
   const [saving, setSaving] = useState<{ percent?: number }>()
   const [error, setError] = useState<string>()
   const [picture, setPicture] = useState(false)
@@ -65,6 +73,15 @@ export function useFileLinkMenu(
 
   const isPicture = pictureType(reference.path) !== null
   const insteadOfOpening = NOTHING_TO_SHOW.test(reference.path)
+  const openMenu = async (anchor: Anchor) => {
+    const openDiff = await Promise.race([
+      actions.findDiff(reference).catch(() => null),
+      new Promise<null>((resolve) =>
+        window.setTimeout(resolve, DIFF_WAIT_MS, null),
+      ),
+    ])
+    setMenu({ open: true, anchor, openDiff })
+  }
   const attempt = async (action: () => void | Promise<void>) => {
     setError(undefined)
     try {
@@ -112,7 +129,7 @@ export function useFileLinkMenu(
   return {
     insteadOfOpening,
     openPicture: isPicture ? () => setPicture(true) : undefined,
-    openAtButton: () => setMenu({ open: true, anchor: button }),
+    openAtButton: () => void openMenu(button),
     trigger: {
       ...(insteadOfOpening ? { 'aria-haspopup': 'menu' } : {}),
       onContextMenu: (event) => {
@@ -124,7 +141,7 @@ export function useFileLinkMenu(
           clientX === 0 && clientY === 0
             ? button
             : { getBoundingClientRect: () => new DOMRect(clientX, clientY) }
-        setMenu({ open: true, anchor })
+        void openMenu(anchor)
       },
     },
     content: (
@@ -136,13 +153,27 @@ export function useFileLinkMenu(
           >
             <DropdownMenuContent
               anchor={menu.anchor}
-              finalFocus={button}
+              // What was picked may have opened a window or a question, which
+              // has the keyboard now.
+              finalFocus={() =>
+                document.activeElement?.closest(
+                  '[role="dialog"], [role="alertdialog"]',
+                )
+                  ? false
+                  : button.current
+              }
               aria-label={`${reference.path.split('/').pop()}: file options`}
             >
               {(insteadOfOpening || isPicture) && showInIde ? (
                 <DropdownMenuItem onSelect={showInIde}>
                   <FolderOpen aria-hidden />
                   Show in IDE
+                </DropdownMenuItem>
+              ) : null}
+              {menu.openDiff ? (
+                <DropdownMenuItem onSelect={menu.openDiff}>
+                  <FileDiff aria-hidden />
+                  Open diff
                 </DropdownMenuItem>
               ) : null}
               {saving ? (

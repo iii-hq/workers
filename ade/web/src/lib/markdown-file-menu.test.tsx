@@ -11,21 +11,28 @@ import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
 
-const { downloadFile, readFileBlob, saveBlob, copyTextToClipboard } =
-  vi.hoisted(() => ({
-    readFileBlob:
-      vi.fn<
-        (
-          path: string,
-          type: string,
-          options?: DownloadOptions,
-        ) => Promise<Blob | null>
-      >(),
-    saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
-    downloadFile:
-      vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
-    copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
-  }))
+const {
+  downloadFile,
+  readFileBlob,
+  saveBlob,
+  copyTextToClipboard,
+  lastChangeOf,
+} = vi.hoisted(() => ({
+  lastChangeOf: vi.fn<(path: string, chat: string) => Promise<unknown>>(),
+  readFileBlob:
+    vi.fn<
+      (
+        path: string,
+        type: string,
+        options?: DownloadOptions,
+      ) => Promise<Blob | null>
+    >(),
+  saveBlob: vi.fn<(blob: Blob, name: string) => void>(),
+  downloadFile:
+    vi.fn<(path: string, options?: DownloadOptions) => Promise<void>>(),
+  copyTextToClipboard: vi.fn<(text: string) => Promise<boolean>>(),
+}))
+vi.mock('./last-change', () => ({ lastChangeOf }))
 vi.mock('./save-blob', () => ({ saveBlob }))
 vi.mock('./download-file', () => ({ downloadFile, readFileBlob }))
 vi.mock('./clipboard', () => ({ copyTextToClipboard }))
@@ -39,6 +46,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   resetPanelContextForTests()
   opened.mockReset()
+  lastChangeOf.mockReset().mockResolvedValue(null)
   downloadFile.mockReset().mockResolvedValue()
   copyTextToClipboard.mockReset().mockResolvedValue(true)
   removePage = registerExtPage({
@@ -283,6 +291,29 @@ describe('the menu of a file link', () => {
     const button = await reply('![Senders](/home/me/out/senders.png)')
     await rightClick(button)
     expect(labels()).toEqual(['Show in IDE', 'Download', 'Copy full path'])
+  })
+
+  it('opens what the chat changed in the file, if it did', async () => {
+    const turn = { sessionId: 'chat', turnId: 't7' }
+    lastChangeOf.mockResolvedValue({ ...turn, path: '/work/src/app.ts' })
+    const button = await reply('See [the app](src/app.ts:12).')
+    await rightClick(button)
+    expect(lastChangeOf).toHaveBeenCalledWith('/work/src/app.ts', 'chat')
+    await choose('Open diff')
+    expect(opened).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageId: 'ide',
+        context: { type: 'file', path: '/work/src/app.ts', turn },
+      }),
+    )
+  })
+
+  it('does not wait long to know', async () => {
+    lastChangeOf.mockReturnValue(new Promise(() => {}))
+    const button = await reply('See [the app](src/app.ts).')
+    await rightClick(button)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)))
+    expect(labels()[0]).toBe('Download')
   })
 
   it('copies the path with its line', async () => {

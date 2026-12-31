@@ -78,21 +78,29 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file link in a chat can open in a window over the chat.** Settings › Chat › "Open file links in"
+  offers "Panel beside the chat", as before and still the default, and "Window over the chat". The
+  window leaves the panel beside the chat as it is. Its "Open in panel" button moves the file it
+  shows there; Escape, a click outside, "Add to Chat" or leaving the chat closes it, and unsaved work
+  asks first. A phone always uses the panel. A page in such a window gets `transient` in its
+  `PageRenderProps`, and `reportShown` to say what it shows.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
+  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
+  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
+  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
 - **A picture opened from a chat goes into the message with one click.** "Add to message" in the
   viewer attaches it to the message of that chat, for you to send.
-- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
-  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
-  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
-  show of them. A picture the agent names by its path on the machine is a link of this kind too.
+- **"Open diff" in the menu of a file link** shows what the chat changed in that file last. It is
+  there only for a file the chat did change.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

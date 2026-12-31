@@ -35,7 +35,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  SquareTerminal,
   TextSearch,
   Trash2,
   Undo2,
@@ -55,6 +54,7 @@ import {
   treeItemFromEvent,
 } from './tree-activation'
 import { expandedDirectoryPaths } from './tree-expansion'
+import { openInTerminalItems } from './terminal-offer'
 import { TREE_THEME, TREE_UNSAFE_CSS } from './tree-theme'
 import { TREE_ICONS } from './file-type-icon'
 import { ViewHeader } from './ViewHeader'
@@ -75,7 +75,8 @@ export interface ExplorerActions {
   /** `includeProtected`: the user confirmed deleting protected files under the folder too. */
   remove: (rel: string, isDir: boolean, includeProtected?: boolean) => Promise<void>
   duplicate: (rel: string) => Promise<void>
-  openTerminal: (dir: string) => void
+  /** Absent where the page offers no terminal (`transient`). */
+  openTerminal?: (dir: string) => void
   copyPath: (rel: string, absolute: boolean) => void
   compare: (rel: string) => void
   /** Search the folder's contents in the Search view. */
@@ -570,7 +571,7 @@ function FilesTabView({
       { id: 'new-folder', label: 'New folder', icon: <FolderPlus />, onSelect: () => beginCreate('folder', dir) },
       { id: 'new-worker', label: 'New worker', icon: <PackagePlus />, onSelect: () => actionsRef.current.newWorker(dir) },
       { type: 'separator', id: 's1' },
-      { id: 'terminal', label: 'Open in terminal', icon: <SquareTerminal />, onSelect: () => actionsRef.current.openTerminal(dir) },
+      ...openInTerminalItems(actionsRef.current.openTerminal, dir),
       { id: 'find', label: 'Find in folder', icon: <Search />, onSelect: () => actionsRef.current.findInFolder(dir) },
       { type: 'separator', id: 's2' },
       { id: 'copy-path', label: 'Copy path', icon: <ClipboardCopy />, onSelect: () => actionsRef.current.copyPath(dir, true) },
@@ -601,7 +602,7 @@ function FilesTabView({
         onSelect: () => actionsRef.current.newWorker('workers'),
       },
       { type: 'separator', id: 's1' },
-      { id: 'terminal', label: 'Open in terminal', icon: <SquareTerminal />, onSelect: () => actionsRef.current.openTerminal('') },
+      ...openInTerminalItems(actionsRef.current.openTerminal, ''),
       { id: 'refresh', label: 'Refresh', icon: <RefreshCw />, onSelect: () => actionsRef.current.refresh() },
       { id: 'collapse', label: 'Collapse folders', icon: <ChevronsDownUp />, onSelect: collapseAll },
     ],

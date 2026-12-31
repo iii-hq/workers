@@ -1,4 +1,5 @@
 import type { JsonValue } from '@iii-dev/console-ui'
+import { joinPath } from './coder'
 import { expandHome } from './paths'
 
 export type ShellPanelContext =
@@ -10,8 +11,17 @@ export type ShellPanelContext =
     }
   /** Open a file; `line`..`endLine` (1-based) selects the referenced lines.
       `homePath` (`~/…`) is the one that is meant; `path` then is only for an
-      IDE from before it. */
-  | { type: 'file'; path: string; homePath?: string; line?: number; endLine?: number; column?: number }
+      IDE from before it. `turn`: what that turn of that chat changed in the
+      file; the file itself where this page can't show it. */
+  | {
+      type: 'file'
+      path: string
+      homePath?: string
+      line?: number
+      endLine?: number
+      column?: number
+      turn?: { sessionId: string; turnId: string }
+    }
   /** Open a terminal on the directory an agent worked in, ready for its CLI. */
   | { type: 'agent-terminal'; cwd: string; command: string }
   /** Browse `cwd` with the source-control view showing its changes. */
@@ -70,6 +80,7 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
   }
   if (record.type === 'file') {
     const line = asLine(record.line)
+    const turn = asRecord(record.turn ?? null)
     const column = line === undefined ? undefined : asLine(record.column)
     const end = line === undefined ? undefined : asLine(record.endLine)
     const endLine = line !== undefined && end !== undefined && end >= line ? end : undefined
@@ -80,6 +91,9 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
       ...(line !== undefined ? { line } : {}),
       ...(endLine !== undefined ? { endLine } : {}),
       ...(column !== undefined ? { column } : {}),
+      ...(typeof turn?.sessionId === 'string' && typeof turn.turnId === 'string'
+        ? { turn: { sessionId: turn.sessionId, turnId: turn.turnId } }
+        : {}),
     }
   }
   if (record.type === 'change-diff' && typeof record.changeId === 'string' && record.changeId !== '') {
@@ -91,4 +105,10 @@ export function parseShellPanelContext(value: JsonValue): ShellPanelContext | nu
     }
   }
   return null
+}
+
+/** The file a tab shows, as the context that opens it. `path` is relative to
+    `root`, except for a file outside it. */
+export function shownFileContext(root: string, path: string): JsonValue {
+  return { type: 'file', path: path.startsWith('/') ? path : joinPath(root, path) }
 }
