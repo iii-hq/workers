@@ -26,6 +26,7 @@ import {
 } from '@/lib/attachments/attachment-cache'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
+import { saveBlob } from '@/lib/save-blob'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -397,23 +398,6 @@ function DownloadButton({
       <TooltipContent side="top">{`Download ${name}`}</TooltipContent>
     </Tooltip>
   )
-}
-
-/**
- * The browser's save-as, driven from a Blob. The object URL is revoked once
- * the click has been dispatched; the download itself has already taken a
- * reference by then, and holding the URL longer would pin the bytes.
- */
-function saveBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.rel = 'noopener'
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 /** The preview data URL when one was kept, else an object URL over the File while the viewer is open. */
