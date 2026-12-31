@@ -24,7 +24,7 @@ impl Writing {
 #[async_trait]
 impl Router for Writing {
     async fn complete(&self, _: Value) -> Result<Value, Error> {
-        panic!("only the writing worker writes these")
+        panic!("only router::draft writes these")
     }
 
     async fn draft(&self, payload: Value) -> Result<Value, Error> {
@@ -58,7 +58,7 @@ fn every_kind_has_a_function_of_its_own_and_stays_internal() {
         assert!(kind.function.starts_with("shell::scm::"));
         let metadata = kind.metadata();
         assert_eq!(metadata["internal"], true);
-        // `writing` refuses a declaration with any other field.
+        // The router refuses a declaration with any other field.
         let mut fields: Vec<_> = metadata["writing_kind"]
             .as_object()
             .unwrap()
@@ -70,7 +70,7 @@ fn every_kind_has_a_function_of_its_own_and_stays_internal() {
     }
 }
 
-/// `writing` tries these rules on fixed cases with a real model, every week.
+/// `llm-router` tries these rules on fixed cases with a real model, every week.
 #[test]
 fn the_weekly_run_has_the_rules_of_today() {
     let now: Value = KINDS
@@ -85,7 +85,7 @@ fn the_weekly_run_has_the_rules_of_today() {
         .collect();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../writing/tests/prompts/kinds/ide.json"
+        "/../llm-router/tests/writing_prompts/kinds/ide.json"
     );
     if std::env::var("UPDATE_GOLDENS").is_ok_and(|value| value == "1") {
         let text = serde_json::to_string_pretty(&now).unwrap();
@@ -138,7 +138,7 @@ async fn the_material_its_place_and_the_change_are_passed_on() {
 
 #[tokio::test]
 async fn a_change_without_a_previous_text_is_left_out() {
-    // `writing` refuses such a call.
+    // The router refuses such a call.
     let writing = Writing::says("fix login");
     let req = serde_json::from_value(json!({
         "text": "DIFF", "scope": [], "previous": " ", "change": "shorter",
@@ -166,8 +166,8 @@ async fn nothing_to_write_about_asks_no_model() {
 async fn failures_say_what_to_do_and_never_the_material() {
     for (theirs, ours) in [
         ("function_not_found", CODE_NO_WRITER),
-        ("writing/no_model", CODE_NO_MODEL),
-        ("writing/bad_answer", CODE_EMPTY_MESSAGE),
+        ("router/no_model", CODE_NO_MODEL),
+        ("router/bad_answer", CODE_EMPTY_MESSAGE),
     ] {
         let writing = Writing::new(Err(fail(theirs, "SECRET DIFF")));
         let error = kind("branch")

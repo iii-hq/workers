@@ -18,6 +18,7 @@ import {
   Divider,
   EmptyState,
   IconButton,
+  IiiError,
   iii,
   type MenuAction,
   type NodeRef,
@@ -921,6 +922,7 @@ async function run(tab: OpenTab, action: (() => unknown) | undefined): Promise<v
   try {
     await action()
   } catch (err) {
-    iii.ui.toast(readable(err), 'error')
+    // The person thought better of it, where the iii app asked them: nothing happened.
+    if (!(err instanceof IiiError && err.code === 'cancelled')) iii.ui.toast(readable(err), 'error')
   }
 }

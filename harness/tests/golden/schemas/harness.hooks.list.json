@@ -12,7 +12,7 @@
         "description": "What an observer of a hook point may answer besides `continue`. A point with none is watched only.",
         "oneOf": [
           {
-            "description": "`decision: deny`: what was about to happen does not.",
+            "description": "`decision: deny`: what was about to happen does not. After a call: its result is withheld.",
             "enum": [
               "deny"
             ],
@@ -125,7 +125,7 @@
         "description": "What an observer that fails or times out means.",
         "oneOf": [
           {
-            "description": "The point is denied.",
+            "description": "It counts as the answer `deny`.",
             "enum": [
               "fail_closed"
             ],

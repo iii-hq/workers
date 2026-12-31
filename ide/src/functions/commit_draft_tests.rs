@@ -92,12 +92,12 @@ fn the_function_brings_the_kind_and_stays_internal() {
     assert_eq!(kind["max_input_chars"], 60_000);
     let rules = kind["instructions"].as_str().unwrap();
     assert!(rules.starts_with("First line: an imperative summary of at most 72 characters."));
-    // `writing` says itself how to answer.
+    // The router says itself how to answer.
     assert!(!rules.contains("Reply"));
 }
 
 #[tokio::test]
-async fn without_a_model_of_its_own_the_writing_worker_writes() {
+async fn without_a_model_of_its_own_the_routers_small_model_writes() {
     let stub = Stub::writing("feat: a\n\nbody");
     let cfg = config(Some("  "), " Use Conventional Commits ");
     let out = ask(&cfg, &stub, request()).await.unwrap();
@@ -127,7 +127,7 @@ async fn a_model_set_by_the_person_writes_alone() {
 }
 
 #[tokio::test]
-async fn without_the_writing_worker_the_chats_model_writes() {
+async fn without_the_routers_draft_the_chats_model_writes() {
     let stub = Stub::failing("function_not_found");
     let out = ask(&config(None, ""), &stub, request()).await.unwrap();
     assert_eq!(out.message, "feat: chat");
@@ -169,7 +169,7 @@ async fn where_it_belongs_is_passed_on() {
 
 #[tokio::test]
 async fn a_change_without_a_previous_message_is_left_out() {
-    // `writing` refuses such a call.
+    // The router refuses such a call.
     let stub = Stub::writing("fix: b");
     let mut req = request();
     req.change = Some(MessageChange::Again);
@@ -180,9 +180,9 @@ async fn a_change_without_a_previous_message_is_left_out() {
 #[tokio::test]
 async fn failures_have_our_codes_and_never_the_diff() {
     for (theirs, ours) in [
-        ("writing/no_model", CODE_NO_MODEL),
-        ("writing/bad_answer", CODE_EMPTY_MESSAGE),
-        ("writing/unknown_kind", CODE_ROUTER_FAILED),
+        ("router/no_model", CODE_NO_MODEL),
+        ("router/bad_answer", CODE_EMPTY_MESSAGE),
+        ("router/unknown_kind", CODE_ROUTER_FAILED),
     ] {
         let stub = Stub::failing(theirs);
         let (code, message) = ask(&config(None, ""), &stub, request()).await.unwrap_err();

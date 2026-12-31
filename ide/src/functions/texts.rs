@@ -1,8 +1,8 @@
 //! Short texts for a repository besides the commit message: a branch's name and
 //! a stash's message.
 //!
-//! Each function brings its kind of text to the shared `writing` worker, which
-//! has the model and the person's style, and passes the caller's material on.
+//! Each function brings its kind of text to `router::draft`, which has the
+//! model and the person's style, and passes the caller's material on.
 //! It stores nothing, and what it writes is only returned.
 //!
 //! The rules and the clean-up of a branch's name are adapted from T3 Code
@@ -19,7 +19,7 @@ use super::scm::{MessageChange, Router, clean_message, fail};
 
 /// `text` was empty or whitespace.
 pub const CODE_EMPTY_TEXT: &str = "EMPTY_TEXT";
-/// No `writing` worker runs.
+/// No `router::draft`: no router runs, or an older one.
 pub const CODE_NO_WRITER: &str = "NO_WRITER";
 
 /// A kind of text, and the function that writes it.
@@ -28,7 +28,7 @@ pub struct Kind {
     pub description: &'static str,
     id: &'static str,
     label: &'static str,
-    /// What a good one is. `writing` says itself how to answer.
+    /// What a good one is. The router says itself how to answer.
     rules: &'static str,
     /// How much of the material is read.
     max_input_chars: usize,
@@ -68,7 +68,7 @@ pub struct TextRequest {
     /// comes from here only. Of a long one, the start and the end are read.
     pub text: String,
     /// Where the text belongs, from general to specific, such as
-    /// `["project:prj_1", "repo:owner/name"]`: the `writing` worker's
+    /// `["project:prj_1", "repo:owner/name"]`: the router's `writing`
     /// settings for these count.
     #[serde(default)]
     pub scope: Option<Vec<String>>,
@@ -88,7 +88,7 @@ pub struct TextResponse {
 }
 
 impl Kind {
-    /// `writing` finds the kind in the engine's list of functions.
+    /// The router finds the kind in the engine's list of functions.
     pub fn metadata(&self) -> Value {
         json!({
             "internal": true,
@@ -125,7 +125,8 @@ impl Kind {
         let written = draft(router, payload).await.map_err(|failed| match failed {
             Failed::NoWriter => fail(
                 CODE_NO_WRITER,
-                "the writing worker isn't running: install or start it, or write the text yourself",
+                "llm-router isn't running or is too old to write this: start or update it, or write \
+                 the text yourself",
             ),
             Failed::With(error) => error,
         })?;
