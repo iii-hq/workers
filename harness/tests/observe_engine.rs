@@ -1226,6 +1226,19 @@ async fn a_one_shot_that_fires_at_once_is_no_failed_observe() {
         "{refused}"
     );
 
+    // Over without a fire: nobody hosts the function, and the deadline passes
+    // while the observe still waits.
+    let request = json!({ "session_id": "s_owner", "function_id": "demo::nobody",
+        "once": true, "lifecycle": { "expires_in_ms": 1_000 },
+        "target": { "function_id": "sink::record" } });
+    let over = worker
+        .call(CallRequest::new("harness::observe", request))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(over.contains("observing `demo::nobody` failed: "), "{over}");
+    assert_eq!(stack.sink().len(), 1, "it called nothing");
+
     deps.iii.shutdown_async().await;
     worker.shutdown_async().await;
     stub.shutdown_async().await;

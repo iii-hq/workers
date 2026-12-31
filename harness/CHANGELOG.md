@@ -143,8 +143,8 @@
   had not connected yet, the session heard nothing before the observer's
   deadline. The harness now tries again until then.
 - **An observer that fires at once is no failed observe.** When a one-shot observer
-  delivered its event before `harness::observe` was done, as one of a workflow run
-  that already ended can, the agent was told that observing failed, and got the
+  with a `target` called it before `harness::observe` was done, as one of a workflow
+  run that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
