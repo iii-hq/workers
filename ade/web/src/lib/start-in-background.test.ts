@@ -143,7 +143,7 @@ beforeEach(() => {
   )
   mocks.uploadAttachments.mockImplementation(async (session: string) => ({
     blocks: [{ type: 'file', attachment_id: `${session}-f1` }],
-    uploaded: [{ id: 'f1', attachmentId: `${session}-f1` }],
+    uploaded: [{ id: 'f1', attachmentId: `${session}-f1`, name: 'plan.txt' }],
     failures: [],
   }))
   list = []
