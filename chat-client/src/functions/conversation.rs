@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{DONE, Empty, add, conversation, person, persons, shown};
 use crate::chat::{self, Chat};
+use crate::personal::{LEVEL, Level};
 use crate::view::{self, ConversationView, SectionView};
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -69,6 +70,15 @@ struct UpdateInput {
 struct MuteInput {
     conversation: String,
     muted: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct NotifyInput {
+    /// Its id, `#channel`, or `@person` for the direct message with them.
+    conversation: String,
+    /// Null, or left out: as the preferences say.
+    #[serde(default)]
+    level: Option<Level>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -233,6 +243,19 @@ pub(super) fn register(chat: &Arc<Chat>) {
             let session = chat.session()?;
             let id = conversation(&session, &input.conversation, false).await?;
             session.mute(&id, input.muted).await?;
+            shown(&session, &id)
+        },
+    );
+    add(
+        chat,
+        "chat-client::conversation::notify",
+        Some("Choose what to be told of"),
+        "Choose of which new messages of a conversation this person is told, on every machine of theirs: `all`, `mentions` or `nothing`, not even a mention. Without a level their preferences count.",
+        async |chat: Arc<Chat>, input: NotifyInput| {
+            let session = chat.session()?;
+            let id = conversation(&session, &input.conversation, false).await?;
+            let level = input.level.map(|level| serde_json::json!(level));
+            session.personal().set(&format!("{LEVEL}{id}"), level)?;
             shown(&session, &id)
         },
     );

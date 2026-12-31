@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::chat::Status;
-use crate::view::{MessageView, PersonRef};
+use crate::view::{MessageView, PersonRef, PersonView};
 
 pub const ON_EVENT: &str = "chat-client::on-event";
 
@@ -42,12 +42,17 @@ pub enum ChatEvent {
         thread: Option<String>,
         person: PersonRef,
     },
-    /// A message for this person came just now: a direct one, one that names them, or one in their thread.
+    /// These came or went, or say something else of themselves: put them in the place of those with the same names.
+    /// Nothing else changed.
+    People { people: Vec<PersonView> },
+    /// A message came just now that the person wants to be told of, and it is none of their quiet hours.
     Arrived {
         conversation: String,
         /// The conversation, as a notification names it.
         title: String,
         message: Box<MessageView>,
+        /// The person wants to hear it, too.
+        sound: bool,
     },
 }
 
@@ -55,7 +60,7 @@ pub enum ChatEvent {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 struct EventArgs {
-    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `personal`, `typing`, `arrived`. Left out: every one.
+    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `personal`, `typing`, `people`, `arrived`. Left out: every one.
     #[serde(default)]
     types: Option<Vec<String>>,
 }
@@ -76,7 +81,7 @@ pub fn register(iii: &IIIClient) {
     iii.register_function(
         ON_EVENT,
         RegisterFunction::new(Ok::<Value, Error>)
-            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, personal, typing, arrived. The event is in `input`.")
+            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, personal, typing, people, arrived. The event is in `input`.")
             .request_format(format.clone())
             .response_format(format)
             .args_format::<EventArgs>()

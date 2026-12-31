@@ -12,7 +12,7 @@ use iii_chat_protocol::api::{Event, Member};
 use iii_chat_protocol::entry::Content;
 use iii_chat_protocol::keys::MachineKeys;
 use iii_chat_protocol::{Res, codes};
-use iii_chat_server::service::{Caller, Service};
+use iii_chat_server::service::{Caller, Push, Service};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -48,19 +48,7 @@ impl Remote for Line {
         Box::pin(async move {
             let service = &self.hub.service;
             let (answer, pushes) = service.call(&self.caller(), function_id, payload, now_ms())?;
-            for push in pushes {
-                for line in self.hub.lines.lock().unwrap().iter() {
-                    // As the server's door does.
-                    let caller = line.caller();
-                    let state = matches!(push.event, Event::State { .. });
-                    let hears = state
-                        || caller.machine.is_some()
-                        || (push.open && service.hears_open(&caller));
-                    if push.to.contains(&line.name) && hears {
-                        line.heard.lock().unwrap().push(push.event.clone());
-                    }
-                }
-            }
+            self.hub.tell(pushes);
             Ok(answer)
         })
     }
@@ -134,6 +122,34 @@ impl Hub {
         (device, code)
     }
 
+    /// As the server's door does.
+    fn tell(&self, pushes: Vec<Push>) -> usize {
+        let mut told = 0;
+        for push in pushes {
+            for line in self.lines.lock().unwrap().iter() {
+                let caller = line.caller();
+                let state = matches!(push.event, Event::State { .. });
+                let hears = state
+                    || caller.machine.is_some()
+                    || (push.open && self.service.hears_open(&caller));
+                if push.to.contains(&line.name) && hears {
+                    line.heard.lock().unwrap().push(push.event.clone());
+                    told += 1;
+                }
+            }
+        }
+        told
+    }
+
+    /// What the door does every second or so: who came and went, and what people say of themselves. How many machines
+    /// were called.
+    pub fn tell_of_people(&self, now: i64) -> usize {
+        let at =
+            |line: &Arc<Line>| Some((line.name.clone(), line.machine.lock().unwrap().clone()?));
+        let here = self.lines.lock().unwrap().iter().filter_map(at).collect();
+        self.tell(self.service.people_news(&here, now).unwrap())
+    }
+
     /// Whether some text is anywhere on the server's disk.
     pub fn holds(&self, text: &str) -> bool {
         fn any(folder: &Path, text: &[u8]) -> bool {
@@ -180,7 +196,9 @@ impl Device {
 
     pub fn connect(&self) {
         // As it says in its welcome.
-        self.session.set_features(&["unknown".into()]).unwrap();
+        self.session
+            .set_features(&["unknown".into(), "people".into()])
+            .unwrap();
         self.hub.lines.lock().unwrap().push(self.line.clone());
         self.session.set_remote(Some(self.line.clone()));
     }

@@ -115,6 +115,9 @@ pub struct Quiet {
     pub to: String,
     /// Such as `America/Sao_Paulo`.
     pub zone: String,
+    /// Not now: the days and hours are kept for when they are wanted again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// What a value does not say is as if the person never set it.
@@ -137,6 +140,9 @@ pub struct Prefs {
     pub unread_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previews: Option<bool>,
+    /// The person is shown as away whatever they do.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
 }
 
 /// A value of this shape, or none when another version wrote something else there.

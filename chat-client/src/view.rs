@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use iii_chat_protocol::Res;
+use iii_chat_protocol::api::Member;
 use iii_chat_protocol::codes;
 use iii_chat_protocol::conversation::{Conversation, Kind, Op};
 use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
@@ -14,6 +15,10 @@ use serde_json::Value;
 
 use crate::core::Core;
 use crate::events::ChatEvent;
+use crate::keywords;
+use crate::notify::{self, Case, Named};
+use crate::now_ms;
+use crate::people::Seen;
 use crate::personal::{DRAFT, LEVEL, Level, SAVED, SECTION, STAR, Saved, Section};
 use crate::session::{file_name, newer_here};
 use crate::store::{Item, Message, Outgoing, Talk};
@@ -50,6 +55,8 @@ pub struct PersonView {
     pub zone: Option<String>,
     /// They take no notices now.
     pub paused: bool,
+    /// Until when, in milliseconds.
+    pub paused_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -286,31 +293,45 @@ pub fn person_ref(core: &Core, name: &str) -> PersonRef {
 }
 
 pub fn people(core: &Core) -> Vec<PersonView> {
-    let mut people: Vec<PersonView> = core
-        .team
-        .iter()
-        .map(|member| {
-            let known = core.people.get(&member.name);
-            PersonView {
-                name: member.name.clone(),
-                display_name: member.display_name.clone(),
-                avatar_url: member.avatar_url.clone(),
-                me: member.name == core.me,
-                admin: member.admin,
-                active: member.active,
-                in_chat: known.is_some(),
-                key_changed: known.is_some_and(|p| p.changed),
-                verified: known.is_some_and(|p| p.verified),
-                active_now: false,
-                status: None,
-                title: None,
-                zone: None,
-                paused: false,
-            }
-        })
-        .collect();
+    let now = now_ms();
+    let mut people: Vec<PersonView> = core.team.iter().map(|m| member(core, m, now)).collect();
     people.sort_by_key(|p| p.display_name.to_lowercase());
     people
+}
+
+fn member(core: &Core, member: &Member, now: i64) -> PersonView {
+    let known = core.people.get(&member.name);
+    // Who left the team says nothing any more.
+    let seen = member.active.then(|| core.seen(&member.name, now));
+    let Seen { active, about } = seen.unwrap_or_default();
+    let said = |text: String| Some(text).filter(|text| !text.is_empty());
+    PersonView {
+        name: member.name.clone(),
+        display_name: member.display_name.clone(),
+        avatar_url: member.avatar_url.clone(),
+        me: member.name == core.me,
+        admin: member.admin,
+        active: member.active,
+        in_chat: known.is_some(),
+        key_changed: known.is_some_and(|p| p.changed),
+        verified: known.is_some_and(|p| p.verified),
+        active_now: active,
+        status: about.status.map(|status| PersonStatus {
+            emoji: status.emoji,
+            text: status.text,
+            until: status.until,
+        }),
+        title: said(about.title),
+        zone: said(about.zone),
+        paused: about.paused_until.is_some(),
+        paused_until: about.paused_until,
+    }
+}
+
+/// One of the team, as [`people`] shows them.
+pub fn person(core: &Core, name: &str) -> Option<PersonView> {
+    let found = core.team.iter().find(|m| m.name == name);
+    found.map(|m| member(core, m, now_ms()))
 }
 
 fn and(names: &[String]) -> String {
@@ -856,8 +877,12 @@ pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
     Ok((machines, asks))
 }
 
-/// Which messages that came in a person wants to be told of.
+/// Which messages that came in a person wants to be told of ([`notify::tells`]), unless they are told of nothing now.
 pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
+    let prefs = notify::prefs(core);
+    if ids.is_empty() || notify::is_quiet(core, &prefs) {
+        return Ok(Vec::new());
+    }
     let mut talks: BTreeMap<String, Talk> = BTreeMap::new();
     let mut events = Vec::new();
     for id in ids {
@@ -875,16 +900,33 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
         let Some(c) = &talk.conversation else {
             continue;
         };
-        let named = names_me(core, &m.mentions);
-        let (in_thread, seen) = match &m.thread {
+        let (thread, seen) = match &m.thread {
             Some(root) => (
-                core.store.thread_people(root)?.contains(&core.me),
+                Some(core.store.thread_people(root)?.contains(&core.me)),
                 core.store.replies(root, &core.me)?.map_or(0, |r| r.seen),
             ),
-            None => (false, talk.seen),
+            None => (None, talk.seen),
         };
-        let wanted = named || !talk.muted && (c.kind == Kind::Direct || in_thread);
-        if talk.gone || m.seq <= seen || !c.members.contains(&core.me) || !wanted {
+        if talk.gone || m.seq <= seen || !c.members.contains(&core.me) {
+            continue;
+        }
+        let case = Case {
+            level: core.store.personal_as(&format!("{LEVEL}{}", c.id))?,
+            usual: prefs.level,
+            muted: talk.muted,
+            direct: c.kind == Kind::Direct,
+            named: if !names_me(core, &m.mentions) {
+                Named::No
+            } else if m.more.here && !m.mentions.contains(&core.me) {
+                Named::Here
+            } else {
+                Named::Yes
+            },
+            active: core.seen(&core.me, now_ms()).active,
+            keyword: keywords::found(&m.text, &prefs.keywords),
+            thread,
+        };
+        if !notify::tells(case) {
             continue;
         }
         let title = match c.kind {
@@ -897,6 +939,7 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
                 conversation: m.conversation,
                 title,
                 message: Box::new(message),
+                sound: prefs.sound.unwrap_or(true),
             });
         }
     }
