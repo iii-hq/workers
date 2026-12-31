@@ -539,6 +539,9 @@ provider::anthropic::stream  each time
 provider::claude-code::abort  each time
 provider::claude-code::auth::status  each time
 provider::claude-code::count_tokens  each time
+provider::claude-code::install  each time
+provider::claude-code::install::on-changed  each time
+provider::claude-code::install::status  each time
 provider::claude-code::on_router_ready  each time
 provider::claude-code::refresh_models  each time
 provider::claude-code::stream  each time

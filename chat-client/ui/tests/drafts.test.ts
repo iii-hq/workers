@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const files: { finish: (file: unknown) => void; fail: (error: Error) => void; stop: AbortSignal }[] = []
 vi.mock('../src/transfer', () => ({
@@ -57,6 +57,33 @@ describe('a draft', () => {
     expect(getDraft('c')).toMatchObject({ sending: false, files: [{ error: null }, { error: 'Gone' }] })
   })
 
+  it('sends a text that is too long as a file, which stays in the field until that is there', async () => {
+    const { getDraft, setDraft, sendAsFile, lengthOf, MAX_TEXT } = await load()
+    const text = 'x'.repeat(MAX_TEXT + 1)
+    expect(lengthOf(text)).toBeGreaterThan(MAX_TEXT)
+    expect(lengthOf(`${'🎉'.repeat(MAX_TEXT)} `)).toBe(MAX_TEXT)
+    const set = (to: string) => setDraft('c', (d) => ({ ...d, text: to }))
+    set(text)
+    const refused = sendAsFile(model as never, 'c', 'c', undefined)
+    files[0].fail(new Error('Gone'))
+    await expect(refused).rejects.toThrow('Gone')
+    expect(getDraft('c')).toMatchObject({ text, files: [] })
+
+    const sent = sendAsFile(model as never, 'c', 'c', undefined)
+    files[1].finish(info('text'))
+    expect(await sent).toBe(true)
+    expect(model.send).toHaveBeenLastCalledWith(expect.objectContaining({ text: '', files: [info('text')] }))
+    expect(getDraft('c')).toMatchObject({ text: '', files: [] })
+
+    // What was written on meanwhile is not sent, and not lost.
+    set(text)
+    const late = sendAsFile(model as never, 'c', 'c', undefined)
+    set(`${text} and more`)
+    files[2].finish(info('late'))
+    expect(await late).toBe(false)
+    expect(getDraft('c')).toMatchObject({ text: `${text} and more`, files: [] })
+  })
+
   it('stops the upload of a file that is taken out', async () => {
     const { add, getDraft, setDraft } = await load()
     add('a.pdf')
@@ -84,5 +111,196 @@ describe('a draft', () => {
     })
     expect(getDraft('c').files[1].error).toMatch(/Attach it again/)
     expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(false)
+  })
+})
+
+describe('a draft on two machines', () => {
+  const PAUSE = 2_000
+  const item = (text: string, thread: string | null = null) =>
+    ({ conversation: 'c', title: 'launch', kind: 'open', thread, text, at: 1 }) as const
+  const begin = async () => {
+    const drafts = await load()
+    const saved: { conversation: string; thread?: string; text: string; was?: string }[] = []
+    const takes = async (draft: (typeof saved)[number]) => {
+      saved.push(draft)
+      return { text: draft.text }
+    }
+    drafts.savesDrafts(takes)
+    drafts.placeDraft('c', 'c')
+    drafts.placeDraft('t', 'c', 't')
+    return {
+      ...drafts,
+      saved,
+      takes,
+      type: (text: string, key = 'c') => drafts.setDraft(key, (d) => ({ ...d, text })),
+      text: (key = 'c') => drafts.getDraft(key).text,
+      /** What the worker answers, asked just now. */
+      take: (...items: ReturnType<typeof item>[]) => drafts.takeDrafts(items, drafts.readingDrafts()),
+    }
+  }
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  it('goes out when the person pauses, and not with every key', async () => {
+    const { type, saved } = await begin()
+    type('O')
+    await vi.advanceTimersByTimeAsync(PAUSE - 1)
+    type('Olá')
+    await vi.advanceTimersByTimeAsync(PAUSE - 1)
+    expect(saved).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    type('in a thread', 't')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([
+      { conversation: 'c', text: 'Olá' },
+      { conversation: 'c', thread: 't', text: 'in a thread' },
+    ])
+  })
+
+  it('goes out at once when the page is left, and only what is not there', async () => {
+    const { type, saved, saveDrafts } = await begin()
+    type('half')
+    saveDrafts()
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    saveDrafts()
+    expect(saved).toEqual([{ conversation: 'c', text: 'half' }])
+  })
+
+  it('shows here where nothing was written', async () => {
+    const { take, text, saved } = await begin()
+    take(item('from the desktop'), item('and this', 't'))
+    expect([text(), text('t')]).toEqual(['from the desktop', 'and this'])
+    take(item('from the desktop, longer'))
+    expect([text(), text('t')]).toEqual(['from the desktop, longer', ''])
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([])
+  })
+
+  it('never takes the place of what is being written', async () => {
+    const { type, take, text, saved } = await begin()
+    type('mine')
+    take(item('theirs'))
+    take()
+    expect(text()).toBe('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([{ conversation: 'c', text: 'mine' }])
+    // Now both have it. Who paused is still writing; what comes a minute later is newer.
+    take(item('theirs again'))
+    expect(text()).toBe('mine')
+    take(item('mine'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    take(item('theirs again'))
+    expect(text()).toBe('theirs again')
+  })
+
+  it('goes on with what they wrote there after it, at once', async () => {
+    const { type, take, text } = await begin()
+    type('see you')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    take(item('see you at ten'))
+    expect(text()).toBe('see you at ten')
+  })
+
+  it('of other words stays on each machine, whoever sends first', async () => {
+    const { type, take, text, saved, sendDraft } = await begin()
+    type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    // The other machine wrote over it in the worker, and then sent its own.
+    take(item('theirs'))
+    take()
+    expect(text()).toBe('mine')
+    // This one sends its words: the draft of the other is not taken away from it.
+    take(item('theirs, longer'))
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([{ conversation: 'c', text: 'mine' }])
+    expect(text()).toBe('')
+    // And it follows again.
+    take(item('theirs, longer still'))
+    expect(text()).toBe('theirs, longer still')
+  })
+
+  it('of other words is left alone after a reload, too', async () => {
+    const before = await begin()
+    before.type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    before.take(item('theirs'))
+    const { take, text, saved, sendDraft } = await begin()
+    take(item('theirs'))
+    expect(text()).toBe('mine')
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved).toEqual([])
+  })
+
+  it('goes with the words that were sent from the other machine', async () => {
+    const { type, take, text } = await begin()
+    type('lunch?')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    take()
+    expect(text()).toBe('')
+  })
+
+  it('does not go back to an answer from before it was saved', async () => {
+    const { type, takeDrafts, readingDrafts, saveDraft, text } = await begin()
+    type('one')
+    await saveDraft('c')
+    const since = readingDrafts()
+    type('one two')
+    await saveDraft('c')
+    takeDrafts([item('one')], since)
+    expect(text()).toBe('one two')
+  })
+
+  it('of the phone stays there when other words go from here', async () => {
+    const { type, text, savesDrafts, sendDraft, take, saved } = await begin()
+    type('mine')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    // The phone wrote at the same moment, and this page was not told.
+    savesDrafts(async (draft) => {
+      saved.push(draft)
+      return { text: 'of the phone' }
+    })
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved.at(-1)).toEqual({ conversation: 'c', text: '', was: 'mine' })
+    // It is the phone's, and does not come into the field that was just emptied.
+    take(item('of the phone'))
+    expect(text()).toBe('')
+  })
+
+  it('stays when it could not go, and goes with the next connection', async () => {
+    const { type, text, savesDrafts, saveDrafts, saved, takes, take } = await begin()
+    savesDrafts(() => Promise.reject(new Error('away')))
+    type('kept')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    take()
+    expect(text()).toBe('kept')
+    savesDrafts(takes)
+    saveDrafts()
+    expect(saved).toEqual([{ conversation: 'c', text: 'kept' }])
+  })
+
+  it('is known after a reload: what was the same may change, what was not stays', async () => {
+    const before = await begin()
+    before.type('same')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    before.type('only here', 't')
+    const { take, text } = await begin()
+    take(item('changed elsewhere'), item('changed elsewhere', 't'))
+    expect([text(), text('t')]).toEqual(['changed elsewhere', 'only here'])
+  })
+
+  it('goes away on both when it is sent, and with the team nothing is told', async () => {
+    const { type, sendDraft, saved, forgetDrafts, text } = await begin()
+    type('hello')
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    sendDraft(model as never, 'c', 'c', undefined)
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect(saved.at(-1)).toEqual({ conversation: 'c', text: '', was: 'hello' })
+    type('for nobody')
+    forgetDrafts()
+    await vi.advanceTimersByTimeAsync(PAUSE)
+    expect([text(), saved.length]).toEqual(['', 2])
   })
 })

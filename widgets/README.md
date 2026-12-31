@@ -237,8 +237,9 @@ holds its script, from the outside in:
    of the agent's own `harness::observe`: every call an agent makes, in any
    conversation, comes from the harness, and only there is it known whose each was.
    While events come it asks the rules again: before the next one goes out when the
-   harness heard that they changed, and at the latest after 3 seconds. A conversation
-   that is archived hears nothing more from then on in the same way.
+   harness heard that they changed, and at the latest after 3 seconds. Nothing runs
+   in a conversation that is archived, not even a read, and it hears nothing more
+   from then on in the same way.
 
 **The compiler is no wall.** It reads the names in the source and says what is
 wrong, for the author. A name put together as the widget runs, it can't read;

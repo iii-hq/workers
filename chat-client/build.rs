@@ -11,8 +11,8 @@ fn main() {
         dir: "native-ui",
         assets: &["dist/native.js"],
         packages: &["packages/native-ui"],
-        // The shapes of what the worker says, and the order of messages, are the page's.
-        extra: &["ui/src/api.ts", "ui/src/order.ts"],
+        // What the worker says, the order of messages and more that shows nothing by itself is the page's.
+        extra: &["ui/src"],
         skip_env: "SKIP_UI_BUILD",
     });
 }

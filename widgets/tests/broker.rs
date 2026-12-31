@@ -332,8 +332,8 @@ async fn nothing_runs_when_nobody_can_say_that_it_may() {
     let fake = &screen.bench.fake;
     fake.talk(false, true);
     refused(&screen.call(CHANGES, Some("tap-1")).await, "archived");
-    // An archived one still shows what it reads.
-    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    refused(&screen.call(READS, None).await, "archived");
+    assert_eq!(screen.made(), 0);
 
     fake.say(|said| said.talks = Some(std::collections::HashMap::new()));
     refused(
@@ -342,7 +342,8 @@ async fn nothing_runs_when_nobody_can_say_that_it_may() {
     );
     fake.say(|said| said.talks = None);
     refused(&screen.call(CHANGES, Some("tap-3")).await, "gate_away");
-    assert_eq!(screen.made(), 1);
+    refused(&screen.call(READS, None).await, "gate_away");
+    assert_eq!(screen.made(), 0);
 
     fake.talk(true, false);
     fake.say(|said| said.harness_away = true);
