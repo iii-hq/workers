@@ -157,6 +157,7 @@ const FORBIDDEN: &[&str] = &[
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
     "harness::link-card",
+    "harness::next-prompt",
     "harness::budget::raise",
     "harness::observe",
     "harness::unobserve",
