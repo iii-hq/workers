@@ -19,7 +19,7 @@ import { forgetPictures } from './custom'
 import { NewChannel, NewDirect } from './dialogs'
 import { forgetDrafts } from './drafts'
 import { askLink } from './link-chip'
-import { type LinkTo, linkTo } from './links'
+import { type LinkTo, linkTo, pageAlone } from './links'
 import { listOptions } from './list-options'
 import { listed, rowsOf } from './lists'
 import { type ChatModel, useChat } from './model'
@@ -39,6 +39,7 @@ const ONE_COLUMN = 640
 const TWO_COLUMNS = 1000
 
 const NONE: readonly ConversationInfo[] = []
+const MACHINES: Side = { is: 'machines' }
 
 /** Where the hands are, a caret is welcome; on a phone it would open the keyboard. */
 const typing = () => matchMedia('(pointer: fine)').matches
@@ -235,9 +236,16 @@ export function ChatPage({
     if (!ready || !panelContext || panelContext.id === applied.current) return
     applied.current = panelContext.id
     const wanted = panelContext.context as { machines?: boolean; view?: string } | null
-    if (wanted?.machines && !outside) setSide({ is: 'machines' })
-    const view = VIEWS.find((v) => v.id === wanted?.view)
-    if (view) setSide(view.side)
+    // It was asked for once: a page that is loaded again stays where the person went since.
+    const opened = () => {
+      const alone = pageAlone(location.hash)
+      if (alone) history.replaceState(history.state, '', alone)
+    }
+    const view = VIEWS.find((v) => v.id === wanted?.view)?.side ?? (wanted?.machines && !outside ? MACHINES : null)
+    if (view) {
+      setSide(view)
+      opened()
+    }
     // Somebody may have written the link: only its ids are used, and here is where they lead, or that they do not.
     const to = linkTo(wanted)
     if (!to) return
@@ -246,14 +254,17 @@ export function ChatPage({
     if (conversation && known && !to.message) {
       openConversation(conversation)
       if (to.thread) openThread(to.thread)
+      opened()
       return
     }
-    void openLink(to).then((opened) => {
+    void openLink(to).then((found) => {
+      if (found) opened()
       // What a notice was about can be deleted by now; the conversation is still the one that was asked for.
-      if (opened || !conversation || !known) return
+      if (found || !conversation || !known) return
       setSelected(conversation)
       setListing(false)
       void model.open(conversation)
+      opened()
     })
   }, [ready, outside, panelContext, conversations, model, openConversation, openThread, openLink, setSelected, setSide])
 
