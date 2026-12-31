@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "description": "The system worker's native app for the iii app (the System page: CPU, memory, temperature, GPU, disk, network and volumes, now and over 24 h), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
   "type": "module",
+  "nativeUi": {
+    "dropUnusedTypes": true
+  },
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "watch": "node build.mjs --watch",
