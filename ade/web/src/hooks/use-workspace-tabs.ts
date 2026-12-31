@@ -41,16 +41,28 @@ import {
   parseChatPanels,
   type ShownChats,
   withChatPanels,
-  withoutPanel,
   withPaneChat,
   withPanelOpened,
 } from '@/lib/chat-panels'
-import { inChatView, projectTab } from '@/lib/chat-panels-view'
+import {
+  chatBeside,
+  inChatView,
+  projectTab,
+  withPanelClosed,
+} from '@/lib/chat-panels-view'
 import {
   askingChatIn,
   chatsShown,
   useChatsOnScreenVersion,
 } from '@/lib/chats-on-screen'
+import {
+  type ClosedPages,
+  type ClosedPagesActions,
+  pagesElsewhere,
+  parseClosedPages,
+  withClosedPages,
+  withPageBack,
+} from '@/lib/closed-pages'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   findPaneTab,
@@ -133,6 +145,7 @@ function workspaceState(layout: WorkspaceLayoutValue): LocalState {
     activeTabId,
     chatDrafts: parseChatDrafts(layout),
     chatPanels: parseChatPanels(layout),
+    closedPages: parseClosedPages(layout),
   }
 }
 
@@ -190,10 +203,15 @@ export function workspaceLayoutTransform(
         ? tabsOnly
         : withChatDrafts(tabsOnly, drafts)
     const panels = next.chatPanels ?? current.chatPanels
-    const withTabs =
+    const withPanels =
       panels === current.chatPanels || panels === undefined
         ? withDrafts
         : withChatPanels(withDrafts, panels)
+    const closed = next.closedPages ?? current.closedPages
+    const withTabs =
+      closed === current.closedPages || closed === undefined
+        ? withPanels
+        : withClosedPages(withPanels, closed)
     if (parseActiveTabId(layout) === next.activeTabId) return withTabs
     return withActiveTabId(withTabs, next.activeTabId, 'browser', now())
   }
@@ -308,6 +326,7 @@ function loadLocal(): LocalState {
       tabs,
       activeTabId: resolveActiveTab(tabs, activeTabId).id,
       chatPanels: parseChatPanels(parsed),
+      closedPages: parseClosedPages(parsed),
     }
   } catch {
     return fallback
@@ -323,6 +342,7 @@ function persistLocal(state: LocalState): void {
         tabs: state.tabs,
         activeTabId: state.activeTabId,
         chatPanels: state.chatPanels,
+        chatClosedPages: state.closedPages,
       }),
     )
   } catch {
@@ -393,8 +413,15 @@ export interface UseWorkspaceTabsReturn {
   movePaneTab: (id: string, paneId: string, from: number, to: number) => void
   /** Give what a pane shows to one chat, or to every chat (`null`). */
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
-  /** Close a chat's pane whichever chat is on screen. */
-  closeChatPane: (paneId: string, tabIds?: readonly string[]) => void
+  /** Close a chat's pane whichever chat is on screen. `beside` is the chat it
+      stood beside: another one's is closed there, and stays its own. */
+  closeChatPane: (
+    paneId: string,
+    tabIds?: readonly string[],
+    beside?: string,
+  ) => void
+  /** Pages closed beside a chat that its sub-agents still have open. */
+  closedPages: ClosedPagesActions
   /** The filters agents have for their conversations' own Traces. */
   tracesAsks: TracesAsks
 }
@@ -420,6 +447,7 @@ export interface UseWorkspaceTabsOptions {
 
 const EVERY_SCREEN_SHARED = () => true
 const NO_PANELS: ChatPanels = {}
+const NOTHING_CLOSED: ClosedPages = {}
 
 export function useWorkspaceTabs({
   tabLimit = DEFAULT_TAB_LIMIT,
@@ -530,6 +558,7 @@ export function useWorkspaceTabs({
     [data, local],
   )
   const chatPanels = stored.chatPanels ?? NO_PANELS
+  const closedPages = stored.closedPages ?? NOTHING_CLOSED
   const chatPaneIds = useMemo(() => chatPanelIds(chatPanels), [chatPanels])
   // Not from this browser's own copy: it may still have one that was answered.
   const tracesByChat = useMemo(
@@ -546,9 +575,16 @@ export function useWorkspaceTabs({
   const tabs = useMemo(
     () =>
       stored.tabs.map((tab) =>
-        projectTab(tab, chatPanels, shown[tab.id], partOf),
+        projectTab(
+          tab,
+          chatPanels,
+          shown[tab.id],
+          partOf,
+          undefined,
+          closedPages,
+        ),
       ),
-    [stored.tabs, chatPanels, shown, partOf],
+    [stored.tabs, chatPanels, shown, partOf, closedPages],
   )
   const latestRef = useRef({
     shown,
@@ -1094,11 +1130,17 @@ export function useWorkspaceTabs({
   )
 
   const closeChatPane = useCallback(
-    (paneId: string, tabIds?: readonly string[]) =>
-      write(() => (state) => ({
-        ...state,
-        chatPanels: withoutPanel(state.chatPanels ?? {}, paneId, tabIds),
-      })),
+    (paneId: string, tabIds?: readonly string[], beside?: string) =>
+      write(
+        () => (state) =>
+          withPanelClosed(
+            state,
+            paneId,
+            tabIds,
+            beside,
+            latestRef.current.partOf,
+          ),
+      ),
     [write],
   )
 
@@ -1113,6 +1155,25 @@ export function useWorkspaceTabs({
   const tracesAsks = useMemo(
     () => ({ byChat: tracesByChat, drop: dropTracesAsk }),
     [tracesByChat, dropTracesAsk],
+  )
+
+  const closedPagesActions = useMemo(
+    (): ClosedPagesActions => ({
+      elsewhere: (chatId) =>
+        pagesElsewhere(
+          chatId,
+          closedPages,
+          chatPanels,
+          (id) => chatBeside(id, shown[activeTabId] ?? [], partOf)?.chatId,
+          partOf,
+        ),
+      bringBack: (chatId, page) =>
+        write(() => (state) => ({
+          ...state,
+          closedPages: withPageBack(state.closedPages ?? {}, chatId, page),
+        })),
+    }),
+    [activeTabId, chatPanels, closedPages, partOf, shown, write],
   )
 
   const givePaneToChat = useCallback(
@@ -1150,6 +1211,7 @@ export function useWorkspaceTabs({
     movePaneTab,
     givePaneToChat,
     closeChatPane,
+    closedPages: closedPagesActions,
     tracesAsks,
   }
 }

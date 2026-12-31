@@ -16,6 +16,7 @@ import {
   Keyboard,
   LayoutGrid,
   type LucideIcon,
+  Maximize2,
   Moon,
   PanelLeft,
   PanelRight,
@@ -26,7 +27,7 @@ import {
   Sun,
   X,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
@@ -36,8 +37,11 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { hideSideChats } from '@/lib/chat-aside'
+import { requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
+import { opensFull } from '@/lib/full-pane'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   bindingsFor,
@@ -57,8 +61,9 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
+import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
-import { searchSessions } from '@/lib/sessions/api'
+import { getSession, searchSessions } from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
   providerIdForRegistryWorker,
@@ -71,6 +76,7 @@ import {
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
+import type { Conversation } from '@/types/chat'
 
 /** The workspace actions the palette duplicates from the shortcut registry,
  *  in the order they read. Titles and keywords come from the registry so the
@@ -82,6 +88,7 @@ type WorkspaceActionId = Extract<
   | 'panel.splitLeft'
   | 'panel.next'
   | 'panel.previous'
+  | 'panel.full'
   | 'workspace.next'
   | 'workspace.previous'
   | 'workspace.close'
@@ -116,6 +123,12 @@ const WORKSPACE_ACTIONS: ReadonlyArray<{
     icon: ArrowLeftToLine,
   },
   {
+    id: 'panel.full',
+    detail:
+      'Fill the workspace with this panel, or the one closed last; again brings all back',
+    icon: Maximize2,
+  },
+  {
     id: 'workspace.next',
     detail: 'Switch to the workspace on the right',
     icon: ChevronRight,
@@ -135,6 +148,21 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
   traces: 'page.traces',
 }
 
+/** As many as `session::search` gives: side chats are taken out afterwards, and
+ *  each repeats what its conversation says. */
+const CHAT_HITS = 100
+
+/** The chats this client holds, and which of them search may show. */
+function heldChats(conversations: readonly Conversation[]): HeldChats {
+  const shown = hideSideChats(conversations).filter((c) => !c.draft)
+  return {
+    shown: new Map(
+      shown.map(({ id, title, updatedAt }) => [id, { id, title, updatedAt }]),
+    ),
+    ids: new Set(conversations.map((conversation) => conversation.id)),
+  }
+}
+
 function capitalised(text: string): string {
   return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1)
 }
@@ -149,6 +177,8 @@ export interface PaletteWorkspace {
   close: (id: string) => void
   step: (delta: 1 | -1) => void
   split: (side: 'left' | 'right') => void
+  /** Fill the tab with the pane in use, or bring the others back. */
+  toggleFullPane: () => void
   focusPane: (delta: 1 | -1) => void
 }
 
@@ -188,6 +218,7 @@ export function PaletteHost({
     presentProviders,
   } = useConversationsCtx()
   const live = backend.id === 'real'
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -222,33 +253,33 @@ export function PaletteHost({
   const openChat = useCallback(
     (id: string) => {
       select(id)
+      // The chat screen may mount for this, in another workspace: its pane
+      // then opens on this chat, not on the one it showed last.
+      requestChatShown(id)
       openScreen('chat')
     },
     [select, openScreen],
   )
-  const searchableChats = useMemo(
-    () =>
-      new Map(
-        hideSideChats(conversations)
-          .filter((conversation) => !conversation.draft)
-          .map((conversation) => [
-            conversation.id,
-            {
-              id: conversation.id,
-              title: conversation.title,
-              updatedAt: conversation.updatedAt,
-            },
-          ]),
-      ),
-    [conversations],
-  )
+  // Read when an answer lands, never a dependency of the search: the list
+  // changes with every token a chat streams, and a search that started over
+  // each time would not answer until the chat was done.
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
   const liveSearch = useCallback<PaletteLiveSearch>(
-    async ({ text }) => {
-      if (!live) return []
-      const hits = await searchSessions(text, { limit: 30 })
-      return chatSearchEntries(hits, searchableChats, openChat)
+    async ({ text, signal }) => {
+      if (!live) return { entries: [], unread: 0 }
+      const hits = await searchSessions(text, { limit: CHAT_HITS })
+      if (signal.aborted) return { entries: [], unread: 0 }
+      const held = heldChats(conversationsRef.current)
+      const { chats, unread } = await withUnlistedChats(
+        hits,
+        held,
+        getSession,
+        signal,
+      )
+      return { entries: chatSearchEntries(hits, chats, openChat), unread }
     },
-    [live, searchableChats, openChat],
+    [live, openChat],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
@@ -317,18 +348,21 @@ export function PaletteHost({
       'panel.splitLeft': () => workspace.split('left'),
       'panel.next': () => workspace.focusPane(1),
       'panel.previous': () => workspace.focusPane(-1),
+      'panel.full': workspace.toggleFullPane,
       'workspace.next': () => workspace.step(1),
       'workspace.previous': () => workspace.step(-1),
       'workspace.close': () => workspace.close(workspace.activeTabId),
     }
     const several = workspace.tabs.length > 1
-    const panes = tabColumns(
+    const shown =
       workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ??
-        workspace.tabs[0],
-    )
+      workspace.tabs[0]
+    const panes = tabColumns(shown)
     const offered = (id: WorkspaceActionId): boolean => {
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
+      // A phone shows one panel at a time anyway.
+      if (id === 'panel.full') return !phone && (panes > 1 || opensFull(shown))
       if (id === 'panel.next' || id === 'panel.previous') return panes > 1
       return several
     }
@@ -437,7 +471,7 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
-          createNew()
+          requestChatShown(createNew())
           openScreen('chat')
         },
       },
@@ -533,6 +567,7 @@ export function PaletteHost({
 
     return [...actions, ...commands, ...workspaces, ...pages, ...chats]
   }, [
+    phone,
     screenOptions,
     extPageTitles,
     workspace,

@@ -1,0 +1,694 @@
+//! What the pages, the app and an agent see: names instead of keys, and what
+//! still waits to be sent as if it had been.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use iii_chat_protocol::Res;
+use iii_chat_protocol::codes;
+use iii_chat_protocol::conversation::{Conversation, Kind, Op};
+use iii_chat_protocol::entry::{Content, FileRef};
+use iii_chat_protocol::keys::MachineKind;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::Core;
+use crate::events::ChatEvent;
+use crate::session::file_name;
+use crate::store::{Item, Message, Outgoing, Talk};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PersonRef {
+    /// What the team calls them; `@name` mentions them.
+    pub name: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PersonView {
+    pub name: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub me: bool,
+    pub admin: bool,
+    /// False once they left the team.
+    pub active: bool,
+    /// They opened the chat at least once; private messages need that.
+    pub in_chat: bool,
+    /// Their security key is another than before. Nothing private is sent to them until it is accepted.
+    pub key_changed: bool,
+    /// The safety numbers were compared.
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileView {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl From<&FileRef> for FileView {
+    fn from(file: &FileRef) -> Self {
+        Self {
+            id: file.id.clone(),
+            name: file_name(&file.name),
+            mime: file.mime.clone(),
+            size: file.size,
+            width: file.width,
+            height: file.height,
+        }
+    }
+}
+
+/// A thread this person is in.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadItem {
+    pub conversation: String,
+    /// The conversation, as it is named.
+    pub title: String,
+    /// `open`, `private` or `direct`.
+    pub kind: String,
+    pub muted: bool,
+    /// What it is about. Its `replies` say how many are not read.
+    pub message: MessageView,
+    /// The last answer.
+    pub last: MessageView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ReactionView {
+    pub emoji: String,
+    pub people: Vec<PersonRef>,
+    /// This person gave it too.
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepliesView {
+    pub count: u64,
+    pub unread: u64,
+    pub last_at: i64,
+    pub people: Vec<PersonRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MessageView {
+    pub id: String,
+    pub conversation: String,
+    /// Its place in the conversation; 0 while it waits to be sent.
+    pub seq: u64,
+    pub person: PersonRef,
+    pub mine: bool,
+    /// Milliseconds since 1970.
+    pub at: i64,
+    /// Markdown.
+    pub text: String,
+    /// The message this one answers.
+    pub thread: Option<String>,
+    pub files: Vec<FileView>,
+    /// It names this person, or everyone.
+    pub mentions_me: bool,
+    /// An agent wrote it for this person.
+    pub agent: bool,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Not a message but something that happened, such as "added Bia". Read it after the person's name.
+    pub happened: Option<String>,
+    pub reactions: Vec<ReactionView>,
+    pub replies: Option<RepliesView>,
+    /// `waiting` until the server has it, `failed` with the reason in `error`.
+    pub sending: Option<String>,
+    pub error: Option<String>,
+    /// What waits or failed, for `chat-client::message::discard`, and `retry` of what failed.
+    pub outbox_id: Option<String>,
+    /// Why it may not be from this person: `removed_machine` or `changed_key`.
+    pub doubt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LastView {
+    pub person: PersonRef,
+    pub mine: bool,
+    pub text: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationView {
+    pub id: String,
+    /// `open` (everyone on the team can read it), `private` or `direct` (both encrypted).
+    pub kind: String,
+    /// A channel's name without the `#`, or the other people of a direct message.
+    pub title: String,
+    pub topic: String,
+    pub people: Vec<PersonRef>,
+    /// This person is in it. An open channel can be read without.
+    pub member: bool,
+    /// The channel everyone is in.
+    pub main: bool,
+    pub archived: bool,
+    pub muted: bool,
+    pub unread: u64,
+    /// Of those, the ones that name this person; in a direct message, all of them.
+    pub mentions: u64,
+    pub last: Option<LastView>,
+    /// When something last happened in it.
+    pub at: i64,
+    /// The last message this person has read.
+    pub seen: u64,
+    /// Messages from before this person could read it on any machine they still have.
+    pub locked: u64,
+    /// Nothing can be sent until this is solved.
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineView {
+    pub id: String,
+    pub name: String,
+    pub this: bool,
+    /// Not a machine but the recovery code.
+    pub recovery: bool,
+    pub added_at: i64,
+    /// It came in since the person looked at this list last, and not from this machine.
+    pub new: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AskView {
+    pub id: String,
+    pub name: String,
+    /// The new machine shows the same code. If it does not, it is not yours.
+    pub code: String,
+    pub at: i64,
+}
+
+pub fn person_ref(core: &Core, name: &str) -> PersonRef {
+    PersonRef {
+        name: name.to_owned(),
+        display_name: core.display_name(name),
+    }
+}
+
+pub fn people(core: &Core) -> Vec<PersonView> {
+    let mut people: Vec<PersonView> = core
+        .team
+        .iter()
+        .map(|member| {
+            let known = core.people.get(&member.name);
+            PersonView {
+                name: member.name.clone(),
+                display_name: member.display_name.clone(),
+                avatar_url: member.avatar_url.clone(),
+                me: member.name == core.me,
+                admin: member.admin,
+                active: member.active,
+                in_chat: known.is_some(),
+                key_changed: known.is_some_and(|p| p.changed),
+                verified: known.is_some_and(|p| p.verified),
+            }
+        })
+        .collect();
+    people.sort_by_key(|p| p.display_name.to_lowercase());
+    people
+}
+
+fn and(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+pub fn title(core: &Core, conversation: &Conversation) -> String {
+    if conversation.kind != Kind::Direct {
+        return conversation.name.clone();
+    }
+    let others: Vec<String> = conversation
+        .members
+        .iter()
+        .filter(|m| **m != core.me)
+        .map(|m| core.display_name(m))
+        .collect();
+    if others.is_empty() {
+        "Notes to yourself".into()
+    } else {
+        others.join(", ")
+    }
+}
+
+fn happened(core: &Core, by: &str, change: &Op) -> String {
+    match change {
+        Op::Create {
+            kind: Kind::Direct, ..
+        } => "started this conversation".into(),
+        Op::Create { main: true, .. } => "opened the team's chat".into(),
+        Op::Create { name, members, .. } => {
+            let others = members.iter().filter(|m| **m != by);
+            let others: Vec<String> = others.map(|m| core.display_name(m)).collect();
+            match others.as_slice() {
+                [] => format!("created #{name}"),
+                others => format!("created #{name} and added {}", and(others)),
+            }
+        }
+        Op::Rename { name } => format!("renamed the channel to #{name}"),
+        Op::Topic { topic } if topic.is_empty() => "cleared what this channel is for".into(),
+        Op::Topic { topic } => format!("said what this channel is for: {topic}"),
+        Op::Add { people } => {
+            let names: Vec<String> = people.iter().map(|p| core.display_name(p)).collect();
+            format!("added {}", and(&names))
+        }
+        Op::Remove { person } => format!("removed {}", core.display_name(person)),
+        Op::Join => "joined".into(),
+        Op::Leave => "left".into(),
+        Op::Archive => "archived the channel".into(),
+        Op::Restore => "restored the channel".into(),
+    }
+}
+
+fn names_me(core: &Core, mentions: &[String]) -> bool {
+    mentions.iter().any(|m| *m == core.me || m == "*")
+}
+
+/// A message with what waits in the outbox already done to it. None: it is being deleted.
+fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageView>> {
+    let me = core.me.as_str();
+    let mut reactions: Vec<(String, BTreeSet<String>)> = core
+        .store
+        .reactions(&m.id)?
+        .into_iter()
+        .map(|(emoji, people)| (emoji, people.into_iter().collect()))
+        .collect();
+    let (mut text, mut mentions) = (m.text, m.mentions);
+    let mut edited = m.edited.is_some();
+    let mut open: Option<&Outgoing> = None;
+    for out in outbox.iter().filter(|out| out.shows() == m.id) {
+        // A reaction on its way is seen at once, and says nothing of the message it is on, which is often another's.
+        let reacts = matches!(
+            &out.item,
+            Item::Content {
+                content: Content::React { .. }
+            }
+        );
+        if !reacts || out.error.is_some() {
+            open = Some(out);
+        }
+        // What failed is shown as it was, with the reason.
+        if out.error.is_some() {
+            continue;
+        }
+        match &out.item {
+            Item::Delete { .. } => return Ok(None),
+            Item::Content {
+                content:
+                    Content::Edit {
+                        text: new,
+                        mentions: named,
+                        ..
+                    },
+            } => {
+                (text, mentions, edited) = (new.clone(), named.clone(), true);
+            }
+            Item::Content {
+                content: Content::React { emoji, on, .. },
+            } => {
+                let at = reactions.iter().position(|(e, _)| e == emoji);
+                match (at, on) {
+                    (Some(at), true) => drop(reactions[at].1.insert(me.to_owned())),
+                    (Some(at), false) => drop(reactions[at].1.remove(me)),
+                    (None, true) => {
+                        reactions.push((emoji.clone(), BTreeSet::from([me.to_owned()])));
+                    }
+                    (None, false) => {}
+                }
+            }
+            Item::Content { .. } => {}
+        }
+    }
+    let replies = match &m.thread {
+        Some(_) => None,
+        None => core.store.replies(&m.id, me)?,
+    };
+    let refs = |names: &[String]| names.iter().map(|n| person_ref(core, n)).collect();
+    Ok(Some(MessageView {
+        person: person_ref(core, &m.person),
+        mine: m.person == me,
+        seq: m.seq,
+        at: m.at,
+        thread: m.thread,
+        files: m.files.iter().map(FileView::from).collect(),
+        mentions_me: names_me(core, &mentions),
+        text,
+        agent: m.agent,
+        edited,
+        deleted: m.deleted,
+        happened: m
+            .change
+            .as_ref()
+            .map(|change| happened(core, &m.person, change)),
+        reactions: reactions
+            .into_iter()
+            .filter(|(_, people)| !people.is_empty())
+            .map(|(emoji, people)| ReactionView {
+                emoji,
+                mine: people.contains(me),
+                people: people.iter().map(|p| person_ref(core, p)).collect(),
+            })
+            .collect(),
+        replies: replies.map(|r| RepliesView {
+            count: r.count,
+            unread: r.unread,
+            last_at: r.last_at,
+            people: refs(&r.people),
+        }),
+        sending: open.map(state),
+        error: open.and_then(|out| out.error.clone()),
+        outbox_id: open.map(|out| out.id.clone()),
+        doubt: m.doubt,
+        id: m.id,
+        conversation: m.conversation,
+    }))
+}
+
+fn state(out: &Outgoing) -> String {
+    let failed = out.error.is_some();
+    if failed { "failed" } else { "waiting" }.into()
+}
+
+/// A message that is still in the outbox, as it will be.
+fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
+    let Item::Content {
+        content:
+            Content::Text {
+                text,
+                thread,
+                files,
+                mentions,
+                agent,
+            },
+    } = &out.item
+    else {
+        return None;
+    };
+    Some(MessageView {
+        id: out.id.clone(),
+        conversation: out.conversation.clone(),
+        seq: 0,
+        person: person_ref(core, &core.me),
+        mine: true,
+        at: out.at,
+        text: text.clone(),
+        thread: thread.clone(),
+        files: files.iter().map(FileView::from).collect(),
+        mentions_me: names_me(core, mentions),
+        agent: *agent,
+        edited: false,
+        deleted: false,
+        happened: None,
+        reactions: Vec::new(),
+        replies: None,
+        sending: Some(state(out)),
+        error: out.error.clone(),
+        outbox_id: Some(out.id.clone()),
+        doubt: None,
+    })
+}
+
+fn waiting(core: &Core, conversation: &str) -> Res<Vec<Outgoing>> {
+    let mut outbox = core.store.outbox()?;
+    outbox.retain(|out| out.conversation == conversation);
+    Ok(outbox)
+}
+
+/// These messages as they are now, and which of them are no longer there.
+pub fn messages(
+    core: &Core,
+    conversation: &str,
+    ids: &BTreeSet<String>,
+) -> Res<(Vec<MessageView>, Vec<String>)> {
+    let outbox = waiting(core, conversation)?;
+    let (mut views, mut gone) = (Vec::new(), Vec::new());
+    for id in ids {
+        let view = match core.store.message(id)? {
+            // A place nobody answered is not shown.
+            Some(m) if m.deleted && core.store.replies(id, &core.me)?.is_none() => None,
+            Some(m) => message(core, m, &outbox)?,
+            None => outbox
+                .iter()
+                .find(|out| out.id == *id)
+                .and_then(|out| pending(core, out)),
+        };
+        match view {
+            Some(view) => views.push(view),
+            None => gone.push(id.clone()),
+        }
+    }
+    views.sort_by_key(|v| if v.seq == 0 { u64::MAX } else { v.seq });
+    Ok((views, gone))
+}
+
+pub fn one(core: &Core, conversation: &str, id: &str) -> Res<Option<MessageView>> {
+    let ids = BTreeSet::from([id.to_owned()]);
+    Ok(messages(core, conversation, &ids)?.0.pop())
+}
+
+/// Messages of the main list as views; at its end, what waits to be sent.
+pub fn page(core: &Core, id: &str, found: Vec<Message>, end: bool) -> Res<Vec<MessageView>> {
+    let outbox = waiting(core, id)?;
+    let mut views = found
+        .into_iter()
+        .filter_map(|m| message(core, m, &outbox).transpose())
+        .collect::<Res<Vec<_>>>()?;
+    if end {
+        let waits = outbox.iter().filter_map(|out| pending(core, out));
+        views.extend(waits.filter(|m| m.thread.is_none()));
+    }
+    Ok(views)
+}
+
+/// A thread: the message it is about and every reply.
+pub fn thread(core: &Core, root: &Message) -> Res<(Option<MessageView>, Vec<MessageView>)> {
+    let id = &root.conversation;
+    let outbox = waiting(core, id)?;
+    let mut replies = core
+        .store
+        .thread(&root.id)?
+        .into_iter()
+        .filter_map(|m| message(core, m, &outbox).transpose())
+        .collect::<Res<Vec<_>>>()?;
+    let waits = outbox.iter().filter_map(|out| pending(core, out));
+    replies.extend(waits.filter(|m| m.thread.as_deref() == Some(&root.id)));
+    Ok((message(core, root.clone(), &outbox)?, replies))
+}
+
+/// The threads this person is in, the last ones answered first.
+pub fn threads(core: &Core, limit: u32) -> Res<Vec<ThreadItem>> {
+    let mut threads = Vec::new();
+    for root in core.store.threads(&core.me, limit)? {
+        let Some(talk) = core.store.talk(&root.conversation)?.filter(|t| !t.gone) else {
+            continue;
+        };
+        let Some(c) = talk.conversation.filter(|c| c.members.contains(&core.me)) else {
+            continue;
+        };
+        let last = core.store.thread(&root.id)?.pop();
+        let outbox = waiting(core, &root.conversation)?;
+        let (Some(last), Some(root)) = (last, message(core, root, &outbox)?) else {
+            continue;
+        };
+        if let Some(last) = message(core, last, &outbox)? {
+            threads.push(ThreadItem {
+                conversation: c.id.clone(),
+                title: title(core, &c),
+                kind: kind(&c).into(),
+                muted: talk.muted,
+                message: root,
+                last,
+            });
+        }
+    }
+    Ok(threads)
+}
+
+fn kind(conversation: &Conversation) -> &'static str {
+    match conversation.kind {
+        Kind::Open => "open",
+        Kind::Private => "private",
+        Kind::Direct => "direct",
+    }
+}
+
+pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
+    let Some(c) = talk.conversation.as_ref().filter(|_| !talk.gone) else {
+        return Ok(None);
+    };
+    let member = c.members.contains(&core.me);
+    let unread = if member {
+        core.store.unread(&c.id, &core.me)?
+    } else {
+        Default::default()
+    };
+    let last = core.store.last(&c.id)?;
+    Ok(Some(ConversationView {
+        id: c.id.clone(),
+        kind: kind(c).into(),
+        title: title(core, c),
+        topic: c.topic.clone(),
+        people: c.members.iter().map(|m| person_ref(core, m)).collect(),
+        member,
+        main: c.main,
+        archived: c.archived,
+        muted: talk.muted,
+        unread: unread.messages,
+        mentions: if c.kind == Kind::Direct {
+            unread.messages
+        } else {
+            unread.mentions
+        },
+        at: last.as_ref().map_or(c.created_at, |m| m.at),
+        last: last.map(|m| LastView {
+            mine: m.person == core.me,
+            person: person_ref(core, &m.person),
+            text: match m.files.as_slice() {
+                [file, ..] if m.text.is_empty() => file_name(&file.name),
+                _ => m.text.chars().take(200).collect(),
+            },
+            at: m.at,
+        }),
+        seen: talk.seen,
+        locked: core.store.locked(&c.id)?,
+        blocked: if core.locked.is_some() {
+            Some("Let this machine in to write here.".into())
+        } else {
+            // Before the server was heard who is on the team is not known, and what is written waits.
+            (c.kind.sealed() && member && core.version.is_some())
+                .then(|| core.readers(c).err())
+                .flatten()
+                .map(|error| error.message)
+        },
+    }))
+}
+
+/// Every conversation this person can read: theirs and the open channels they are not in.
+pub fn conversations(core: &Core) -> Res<Vec<ConversationView>> {
+    let mut all = core
+        .store
+        .talks()?
+        .iter()
+        .filter_map(|talk| conversation(core, talk).transpose())
+        .collect::<Res<Vec<_>>>()?;
+    all.sort_by(|a, b| {
+        let key = |c: &ConversationView| (!c.main, c.kind == "direct", c.title.to_lowercase());
+        key(a).cmp(&key(b))
+    });
+    Ok(all)
+}
+
+pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
+    let chain = core.own()?;
+    let this = core.keys.id();
+    let new: BTreeSet<String> = core.new_machines()?.into_iter().map(|m| m.id).collect();
+    let machines = chain
+        .machines
+        .iter()
+        .filter(|m| m.removed_at.is_none())
+        .map(|m| MachineView {
+            id: m.machine.id.clone(),
+            name: m.machine.name.clone(),
+            this: m.machine.id == this,
+            recovery: m.machine.kind == MachineKind::Recovery,
+            added_at: m.added_at,
+            new: new.contains(&m.machine.id),
+        })
+        .collect();
+    let asks = core
+        .asks
+        .iter()
+        .map(|ask| AskView {
+            id: ask.machine.id.clone(),
+            name: ask.machine.name.clone(),
+            code: codes::pairing(&chain.genesis, &ask.machine),
+            at: ask.at,
+        })
+        .collect();
+    Ok((machines, asks))
+}
+
+/// Which messages that came in a person wants to be told of.
+pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
+    let mut talks: BTreeMap<String, Talk> = BTreeMap::new();
+    let mut events = Vec::new();
+    for id in ids {
+        let Some(m) = core.store.message(id)? else {
+            continue;
+        };
+        if m.person == core.me || m.change.is_some() || m.deleted || m.at < since {
+            continue;
+        }
+        if !talks.contains_key(&m.conversation) {
+            let talk = core.store.talk(&m.conversation)?.unwrap_or_default();
+            talks.insert(m.conversation.clone(), talk);
+        }
+        let talk = &talks[&m.conversation];
+        let Some(c) = &talk.conversation else {
+            continue;
+        };
+        let named = names_me(core, &m.mentions);
+        let (in_thread, seen) = match &m.thread {
+            Some(root) => (
+                core.store.thread_people(root)?.contains(&core.me),
+                core.store.replies(root, &core.me)?.map_or(0, |r| r.seen),
+            ),
+            None => (false, talk.seen),
+        };
+        let wanted = named || !talk.muted && (c.kind == Kind::Direct || in_thread);
+        if talk.gone || m.seq <= seen || !c.members.contains(&core.me) || !wanted {
+            continue;
+        }
+        let title = match c.kind {
+            Kind::Direct if c.members.len() == 2 => core.display_name(&m.person),
+            Kind::Direct => title(core, c),
+            _ => format!("#{}", c.name),
+        };
+        if let Some(message) = one(core, &m.conversation, id)? {
+            events.push(ChatEvent::Arrived {
+                conversation: m.conversation,
+                title,
+                message: Box::new(message),
+            });
+        }
+    }
+    Ok(events)
+}
+
+/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
+pub fn mentions(core: &Core, text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
+        if c == '@' && !before.is_alphanumeric() {
+            let word: String = text[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                .collect();
+            let word = word.trim_end_matches(['.', '-']).to_lowercase();
+            let name = match word.as_str() {
+                "channel" | "everyone" | "all" | "here" => Some("*".to_owned()),
+                word => core
+                    .team
+                    .iter()
+                    .find(|m| m.name.to_lowercase() == word)
+                    .map(|m| m.name.clone()),
+            };
+            if let Some(name) = name.filter(|name| !found.contains(name)) {
+                found.push(name);
+            }
+        }
+        before = c;
+    }
+    found
+}

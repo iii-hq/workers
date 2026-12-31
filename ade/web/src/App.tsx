@@ -34,9 +34,11 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import { PaneOwner } from '@/components/workspace/PaneOwner'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
+  ExpandedPaneBar,
   PanelDragHandle,
   ResizeHandle,
 } from '@/components/workspace/pane-controls'
@@ -59,7 +61,7 @@ import {
   replaceHash,
   useHashRoute,
 } from '@/hooks/use-hash-route'
-import { useKeybindings } from '@/hooks/use-keybindings'
+import { insideDialog, useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { usePanelsFollowChat, useTabLimit } from '@/hooks/use-tab-limit'
 import {
@@ -81,12 +83,23 @@ import {
   chatsShownIn,
   notePaneUsed,
 } from '@/lib/chats-on-screen'
+import { ClosedPagesContext } from '@/lib/closed-pages'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import {
+  bringBack,
+  endFullPane,
+  expandPane,
+  fillWithOpened,
+  noteClosing,
+  showAllPanes,
+  toggleFullPane,
+  useFullPane,
+} from '@/lib/full-pane'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { type PaneActions, PaneActionsProvider } from '@/lib/pane-actions'
@@ -176,9 +189,13 @@ function opensOffScreen(
 
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
 function focusRequestedPane(tab: WorkspaceTab): void {
-  const screen = takePaneFocusRequest(tab.screens)
-  if (screen === null) return
-  const column = columnForChat(tab, screen, askingChatIn(tab))
+  const request = takePaneFocusRequest(tab.screens)
+  if (request === null) return
+  const column = columnForChat(
+    tab,
+    request.screen,
+    request.forChat ?? askingChatIn(tab),
+  )
   const paneId = tabPaneIds(tab)[column]
   if (!paneId) return
   const root = paneRoot(paneId)
@@ -440,7 +457,7 @@ export function App({
       // panes consume the request once the screen has a pane.
       // A page for a chat that is not on screen takes nothing.
       if (!opensOffScreen(workspaceRef.current.activeTab, screen, placement))
-        requestPaneFocus(screen)
+        requestPaneFocus(screen, placement?.forChat)
       const commands = panelCommandsRef.current
       if (commands) commands.openScreen(screen, placement)
       else workspaceRef.current.openScreen(screen, placement)
@@ -520,6 +537,29 @@ export function App({
     const commands = panelCommandsRef.current
     if (commands) commands.split(side, beside)
     else current.addColumn(current.activeTab.id, side, beside)
+  }, [])
+  // The pane in use fills the tab; the same key brings the others back.
+  // Where only the chat is left, it opens the page closed last instead.
+  const toggleFull = useCallback(() => {
+    const { activeTab } = workspaceRef.current
+    const ids = tabPaneIds(activeTab)
+    const used = [focusedPaneId(activeTab), decisionCaller.current?.paneId]
+    toggleFullPane(
+      activeTab,
+      used.find((id) => !!id && ids.includes(id)) ?? undefined,
+      (screen) => {
+        // Beside this chat, whatever other workspace tab shows the page, too.
+        if (screen) requestPaneFocus(screen)
+        const beside = {
+          paneId: ids[0],
+          screen,
+          forChat: askingChatIn(activeTab),
+        }
+        const commands = panelCommandsRef.current
+        if (commands) commands.split('right', beside)
+        else workspaceRef.current.addColumn(activeTab.id, 'right', beside)
+      },
+    )
   }, [])
   useEffect(
     () =>
@@ -605,6 +645,8 @@ export function App({
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
       replaceHash('#/')
+      // The page it names may be open behind an expanded one.
+      showAllPanes()
       workspaceRef.current.openScreen(screen)
     }
     consume()
@@ -622,6 +664,7 @@ export function App({
       close: requestCloseTab,
       step: (delta) => workspaceRef.current.activateAdjacent(delta),
       split: splitWorkspacePanel,
+      toggleFullPane: toggleFull,
       focusPane: stepPaneFocus,
     }),
     [
@@ -631,6 +674,7 @@ export function App({
       requestCloseTab,
       splitWorkspacePanel,
       stepPaneFocus,
+      toggleFull,
     ],
   )
 
@@ -665,6 +709,10 @@ export function App({
     'panel.splitLeft': () => splitWorkspacePanel('left'),
     'panel.next': () => stepPaneFocus(1),
     'panel.previous': () => stepPaneFocus(-1),
+    // A dialog keeps the panels behind it as they are.
+    'panel.full': () => {
+      if (!insideDialog(document.activeElement)) toggleFull()
+    },
     // Out of range is a no-op rather than a wrap: pressing 7 with four
     // workspaces open should do nothing, not land somewhere surprising.
     'workspace.selectByIndex': (index) => {
@@ -779,8 +827,9 @@ interface PanelPresence {
   paneId: string
   direction: PanelMotionDirection
   token: number
-  /** The tabs it had when it was closed. */
+  /** The tabs it had when it was closed, and the chat it stood beside. */
   tabIds?: readonly string[]
+  beside?: string
 }
 
 interface PendingPanelEntry {
@@ -793,11 +842,26 @@ interface PendingPanelRemoval {
   tabId: string
   paneId: string
   tabIds: readonly string[]
+  beside?: string
 }
 
 interface PanelDragState {
   paneId: string
   overPaneId: string
+}
+
+/** Whether a panel still stands where somebody closed it. With another chat in
+    the pane it's that chat's own panel by now, or gone from the screen: then it
+    is only closed beside the chat it was closed at. */
+function standsWhereClosed(
+  tab: WorkspaceTab | undefined,
+  { paneId, beside }: { paneId: string; beside?: string },
+): tab is WorkspaceTab {
+  return (
+    tab !== undefined &&
+    tabPaneIds(tab).includes(paneId) &&
+    chatOfPanel(tab, paneId)?.chatId === beside
+  )
 }
 
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
@@ -845,6 +909,14 @@ export function WorkspacePanes({
     activeTab.id,
     chatsShownIn(activeTab).map((chat) => chat.chatId),
   ])
+  const expanded = useFullPane(activeTab)
+  // Before the browser paints: the pane never shows at half the width first.
+  useLayoutEffect(() => {
+    fillWithOpened(activeTab)
+    endFullPane(activeTab)
+  }, [activeTab])
+  // A phone shows one pane at a time anyway.
+  const fullPane = singleColumn ? null : expanded
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -894,11 +966,17 @@ export function WorkspacePanes({
       panelCommandInFlightRef.current !== null &&
       panelCommandInFlightRef.current !== workspaceSignature
     const exiting = exitingPanelRef.current
-    if (exiting?.tabId === activeTab.id && !paneIds.includes(exiting.paneId)) {
+    if (
+      exiting?.tabId === activeTab.id &&
+      !standsWhereClosed(activeTab, exiting)
+    ) {
       exitingPanelRef.current = null
       setExitingPanel(null)
-      // It left with its chat before it was gone: close it there.
-      workspaceRef.current.closeChatPane(exiting.paneId, exiting.tabIds)
+      workspaceRef.current.closeChatPane(
+        exiting.paneId,
+        exiting.tabIds,
+        exiting.beside,
+      )
     }
     const previousLayout = previousPanelLayoutRef.current
     if (previousLayout.signature === layoutSignature) {
@@ -943,7 +1021,7 @@ export function WorkspacePanes({
       signature: layoutSignature,
     }
   }, [
-    activeTab.id,
+    activeTab,
     arrangement,
     columns,
     layoutSignature,
@@ -1001,6 +1079,44 @@ export function WorkspacePanes({
     },
     [onMobilePanelIndexChange],
   )
+
+  // A page brought back beside its chat is what the person wants to see now:
+  // in front of its pane, on a phone on the screen, and with the focus.
+  const broughtBackRef = useRef<{ chatId: string; page: TabScreen } | null>(
+    null,
+  )
+  const closedPages = useMemo(
+    () => ({
+      ...workspace.closedPages,
+      bringBack: (chatId: string, page: TabScreen) => {
+        broughtBackRef.current = { chatId, page }
+        workspace.closedPages.bringBack(chatId, page)
+      },
+    }),
+    [workspace.closedPages],
+  )
+  useLayoutEffect(() => {
+    if (!broughtBackRef.current) return
+    const { chatId, page } = broughtBackRef.current
+    for (const [column, paneId] of tabPaneIds(activeTab).entries()) {
+      const entry = paneTabsOf(activeTab, paneId).find(
+        ({ screen }) => screen === page,
+      )
+      if (!entry || chatOfPanel(activeTab, paneId)?.chatId !== chatId) continue
+      // Focus only works once the page is visible: each step draws again.
+      if (activeTab.screens[column] !== page)
+        workspaceRef.current.activatePaneTab(activeTab.id, paneId, entry.id)
+      else if (!desktopPanelMotion && shownMobilePanel !== column)
+        focusMobilePanel(column)
+      else {
+        broughtBackRef.current = null
+        const root = paneRoot(paneId)
+        if (root) focusPane(root)
+      }
+      return
+    }
+    broughtBackRef.current = null
+  }, [activeTab, desktopPanelMotion, focusMobilePanel, shownMobilePanel])
 
   // First-run discoverability for the edge add zones: nudge until the user
   // adds a panel THROUGH a zone (either side), then remember in localStorage
@@ -1237,11 +1353,10 @@ export function WorkspacePanes({
       exitingPanelRef.current = null
       const current = workspaceRef.current
       const target = current.tabs.find((tab) => tab.id === exiting.tabId)
-      if (
-        target &&
-        tabColumns(target) > 1 &&
-        tabPaneIds(target).includes(exiting.paneId)
-      ) {
+      if (!standsWhereClosed(target, exiting))
+        // Nothing changes on screen, so nothing waits for it.
+        current.closeChatPane(exiting.paneId, exiting.tabIds, exiting.beside)
+      else if (tabColumns(target) > 1) {
         setPanelCommandInFlight(workspaceSignatureRef.current)
         current.removeColumn(exiting.tabId, exiting.paneId)
       }
@@ -1279,6 +1394,7 @@ export function WorkspacePanes({
             tabId: activeTab.id,
             paneId,
             tabIds: tabIdsOf(paneId),
+            beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
           })
         }
         return
@@ -1289,12 +1405,14 @@ export function WorkspacePanes({
       )
       if (panel?.contains(document.activeElement)) {
         const neighborColumn = column < columns - 1 ? column + 1 : column - 1
-        containerRef.current
-          ?.querySelector<HTMLElement>(
-            `[data-workspace-panel="${neighborColumn}"]`,
-          )
-          ?.focus({ preventScroll: true })
+        const neighbor = containerRef.current?.querySelector<HTMLElement>(
+          `[data-workspace-panel="${neighborColumn}"]`,
+        )
+        if (neighbor) bringBack(neighbor)
+        neighbor?.focus({ preventScroll: true })
       }
+      showAllPanes()
+      noteClosing(activeTab, paneId)
 
       if (reducedMotion) {
         setPanelCommandInFlight(workspaceSignatureRef.current)
@@ -1308,12 +1426,13 @@ export function WorkspacePanes({
         direction: panelMotionDirection(column, columns),
         token: ++panelMotionTokenRef.current,
         tabIds: tabIdsOf(paneId),
+        beside: chatOfPanel(workspaceRef.current.activeTab, paneId)?.chatId,
       }
       exitingPanelRef.current = nextExit
       setExitingPanel(nextExit)
     },
     [
-      activeTab.id,
+      activeTab,
       columns,
       enteringPanel,
       paneIds,
@@ -1338,33 +1457,30 @@ export function WorkspacePanes({
       const pending = pendingPanelRemovalsRef.current.shift()
       if (!pending) return
 
-      if (pending.tabId !== activeTab.id) {
-        const target = workspaceRef.current.tabs.find(
-          (tab) => tab.id === pending.tabId,
+      const here = pending.tabId === activeTab.id
+      const target = here
+        ? activeTab
+        : workspaceRef.current.tabs.find(({ id }) => id === pending.tabId)
+      if (!standsWhereClosed(target, pending)) {
+        workspaceRef.current.closeChatPane(
+          pending.paneId,
+          pending.tabIds,
+          pending.beside,
         )
-        if (
-          !target ||
-          tabColumns(target) <= 1 ||
-          !tabPaneIds(target).includes(pending.paneId)
-        )
-          continue
+        continue
+      }
+      if (tabColumns(target) <= 1) continue
+      if (here) requestPanelRemoval(tabPaneIds(target).indexOf(pending.paneId))
+      else {
         setPanelCommandInFlight(workspaceSignatureRef.current)
         workspaceRef.current.removeColumn(pending.tabId, pending.paneId)
-        return
       }
-      const column = paneIds.indexOf(pending.paneId)
-      if (column < 0)
-        workspaceRef.current.closeChatPane(pending.paneId, pending.tabIds)
-      if (column < 0 || columns <= 1) continue
-      requestPanelRemoval(column)
       return
     }
   }, [
-    activeTab.id,
-    columns,
+    activeTab,
     enteringPanel,
     isResizing,
-    paneIds,
     panelDrag,
     requestPanelRemoval,
     setPanelCommandInFlight,
@@ -1649,6 +1765,7 @@ export function WorkspacePanes({
           (candidate) => candidate.id === activeTab.id,
         )
         if (!tab || !tabPaneIds(tab).includes(paneId)) return
+        for (const id of others) noteClosing(tab, id)
         setPanelCommandInFlight(workspaceSignatureRef.current)
         current.keepOnlyPane(activeTab.id, paneId)
       })
@@ -1678,6 +1795,8 @@ export function WorkspacePanes({
   ): PaneActions['chat'] => {
     const asking = askingChatIn(activeTab)
     if (!asking || !workspace.panelsFollowChat || isChatScreen(screen)) return
+    // It holds unsaved settings, which wouldn't outlive a change of chats.
+    if (screen === 'workers') return
     return {
       inEveryChat: activeTab.paneChats?.[paneId] === undefined,
       setInEveryChat: (next) =>
@@ -1732,7 +1851,22 @@ export function WorkspacePanes({
     // not children: their nudge/preview transforms push past the scroller's
     // edge and would count toward its scrollWidth, flashing a classic
     // horizontal scrollbar that steals height from every pane (MOT-5202).
-    <div className="relative flex min-h-0 flex-1">
+    <div
+      className={cn(
+        'relative flex min-h-0 flex-1',
+        fullPane !== null && 'flex-col',
+      )}
+    >
+      {fullPane !== null ? (
+        <ExpandedPaneBar
+          count={columns}
+          onShowAll={() => {
+            showAllPanes()
+            const root = paneRoot(fullPane)
+            if (root) focusPane(root)
+          }}
+        />
+      ) : null}
       <section
         ref={containerRef}
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
@@ -1742,6 +1876,7 @@ export function WorkspacePanes({
           const screen = activeTab.screens[column] ?? null
           const paneId = paneIds[column]
           const selectedOnMobile = column === shownMobilePanel
+          const isAway = fullPane !== null && fullPane !== paneId
           const isDragged = panelDrag?.paneId === paneId
           const isDropTarget =
             panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
@@ -1765,11 +1900,11 @@ export function WorkspacePanes({
           // last column detaches its screen instead (back to the attach
           // affordance) — a tab never loses its final pane.
           const closePane = () =>
-            onRequestClosePanes(activeTab.id, [paneId], () =>
-              columns > 1
-                ? requestPanelRemoval(column)
-                : workspace.detachScreen(activeTab.id, column),
-            )
+            onRequestClosePanes(activeTab.id, [paneId], () => {
+              if (columns > 1) return requestPanelRemoval(column)
+              noteClosing(activeTab, paneId)
+              workspace.detachScreen(activeTab.id, column)
+            })
           const pane = (
             <section
               key="panel"
@@ -1785,6 +1920,7 @@ export function WorkspacePanes({
                 // A phone shows one panel at a time, picked with the header
                 // dots; no sideways swiping.
                 !selectedOnMobile && 'max-sm:hidden',
+                'data-[pane-away]:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
                 isDragged && 'opacity-60',
@@ -1801,6 +1937,7 @@ export function WorkspacePanes({
               )}
               data-workspace-panel={column}
               data-workspace-pane-id={paneId}
+              data-pane-away={isAway || undefined}
               onPointerDownCapture={() => onPaneInteraction(paneId)}
               onFocusCapture={() => onPaneInteraction(paneId)}
               data-panel-drag-state={
@@ -1849,7 +1986,7 @@ export function WorkspacePanes({
                 }
               }}
             >
-              {columns > 1 ? (
+              {columns > 1 && fullPane === null ? (
                 <PanelDragHandle
                   index={column}
                   count={columns}
@@ -1868,7 +2005,8 @@ export function WorkspacePanes({
                   A top border of the pane's own would run under that tab as
                   a second line, so the surface draws its sides and foot.
                   A phone draws none: the pane fills the screen and its own
-                  header's hairline is the only line under the app bar. */}
+                  header's hairline is the only line under the app bar, but
+                  for the row that says whose panel it is. */}
               <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
@@ -1907,6 +2045,14 @@ export function WorkspacePanes({
                               columns > 1
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
+                            toggleFull:
+                              columns > 1
+                                ? () =>
+                                    fullPane === paneId
+                                      ? showAllPanes()
+                                      : expandPane(activeTab, paneId)
+                                : undefined,
+                            full: fullPane === paneId,
                             openScreens: screensOpenFor(paneId),
                             chat: paneChatAction(paneId, screen),
                             busy: panelInteractionDisabled,
@@ -1914,38 +2060,48 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
+                    <PaneOwner tab={activeTab} paneId={paneId} />
                     <TracesAsksContext.Provider value={workspace.tracesAsks}>
-                      <PaneScreens
-                        tab={activeTab}
-                        paneVisible={
-                          !isExiting && (!singleColumn || selectedOnMobile)
-                        }
-                        paneId={paneId}
-                        screen={screen}
-                        panelSide={panelSide}
-                        screenOptions={screenOptions}
-                        extPageTitles={extPageTitles}
-                        onClosePane={closePane}
-                        onActivate={(paneTabId) =>
-                          workspace.activatePaneTab(
-                            activeTab.id,
-                            paneId,
-                            paneTabId,
-                          )
-                        }
-                        onCloseTab={(paneTabId) =>
-                          onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                            workspace.closePaneTab(
+                      <ClosedPagesContext.Provider value={closedPages}>
+                        <PaneScreens
+                          tab={activeTab}
+                          paneVisible={
+                            !isExiting &&
+                            !isAway &&
+                            (!singleColumn || selectedOnMobile)
+                          }
+                          paneId={paneId}
+                          screen={screen}
+                          panelSide={panelSide}
+                          screenOptions={screenOptions}
+                          extPageTitles={extPageTitles}
+                          onClosePane={closePane}
+                          onActivate={(paneTabId) =>
+                            workspace.activatePaneTab(
                               activeTab.id,
                               paneId,
                               paneTabId,
-                            ),
-                          )
-                        }
-                        onMove={(from, to) =>
-                          workspace.movePaneTab(activeTab.id, paneId, from, to)
-                        }
-                      />
+                            )
+                          }
+                          onCloseTab={(paneTabId) =>
+                            onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                              workspace.closePaneTab(
+                                activeTab.id,
+                                paneId,
+                                paneTabId,
+                              ),
+                            )
+                          }
+                          onMove={(from, to) =>
+                            workspace.movePaneTab(
+                              activeTab.id,
+                              paneId,
+                              from,
+                              to,
+                            )
+                          }
+                        />
+                      </ClosedPagesContext.Provider>
                     </TracesAsksContext.Provider>
                   </PaneActionsProvider>
                 )}
@@ -1954,7 +2110,7 @@ export function WorkspacePanes({
           )
           return (
             <Fragment key={`${activeTab.id}:${paneId}`}>
-              {column > 0 ? (
+              {column > 0 && fullPane === null ? (
                 <ResizeHandle
                   key="divider"
                   value={sizes[column - 1] * 100}
@@ -1982,7 +2138,7 @@ export function WorkspacePanes({
         })}
       </section>
 
-      {columns < MAX_COLUMNS ? (
+      {columns < MAX_COLUMNS && fullPane === null ? (
         <>
           <EdgeAddZone
             side="left"

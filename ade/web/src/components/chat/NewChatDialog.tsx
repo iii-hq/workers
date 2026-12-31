@@ -4,6 +4,7 @@ import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import { recentFolderPaths } from '@/lib/backend/folders'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
@@ -172,7 +173,9 @@ export function NewChatDialog({
   }, [extActions])
 
   const attach = (next: Attachment[]) => {
-    if (next.length > 0) setAttachments((current) => [...current, ...next])
+    if (next.length > 0) {
+      setAttachments((current) => [...current, ...withOwnNames(next, current)])
+    }
     textareaRef.current?.focus()
   }
 

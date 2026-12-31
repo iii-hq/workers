@@ -156,6 +156,9 @@ describe('lookup', () => {
   it('steps panel focus with the modifier braces', () => {
     expect(bindingsFor('panel.next', 'mac')).toEqual(['Ctrl+}'])
     expect(bindingsFor('panel.previous', 'other')).toEqual(['Alt+{'])
+    expect(bindingsFor('panel.full', 'mac')).toEqual(['Ctrl+Cmd+E'])
+    expect(bindingsFor('panel.full', 'other')).toEqual(['Alt+Shift+E'])
+    expect(keybinding('panel.full').firesWhileTyping).toBe(true)
   })
 
   it('splits with the brackets, unshifted, and steps workspaces with the arrows', () => {
