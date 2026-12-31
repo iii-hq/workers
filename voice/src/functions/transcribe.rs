@@ -2,6 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use super::{AppState, agreed_to};
 use crate::config::SttBackend;
@@ -17,6 +18,10 @@ pub const DESC: &str = "Transcribe a recording to text with timestamped segments
 /// Path-based reads are bounded too, so a stray multi-gigabyte file cannot
 /// take the worker down.
 const MAX_PATH_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Large recordings go one after the other, from the file to the text: several at
+/// once could fill the memory.
+static LARGE: Semaphore = Semaphore::const_new(1);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Request {
@@ -85,6 +90,10 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             }
             decoded
         }
+    };
+    let _turn = match sound_file::is_large(&bytes) {
+        true => Some(LARGE.acquire().await.map_err(|e| e.to_string())?),
+        false => None,
     };
     let decoded = tokio::task::spawn_blocking(move || sound_file::decode(bytes))
         .await

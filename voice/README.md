@@ -1425,7 +1425,8 @@ page observes `voice::on-choice`, `voice::on-model-progress` and
   Opus in OGG, WebM or MP4, compressed ones up to 3 hours. It refuses HE-AAC,
   Vorbis and WMA with `unreadable_sound`: convert those first, for example
   `ffmpeg -i in.wma -ac 1 -ar 16000 out.wav`. The Voice page has the browser read
-  what the worker can't.
+  what the worker can't. Of compressed recordings over 2 MiB one is transcribed at
+  a time, and the others wait.
 - A recording that breaks off, as when a phone's battery ran out, is transcribed up
   to there. `duration_secs` says how far that is. An M4A that breaks off has no
   index and can't be read.

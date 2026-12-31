@@ -37,6 +37,12 @@ const RATES: RangeInclusive<u32> = 1_000..=768_000;
 /// Packets that may be broken in a recording that still counts.
 const MAX_BROKEN: u32 = 1_000;
 
+/// Whether a compressed recording may be a long one, whose samples take a lot of
+/// memory. A message of two minutes is smaller, at the quality phones record in.
+pub fn is_large(bytes: &[u8]) -> bool {
+    bytes.len() > 2 * 1024 * 1024 && !bytes.starts_with(b"RIFF")
+}
+
 /// `bytes` as 16 kHz mono samples.
 pub fn decode(bytes: Vec<u8>) -> Result<DecodedAudio, String> {
     if bytes.starts_with(b"RIFF") {

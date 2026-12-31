@@ -98,6 +98,15 @@ fn a_recording_over_the_limit_is_refused() {
     }
 }
 
+#[test]
+fn only_a_large_compressed_recording_waits_for_its_turn() {
+    let mut bytes = vec![0; 3 * 1024 * 1024];
+    assert!(is_large(&bytes));
+    bytes[..4].copy_from_slice(b"RIFF");
+    assert!(!is_large(&bytes));
+    assert!(!is_large(&sound("aac.m4a")));
+}
+
 /// The boxes of an MP4 with one of them, found by its path, holding `content`.
 fn with_box(boxes: &[u8], path: &[&[u8; 4]], content: &[u8]) -> Vec<u8> {
     let (mut out, mut rest) = (Vec::new(), boxes);
