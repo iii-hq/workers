@@ -2,6 +2,7 @@
 import {
   Band,
   Button,
+  CATALOG_VERSION,
   Column,
   createList,
   createSignal,
@@ -58,7 +59,7 @@ const [lead, setLead] = createSignal<string | null>(null)
 const [opened, setOpened] = createSignal('')
 
 defineApp({
-  catalog: 11,
+  catalog: CATALOG_VERSION,
   pages: {
     root: () => (
       <Page title="Files" titleEnd={<Segmented options={['Latest', 'Folders']} testTag="ways" />}>

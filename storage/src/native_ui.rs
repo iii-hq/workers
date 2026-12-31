@@ -45,6 +45,18 @@ fn native_ui() -> NativeUi {
 #[cfg(debug_assertions)]
 const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
 
+/// The catalogue the pages ask for, as their script says it: the number is
+/// written there and nowhere else.
+#[cfg(debug_assertions)]
+fn pages_catalog() -> u32 {
+    let script = include_str!("../native-ui/src/screens.tsx");
+    let said = script.split("\n  catalog: ").nth(1);
+    let number = said.and_then(|s| s.split(',').next());
+    number
+        .and_then(|n| n.parse().ok())
+        .expect("screens.tsx says its catalogue")
+}
+
 /// The descriptor of the pages in work: the only place that gives it an app.
 /// It takes the place of the iii app's own Storage: an app that can't draw it
 /// keeps that one, and has the message.
@@ -52,7 +64,7 @@ const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
 fn screens() -> NativeUi {
     native_ui()
         .app("Storage", "hard-drive", "Buckets and files on this engine.")
-        .catalog(11)
+        .catalog(pages_catalog())
         .replaces("storage")
         .watch_env(SCREENS_ENV)
 }
@@ -97,6 +109,9 @@ mod tests {
         assert_eq!(ui["v"], 2);
         assert_eq!(ui["replaces"], "storage");
         assert_eq!(ui["messages"].as_array().unwrap().len(), 1);
+        // Newer than the message's, or an app that draws only that one would
+        // take the pages for its own.
+        assert!(ui["catalog"].as_u64() > ui["messages"][0]["catalog"].as_u64());
     }
 
     /// A function renamed in main.rs and not in the message would be a
