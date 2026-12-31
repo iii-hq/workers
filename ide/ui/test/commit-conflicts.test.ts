@@ -110,7 +110,7 @@ describe('after a stash that conflicts', () => {
   it('says what to do with a file settled to what HEAD has, when it is ticked alone', async () => {
     stashConflict()
     write('a.txt', 'theirs\n')
-    await expect(commitPaths(['a.txt'])).rejects.toThrow('Roll a file back to end its conflict')
+    await expect(commitPaths(['a.txt'])).rejects.toThrow('If one is still in conflict, roll it back to settle it')
     expect(await rows()).toContain('!a.txt:modified')
     await gitDiscard(host, repo, [{ path: 'a.txt', status: 'modified', staged: false }])
     expect(await rows()).toEqual(['b.txt:modified'])

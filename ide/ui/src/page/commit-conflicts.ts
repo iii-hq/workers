@@ -11,6 +11,9 @@ import { git, literal, run } from './git-actions'
 /** Git's marker length, unless the `conflict-marker-size` attribute sets one. */
 const DEFAULT_MARKER_SIZE = 7
 
+/** Index entries read in one go: well below what the worker cuts off. */
+const ENTRIES_AT_ONCE = 2_000
+
 const fields = (stdout: string) => stdout.split('\0').filter((field) => field !== '')
 
 /** "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more". */
@@ -176,10 +179,16 @@ async function stageable(host: Host, root: string, paths: readonly string[], ign
     records a submodule's new commit but leaves its folder at the old one, which
     `git add` would put back. */
 async function stagedSubmodules(host: Host, root: string, staged: readonly string[]): Promise<Set<string>> {
-  if (staged.length === 0) return new Set()
-  const entries = await readFields(host, root, ['ls-files', '-s', '-z', '--', ...literal(staged)], 120_000)
-  // `<mode> <object> <stage>\t<name>`
-  return new Set(entries.filter((entry) => /^160000 \w+ 0\t/.test(entry)).map((entry) => entry.slice(entry.indexOf('\t') + 1)))
+  const found = new Set<string>()
+  // In parts: a merge can stage more files than one answer lists.
+  for (let at = 0; at < staged.length; at += ENTRIES_AT_ONCE) {
+    const part = literal(staged.slice(at, at + ENTRIES_AT_ONCE))
+    for (const entry of await readFields(host, root, ['ls-files', '-s', '-z', '--', ...part], 120_000)) {
+      // `<mode> <object> <stage>\t<name>`
+      if (/^160000 \w+ 0\t/.test(entry)) found.add(entry.slice(entry.indexOf('\t') + 1))
+    }
+  }
+  return found
 }
 
 interface WholeCommit {
