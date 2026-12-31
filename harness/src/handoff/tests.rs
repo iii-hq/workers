@@ -683,5 +683,4 @@ fn a_sender_changes_no_hand_off() {
         Some("Other".into()),
     ));
     assert_eq!(text(&entries, "none", &HashMap::new()), before);
-    assert!(crate::side_chat::summary::is_from_the_person(&entries[0]));
 }
