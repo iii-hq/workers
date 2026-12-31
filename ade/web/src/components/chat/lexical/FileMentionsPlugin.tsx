@@ -106,11 +106,10 @@ export function FileMentionsPlugin({
  Written only while this menu is open, so it never clears another
  menu's claim. */
   const openRef = useRef(false)
-  const shownRef = useRef(false)
-  const triggerFn = useClosedSign(hashTriggerFn, shownRef)
-  useEffect(() => {
-    shownRef.current = openRef.current && options.length > 0
-  })
+  const triggerFn = useClosedSign(
+    hashTriggerFn,
+    () => openRef.current && options.length > 0,
+  )
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0

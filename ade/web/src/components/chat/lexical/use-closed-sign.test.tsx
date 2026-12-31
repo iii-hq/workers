@@ -6,6 +6,7 @@ import {
   $getRoot,
   $getSelection,
   $isTextNode,
+  CLEAR_EDITOR_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
   type LexicalEditor,
   type TextNode,
@@ -111,10 +112,14 @@ const $line = (): TextNode => {
 }
 const select = (from: number, to = from) =>
   edit(() => void $line().select(from, to))
+const undo = async () => {
+  await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined))
+  await edit(() => $getRoot().selectEnd())
+}
 const words = () =>
   editor.getEditorState().read(() => $getRoot().getTextContent())
-const press = async (key: 'Enter' | 'Escape') => {
-  const keyCode = { Enter: 13, Escape: 27 }[key]
+const press = async (key: 'Enter' | 'Escape' | '@') => {
+  const keyCode = { Enter: 13, Escape: 27, '@': 50 }[key]
   await act(async () => {
     container.querySelector('[aria-label="message composer"]')?.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -158,7 +163,7 @@ it('is still closed when the caret comes back, or words came before it', async (
 
 it.each([
   ['a line is made of it', (at: number) => select(at), '\n'],
-  ['a sign is typed in front of it', (at: number) => select(at), '#x '],
+  ['a sign is typed in front of it', (at: number) => select(at), '@x '],
 ])('is still closed when %s', async (_, place, before) => {
   await open('ask @re')
   await press('Escape')
@@ -214,14 +219,54 @@ it('closes only a menu that is on screen', async () => {
   expect(isOpen()).toBe(true)
 })
 
+// Prevents: the same, for a menu that went away when something was selected.
+it.each(['/', '@', '#'])(
+  'does not close %s when its menu is already gone',
+  async (sign) => {
+    await open(`ask ${sign}re`)
+    expect(isOpen()).toBe(true)
+    await select(`ask ${sign}r`.length, `ask ${sign}re`.length)
+    expect(isOpen()).toBe(false)
+    await press('Escape')
+    await edit(() => $getRoot().selectEnd())
+    await type('v')
+    expect(isOpen()).toBe(true)
+  },
+)
+
+it('is still closed in a sent draft that an undo brings back', async () => {
+  await open('ask @re')
+  await press('Escape')
+  await act(
+    async () => void editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined),
+  )
+  expect(words()).toBe('')
+  await undo()
+  expect(words()).toBe('ask @re')
+  expect(isOpen()).toBe(false)
+})
+
+// Prevents: a menu that misses the first sign after one undo too many.
+it('opens for a sign typed after an undo that had nothing to undo', async () => {
+  await open('')
+  await type('@')
+  expect(isOpen()).toBe(true)
+  await press('Escape')
+  await undo()
+  expect(words()).toBe('')
+  await undo()
+  await press('@')
+  await type('@')
+  expect(isOpen()).toBe(true)
+})
+
 it('is closed again when an undo brings it back', async () => {
   await open('ask @re')
   await press('Escape')
   await select('ask '.length, 'ask @re'.length)
   await edit(() => $getSelection()?.insertText(''))
   expect(words()).toBe('ask ')
-  await act(async () => void editor.dispatchCommand(UNDO_COMMAND, undefined))
-  await edit(() => $getRoot().selectEnd())
+  await undo()
   expect(words()).toBe('ask @re')
   expect(isOpen()).toBe(false)
 })

@@ -5,6 +5,7 @@ import {
   $createTextNode,
   $getRoot,
   $getSelection,
+  $isTextNode,
   type LexicalEditor,
 } from 'lexical'
 import { act } from 'react'
@@ -292,6 +293,24 @@ describe('worker mentions in the composer', () => {
     expect(menuText()).toBe('')
     await press(editable, 'Enter')
     expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays closed when the caret goes back from the space', async () => {
+    const { editor, editable } = await renderComposer('@fix')
+    await type(editor, ' ')
+    expect(menuText()).toContain('Fix login redirect')
+    await press(editable, 'Escape')
+    await act(async () => {
+      editor.update(
+        () => {
+          const text = $getRoot().getFirstDescendant()
+          if ($isTextNode(text)) text.select(4, 4)
+        },
+        { discrete: true },
+      )
+    })
+    await wait(250)
+    expect(menuText()).toBe('')
   })
 
   it('turns a pasted token into the pill', async () => {

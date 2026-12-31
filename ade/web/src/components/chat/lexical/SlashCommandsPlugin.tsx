@@ -202,7 +202,7 @@ export function SlashCommandsPlugin({
   const openRef = useRef(false)
   const triggerFn = useClosedSign(
     other ? agentSlashTriggerFn : slashTriggerFn,
-    openRef,
+    () => openRef.current,
   )
   const release = () => {
     openRef.current = false

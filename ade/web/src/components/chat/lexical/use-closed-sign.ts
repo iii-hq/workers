@@ -6,6 +6,7 @@ import {
   $isRangeSelection,
   $isTextNode,
   COMMAND_PRIORITY_HIGH,
+  KEY_DOWN_COMMAND,
   KEY_ESCAPE_COMMAND,
   type LexicalEditor,
   type LexicalNode,
@@ -13,7 +14,7 @@ import {
   REDO_COMMAND,
   UNDO_COMMAND,
 } from 'lexical'
-import { type RefObject, useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 type Trigger<Match> = (text: string, editor: LexicalEditor) => Match | null
 
@@ -25,16 +26,16 @@ type Trigger<Match> = (text: string, editor: LexicalEditor) => Match | null
  */
 export function useClosedSign<Match extends { leadOffset: number }>(
   trigger: Trigger<Match>,
-  /** True while the menu is on screen. */
-  shownRef: RefObject<boolean>,
+  /** Asked at the Escape: is the menu on screen? */
+  isShown: () => boolean,
   /** Where the open menu's sign is, when `trigger` alone doesn't find it. */
   openAt?: () => number | undefined,
 ): Trigger<Match> {
   const [editor] = useLexicalComposerContext()
   const signs = useRef(new ClosedSigns())
-  const openAtRef = useRef(openAt)
+  const menu = useRef({ isShown, openAt })
   useEffect(() => {
-    openAtRef.current = openAt
+    menu.current = { isShown, openAt }
   })
 
   useEffect(() => {
@@ -48,17 +49,29 @@ export function useClosedSign<Match extends { leadOffset: number }>(
       ),
       editor.registerCommand(UNDO_COMMAND, goesBack, COMMAND_PRIORITY_HIGH),
       editor.registerCommand(REDO_COMMAND, goesBack, COMMAND_PRIORITY_HIGH),
+      // An undo with nothing left to undo changes nothing: the next key is
+      // typing again.
+      editor.registerCommand(
+        KEY_DOWN_COMMAND,
+        () => {
+          signs.current.goesBack = false
+          return false
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
       // Before the menu's own, which closes it.
       editor.registerCommand(
         KEY_ESCAPE_COMMAND,
         () => {
           const selection = $getSelection()
-          if (!shownRef.current || !$isRangeSelection(selection)) return false
+          if (!$isRangeSelection(selection) || !menu.current.isShown()) {
+            return false
+          }
           const node = selection.anchor.getNode()
           if (!$isTextNode(node)) return false
           const before = node.getTextContent().slice(0, selection.anchor.offset)
           const at =
-            openAtRef.current?.() ?? trigger(before, editor)?.leadOffset
+            menu.current.openAt?.() ?? trigger(before, editor)?.leadOffset
           if (at !== undefined) signs.current.$close($placeOf(node) + at)
           return false
         },
@@ -68,7 +81,7 @@ export function useClosedSign<Match extends { leadOffset: number }>(
     return () => {
       for (const stop of off) stop()
     }
-  }, [editor, shownRef, trigger])
+  }, [editor, trigger])
 
   return useCallback(
     (text, instance) => {
