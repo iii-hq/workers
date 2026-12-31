@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import * as saving from '@/lib/save-blob'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
 import type { AssistantMessage, UserMessage } from '@/types/chat'
@@ -89,6 +90,44 @@ describe('what a person attached', () => {
       )
     },
   )
+
+  // Prevents: a photo no browser can show, or a damaged one, that nobody can
+  // get out of the chat any more.
+  it('offers the original of a picture the browser cannot show', async () => {
+    const save = vi.spyOn(saving, 'saveBlob').mockImplementation(() => {})
+    const file = new File(['II*'], 'scan.tiff', { type: 'image/tiff' })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const message: UserMessage = {
+      id: 'scan',
+      role: 'user',
+      content: 'read this',
+      createdAt: 0,
+      attachments: [
+        {
+          id: 'scan',
+          name: file.name,
+          type: file.type,
+          size: file.size,
+          dataUrl: 'data:image/tiff;base64,SUkq',
+          file,
+        },
+      ],
+    }
+    await act(async () => root.render(<Message message={message} />))
+    await act(async () =>
+      host.querySelector('img')?.dispatchEvent(new Event('error')),
+    )
+    const tile = host.querySelector<HTMLElement>(
+      '[aria-label="Download scan.tiff"]',
+    )
+    expect(tile?.textContent).toBe('scan.tiff · Download')
+    await act(async () => tile?.click())
+    expect(save).toHaveBeenCalledExactlyOnceWith(file, 'scan.tiff')
+    await act(async () => root.unmount())
+    host.remove()
+    save.mockRestore()
+  })
 
   it('stands above when the words have no room for it', () => {
     const body = draw('look', [{ ...picture('a', 4), trailing: true }])

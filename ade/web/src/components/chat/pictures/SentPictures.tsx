@@ -3,8 +3,10 @@ import { type CSSProperties, useEffect, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { isLazyImage } from '@/lib/attachments/viewable'
+import { saveBlob } from '@/lib/save-blob'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
+import { downloadStoredAttachment } from '../AttachmentChip'
 import { AttachmentViewer } from '../AttachmentViewer'
 
 const edge =
@@ -107,6 +109,7 @@ function Tile({
     (file ? local : undefined) ??
     (stored.state.phase === 'ready' ? stored.state.dataUrl : undefined)
   const [broken, setBroken] = useState<string>()
+  const [lost, setLost] = useState(false)
   const [frame, setFrame] = useState<{
     width: number
     height: number
@@ -114,6 +117,20 @@ function Tile({
   }>()
   const ready = src && broken !== src
   const retry = stored.state.phase === 'failed' && stored.state.retryable
+  // Not every picture is one a browser can show: the original is still there.
+  const id = picture.attachmentId
+  const download =
+    broken && broken === src
+      ? file
+        ? () => saveBlob(file, name)
+        : sessionId && id
+          ? () => {
+              downloadStoredAttachment(sessionId, id, name).catch(() =>
+                setLost(true),
+              )
+            }
+          : undefined
+      : undefined
   return (
     <div
       ref={lazy ? stored.ref : undefined}
@@ -126,12 +143,20 @@ function Tile({
       data-uploading={uploading ? '' : undefined}
     >
       <Pressable
-        className="block size-full cursor-zoom-in"
-        aria-label={retry ? `Retry ${name}` : `Preview ${name}`}
+        className={cn('block size-full', !download && 'cursor-zoom-in')}
+        aria-label={
+          download
+            ? `Download ${name}`
+            : retry
+              ? `Retry ${name}`
+              : `Preview ${name}`
+        }
         onClick={() => {
           if (ready) onPreview()
-          else if (src) setBroken(undefined)
-          else stored.request()
+          else if (download) {
+            setLost(false)
+            download()
+          } else stored.request()
         }}
       >
         {ready ? (
@@ -181,7 +206,13 @@ function Tile({
             )}
           >
             {name}
-            {retry ? ' · Retry' : ''}
+            {download
+              ? lost
+                ? ' · Could not download'
+                : ' · Download'
+              : retry
+                ? ' · Retry'
+                : ''}
           </span>
         )}
       </Pressable>
