@@ -12,6 +12,7 @@
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
+ * | `linkStandings`  | `harness::links::standing`  | a row's badges name what is linked, no more    |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
@@ -26,6 +27,7 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
+ * | `projectIcons`   | `shell::workspace::icon`    | a project shows letters, never the icon in its repository |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -59,6 +61,8 @@ export interface ChatCapabilities {
   contextItems: boolean
   /** `harness::link`: pull requests and issues linked to a chat by hand. */
   links: boolean
+  /** `harness::links::standing`: how the linked items of many chats stand. */
+  linkStandings: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -82,6 +86,8 @@ export interface ChatCapabilities {
   sessionPreview: boolean
   /** `acp-client::sign_in::start`: an acp-client that signs its agents in and out from Settings. */
   agentSignIn: boolean
+  /** `shell::workspace::icon`: an ide that finds the icon in a project's repository. */
+  projectIcons: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -121,6 +127,7 @@ export const CAPABILITY_FUNCTIONS = {
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   links: 'harness::link',
+  linkStandings: 'harness::links::standing',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -131,6 +138,7 @@ export const CAPABILITY_FUNCTIONS = {
   harnessModels: 'harness::harnesses::models',
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
+  projectIcons: 'shell::workspace::icon',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -141,6 +149,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   setDescription: false,
   contextItems: false,
   links: false,
+  linkStandings: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -152,6 +161,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnessModels: false,
   sessionPreview: false,
   agentSignIn: false,
+  projectIcons: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -232,6 +242,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     links: ids.has(CAPABILITY_FUNCTIONS.links),
+    linkStandings: ids.has(CAPABILITY_FUNCTIONS.linkStandings),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
@@ -246,6 +257,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
+    projectIcons: ids.has(CAPABILITY_FUNCTIONS.projectIcons),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),

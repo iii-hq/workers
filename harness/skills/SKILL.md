@@ -162,10 +162,10 @@ Consumer-facing:
 Console and app control-plane (internal, list them with
 `engine::functions::list { include_internal: true }`): `harness::folders::list`
 / `upsert` / `delete` (the saved-folder catalogue, formerly
-`harness::projects::*`), `harness::projects::create` / `update` / `delete` /
-`assign` (refusals are one JSON object in the error: `{code, message}` with
+`harness::projects::*`), `harness::projects::create` / `update` / `icon` /
+`delete` / `assign` (refusals are one JSON object in the error: `{code, message}` with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
-`too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
+`too_many_folders`, `folder_not_absolute`, `bad_icon`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
 chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
 and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`

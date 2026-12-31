@@ -5,7 +5,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { type ProjectColor, tildePath } from '@/lib/backend/projects'
 
 const plural = new Intl.PluralRules('en')
@@ -13,9 +12,8 @@ const plural = new Intl.PluralRules('en')
 /**
  * Where a project or a project-less chat lives, on hover: a small card
  * beside the sidebar with the name, the chat count, and each folder on its
- * own line in Geist Mono. A long path drops its middle the way Finder does
- * (`~/Downloads/sk…ng/references`), so it stays one line and keeps both
- * where it lives and the folder's own name. The list itself stays one quiet
+ * own in Geist Mono. A long path goes on in the next line, as the pointer
+ * can't reach the card for the rest of it. The list itself stays one quiet
  * line per row.
  */
 export function FolderHoverCard({
@@ -38,7 +36,8 @@ export function FolderHoverCard({
 }) {
   if (folders.length === 0) return trigger
   return (
-    <Tooltip disabled={disabled}>
+    // It lies over the row's buttons: the pointer goes through it to them.
+    <Tooltip disabled={disabled} disableHoverablePopup>
       <TooltipTrigger render={trigger} />
       <TooltipContent side="right" align="start" sideOffset={10}>
         <span
@@ -61,14 +60,10 @@ export function FolderHoverCard({
           ) : null}
           <span className="flex min-w-0 flex-col gap-1.5">
             {folders.map((folder) => (
-              <span key={folder} className="flex min-w-0 items-center gap-2">
+              <span key={folder} className="flex min-w-0 items-start gap-2">
                 <FolderGlyph color={color} />
-                <span className="flex min-w-0 flex-1 font-mono text-xs leading-4 text-ink-faint">
-                  <MiddleTruncatePath
-                    path={tildePath(folder)}
-                    title={folder}
-                    keepMono
-                  />
+                <span className="min-w-0 flex-1 break-all font-mono text-xs leading-4 text-ink-faint">
+                  {tildePath(folder)}
                 </span>
               </span>
             ))}

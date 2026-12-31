@@ -9,6 +9,7 @@ pub mod status;
 pub mod texts;
 pub mod types;
 pub mod workspace;
+pub mod workspace_icon;
 
 pub mod fs_chmod;
 pub mod fs_dispatch;

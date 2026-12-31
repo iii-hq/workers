@@ -205,6 +205,7 @@ export const {
   GitGraph,
   GitMerge,
   GitPullRequest,
+  GitPullRequestClosed,
   GitPullRequestCreate,
   GitPullRequestDraft,
   Globe,

@@ -338,6 +338,34 @@
   }
 }
 
+/* A pull request's or an issue's symbol, in front of its link: out of the
+   line's flow, so no line ends between it and the link's first word. */
+.chat-link-mark {
+  position: relative;
+  padding-left: 19px;
+}
+.chat-link-mark > svg {
+  position: absolute;
+  left: 0;
+  bottom: 1px;
+}
+/* How the checks of a linked pull request stand, behind its link: read, never
+   copied with the text. */
+.chat-link-checks {
+  display: inline-block;
+  margin-left: 7px;
+  font-size: var(--text-xs);
+  color: var(--color-ink-faint);
+  user-select: none;
+}
+/* The dot is level with the number, and its ring touches neither side. */
+.chat-link-checks > span {
+  gap: 7px;
+}
+.chat-link-checks > span > :first-child {
+  position: relative;
+  top: -1px;
+}
 /* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
    link is hovered, and never underlined with the text. */
 .chat-prose .chat-link-arrow {

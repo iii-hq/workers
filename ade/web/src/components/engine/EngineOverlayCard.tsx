@@ -6,7 +6,7 @@ import type { RowActivity } from '@/lib/chat-row-activity'
 /**
  * The full-window card the engine overlays share (the engine dropped, a
  * switch to another engine): the workspace blurred under a scrim and kept
- * out of reach, one card with the chat list's dot-matrix glyph scaled up,
+ * out of reach, one card with the dot-matrix glyph scaled up,
  * a title, a line, and the actions.
  */
 export function EngineOverlayCard({

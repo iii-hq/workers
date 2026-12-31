@@ -6,6 +6,7 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { setHarnessCatalogForTests } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
+import { conversationBadges } from './conversation-badges'
 
 const NOW = Date.now()
 const MIN = 60_000
@@ -24,6 +25,26 @@ function conversation(
   }
 }
 
+/** Made-up links, as `harness::link` keeps them. */
+const link = (
+  kind: 'pull_request' | 'issue',
+  number: number,
+  category: string,
+  extra: Record<string, unknown> = {},
+) => ({
+  id: `${kind}:github.com/acme/shop#${number}`,
+  kind,
+  provider: 'github',
+  host: 'github.com',
+  scope: 'acme/shop',
+  key: String(number),
+  label: `#${number}`,
+  url: `https://github.com/acme/shop/${kind === 'issue' ? 'issues' : 'pull'}/${number}`,
+  title: `Change ${number}`,
+  state: { category },
+  ...extra,
+})
+
 /* Mirrors the shapes the tree renders: profile-tinted roots, a root with
    agent- and observer-spawned children, live/error/waiting status, a plain chat, and
    a title long enough to truncate against the caret. */
@@ -31,6 +52,12 @@ const CONVERSATIONS: Conversation[] = [
   conversation({
     id: 'launch',
     workingDir: '/home/me/harness',
+    sessionMetadata: {
+      linked_items: [
+        link('pull_request', 482, 'open'),
+        link('issue', 7, 'open'),
+      ],
+    },
     title: 'Harness launch',
     updatedAt: NOW - 2 * MIN,
     status: 'working',
@@ -171,6 +198,13 @@ const CONVERSATIONS: Conversation[] = [
   conversation({
     id: 'debts',
     title: 'Tech debts',
+    sessionMetadata: {
+      linked_items: [1, 2, 3].map((position) =>
+        link('pull_request', 480 + position, position < 2 ? 'merged' : 'open', {
+          stack: { id: 's1', size: 3, position },
+        }),
+      ),
+    },
     updatedAt: NOW - 4 * DAY,
   }),
 ]
@@ -190,6 +224,7 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           onRename={fn()}
           onRemove={fn()}
           finishedUnseen={FINISHED_UNSEEN}
+          badgesOf={conversationBadges}
         />
       </PageSidebar>
     </div>
