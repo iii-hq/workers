@@ -56,6 +56,7 @@ import {
   type ScreenOption,
   useScreenOptions,
 } from '@/components/workspace/use-screen-options'
+import { WindowTitle } from '@/components/workspace/WindowTitle'
 import { WorkspaceHeader } from '@/components/workspace/WorkspaceHeader'
 import {
   hashForChatWindow,
@@ -102,6 +103,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -664,6 +666,10 @@ export function App({
     // Both open the chat pane first: the dialogs live in it.
     'chat.new': () => openChatDialog('new-chat'),
     'project.add': () => openChatDialog('add-project'),
+    // Read at the keystroke: without an offer the key stays the browser's.
+    get 'chat.undo'() {
+      return shortcutUndo(document.activeElement)
+    },
     'page.chat': () => goToScreen(CHAT_SCREEN),
     'page.workers': () => goToScreen('workers'),
     'page.traces': () => goToScreen('traces'),
@@ -696,6 +702,11 @@ export function App({
       chatWindows={windows}
       onShowTarget={showTarget}
     >
+      <WindowTitle
+        sessionId={ownChat ?? undefined}
+        screens={view === 'configuration' ? [] : workspace.activeTab.screens}
+        shown={mobilePanelIndex}
+      />
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}

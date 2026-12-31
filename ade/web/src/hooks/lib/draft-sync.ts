@@ -10,16 +10,21 @@
  * goodbye with the rest, for another one to save.
  */
 
+import { flushSync } from 'react-dom'
 import {
   type DraftAttachmentStore,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
+  reconcileDraftAttachments,
   saveDraftWithFiles,
 } from '@/lib/attachments/draft-attachments'
+import { isOffset } from '@/lib/attachments/placement'
 import { refillComposers } from '@/lib/composer-refill'
 import { errText, isFunctionNotFound } from '@/lib/errors'
+import { publishLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
 import type { Attachment, Conversation } from '@/types/chat'
 import type { PendingDraft, SavedDraft } from '../use-conversations'
+import { placesOf } from '../use-draft-catch-up'
 import {
   type Draft,
   idsOf,
@@ -57,7 +62,8 @@ const isFile = (value: unknown) =>
   [value.id, value.name, value.type, value.attachmentId].every(
     (part) => typeof part === 'string',
   ) &&
-  typeof value.size === 'number'
+  typeof value.size === 'number' &&
+  (value.offset === undefined || isOffset(value.offset))
 
 /** What comes in from another page, which may be another version of this one. */
 export function isDraftNews(value: unknown): value is DraftNews {
@@ -112,6 +118,9 @@ export interface DraftBooks {
   sent: Map<string, SavedDraft[]>
   /** The last save, where it failed. */
   failed: Map<string, PendingDraft>
+  /** Where the files stood in each draft when it was last read or shown: the
+   *  chips a composer reports don't tell. */
+  places: Map<string, string>
   /** Drop the save that waits for the person to stop typing. */
   cancel: (id: string) => void
   /** Save what the store has for `id`, as if it had just been written. */
@@ -127,7 +136,7 @@ const newPageId = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 export function createDraftSync(books: DraftBooks) {
-  const { texts, attachments, lastSaved, sent, failed } = books
+  const { texts, attachments, lastSaved, sent, failed, places } = books
   const page = newPageId()
   let n = 0
   let since = Date.now()
@@ -294,14 +303,17 @@ export function createDraftSync(books: DraftBooks) {
   const put = (id: string, next: Draft) => {
     const { text, chips } = draftOf(id)
     const had = { text, files: storedFiles(chips) }
-    if (sameVersion(versionOf(next), versionOf(had))) {
+    const spots = placesOf(next.files)
+    const moved = spots !== '' && spots !== places.get(id)
+    if (moved) places.set(id, spots)
+    if (!moved && sameVersion(versionOf(next), versionOf(had))) {
       // A composer may still show what a list read since has replaced.
-      refillComposers(id, next.text)
+      publishLiveDraft(id, next.text)
+      flushSync(() => refillComposers(id, next.text))
       return
     }
-    const known = new Map(chips.map((chip) => [chip.attachmentId, chip]))
     const shown: Attachment[] = [
-      ...next.files.map((file) => known.get(file.attachmentId) ?? file),
+      ...(reconcileDraftAttachments(chips, next.files) ?? []),
       ...chips.filter((chip) => !chip.attachmentId),
     ]
     texts.set(id, next.text)
@@ -312,7 +324,8 @@ export function createDraftSync(books: DraftBooks) {
       draftText: next.text || undefined,
       draftAttachments: shown.length > 0 ? shown : undefined,
     }))
-    refillComposers(id)
+    publishLiveDraft(id, next.text)
+    flushSync(() => refillComposers(id))
   }
 
   /** `there` is what the session holds now; what is unsaved here is joined. */
@@ -399,11 +412,13 @@ export function createDraftSync(books: DraftBooks) {
         if (!books.shared()) throw new Error('The sessions are away.')
         // One lost answer is no reason to give up: asked twice.
         const meta = await getSession(id).catch(() => getSession(id))
-        if (turns.get(id) === turn && meta)
+        if (turns.get(id) === turn && meta) {
+          const draft = draftFromMeta(meta)
           takeOver(id, {
-            text: typeof meta.draft === 'string' ? meta.draft : '',
-            files: storedFiles(draftAttachmentsFromMeta(meta) ?? []),
+            text: draft.draftText ?? '',
+            files: storedFiles(draft.draftAttachments ?? []),
           })
+        }
         if (turns.get(id) === turn) break
       } catch (error) {
         // Unless somebody told meanwhile what it holds.
@@ -418,6 +433,7 @@ export function createDraftSync(books: DraftBooks) {
   const readDraft = (id: string): Promise<void> => {
     const under = reading.get(id)
     if (under) return under
+    turns.set(id, (turns.get(id) ?? 0) + 1)
     const run = read(id).finally(() => reading.delete(id))
     reading.set(id, run)
     return run
@@ -427,6 +443,20 @@ export function createDraftSync(books: DraftBooks) {
   const unsavedChats = () => [...changed].filter(isUnsaved)
 
   return {
+    /** A background session read must not overtake a window handoff or news. */
+    revision: (id: string) => turns.get(id) ?? 0,
+    caughtUp: (id: string, more: boolean) => {
+      turns.set(id, (turns.get(id) ?? 0) + 1)
+      // The session was read after our last news: those words are no longer
+      // a competing save when the next window speaks.
+      mine.delete(id)
+      if (!more) {
+        changed.delete(id)
+        sent.delete(id)
+        failed.delete(id)
+        settled(id)
+      }
+    },
     saveDraft,
     unsavedChats,
     isUnread: (id: string) => unread.has(id),
@@ -438,7 +468,15 @@ export function createDraftSync(books: DraftBooks) {
     },
     /** The chat is deleted. */
     forgetDraft: (id: string) => {
-      for (const book of [texts, attachments, lastSaved, sent, failed, mine])
+      for (const book of [
+        texts,
+        attachments,
+        lastSaved,
+        sent,
+        failed,
+        mine,
+        places,
+      ])
         book.delete(id)
       for (const marks of [changed, unread, doubt]) marks.delete(id)
       settled(id)

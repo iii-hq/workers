@@ -16,6 +16,11 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
+  hydrate: vi.fn(),
+}))
+vi.mock('@/lib/attachments/draft-hydrate', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  hydrateDraftAttachments: mocks.hydrate,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -170,6 +175,24 @@ const notices = () =>
   said.filter((m) => m.role === 'system').map((m) => m.content)
 const asks = () => said.filter((m) => m.role === 'user').map((m) => m.content)
 const files = () => draft.attachments?.map((a) => a.name)
+
+it('fetches the bytes of a file that gets its stored copy later', async () => {
+  const chip = { id: 'c1', name: 'plan.txt', size: 1, type: 'text/plain' }
+  const file = new File(['x'], chip.name, { type: chip.type })
+  mocks.hydrate.mockResolvedValue(new Map([[chip.id, { file }]]))
+  const real = { id: 'real' } as unknown as Partial<ChatBackend>
+  draft.attachments = [chip]
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).not.toHaveBeenCalled()
+  // Its session took it over: stored, and without its bytes here.
+  draft.attachments = [{ ...chip, attachmentId: 'at-1' }]
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).toHaveBeenCalledTimes(1)
+  expect(draft.attachments?.[0].file).toBe(file)
+  // Nothing is left to fetch.
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).toHaveBeenCalledTimes(1)
+})
 
 it('without a model, the message is still in the composer', async () => {
   const stream = vi.fn(async function* () {})

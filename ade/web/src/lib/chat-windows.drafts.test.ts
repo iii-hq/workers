@@ -65,13 +65,13 @@ vi.mock('@/lib/attachments/store', async (original) => ({
     } catch {
       return { blocks: [], uploaded: [], failures: [] }
     }
-    const uploaded = files.map(({ id }) => {
+    const uploaded = files.map(({ id, name }) => {
       let attachmentId = `s-${id}`
       if (server.files.has(attachmentId) || server.copies > 0) {
         attachmentId += `-${server.copies}`
       }
       server.files.add(attachmentId)
-      return { id, attachmentId }
+      return { id, name, attachmentId }
     })
     return { blocks: [], uploaded, failures: [] }
   },
@@ -458,6 +458,34 @@ describe('a chat that moves', () => {
     await saved()
     expect(own.tab.closed).toBe(true)
     expect(main.composer(A).words).toBe('hello')
+    expect(server.saves).toEqual([])
+  })
+
+  it('is back with a file where another device moved it in the same words', async () => {
+    land(A, 'make @attachment(id="f1") it  red', ['f1'])
+    const main = await page()
+    const here = main.composer(A)
+    await open(main)
+    land(A, 'make  it @attachment(id="f1") red', ['f1'])
+    main.windows.bringBack(A)
+    await settle()
+    await saved()
+    expect(here.words).toBe('make  it  red')
+    expect(here.files).toEqual(['f1'])
+    const places = () =>
+      main.api().getDraftAttachments(A)?.map((a) => a.offset)
+    expect(places()).toEqual(['make  it '.length])
+    // Moved back and forth: each return shows where it is now.
+    for (const [draft, at] of [
+      ['make @attachment(id="f1") it  red', 'make '.length],
+      ['make  it @attachment(id="f1") red', 'make  it '.length],
+    ] as const) {
+      await open(main)
+      land(A, draft, ['f1'])
+      main.windows.bringBack(A)
+      await settle()
+      expect(places()).toEqual([at])
+    }
     expect(server.saves).toEqual([])
   })
 

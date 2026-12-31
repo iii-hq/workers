@@ -5,7 +5,9 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
+import { chatMentionViews } from '@/lib/mentions/live-views'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MetaUpdatedEvent,
   SessionMeta,
@@ -22,6 +24,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -48,7 +51,6 @@ import {
   metasInTree,
   missingGenerationForDirectoryRefresh,
   nextRevalidationBatch,
-  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,
@@ -61,7 +63,6 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
   withoutUnsentMessage,
   withServerUpdatedAt,
@@ -708,6 +709,43 @@ describe('unordered directory events', () => {
       icon: 'code',
       color: 'blue',
     })
+  })
+
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
   })
 
   it('orders status and metadata independently because their payloads are partial', () => {
@@ -2603,7 +2641,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2620,16 +2658,43 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      id: 'told',
+      draft: true,
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 

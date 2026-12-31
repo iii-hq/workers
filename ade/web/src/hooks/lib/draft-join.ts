@@ -10,7 +10,10 @@ import {
 import type { Attachment } from '@/types/chat'
 
 /** A file the session already stores, as a message to another window carries it. */
-export type StoredFile = Pick<Attachment, 'id' | 'name' | 'size' | 'type'> & {
+export type StoredFile = Pick<
+  Attachment,
+  'id' | 'name' | 'size' | 'type' | 'offset'
+> & {
   attachmentId: string
 }
 
@@ -34,8 +37,19 @@ export interface Written extends Draft {
 }
 
 export const storedFiles = (chips: readonly Attachment[]): StoredFile[] =>
-  chips.flatMap(({ id, name, size, type, attachmentId }) =>
-    attachmentId ? [{ id, name, size, type, attachmentId }] : [],
+  chips.flatMap(({ id, name, size, type, attachmentId, offset }) =>
+    attachmentId
+      ? [
+          {
+            id,
+            name,
+            size,
+            type,
+            attachmentId,
+            ...(offset === undefined ? {} : { offset }),
+          },
+        ]
+      : [],
   )
 export const idsOf = (files: readonly StoredFile[]) =>
   files.map((f) => f.attachmentId)

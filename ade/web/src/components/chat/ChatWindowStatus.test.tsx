@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WindowTitle } from '@/components/workspace/WindowTitle'
 import { CHAT_LIST_ARRANGEMENT_KEY } from '@/lib/chat-list-arrangement'
 import { beginChatSend } from '@/lib/chat-sends'
 import { leaveWindow } from '@/lib/chat-window-leaving'
@@ -63,7 +64,12 @@ describe("in a chat's own window", () => {
   }
   const status = async (windows = ownWindow()) => {
     await act(async () =>
-      root.render(<ChatWindowStatus sessionId="s_1" windows={windows} />),
+      root.render(
+        <>
+          <WindowTitle sessionId="s_1" screens={[]} shown={0} />
+          <ChatWindowStatus sessionId="s_1" windows={windows} />
+        </>,
+      ),
     )
     return host.querySelector('[data-chat-window-gone]')?.textContent
   }
@@ -72,10 +78,10 @@ describe("in a chat's own window", () => {
     store()
     const windows = ownWindow()
     expect(await status(windows)).toBeUndefined()
-    expect(document.title).toBe('Fix the login page')
+    expect(document.title).toBe('Fix the login page - iii ADE')
     store({ conversationRecords: [chat({ title: 'Login, done' })] })
     await status(windows)
-    expect(document.title).toBe('Login, done')
+    expect(document.title).toBe('Login, done - iii ADE')
   })
 
   it('stays on its chat when a new one is started beside it', async () => {

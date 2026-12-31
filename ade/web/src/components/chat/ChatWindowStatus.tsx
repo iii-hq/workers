@@ -10,9 +10,8 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { ChatWindowNotice } from './ChatWindowNotice'
 
 /**
- * What one chat's own window is besides its panes: the window's title, its
- * size for next time, a line when it has no chat to show, a word while it
- * can't be left, and the last one of a window the browser won't let the page
+ * What one chat's own window is besides its panes: its size for next time,
+ * a line when it has no chat to show, a word while it can't be left, and the last one of a window the browser won't let the page
  * close.
  */
 export function ChatWindowStatus({
@@ -36,11 +35,6 @@ export function ChatWindowStatus({
   const left = useChatWindowLeft(windows)
   const record = conversationRecords.find((c) => c.id === sessionId)
   const listed = conversations.some((c) => c.id === sessionId)
-  const title = record?.title || 'Chat'
-
-  useEffect(() => {
-    document.title = title
-  }, [title])
   useEffect(rememberChatWindowSize, [])
   // The panels beside the chat (its files, its terminal) follow the active
   // chat, which in this window is always this one.
