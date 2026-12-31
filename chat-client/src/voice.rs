@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 
 use crate::chat::Chat;
 use crate::events::ChatEvent;
+use crate::functions::Done;
 use crate::link::ask;
 use crate::others;
 use crate::session::{Session, new_id};
@@ -55,18 +56,28 @@ fn unknown() -> ChatError {
     ChatError::new("NOT_FOUND", "This recording is over. Record it again.")
 }
 
+/// What `voice` tells while it writes down. What it says of other things is passed over.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+struct Segment {
+    session_id: Option<String>,
+    segment: Option<u64>,
+    /// `partial` or `final`, when it is of words.
+    kind: Option<String>,
+    text: Option<String>,
+}
+
 /// The words of a dictation, segment by segment.
 #[derive(Debug, Default)]
 struct Words(BTreeMap<u64, String>);
 
 impl Words {
     /// An event of `voice`: `partial` takes the place of what its segment had, `final` is what it keeps.
-    fn hear(&mut self, event: &Value) {
-        let (Some(segment), Some(text)) = (event["segment"].as_u64(), event["text"].as_str())
-        else {
+    fn hear(&mut self, event: &Segment) {
+        let (Some(segment), Some(text)) = (event.segment, &event.text) else {
             return;
         };
-        if matches!(event["kind"].as_str(), Some("partial" | "final")) {
+        if matches!(event.kind.as_deref(), Some("partial" | "final")) {
             self.0.insert(segment, text.trim().to_owned());
         }
     }
@@ -631,8 +642,8 @@ impl Chat {
     }
 
     /// Words that `voice` heard, on their way to the page.
-    async fn voice_words(&self, event: &Value) {
-        let of = event["session_id"].as_str().unwrap_or_default();
+    async fn voice_words(&self, event: &Segment) {
+        let of = event.session_id.as_deref().unwrap_or_default();
         let all: Vec<(String, Shared)> = {
             let all = self.recordings.all();
             let all = all.iter();
@@ -766,13 +777,13 @@ pub fn register(chat: &Arc<Chat>) {
     let state = Arc::downgrade(chat);
     chat.iii.register_function(
         HEARD,
-        RegisterFunction::new_async(move |event: Value| {
+        RegisterFunction::new_async(move |event: Segment| {
             let state = state.clone();
             async move {
                 if let Some(chat) = state.upgrade() {
                     chat.voice_words(&event).await;
                 }
-                Ok::<_, Error>(json!({ "ok": true }))
+                Ok::<_, Error>(Done { ok: true })
             }
         })
         .description("Internal: words that the voice worker heard while a person speaks here.")
@@ -853,7 +864,8 @@ mod tests {
             (1, "final", "See you."),
             (2, "final", ""),
         ] {
-            words.hear(&json!({ "segment": segment, "kind": kind, "text": text }));
+            let told = json!({ "segment": segment, "kind": kind, "text": text, "more": {} });
+            words.hear(&serde_json::from_value(told).unwrap());
         }
         assert_eq!(words.text(), "We are on time. See you.");
         assert_eq!(as_words(" a\r\nb\u{202e}\u{7} "), "a\nb");

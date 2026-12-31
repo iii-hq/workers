@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::chat::Chat;
 use crate::events::ChatEvent;
+use crate::functions::{Done, Empty};
 use crate::link::ask;
 
 const CHANGED: &str = "engine::on-functions-changed";
@@ -143,9 +144,9 @@ pub fn follow(chat: &Arc<Chat>) {
     let tell = changed.clone();
     chat.iii.register_function(
         ON_CHANGE,
-        RegisterFunction::new(move |_: Value| {
+        RegisterFunction::new(move |_: Empty| {
             tell.notify_one();
-            Ok::<_, Error>(json!({ "ok": true }))
+            Ok::<_, Error>(Done { ok: true })
         })
         .description("Internal: a worker came or went on this engine.")
         .metadata(json!({ "internal": true }))
