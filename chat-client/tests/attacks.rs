@@ -612,7 +612,6 @@ async fn who_left_the_team_gets_no_new_key() {
         display_name: name.into(),
         active: name != "bia",
         ..Member::default()
-        joined_at: None,
     };
     let team = ["ana", "bia", "caio", "dani"].map(member).to_vec();
     hub.service.set_team(team).unwrap();

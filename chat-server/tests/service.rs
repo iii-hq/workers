@@ -38,7 +38,6 @@ fn member(name: &str) -> Member {
         display_name: name.to_uppercase(),
         active: true,
         ..Member::default()
-        joined_at: None,
     }
 }
 
@@ -1462,7 +1461,6 @@ fn an_emoji_is_of_who_added_it_and_an_admin_may_take_it_away() {
     let admin = |name: &str| Member {
         admin: name == "caio",
         ..member(name)
-        joined_at: None,
     };
     let team = ["ana", "bia", "caio", "dani"].map(admin).to_vec();
     world.service.set_team(team).unwrap();

@@ -35,7 +35,6 @@ fn with_admin(admin: &str) -> Vec<Member> {
         active: true,
         admin: name == admin,
         ..Member::default()
-        joined_at: None,
     };
     ["ana", "bia", "caio", "dani"].map(member).to_vec()
 }

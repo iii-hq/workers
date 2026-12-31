@@ -34,8 +34,7 @@ itself whether you are on its chat, and one that says so opens without a questio
 To bring others, press the pencil and **Invite people** in the iii app, which
 hands over how to come in, or copy the **team link** in the ADE: press **Team
 chat** over the list, then **People**. It is one for everybody, with the team's
-address and no secret, on a team that takes
-accounts (see
+address and no secret, on a team that takes accounts (see
 [`identity`](https://github.com/iii-hq/workers/tree/main/identity)). It opens the
 ADE at `http://localhost:3113`; with yours somewhere else, or in the iii app,
 paste it where Team chat asks for an invite.

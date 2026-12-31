@@ -93,7 +93,6 @@ impl Hub {
             display_name: name[..1].to_uppercase() + &name[1..],
             active: true,
             ..Member::default()
-            joined_at: None,
         };
         service
             .set_team(["ana", "bia", "caio", "dani"].map(member).to_vec())
