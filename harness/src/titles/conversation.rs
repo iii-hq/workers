@@ -9,7 +9,7 @@ use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
-/// What `writing::title` reads of a conversation.
+/// What `router::title` reads of a conversation.
 const MAX_CHARS: usize = 8_000;
 const MAX_MESSAGE: usize = 2_000;
 const MIN_LATER_MESSAGE: usize = 160;

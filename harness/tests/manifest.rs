@@ -70,7 +70,6 @@ fn worker_manifest_uses_latest_runtime_dependencies() {
         "ide",
         "fp",
         "document",
-        "writing",
     ] {
         assert_eq!(
             dependencies.get(serde_yaml_ng::Value::String(worker.into())),

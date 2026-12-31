@@ -1,16 +1,16 @@
 //! A conversation's title, written once from the person's first message.
 //!
-//! Once a send is accepted, in the background, `writing::title` names the
-//! conversation, whichever harness runs it. The `writing` worker picks a small
+//! Once a send is accepted, in the background, `router::title` names the
+//! conversation, whichever harness runs it. The router picks a small
 //! model and knows the person's rules for titles; the conversation's own model
 //! is never asked.
 //!
 //! Only an empty title or a client's provisional one (`title_by: "client"`)
 //! is replaced, and the new one is marked `title_by: "harness"`. After that
 //! the title stays until a person renames the conversation. When nothing can
-//! write now (no model, or no `writing` worker), the provisional title stays
-//! and the next message tries again. Imported and automated conversations,
-//! sub-agents and side chats are not named.
+//! write now (no model, or a router older than `router::title`), the
+//! provisional title stays and the next message tries again. Imported and
+//! automated conversations, sub-agents and side chats are not named.
 //!
 //! While a title is being written the conversation says so
 //! (`title_writing_at_ms`), so that every client can show it. A rename at any
@@ -52,8 +52,12 @@ const UNTITLED: &str = "New chat";
 /// Metadata key: since when a title is being written. A client ignores one
 /// older than two minutes: the harness stopped meanwhile.
 pub const WRITING_AT: &str = "title_writing_at_ms";
-const WRITE_ID: &str = "writing::title";
-/// `writing` answers within 100 seconds.
+const WRITE_ID: &str = "router::title";
+/// How a message names another chat.
+const CHAT_MENTION: &str = "@session(id=\"";
+/// More chats than this in one message don't make its title clearer.
+const MAX_CHATS: usize = 5;
+/// `router::title` answers within 100 seconds.
 const WRITE_TIMEOUT_MS: u64 = 120_000;
 
 /// How the job ended: for logs and tests.
@@ -140,6 +144,43 @@ fn first_content(entries: &[LoadedEntry]) -> Option<&[ContentBlock]> {
 /// What that message says, with the names of its files where it mentions them.
 pub fn first_message(entries: &[LoadedEntry]) -> Option<String> {
     Some(words(first_content(entries)?).trim().to_string())
+}
+
+/// `text` with the name of each chat it mentions in place of its id: "go on
+/// with that chat" says what this one is about only by that name. One nobody
+/// has named yet stays an id.
+async fn with_chat_names(session: &SessionClient, own_id: &str, text: &str) -> String {
+    let mut named = String::with_capacity(text.len());
+    let mut rest = text;
+    for _ in 0..MAX_CHATS {
+        let Some((before, mention)) = rest.split_once(CHAT_MENTION) else {
+            break;
+        };
+        let Some((id, after)) = mention.split_once("\")") else {
+            break;
+        };
+        named.push_str(before);
+        match chat_name(session, own_id, id).await {
+            Some(name) => named.push_str(&format!("the chat {}", json!(name))),
+            None => named.push_str(&rest[before.len()..rest.len() - after.len()]),
+        }
+        rest = after;
+    }
+    named + rest
+}
+
+/// What the chat `id` is called, when that says anything.
+async fn chat_name(session: &SessionClient, own_id: &str, id: &str) -> Option<String> {
+    if id == own_id {
+        return None;
+    }
+    let chat = session
+        .summary(id)
+        .await
+        .inspect_err(|error| tracing::debug!(id, %error, "a mentioned chat has no name to read"))
+        .ok()??;
+    let name = one_line(&chat.title, MAX_TITLE_CHARS);
+    (!name.is_empty() && name != UNTITLED && !is_provisional(&chat)).then_some(name)
 }
 
 /// A user message no other session sent.
@@ -255,6 +296,7 @@ pub async fn run(deps: &Deps, session_id: &str) -> Outcome {
     let Some(first) = first_message(&entries) else {
         return Outcome::Skipped("no message to name it after");
     };
+    let first = with_chat_names(&session, session_id, &first).await;
     mark(&session, session_id).await;
     let outcome = name(deps, &session, &summary, &first).await;
     if !matches!(outcome, Outcome::Written(_)) {
@@ -273,7 +315,7 @@ async fn name(
     let answer = match write(deps, session_id, request(summary, first)).await {
         Ok(title) => Some(title),
         // Asking again won't help.
-        Err(why) if why.code == "writing/bad_answer" => None,
+        Err(why) if why.code == "router/bad_answer" => None,
         Err(why) => return Outcome::Failed(why.message),
     };
     let now = session.summary(session_id).await;
@@ -330,13 +372,13 @@ async fn forget(session: &SessionClient, session_id: &str) {
     }
 }
 
-/// Why `writing::title` gave none: its error's code and message.
+/// Why `router::title` gave none: its error's code and message.
 struct NoTitle {
     code: String,
     message: String,
 }
 
-/// What `writing::title` is asked: the person can have rules of their own for
+/// What `router::title` is asked: the person can have rules of their own for
 /// a project.
 fn request(summary: &SessionSummary, text: &str) -> Value {
     let mut request = json!({ "kind": "chat", "text": text });
@@ -383,7 +425,7 @@ async fn write(deps: &Deps, session_id: &str, payload: Value) -> Result<String, 
     );
     if title.is_empty() {
         return Err(NoTitle {
-            code: "writing/bad_answer".into(),
+            code: "router/bad_answer".into(),
             message: format!("{WRITE_ID} answered no title"),
         });
     }

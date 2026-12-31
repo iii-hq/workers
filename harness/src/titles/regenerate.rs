@@ -114,8 +114,8 @@ async fn replace(
 /// Why there is no title, for the person who asked.
 fn said(why: &NoTitle) -> &'static str {
     match why.code.as_str() {
-        "writing/bad_answer" => "The small model gave no usable title. Try again.",
-        "function_not_found" => "Titles need the writing worker, and it isn't running.",
+        "router/bad_answer" => "The small model gave no usable title. Try again.",
+        "function_not_found" => "Titles need a running llm-router that is up to date.",
         _ => "No model can write a title right now. Try again later.",
     }
 }
