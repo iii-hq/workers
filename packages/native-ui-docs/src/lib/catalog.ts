@@ -303,7 +303,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       "defineMessage: what the iii app draws in a conversation where one of the worker's functions ran, whoever ran it, in place of the row of the call. One message for each answer, live while it is on screen, its words where it can't be drawn. Band, a Column in the worker's own colour with its ink, and iii.openUrl for an address of the worker's own (iii://<ns>/…), without a question. Head, a message's first line; Places, one thing in the place it is in, out of a few; Crew, an i for each thing that is done, going on or to come.",
   },
-  // 11 is photos and files on a phone (iii-hq/workers#3748): its row comes with it, before 12 is out.
+  {
+    version: 11,
+    title: 'The person’s own photos and files',
+    added:
+      'iii.files.pick: the person chooses photos, videos and files in the system’s own way, a phone’s camera included, and the script hears their names, types and sizes, why one can’t be taken, and a small picture of each photo. sendTo has the app send one to a function of the worker in pieces, with its progress, and goes on by itself when the connection comes back. The script never gets the bytes. The error code unreadable.',
+  },
   {
     version: 12,
     title: 'What files look like, and a wall of them',

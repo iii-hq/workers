@@ -234,7 +234,7 @@ const ADDED = {
   ],
   9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
   10: ['Band', 'Crew', 'Head', 'Message', 'Places'],
-  // 11: photos and files of the person's (iii-hq/workers#3748), not here yet (catalog.json › missing).
+  // 11 is iii.files: requests, and no type, prop or event.
   12: ['Band.ground', 'FileFace', 'Mosaic', 'Page.titleEnd'],
 }
 
