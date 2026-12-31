@@ -247,6 +247,10 @@ impl Pulls {
     /// does not repaint nothing else would bring it. Called by the reaper.
     pub fn resend_lost(&self) {
         let mut inner = self.lock();
+        // Without a lease only a call that waits for one keeps a name here.
+        inner
+            .viewers
+            .retain(|_, viewer| viewer.joined || viewer.waiting.iter().any(Waiting::listens));
         let now = Instant::now();
         let lost: Vec<String> = inner
             .viewers
@@ -367,6 +371,7 @@ mod tests {
             seq,
             timestamp: 0,
             density: 1.0,
+            url: String::new(),
         }
     }
 
@@ -533,6 +538,13 @@ mod tests {
         ));
         assert_eq!(asked.elapsed(), LEASE_GRACE);
         assert!(!pulls.lock().viewers.contains_key("nobody"));
+        // One that went before that is let go of with the next look.
+        let name = "gone before its lease";
+        let gone = tokio::time::timeout(LEASE_GRACE / 2, pulls.pull(name, None, 9, WAIT));
+        assert!(gone.await.is_err());
+        assert!(pulls.lock().viewers.contains_key(name));
+        pulls.resend_lost();
+        assert!(!pulls.lock().viewers.contains_key(name));
     }
 
     /// The picture went out to a call whose connection had died; the viewer

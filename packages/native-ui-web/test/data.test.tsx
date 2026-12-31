@@ -106,6 +106,51 @@ describe('Chart', () => {
     expect(all(area, 'linearGradient').length).toBe(1)
   })
 
+  it('draws opposed bars up and down from a line at zero, each from where the one before ended', async () => {
+    const r = await app(
+      ['Chart'],
+      `defineApp({ catalog: 5, pages: { root: () => (
+        <Chart testTag="c" kind="bar" stack="opposed" series={[[8, 4], [2, 0], [-2, 4]]} />
+      ) } })`,
+    )
+    const c = r.byTag('c')
+    const zero = Number(c.querySelector('.nui-chart-zero')?.getAttribute('y1'))
+    /** A bar's top and bottom. */
+    const span = (series: number, index: number) => {
+      const d = c.querySelector(`g[data-series="${series}"] .nui-chart-bar[data-index="${index}"]`)?.getAttribute('d')
+      const ys = [...(d ?? '').matchAll(/[MLQ ](-?[\d.]+) (-?[\d.]+)/g)].map((m) => Number(m[2]))
+      return [Math.min(...ys), Math.max(...ys)]
+    }
+    // 8 up and 4 down share the height two to one, 2 px clear of the line.
+    expect(span(0, 0)[0]).toBeCloseTo(4, 0)
+    expect(span(0, 0)[1]).toBeCloseTo(zero - 2, 1)
+    expect(span(1, 0)[0]).toBeCloseTo(zero + 2, 1)
+    // A negative value counts as its size, and starts where the second series ended.
+    expect(span(2, 0)[0]).toBeCloseTo(span(1, 0)[1], 1)
+    expect(span(2, 0)[1]).toBeCloseTo(zero + (zero - 4) / 2, 0)
+    // Nothing of the second series at the second point: the third starts at the line.
+    expect(c.querySelector('g[data-series="1"] .nui-chart-bar[data-index="1"]')).toBeNull()
+    expect(span(2, 1)[0]).toBeCloseTo(zero + 2, 1)
+  })
+
+  it('draws the bars still to come hollow, after a line at now', async () => {
+    const r = await app(
+      ['Chart'],
+      `defineApp({ catalog: 6, pages: { root: () => (
+        <Chart testTag="c" kind="bar" series={[3, 5]} ahead={[4, 2]} tones={['danger', 'success']} />
+      ) } })`,
+    )
+    const c = r.byTag('c')
+    const bars = all(c, '.nui-chart-bar') as SVGElement[]
+    expect(bars.map((b) => b.classList.contains('nui-chart-bar-ahead'))).toEqual([false, false, true, true])
+    // Tones don't reach them.
+    expect(bars.slice(2).map((b) => b.style.fill)).toEqual(['', ''])
+    expect(bars[2].style.stroke).toBe('var(--nui-hue-blue)')
+    const now = c.querySelector('.nui-chart-now') as SVGElement
+    const width = Number(c.querySelector('svg')?.getAttribute('width'))
+    expect(Number(now.getAttribute('x1'))).toBeCloseTo(width / 2, 1)
+  })
+
   it('shows the readout under a press and sends select [index] on release', async () => {
     const r = await app(
       ['Chart', 'createSignal'],
@@ -321,6 +366,28 @@ describe('Stat chart', () => {
     pointer(backdrop, 'pointerup', 290)
     await r.settle()
     expect(r.byTag('s').querySelector('.nui-stat-value')?.textContent).toBe('picked 3')
+  })
+
+  it('draws and answers in its own px when it is shown smaller than it is', async () => {
+    // A window 600 px wide drawn at a third of its size.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 40))
+    const r = await app(
+      ['Chart', 'createSignal'],
+      `defineApp({ catalog: 4, pages: { root: () => {
+        const [at, setAt] = createSignal(-1)
+        return <Chart testTag={'at ' + at()} kind="bar" height={120} series={[1, 2, 3, 4]} onSelect={setAt} />
+      } } })`,
+    )
+    const plot = r.byTag('at -1').querySelector('.nui-chart-plot') as HTMLElement
+    expect(plot.querySelector('svg')?.getAttribute('width')).toBe('600')
+    // 190 px of the 200 it takes on the screen are 570 of its own: the last bar.
+    pointer(plot, 'pointerdown', 190)
+    pointer(plot, 'pointerup', 190)
+    await r.settle()
+    expect(r.byTag('at 3')).toBeTruthy()
+    vi.restoreAllMocks()
   })
 
   it('drops the backdrop when the text leaves it under 24 px, and keeps the text', async () => {
