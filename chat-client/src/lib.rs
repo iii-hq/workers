@@ -6,6 +6,7 @@
 //!   older version left out.
 //! - [`personal`]: what a person keeps for themselves, on all of their machines.
 //! - [`saved`]: what of that they come back to; [`remind`]: when it is time.
+//! - [`activity`]: what happened around them; [`unreads`]: what they did not read.
 //! - [`search`]: what was said and sent, by what a person types ([`query`]).
 //! - [`session`]: one team's chat: comes in, keeps up, sends.
 //! - [`link`]: the connection to the engine the chat is on.
@@ -18,6 +19,7 @@
 // A lock taken in the head of an `if let` or a `match` is held to its end: what asks for it inside waits for ever.
 #![warn(clippy::significant_drop_in_scrutinee)]
 
+pub mod activity;
 pub mod again;
 pub mod chat;
 pub mod config;
@@ -39,6 +41,7 @@ pub mod session;
 pub mod store;
 pub mod ui;
 pub mod unknown;
+pub mod unreads;
 pub mod vault;
 pub mod view;
 pub mod when;

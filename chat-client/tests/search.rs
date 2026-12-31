@@ -2,17 +2,15 @@
 
 mod support;
 
-use std::time::Instant;
-
 use chrono::{NaiveDate, NaiveDateTime};
 use iii_chat_client::personal::{SAVED, Saved};
 use iii_chat_client::query;
 use iii_chat_client::search::{self, FileKind, FilterView, Hits, Place, Sent, Wanted};
 use iii_chat_client::session::text;
-use iii_chat_client::store::{Message, Store};
+use iii_chat_client::store::Message;
 use iii_chat_client::when::Clock;
 use iii_chat_protocol::api::Member;
-use iii_chat_protocol::entry::{Content, FileRef, Preview, Text};
+use iii_chat_protocol::entry::{Content, Preview, Text};
 use support::{Device, Hub, pair, people};
 
 const ZONE: &str = "America/Sao_Paulo";
@@ -343,136 +341,4 @@ fn blank(id: &str, conversation: &str, person: &str, words: &str) -> Message {
         previews: Vec::new(),
         more: Default::default(),
     }
-}
-
-/// `cargo test --test search -- --ignored --nocapture`: how long it takes on a machine with much in it.
-#[test]
-#[ignore = "a measure, not a test"]
-fn a_hundred_thousand_messages() {
-    let folder = tempfile::tempdir().unwrap();
-    let store = Store::open(folder.path()).unwrap();
-    fill(&store, 100_000);
-    let time = |what: &str, run: &dyn Fn() -> usize| {
-        run();
-        let start = Instant::now();
-        let found = run();
-        eprintln!(
-            "{what:<44} {found:>4} in {:>6.1} ms",
-            start.elapsed().as_secs_f64() * 1e3
-        );
-    };
-    let of = |text: &str| Wanted {
-        query: query::parse(text),
-        ..Wanted::default()
-    };
-    for text in [
-        "the",
-        "t",
-        "word77",
-        "the word77",
-        "nothing",
-        "\"the word7\"",
-        "the -word7",
-    ] {
-        time(text, &|| store.find(&of(text), None, 31).unwrap().len());
-        time(&format!("{text}: count"), &|| {
-            store.count(&of(text)).unwrap() as usize
-        });
-    }
-    let person = |name: &str, text: &str| Wanted {
-        people: vec![name.into()],
-        ..of(text)
-    };
-    time("from one of 20", &|| {
-        store.find(&person("p3", ""), None, 31).unwrap().len()
-    });
-    time("from nobody", &|| {
-        store.find(&person("no", ""), None, 31).unwrap().len()
-    });
-    time("from nobody, a common word", &|| {
-        store.find(&person("no", "the"), None, 31).unwrap().len()
-    });
-    for (what, wanted) in [
-        (
-            "has:file",
-            Wanted {
-                file: true,
-                ..of("")
-            },
-        ),
-        (
-            "has:link",
-            Wanted {
-                link: true,
-                ..of("")
-            },
-        ),
-        (
-            "has:pin",
-            Wanted {
-                pin: true,
-                ..of("")
-            },
-        ),
-        (
-            "in a small one",
-            Wanted {
-                conversations: vec!["c39".into()],
-                ..of("")
-            },
-        ),
-        (
-            "of last year",
-            Wanted {
-                to: Some(1_000),
-                ..of("the")
-            },
-        ),
-    ] {
-        time(what, &|| store.find(&wanted, None, 31).unwrap().len());
-    }
-    let last = store.find(&of("the"), None, 31).unwrap().last().unwrap().0;
-    time("the, second page", &|| {
-        store.find(&of("the"), Some(last), 31).unwrap().len()
-    });
-}
-
-/// Messages of 20 people in 40 conversations over 200 days, with every 20th a file and every 10th a link.
-fn fill(store: &Store, messages: u32) {
-    store
-        .atomic(|| {
-            for c in 0..40 {
-                store.add_talk(&format!("c{c}"))?;
-            }
-            for n in 0..messages {
-                // The last conversations have few, and they were read one after the other.
-                let c = (f64::from(n) / f64::from(messages) * 40.0) as u32;
-                let words = format!(
-                    "the word{} of message{n} is about word{} and something else that people write in a chat {}",
-                    n % 1_000,
-                    n % 97,
-                    if n % 10 == 0 { "https://example.com/a" } else { "" },
-                );
-                let file = FileRef {
-                    id: format!("f{n}"),
-                    name: format!("file-{n}.pdf"),
-                    mime: "application/pdf".into(),
-                    size: 1,
-                    sha256: String::new(),
-                    key: None,
-                    width: None,
-                    height: None,
-                };
-                let message = Message {
-                    seq: u64::from(n),
-                    at: 1_700_000_000_000 + i64::from(n.wrapping_mul(7919) % messages) * 172_800,
-                    files: if n % 20 == 0 { vec![file] } else { vec![] },
-                    mentions: if n % 50 == 0 { vec!["p1".into()] } else { vec![] },
-                    ..blank(&format!("m{n}"), &format!("c{c}"), &format!("p{}", n % 20), &words)
-                };
-                store.add_message(&message)?;
-            }
-            Ok(())
-        })
-        .unwrap();
 }

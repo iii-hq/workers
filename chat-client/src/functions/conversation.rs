@@ -9,12 +9,17 @@ use serde::{Deserialize, Serialize};
 use super::{DONE, Empty, add, conversation, person, persons, shown};
 use crate::chat::{self, Chat};
 use crate::view::{self, ConversationView, SectionView};
+use crate::{activity, now_ms, saved};
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct Conversations {
     conversations: Vec<ConversationView>,
     /// The sections this person made for their list. A conversation says in which it is.
     sections: Vec<SectionView>,
+    /// How much of `chat-client::activity::list` is new, counted up to 100.
+    activity: u32,
+    /// How many reminders are due.
+    due: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -99,6 +104,8 @@ pub(super) fn register(chat: &Arc<Chat>) {
             Ok(Conversations {
                 conversations: view::conversations(&core)?,
                 sections: view::sections(&core)?,
+                activity: activity::count(&core, now_ms())?,
+                due: saved::due(&core, now_ms())?,
             })
         },
     );

@@ -7,10 +7,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{DONE, Done, Whereabouts, add, conversation, yes};
-use crate::chat::Chat;
+use crate::activity::{self, Which};
+use crate::chat::{self, Chat};
 use crate::now_ms;
 use crate::personal::Reminder;
 use crate::saved::{self, Later, LaterView};
+use crate::unreads::{self, Mark};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SaveInput {
@@ -89,6 +91,47 @@ struct ReminderInput {
     /// Take the reminder away. A message that was saved stays so.
     #[serde(default)]
     remove: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ActivityInput {
+    /// `mentions`: whatever calls this person by their name or one of their words. Left out: all of it.
+    #[serde(default)]
+    which: Option<Which>,
+    /// The `next` of the answer before, for the ones after it.
+    #[serde(default)]
+    before: Option<i64>,
+    /// 1 to 100; 30 when left out.
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SeenInput {
+    /// The `at` of the newest one that was seen.
+    at: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UnreadInput {
+    /// Only of this one: its id, `#channel` or `@person`.
+    #[serde(default)]
+    conversation: Option<String>,
+    /// Messages of each conversation, 1 to 200; 20 when left out.
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct MarkInput {
+    /// How far each conversation is read from now on. A mark can go back, too.
+    marks: Vec<Mark>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Marked {
+    /// Where the marks were that moved: the same call with them undoes this one.
+    before: Vec<Mark>,
 }
 
 async fn save(chat: Arc<Chat>, input: SaveInput) -> Res<Done> {
@@ -181,6 +224,58 @@ pub(super) fn register(chat: &Arc<Chat>) {
                 session.done_with(&input.id, input.done)?;
             }
             Ok(DONE)
+        },
+    );
+    add(
+        chat,
+        "chat-client::activity::list",
+        Some("See your activity"),
+        "What happened around this person in the last 30 days, newest first: who named them, answered in their threads, reacted to their messages or wrote one of their words.",
+        async |chat: Arc<Chat>, input: ActivityInput| {
+            let session = chat.session()?;
+            let limit = input.limit.unwrap_or(30).clamp(1, 100) as usize;
+            let which = input.which.unwrap_or(Which::All);
+            activity::list(&session.core(), now_ms(), which, input.before, limit)
+        },
+    );
+    add(
+        chat,
+        "chat-client::activity::seen",
+        Some("Mark your activity as seen"),
+        "What happened up to a moment is not new any more, on every machine of this person.",
+        async |chat: Arc<Chat>, input: SeenInput| {
+            let session = chat.session()?;
+            session.saw_activity(input.at)?;
+            Ok(DONE)
+        },
+    );
+    add(
+        chat,
+        "chat-client::unread::list",
+        Some("Read what is new"),
+        "Every conversation with something new for this person, with its first new messages. Nothing is marked as read by it.",
+        async |chat: Arc<Chat>, input: UnreadInput| {
+            let session = chat.session()?;
+            let only = match &input.conversation {
+                Some(reference) => Some(conversation(&session, reference, false).await?),
+                None => None,
+            };
+            let limit = input.limit.unwrap_or(20).clamp(1, 200) as usize;
+            unreads::list(&session.core(), only.as_deref(), limit)
+        },
+    );
+    add(
+        chat,
+        "chat-client::unread::mark",
+        Some("Mark conversations as read"),
+        "Move the read marks of several conversations at once, on every machine of this person. The answer brings them back.",
+        async |chat: Arc<Chat>, input: MarkInput| {
+            let session = chat.session()?;
+            let before = session.mark_all(&input.marks)?;
+            if !before.is_empty() {
+                chat::told(&session).await;
+            }
+            Ok(Marked { before })
         },
     );
 }

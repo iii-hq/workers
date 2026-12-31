@@ -311,7 +311,7 @@ pub fn as_the_first_release(folder: &Path) {
         "uploads",
     ];
     db.execute_batch(
-        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX reaction_times;
+        "DROP INDEX pinned_messages; DROP INDEX message_times; DROP INDEX reaction_times; DROP INDEX message_sent;
          DELETE FROM reactions WHERE length(emoji) > 16",
     )
     .unwrap();
@@ -332,7 +332,7 @@ pub fn as_the_first_release(folder: &Path) {
             .unwrap();
     }
     db.execute_batch(
-        "DELETE FROM meta WHERE key IN ('read_by', 'features', 'notes_opened'); PRAGMA user_version = 0",
+        "DELETE FROM meta WHERE key IN ('read_by', 'features', 'notes_opened', 'activity_from'); PRAGMA user_version = 0",
     )
     .unwrap();
 }

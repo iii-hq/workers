@@ -115,7 +115,7 @@ pub struct Session {
 /// The entry that says that nobody confirmed having kept the recovery code.
 const CODE_NOT_KEPT: &str = "code_not_kept";
 /// When this machine came in.
-const READY: &str = "ready";
+pub(crate) const READY: &str = "ready";
 /// What the server said that it does beyond the first release.
 const FEATURES: &str = "features";
 

@@ -116,8 +116,9 @@ impl Wanted {
         if self.link {
             sql.and(LINKS, []);
         }
-        if self.either {
-            sql.and(&format!("(m.files <> '[]' OR {LINKS})"), []);
+        if self.file || self.link || self.either {
+            // The words of the index over them.
+            sql.and("(m.files <> '[]' OR instr(m.text, 'http'))", []);
         }
         if self.pin {
             let pinned = "EXISTS (SELECT 1 FROM pinned p WHERE p.target = m.id AND NOT p.off)";
@@ -131,6 +132,7 @@ impl Wanted {
     }
 }
 
+/// Close enough: which of them are links is seen when they are read ([`links`]).
 const LINKS: &str = "(instr(m.text, 'https://') OR instr(m.text, 'http://'))";
 
 impl Store {

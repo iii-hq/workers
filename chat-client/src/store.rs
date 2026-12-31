@@ -88,12 +88,15 @@ CREATE TABLE again_taken (
   PRIMARY KEY (conversation, id)) WITHOUT ROWID;
 INSERT INTO again (conversation) SELECT id FROM conversations WHERE cursor > 0;
 ",
-    // What happened when, over all conversations, and which reminders this machine told.
+    // What happened when, over all conversations, and which reminders this machine told. What happened before a machine
+    // that was in had an Activity is not new in it.
     "
 ALTER TABLE reactions ADD COLUMN at INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX reaction_times ON reactions (at);
 CREATE INDEX message_times ON messages (at);
+CREATE INDEX message_sent ON messages (at) WHERE files <> '[]' OR instr(text, 'http');
 CREATE TABLE reminded (id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+INSERT INTO meta (key, value) SELECT 'activity_from', unixepoch() * 1000 FROM meta WHERE key = 'ready';
 ",
 ];
 
