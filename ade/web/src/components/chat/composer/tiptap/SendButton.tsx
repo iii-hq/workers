@@ -18,6 +18,8 @@ interface SendButtonProps {
   hasContent: boolean
   /** With something written, a running turn takes it into its queue. */
   queues: boolean
+  /** The person's own send waits until the chat can send. */
+  waits: boolean
   disabled: boolean
   onSend: () => void
   onStop: () => void
@@ -29,6 +31,7 @@ export function SendButton({
   stopping,
   hasContent,
   queues,
+  waits,
   disabled,
   onSend,
   onStop,
@@ -57,13 +60,26 @@ export function SendButton({
   )
   return (
     <Action
-      label={streaming ? 'queue message' : 'send message'}
-      tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
+      label={
+        waits ? 'waiting to send' : streaming ? 'queue message' : 'send message'
+      }
+      tooltip={
+        waits
+          ? 'Goes out as soon as the chat can send'
+          : `${streaming ? 'Queue message' : 'Send message'} · ${keys}`
+      }
+      busy={waits}
       variant={hasContent ? 'default' : 'secondary'}
       disabled={disabled}
       onClick={onSend}
     >
-      {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
+      {waits ? (
+        <Loader2 aria-hidden className="animate-spin" />
+      ) : streaming ? (
+        <ListPlus aria-hidden />
+      ) : (
+        <ArrowUp aria-hidden />
+      )}
     </Action>
   )
 }
@@ -73,6 +89,7 @@ function Action({
   tooltip,
   variant,
   disabled,
+  busy,
   onClick,
   children,
 }: {
@@ -80,6 +97,7 @@ function Action({
   tooltip: string
   variant: 'default' | 'secondary' | 'destructive'
   disabled: boolean
+  busy?: boolean
   onClick: () => void
   children: ReactNode
 }) {
@@ -92,6 +110,7 @@ function Action({
             size="icon-round"
             aria-label={label}
             disabled={disabled}
+            aria-busy={busy || undefined}
             onClick={onClick}
           >
             {children}

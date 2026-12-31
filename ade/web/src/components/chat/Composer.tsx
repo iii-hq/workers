@@ -37,9 +37,11 @@ import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
+  restoredDraftAttachment,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
+  foldersNotice,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
   splitOversized,
@@ -122,12 +124,13 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { $insertWorkerMention } from './lexical/WorkerMentionNode'
 import {
   type HistoryTarget,
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { useFileDrop } from './use-file-drop'
+import { mentionDroppedChat, useFileDrop } from './use-file-drop'
 import { useModelChords } from './use-model-chords'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -467,6 +470,11 @@ interface ComposerProps {
    */
   mentionContext?: MentionSearchContext
   /**
+   * The title of a chat dragged in from the chat list; `undefined` for one
+   * that is not known. Absent = no chat can be dropped here.
+   */
+  chatTitle?: (id: string) => string | undefined
+  /**
    * Open a mentioned file where it can be read (the shell explorer, on the
    * referenced lines) when its pill is clicked. Absent = clicking a pill
    * only selects it.
@@ -630,6 +638,7 @@ export function Composer({
   functionEntries,
   searchFiles,
   mentionContext,
+  chatTitle,
   onOpenFileMention,
   queuedForEdit,
   onEditQueued,
@@ -1022,11 +1031,8 @@ export function Composer({
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
-  const handleAttach = useCallback(
-    (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
-      if (picked.length === 0) return
-      const { fit, notice } = splitOversized(picked)
-      setAttachNotice(notice)
+  const addChips = useCallback(
+    (fit: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (fit.length === 0) return
       const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
@@ -1039,6 +1045,15 @@ export function Composer({
       })
     },
     [updateAttachments],
+  )
+  const handleAttach = useCallback(
+    (picked: Attachment[], placement?: AttachmentPlacement) => {
+      if (picked.length === 0) return
+      const { fit, notice } = splitOversized(picked)
+      setAttachNotice(notice)
+      addChips(fit, placement)
+    },
+    [addChips],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1095,7 +1110,12 @@ export function Composer({
           const chip = graveyardRef.current.get(id)
           if (chip) {
             graveyardRef.current.delete(id)
-            restored.push(chip)
+            // A queued message's files are not released: they keep theirs.
+            restored.push(
+              browseIdRef.current === null
+                ? restoredDraftAttachment(chip)
+                : chip,
+            )
           } else if (!pendingPasteRef.current.has(id)) {
             strays.push(key)
           }
@@ -1267,11 +1287,15 @@ export function Composer({
   }, [])
 
   const attachFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+    async (files: File[], folders: readonly string[] = []) => {
+      const { fit, notice } = splitOversized(files)
+      // Before the files are read: one that takes long would come back to a
+      // notice about what was dropped since.
+      const said = [notice, foldersNotice(folders)].filter(Boolean).join(' ')
+      setAttachNotice(said || null)
+      if (fit.length > 0) addChips(await attachmentsFromFiles(fit))
     },
-    [handleAttach],
+    [addChips],
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
@@ -1316,7 +1340,9 @@ export function Composer({
             $exportComposerMarkdown().trim() !== '' ||
             $attachmentIdsInDraft().size > 0,
         )
-      if (!editor || drafting || insertsWaitRef.current) {
+      // One waits beside the draft already: this one goes after it.
+      const behind = insertsWaitRef.current || heldSendsRef.current.length > 0
+      if (!editor || drafting || behind) {
         heldSendsRef.current.push(text)
         return
       }
@@ -1367,7 +1393,16 @@ export function Composer({
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
-    onFiles: (files) => void attachFiles(files),
+    onFiles: (files, folders) => void attachFiles(files, folders),
+    ...mentionDroppedChat({
+      sessionId,
+      chatTitle,
+      mention: (provider, id) => {
+        const editor = lexicalEditorRef.current
+        editor?.update(() => $insertWorkerMention(provider, id))
+        editor?.focus()
+      },
+    }),
   })
 
   const attachmentsContext = useMemo(
@@ -1597,8 +1632,9 @@ export function Composer({
         <div>
           {dragging ? (
             <div className="flex items-center justify-center border-b border-border px-3 py-2 font-mono text-xs text-ink-faint">
-              drop to attach · up to {formatMegabytes(MAX_ATTACHMENT_BYTES)}{' '}
-              each
+              {dragging === 'chat'
+                ? 'drop to mention this chat'
+                : `drop to attach · up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </div>
           ) : attachNotice ? (
             <div

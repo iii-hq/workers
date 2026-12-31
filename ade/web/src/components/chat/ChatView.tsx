@@ -5499,7 +5499,11 @@ export function ChatView({
       onSpeedChange: side ? undefined : handleSpeedChange,
       harnessPicker,
     },
-    commands: { functions: functionEntries, mentionContext },
+    commands: {
+      functions: functionEntries,
+      mentionContext,
+      chatTitle: (id) => listedConversations?.find((c) => c.id === id)?.title,
+    },
     files: {
       search: searchFiles,
       onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,

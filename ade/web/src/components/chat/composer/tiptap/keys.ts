@@ -3,7 +3,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { newlineInCode, splitBlockKeepMarks } from '@tiptap/pm/commands'
-import { Selection, TextSelection } from '@tiptap/pm/state'
+import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { stepCaretAcrossStyledEdge } from '@/lib/composer-editor/caret'
 import {
@@ -78,6 +78,16 @@ function newLine(editor: Editor, view: EditorView): boolean {
     .run()
 }
 
+/** One item is enough: code or words can stand between those selected. */
+function selectsListItem({ doc, selection }: EditorState): boolean {
+  let found = false
+  doc.nodesBetween(selection.from, selection.to, ({ type }) => {
+    found ||= type.name === 'listItem' || type.name === 'taskItem'
+    return !found
+  })
+  return found
+}
+
 /** Tab nests a list item or indents code; elsewhere it moves the focus. */
 function tab(editor: Editor, view: EditorView, back: boolean): boolean {
   if (selectionInOneCodeBlock(view.state)) {
@@ -85,7 +95,7 @@ function tab(editor: Editor, view: EditorView, back: boolean): boolean {
       view.dispatch(tr),
     )
   }
-  if (!editor.isActive('listItem') && !editor.isActive('taskItem')) return false
+  if (!selectsListItem(view.state)) return false
   const { value, start, end } = markdownSelection(view.state)
   const edit = (back ? listOutdentForTab : listIndentForTab)(value, start, end)
   if (edit) applyMarkdownEdit(editor, edit)

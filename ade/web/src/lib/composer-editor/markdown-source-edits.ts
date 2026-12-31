@@ -21,6 +21,7 @@ import {
   regionUnits,
   revealsFaithfully,
   STYLE_MARKS,
+  selectionMeetsStyledText,
   sourceRegions,
   type TextRange,
   touches,
@@ -174,6 +175,7 @@ function revealStyledText(
 ) {
   const { schema } = tr.doc.type
   const selection = tr.selection
+  if (!selectionMeetsStyledText(tr.doc, selection)) return []
   const ranges = collectStyledRanges(tr.doc).filter(
     (range) => touches(selection, range) && revealsFaithfully(tr.doc, range),
   )
@@ -231,11 +233,13 @@ function revealStyledText(
 export function normalizeMarkdownSource(
   state: EditorState,
   typed: boolean,
+  hasSource: boolean,
 ): Transaction | null {
   const type = state.schema.marks[MARKDOWN_SOURCE_MARK]
   if (!type) return null
   const tr = state.tr
-  collapseMarkdownSource(tr, (region) => touches(state.selection, region))
+  if (hasSource)
+    collapseMarkdownSource(tr, (region) => touches(state.selection, region))
   revealStyledText(tr, type, typed, caretTakesMarksBefore(state))
   return tr.docChanged ? tr : null
 }

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { TextSelection } from '@tiptap/pm/state'
+import { AllSelection, TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 import { surroundSelectionWithMark } from '@/lib/composer-editor/inline-marks'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
@@ -26,30 +26,39 @@ const CLOSING: Record<string, string> = {
  */
 export function wrapSelection(
   view: EditorView,
-  from: number,
-  to: number,
+  inputFrom: number,
+  inputTo: number,
   text: string,
 ): boolean {
   const { selection, doc } = view.state
   // Dictation hands over whole words, `constructor` among them.
   const closing = Object.hasOwn(CLOSING, text) ? CLOSING[text] : undefined
+  const range =
+    selection instanceof AllSelection
+      ? TextSelection.between(selection.$from, selection.$to)
+      : selection
   if (
     view.composing ||
     !closing ||
-    !(selection instanceof TextSelection) ||
-    selection.empty ||
-    // An IME replaces ranges nobody selected.
-    selection.from !== from ||
-    selection.to !== to
+    !(range instanceof TextSelection) ||
+    range.empty ||
+    // An IME replaces ranges nobody selected. After Select All a key press
+    // reports the whole document, an edit in the page only its text.
+    ![selection, range].some(
+      ({ from, to }) => from === inputFrom && to === inputTo,
+    )
   ) {
     return false
   }
+  const { from, to } = range
   let special = false
   doc.nodesBetween(from, to, (node) => {
     const styled = node.marks.some(
       ({ type }) => type.name !== MARKDOWN_SOURCE_MARK,
     )
-    if (node.isText ? styled : node.isInline && node.isAtom) special = true
+    // A line that goes on in a list item is only text on two lines.
+    const chip = node.isInline && node.isAtom && node.type.name !== 'hardBreak'
+    if (node.isText ? styled : chip) special = true
     return !special
   })
   if (special) return false
