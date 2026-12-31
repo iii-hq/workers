@@ -1762,13 +1762,15 @@ as a call of `compose::add` too, because it starts the worker it writes, unless 
 says `start: false`. In another namespace it never starts one, as when the agent calls it itself.
 
 **A shell command that is plainly one `iii call`** is refused when `deny` names the function
-that it calls, with `ask` lists or without. Without them, what an allow list only doesn't name
-is not refused there, and no command is refused for not being read in full. A plain `iii call`
-counts as a call of this engine, also from the folder of a project that has an engine of its
-own, so name that one with `--engine`: a call with `--engine`, or `III_URL=` in front, is
-refused only when the address is this engine's own. The rule reads a direct `iii call` and
-nothing that a script does: a conversation that must not reach a function should not have a
-shell.
+that it calls, with `ask` lists or without. One that writes files in the conversation's
+folder is refused there whatever the policy says: the agent calls it itself. Without `ask`
+lists, what an allow list only doesn't name is not refused there, and no command is refused
+for not being read in full. A plain `iii call` counts as a call of this engine, also from
+the folder of a project that has an engine of its own, so name that one with `--engine`: a
+call with `--engine`, or `III_URL=` in front, is refused only when the address is this
+engine's own. An address that names this computer some other way, by its name or its IP in
+the network, counts as another engine's. The rule reads a direct `iii call` and nothing that
+a script does: a conversation that must not reach a function should not have a shell.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and

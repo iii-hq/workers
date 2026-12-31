@@ -1760,6 +1760,17 @@ async fn a_scaffold_inside_another_call_starts_only_what_the_conversation_may_ad
     let args = pipe(&[step(SCAFFOLD, json!({ "name": "stock" }))]);
     let there = called_in(&fake.deps, &turn, "fp::pipe", "laptop", args.clone(), true).await;
     assert!(denied(&there), "{there:?}");
+    // It writes files, so no command calls it, whatever the policy says.
+    turn.options.functions = Some(serde_json::from_value(json!({ "allow": ["*"] })).unwrap());
+    for line in [
+        format!("iii call {SCAFFOLD} name=stock"),
+        format!("iii call {SCAFFOLD} name=stock start=false"),
+        format!("iii call {SCAFFOLD} --namespace laptop name=stock"),
+        format!("iii call laptop::{SCAFFOLD} name=stock"),
+    ] {
+        let outcome = called(&fake.deps, &turn, SHELL, json!({ "command": line })).await;
+        assert!(denied(&outcome), "{line}: {outcome:?}");
+    }
     // The person who is asked about it reads that a worker is added.
     let functions = json!({ "allow": ["fp::*", "coder::*"], "ask": ["*"] });
     turn.options.functions = Some(serde_json::from_value(functions).unwrap());
