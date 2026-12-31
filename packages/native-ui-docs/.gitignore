@@ -1,8 +1,13 @@
-# Written by scripts/build-examples.mjs (the build and typecheck run it)
+# Written by scripts/build-*.mjs (the build and typecheck run them)
 public/bundles/
 public/shots/
+public/lab/
+public/workers/
 src/generated/
 next-env.d.ts
 .next/
+# The static build (build:static)
+out/
+dist/
 # Screenshots of a local check
 evidence/

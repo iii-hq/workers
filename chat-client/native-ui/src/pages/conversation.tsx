@@ -8,6 +8,7 @@ import {
   Icon,
   IconButton,
   iii,
+  type JSX,
   type JsonObject,
   type NodeRef,
   Page,
@@ -18,43 +19,52 @@ import {
 } from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
 import { act, call } from '../api'
-import { conversation, me, readLists, setOpen } from '../state'
+import { conversation, me, outside, readLists, setOpen } from '../state'
 import { type Talk, useTalk } from '../talk'
 import { Composer, Messages } from './messages'
+
+/** What stands in place of the field, with the one thing to do about it. */
+const Instead = (props: { testTag: string; title: string; words?: string; children: JSX.Element }) => (
+  <Card testTag={props.testTag} padding={[10, 12]}>
+    <Row gap={12} align="center">
+      <Column gap={2} weight={1}>
+        <Text role="strong">{props.title}</Text>
+        <Text role="small" tone="muted" visible={!!props.words} text={props.words ?? ''} />
+      </Column>
+      {props.children}
+    </Row>
+  </Card>
+)
 
 /** In place of the field: why nothing can be written, and what to do about it. */
 export function Closed(props: { conversation: Conversation }) {
   const c = () => props.conversation
+  const join = () =>
+    act(async () => {
+      await call('conversation::join', { conversation: c().id })
+      await readLists()
+    })
   return (
     <Column padding={[8, 12]}>
-      <Show
-        when={c().member || c().archived}
-        fallback={
-          <Card testTag="not-in" padding={[10, 12]}>
-            <Row gap={12} align="center">
-              <Column gap={2} weight={1}>
-                <Text role="strong">You are reading #{c().title}</Text>
-                <Text role="small" tone="muted">
-                  Join it to write and to be told of new messages.
-                </Text>
-              </Column>
-              <Button
-                testTag="join"
-                small
-                kind="primary"
-                onPress={() =>
-                  void act(async () => {
-                    await call('conversation::join', { conversation: c().id })
-                    await readLists()
-                  })
-                }
-              >
-                Join channel
-              </Button>
-            </Row>
-          </Card>
-        }
-      >
+      <Show when={outside()}>
+        <Instead testTag="read-only" title={c().blocked ?? ''}>
+          <Button testTag="let-in-here" small onPress={() => void iii.nav.push('let-in')}>
+            Let it in
+          </Button>
+        </Instead>
+      </Show>
+      <Show when={!outside() && !c().member && !c().archived}>
+        <Instead
+          testTag="not-in"
+          title={`You are reading #${c().title}`}
+          words="Join it to write and to be told of new messages."
+        >
+          <Button testTag="join" small kind="primary" onPress={() => void join()}>
+            Join channel
+          </Button>
+        </Instead>
+      </Show>
+      <Show when={!outside() && (c().member || c().archived)}>
         <StatusPanel
           testTag="closed"
           variant={c().archived ? 'info' : 'warn'}
@@ -159,7 +169,7 @@ export function ConversationView(props: { id: string }) {
           }}
           icon="ellipsis-vertical"
           label="More"
-          visible={!!c()?.member}
+          visible={!!c()?.member && !outside()}
           onPress={() => void menu()}
         />
       }
