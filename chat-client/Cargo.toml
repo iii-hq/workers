@@ -45,6 +45,8 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The zones, compiled in: a moment is said in that of the person who looks.
 chrono-tz = "0.10"
+# Reads the pages that links lead to. The SDK brings the same one.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # Reads why a server turns a connection down, which the SDK does not tell. The version and TLS are the SDK's.
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"

@@ -10,6 +10,7 @@ rules:
   - '!chat-client::on-team-change'
   - '!chat-client::typing'
   - '!chat-client::when::*'
+  - '!chat-client::preview::*'
   # Who may read a person's private messages is that person's decision, taken
   # on their screen: which machines are in, whose key is trusted, which team.
   - '!chat-client::setup::*'

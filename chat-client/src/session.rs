@@ -36,8 +36,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::core::{Core, NOTES_OPENED, STARTED_OVER, not_in_chat};
 use crate::entries::{Taken, Touched};
-use crate::now_ms;
+use crate::previews::Reach;
 use crate::store::{Item, Outgoing, broken};
+use crate::{now_ms, view};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -112,6 +113,13 @@ pub struct Session {
     recovery: Mutex<Option<String>>,
     /// The machines the person was told of since the start.
     announced: Mutex<BTreeSet<String>>,
+    /// The messages that wait for what their links say of themselves, and their conversations ([`crate::previews`]).
+    held: Mutex<BTreeMap<String, String>>,
+    reach: Mutex<Reach>,
+    /// One round of sending what is due at a time ([`crate::schedule`]).
+    pub(crate) later: tokio::sync::Mutex<()>,
+    /// How far the server's clock is ahead of this machine's, in milliseconds.
+    ahead: std::sync::atomic::AtomicI64,
 }
 
 /// The entry that says that nobody confirmed having kept the recovery code.
@@ -172,7 +180,30 @@ impl Session {
             machine_name,
             recovery: Mutex::default(),
             announced: Mutex::default(),
+            held: Mutex::default(),
+            reach: Mutex::default(),
+            later: tokio::sync::Mutex::new(()),
+            ahead: Default::default(),
         }
+    }
+
+    pub(crate) fn held(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn reach(&self) -> Reach {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What the links of messages may lead to. Tests bring pages of their own, on this machine.
+    pub fn set_reach(&self, reach: Reach) {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner()) = reach;
+    }
+
+    /// Now, as the team's server has it: a machine whose clock is off sends nothing too early. Its own time before the
+    /// server was heard.
+    pub fn now(&self) -> i64 {
+        now_ms() + self.ahead.load(Ordering::Relaxed)
     }
 
     pub fn core(&self) -> MutexGuard<'_, Core> {
@@ -192,7 +223,7 @@ impl Session {
         }
     }
 
-    fn note_of(&self, out: &Outgoing) {
+    pub(crate) fn note_of(&self, out: &Outgoing) {
         self.note(Note::Messages {
             conversation: out.conversation.clone(),
             ids: vec![out.shows().to_owned()],
@@ -747,6 +778,7 @@ impl Session {
                 }
             };
             let state: StateAnswer = self.ask(STATE, get).await?;
+            self.ahead.store(state.now - now_ms(), Ordering::Relaxed);
             if let Some(full) = state.full {
                 let mut core = self.core();
                 let reads = full.reads.clone();
@@ -965,6 +997,10 @@ impl Session {
             core.store.outbox()?
         };
         for out in waiting.into_iter().filter(|out| out.error.is_none()) {
+            // What was written after a message that waits a moment does not overtake it.
+            if self.held().values().any(|held| *held == out.conversation) {
+                continue;
+            }
             match self.send_one(&out).await {
                 Ok(()) => {}
                 Err(error) if passing(&error) => return Err(error),
@@ -1122,19 +1158,7 @@ impl Session {
         if self.knows(&id)? {
             return Ok(id);
         }
-        let known = self.conversation(conversation)?;
-        if !known.members.contains(&self.core().me) {
-            return Err(ChatError::new(
-                "NOT_ALLOWED",
-                "Join the channel to write in it.",
-            ));
-        }
-        if known.archived {
-            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
-        }
-        if known.newer {
-            return Err(newer_here());
-        }
+        let known = self.may_write(conversation)?;
         if let Item::Content { content } = &item {
             content.check()?;
             content.fits(&known)?;
@@ -1156,6 +1180,40 @@ impl Session {
         self.core().store.queue(&out)?;
         self.note_of(&out);
         Ok(out.id)
+    }
+
+    /// Whether this person may write there now.
+    pub fn may_write(&self, conversation: &str) -> Res<Conversation> {
+        let known = self.conversation(conversation)?;
+        if !known.members.contains(&self.core().me) {
+            return Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Join the channel to write in it.",
+            ));
+        }
+        if known.archived {
+            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
+        }
+        if known.newer {
+            return Err(newer_here());
+        }
+        Ok(known)
+    }
+
+    /// A text as a message, with whom it names.
+    pub fn content(
+        &self,
+        words: &str,
+        thread: Option<String>,
+        files: Vec<FileRef>,
+        agent: bool,
+    ) -> Content {
+        let mentions = view::mentions(&self.core(), words);
+        let mut content = text(words, thread, files, mentions, agent);
+        if let Content::Text(text) = &mut content {
+            text.here = view::names_only_who_is_here(words);
+        }
+        content
     }
 
     /// Whether a message of this person with this id is sent or waits.

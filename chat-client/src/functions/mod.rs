@@ -7,11 +7,14 @@
 //! One file per group, each with its `register`. Here is what they share.
 
 mod conversation;
+mod draft;
 mod emoji;
 mod file;
 mod machine;
 mod message;
 mod person;
+mod preview;
+mod schedule;
 mod team;
 mod when;
 
@@ -222,6 +225,9 @@ pub fn register(chat: &Arc<Chat>) {
     message::register(chat);
     file::register(chat);
     emoji::register(chat);
+    draft::register(chat);
+    schedule::register(chat);
+    preview::register(chat);
     when::register(chat);
 }
 

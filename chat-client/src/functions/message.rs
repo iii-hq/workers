@@ -13,7 +13,7 @@ use super::{
     yes,
 };
 use crate::chat::{self, Chat};
-use crate::session::{self, Session};
+use crate::session::Session;
 use crate::store::Item;
 use crate::view::{self, ConversationView, MessageView, ThreadItem};
 
@@ -159,13 +159,12 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
         }
         None => None,
     };
-    let mentions = view::mentions(&session.core(), &input.text);
-    let content = session::text(&input.text, thread, files, mentions, agent);
-    let item = Item::Content { content };
-    let message = match input.id {
-        Some(own) => session.queue_as(own, &id, item)?,
-        None => session.queue(&id, item)?,
-    };
+    let content = session.content(&input.text, thread.clone(), files, agent);
+    let message = session.say(input.id, &id, content).await?;
+    if !agent {
+        // What was begun there is sent now, whichever page or machine it was begun on.
+        session.set_draft(&id, thread.as_deref(), "")?;
+    }
     for file in &input.files {
         session.core().store.drop_upload(file)?;
     }
@@ -180,12 +179,6 @@ async fn change(
     let session = chat.session()?;
     let target = the_message(&session, message)?;
     let content = content(&session, target.id.clone());
-    if matches!(content, Content::Edit { .. }) && target.person != session.core().me {
-        return Err(ChatError::new(
-            "NOT_ALLOWED",
-            "Only who wrote a message edits it.",
-        ));
-    }
     session.queue(&target.conversation, Item::Content { content })?;
     sent(&session, &target.conversation, &target.id).await
 }
@@ -346,13 +339,16 @@ pub(super) fn register(chat: &Arc<Chat>) {
         Some("Edit a message"),
         "Change the text of a message this person wrote.",
         async |chat: Arc<Chat>, input: EditInput| {
-            change(chat, &input.message, |session, target| Content::Edit {
-                mentions: view::mentions(&session.core(), &input.text),
-                text: input.text.trim_end().to_owned(),
-                target,
-                previews: None,
-            })
-            .await
+            let session = chat.session()?;
+            let target = the_message(&session, &input.message)?;
+            if target.person != session.core().me {
+                return Err(ChatError::new(
+                    "NOT_ALLOWED",
+                    "Only who wrote a message edits it.",
+                ));
+            }
+            session.say_again(&target, &input.text)?;
+            sent(&session, &target.conversation, &target.id).await
         },
     );
     add(

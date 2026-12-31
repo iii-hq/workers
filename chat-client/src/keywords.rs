@@ -25,7 +25,7 @@ fn stands_in(text: &str, word: &str) -> bool {
 
 /// The text with a space where code was: from a run of backticks to the next run as long. One that is not closed is
 /// a mark like any other.
-fn without_code(text: &str) -> String {
+pub(crate) fn without_code(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('`') {

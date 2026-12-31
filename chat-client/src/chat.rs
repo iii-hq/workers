@@ -659,6 +659,12 @@ impl Chat {
                             false
                         });
                     }
+                    let due = session.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = due.send_due().await {
+                            tracing::debug!(%error, "what is due is tried again");
+                        }
+                    });
                     if own <= Instant::now()
                         && let Err(error) = session.personal().send(now_ms()).await
                     {

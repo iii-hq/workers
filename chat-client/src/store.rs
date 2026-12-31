@@ -1077,6 +1077,15 @@ impl Store {
         .map(drop)
     }
 
+    /// Another content for what waits already, in its place.
+    pub fn queue_again(&self, out: &Outgoing) -> Res<()> {
+        self.run(
+            "UPDATE outbox SET item = ?2 WHERE id = ?1",
+            params![out.id, to_json(&out.item)?],
+        )
+        .map(drop)
+    }
+
     pub fn outbox(&self) -> Res<Vec<Outgoing>> {
         self.rows(
             "SELECT id, conversation, item, at, error FROM outbox ORDER BY n",

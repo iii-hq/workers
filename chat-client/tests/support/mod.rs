@@ -21,6 +21,8 @@ pub struct Hub {
     pub folder: TempDir,
     pub service: Service,
     pub lines: Mutex<Vec<Arc<Line>>>,
+    /// How far the server's clock is ahead of the machines', in milliseconds.
+    pub ahead: std::sync::atomic::AtomicI64,
 }
 
 /// One machine's connection to the server.
@@ -47,7 +49,8 @@ impl Remote for Line {
     fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
         Box::pin(async move {
             let service = &self.hub.service;
-            let (answer, pushes) = service.call(&self.caller(), function_id, payload, now_ms())?;
+            let now = now_ms() + self.hub.ahead.load(std::sync::atomic::Ordering::Relaxed);
+            let (answer, pushes) = service.call(&self.caller(), function_id, payload, now)?;
             for push in pushes {
                 for line in self.hub.lines.lock().unwrap().iter() {
                     // As the server's door does.
@@ -110,6 +113,7 @@ impl Hub {
             folder,
             service,
             lines: Mutex::default(),
+            ahead: Default::default(),
         })
     }
 

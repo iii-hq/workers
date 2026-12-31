@@ -47,8 +47,13 @@ struct Read {
     passed: bool,
 }
 
-async fn choices(_: Arc<Chat>, input: ChoicesInput) -> Res<Choices> {
-    let clock = Clock::new(now_ms(), &input.zone, input.hour12)?;
+/// Now as the team's server has it, where there is one.
+fn now(chat: &Chat) -> i64 {
+    chat.session().map_or_else(|_| now_ms(), |s| s.now())
+}
+
+async fn choices(chat: Arc<Chat>, input: ChoicesInput) -> Res<Choices> {
+    let clock = Clock::new(now(&chat), &input.zone, input.hour12)?;
     Ok(Choices {
         choices: clock.choices(input.purpose),
         start: clock.tomorrow(),
@@ -56,8 +61,8 @@ async fn choices(_: Arc<Chat>, input: ChoicesInput) -> Res<Choices> {
     })
 }
 
-async fn read(_: Arc<Chat>, input: ReadInput) -> Res<Read> {
-    let clock = Clock::new(now_ms(), &input.zone, input.hour12)?;
+async fn read(chat: Arc<Chat>, input: ReadInput) -> Res<Read> {
+    let clock = Clock::new(now(&chat), &input.zone, input.hour12)?;
     let moment = clock.read(&input.local)?;
     Ok(Read {
         passed: moment.at <= clock.now,
