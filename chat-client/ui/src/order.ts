@@ -45,6 +45,12 @@ export function withEvent<T extends { messages: readonly Message[]; moreAfter: b
   return messages === talk.messages ? talk : { ...talk, messages }
 }
 
+export const lastSeq = (messages: readonly Message[]) => messages.reduce((most, m) => Math.max(most, m.seq), 0)
+
+/** How many came after `seq` that somebody else said, and that can still be read. */
+export const newSince = (messages: readonly Message[], seq: number) =>
+  messages.filter((m) => m.seq > seq && !m.mine && !m.happened && !m.deleted).length
+
 /** It says something beside its name, or has none beside it: it does not go under the one before. */
 const stands = (m: Message) => m.also || m.me || m.saved || m.pinned !== null || m.reminder !== null
 

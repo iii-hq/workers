@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '../src/api'
-import { follows, merge, withEvent } from '../src/order'
+import { follows, merge, newSince, withEvent } from '../src/order'
 
 const message = (id: string, seq: number, more: Partial<Message> = {}): Message => ({
   id,
@@ -91,4 +91,18 @@ describe('the messages on screen', () => {
     for (const more of alone) expect(follows(message('a', 1, { at }), message('b', 2, { at, ...more }))).toBe(false)
     expect(follows(message('a', 1, { at, me: true }), message('b', 2, { at }))).toBe(false)
   })
+})
+
+it('new below is what others said since, and is still there', () => {
+  const talk = [
+    message('old', 4),
+    message('one', 5),
+    message('gone', 6, { deleted: true }),
+    message('joined', 7, { happened: 'joined' }),
+    message('own', 8, { mine: true }),
+    message('waits', 0, { mine: true }),
+    message('two', 9),
+  ]
+  expect(newSince(talk, 4)).toBe(2)
+  expect(newSince(talk, 9)).toBe(0)
 })

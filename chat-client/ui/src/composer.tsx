@@ -109,9 +109,13 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text decides the height
   useLayoutEffect(() => {
     const element = field.current
-    if (!element) return
+    const box = element?.form
+    if (!element || !box) return
+    // The box keeps its height while the text is measured: else the list over it grows for a moment, and loses its end.
+    box.style.minHeight = `${box.offsetHeight}px`
     element.style.height = 'auto'
     element.style.height = `${element.scrollHeight}px`
+    box.style.minHeight = ''
   }, [text])
 
   const addFiles = (files: readonly File[]) => {
