@@ -10,6 +10,7 @@ test('cn keeps the meta size beside an ink colour', () => {
 
 test('cn lets a caller colour a row that has the text of rows', () => {
   expect(cn('ink-row', 'text-alert')).toBe('text-alert')
+  expect(cn('weight-row', 'font-medium')).toBe('font-medium')
   expect(cn('text-ink', 'ink-selected-foreground')).toBe(
     'ink-selected-foreground',
   )

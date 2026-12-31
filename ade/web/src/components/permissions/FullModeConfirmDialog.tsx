@@ -35,7 +35,7 @@ export function FullModeConfirmContent({
   const target =
     scope === 'default' ? 'every new conversation' : 'this conversation'
   return (
-    <div className={cn('font-sans', className)}>
+    <div data-iii-must-show="approval" className={cn('font-sans', className)}>
       <p className="text-base leading-relaxed text-ink">
         In full mode every function runs in {target} with no prompt, including
         file writes, shell commands and messages.
