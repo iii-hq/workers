@@ -95,11 +95,12 @@ async fn resolve_unboxed(
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
+            let delivered = crate::side_chat::consult::mask::result(&record, delivered);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
                 function_id,
-                content: crate::side_chat::consult::mask::result(&record, &delivered.content),
+                content: delivered.content,
                 details: delivered.details,
                 is_error: delivered.is_error,
                 timestamp: AgentMessage::now_ms(),
@@ -143,6 +144,11 @@ async fn resolve_unboxed(
             if held_by == crate::limits::HOLDER && !req.by_card {
                 return Ok(not_resolved());
             }
+            // approval-gate sends `fs_scope`, empty or not, only with the answer to a
+            // folder request, and its folder watch holds the calls that wait for one.
+            if held_by == crate::hooks::APPROVAL_GATE_ID && req.fs_scope.is_some() {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -161,6 +167,7 @@ async fn resolve_unboxed(
             {
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
@@ -244,6 +251,7 @@ async fn resolve_unboxed(
                     }
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                    let data = crate::side_chat::consult::mask::result(&record, data);
                     let message = AgentMessage::FunctionResult(FunctionResultMessage {
                         role: FunctionResultRoleTag::FunctionResult,
                         function_call_id: req.function_call_id.clone(),
@@ -347,11 +355,12 @@ async fn resolve_unboxed(
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
                     function_id,
-                    content: crate::side_chat::consult::mask::result(&record, &data.content),
+                    content: data.content,
                     details: data.details,
                     is_error: data.is_error,
                     timestamp: AgentMessage::now_ms(),
@@ -535,6 +544,7 @@ async fn resolve_unboxed(
             let file_result = (namespace == implicit
                 && crate::context_items::files::file_function(&function_id).is_some())
             .then(|| (function_id.clone(), data.clone()));
+            let data = crate::side_chat::consult::mask::result(&record, data);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),

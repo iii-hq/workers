@@ -22,7 +22,7 @@ pub struct ZoomInput {
     pub level: Option<u32>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ZoomOutput {
     pub ok: bool,
     /// Level in percent now applied to the document.

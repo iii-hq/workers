@@ -36,12 +36,33 @@
           "$ref": "#/definitions/Asked"
         }
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "moved": {
         "description": "False when back/forward had no entry to move to.",
         "type": "boolean"
       },
       "ok": {
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "url": {
         "description": "URL after the action. `back`/`forward` at the history edge is a no-op with ok=true.",
