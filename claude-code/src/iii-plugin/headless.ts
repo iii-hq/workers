@@ -1,28 +1,30 @@
 /**
  * The `iii` plugin for one headless `claude::run` turn, on this worker's own
- * host: the published plugin checked (and installed, scope local) in the
- * folder the turn runs in, and the environment of the turn's Claude process
- * read now: `III_MCP_URL` (the http worker's address plus `/mcp`) and
- * `III_CLI`. No plugin copy, no `--plugin-dir`: the turn loads the plugin
- * from the folder's local settings (`settingSources: ['local']`).
+ * host, and the environment of the turn's Claude process read now:
+ * `III_MCP_URL` (the http worker's address plus `/mcp`) and `III_CLI`.
+ *
+ * The published plugin is installed for a folder of the worker's own and
+ * loaded by its path, so nothing is installed in, looked up from or read out
+ * of the folder the turn runs in.
  */
 
 import { accessSync, constants } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { IIIClient } from 'iii-sdk';
 import type { Config } from '../config.js';
 import {
   ensurePlugin,
   mcpEnv,
-  type PluginStatus,
+  pluginPath,
   readDefaultProfile,
   resolveWorkerMcp,
 } from './install.js';
 import { localRun } from './local-run.js';
 
 export type HeadlessPlugin = {
-  /** The plugin check; null when the iii context is off (nothing touched). */
-  status: PluginStatus | null;
+  /** The plugin's folder, to load it by; '' when the turn runs without it. */
+  path: string;
   mcp: { url: string; detail: string; available: boolean };
   /** The default profile as text to append; '' without mcp-server or the profile. */
   mode: string;
@@ -53,32 +55,60 @@ function processEnv(): Record<string, string> {
   return env;
 }
 
+/** The worker's own folder for the plugin install, beside Claude Code's files. */
+export function pluginFolder(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), '.claude'), 'iii-claude-code');
+}
+
+type PluginCheck = { path: string; detail: string };
+
+/** Never throws: every turn that waits for it then runs without the plugin. */
+async function checkPlugin(claude: string): Promise<PluginCheck> {
+  try {
+    const own = pluginFolder();
+    const made = await localRun('mkdir', ['-p', own], '/');
+    // Claude Code records the folder resolved.
+    const real = await localRun('pwd', ['-P'], own);
+    const folder = real.exit_code === 0 ? real.stdout.trim() : '';
+    if (!folder) {
+      const why = (made.stderr || real.stderr).trim();
+      return { path: '', detail: `the iii plugin is not loaded: ${own} is not reachable (${why})` };
+    }
+    const status = await ensurePlugin(localRun, claude, folder);
+    if (status.state === 'failed') return { path: '', detail: status.detail };
+    const path = await pluginPath(localRun, claude, folder);
+    if (path) return { path, detail: status.detail };
+    return {
+      path: '',
+      detail: 'the iii plugin is not loaded: `claude plugin list --json` names no path for it',
+    };
+  } catch (err) {
+    return { path: '', detail: `the iii plugin is not loaded: ${String(err)}` };
+  }
+}
+
+/** The check that is running: turns that start meanwhile share its result. */
+let checking: Promise<PluginCheck> | undefined;
+
 export async function headlessPlugin(
   iii: IIIClient,
   cfg: Config,
-  cwd: string,
   withPlugin: boolean,
 ): Promise<HeadlessPlugin> {
   const mcp = await resolveWorkerMcp(iii);
   const env = { ...processEnv(), ...mcpEnv(mcp.url, iiiCli()) };
-  if (!withPlugin) return { status: null, mcp, mode: '', env, detail: '' };
+  if (!withPlugin) return { path: '', mcp, mode: '', env, detail: '' };
 
-  const asked = cwd || process.cwd();
-  const real = await localRun('pwd', ['-P'], asked);
-  const folder = real.exit_code === 0 ? real.stdout.trim() : '';
-  const status: PluginStatus = folder
-    ? await ensurePlugin(localRun, cfg.claude_executable || 'claude', folder)
-    : {
-        state: 'failed',
-        folder: asked,
-        detail: `the iii plugin is not loaded: ${asked} is not reachable (${real.stderr.trim()})`,
-      };
-  const details = [mcp.detail, status.detail];
+  checking ??= checkPlugin(cfg.claude_executable || 'claude').finally(() => {
+    checking = undefined;
+  });
+  const { path, detail } = await checking;
+  const details = [mcp.detail, detail];
   let mode = '';
   if (mcp.available) {
     const profile = await readDefaultProfile(iii);
     mode = profile.text;
     if (!mode) details.push(`the default profile is not appended: ${profile.detail}`);
   }
-  return { status, mcp, mode, env, detail: details.filter(Boolean).join('; ') };
+  return { path, mcp, mode, env, detail: details.filter(Boolean).join('; ') };
 }
