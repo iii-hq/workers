@@ -3361,7 +3361,9 @@ descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
 call metadata, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
-architecture/observer-bindings.md § Whose calls reach a binding). In a conversation
+architecture/observer-bindings.md § Whose calls reach a binding). A condition and an agent's
+validator carry it too, with `"__harness_check": true`: a worker knows whose they are, and no
+observer is told of them. In a conversation
 with limits an observer that stays (`once: false`) is not told of what the conversation
 and its sub-agents did themselves, nor of its own `session::*` events (`own-call`): it
 would notify itself for as long as nobody looks. The
