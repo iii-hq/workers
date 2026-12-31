@@ -1157,3 +1157,15 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* A worker's title and name can be long: they wrap instead of being cut off. */
+[data-iii-ui="computer"] .cp-ui-snap-choices > button {
+  flex-shrink: 1;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}

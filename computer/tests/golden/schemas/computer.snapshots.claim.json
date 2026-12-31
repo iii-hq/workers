@@ -32,6 +32,12 @@
           "app": {
             "type": "string"
           },
+          "claim": {
+            "description": "What `computer::snapshots::read` asks for: this page has it, no other.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "mime": {
             "type": "string"
           },
@@ -55,6 +61,7 @@
         },
         "required": [
           "app",
+          "claim",
           "mime",
           "size",
           "title"

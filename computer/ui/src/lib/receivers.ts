@@ -37,9 +37,11 @@ const words = (value: unknown) =>
         .slice(0, TITLE_LENGTH)
     : ''
 
-/** Who takes one now, by title. None when iii can't say. */
+/** Who takes one now, by title. None when iii can't say, or takes too long: the SnapShot is this page's for a minute. */
 export async function findReceivers(iii: Caller): Promise<Receiver[]> {
-  const listed = await iii.call(LIST_FUNCTION_ID, { include_internal: true }).catch(() => undefined)
+  const listed = await iii
+    .call(LIST_FUNCTION_ID, { include_internal: true }, { timeoutMs: 5_000 })
+    .catch(() => undefined)
   const rows = record(listed)?.functions
   const found: Receiver[] = []
   for (const row of Array.isArray(rows) ? rows.map(record) : []) {

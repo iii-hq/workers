@@ -16,6 +16,8 @@ const MAX_PNG: usize = 3_500_000;
 const JPEG_QUALITY: u8 = 88;
 /// A panel, a tooltip or a sharing sign in front of the window meant.
 const SMALL: (u32, u32) = (200, 150);
+/// Nobody can read a dialog smaller than this: it is an app's hidden helper.
+const HIDDEN: u32 = 40;
 
 /// The known apps that show passwords in plain text.
 const PASSWORD_APPS: &[&str] = &[
@@ -47,18 +49,26 @@ pub struct Seen {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    /// A dialog its app waits for.
+    pub modal: bool,
     /// Its app lets others take pictures of it.
     pub allowed: bool,
 }
 
 /// The one the person looks at, of the windows of the app in front, top first:
-/// the first that isn't small, else the first with a title, else the largest.
+/// a dialog it waits for, however small, else the first that isn't small, else
+/// the first with a title, else the largest.
 /// Also one that isn't `allowed`: never the one behind it.
 pub fn front(windows: &[Seen]) -> Option<usize> {
     let titled = |w: &Seen| !w.title.trim().is_empty();
     windows
         .iter()
-        .position(|w| w.width >= SMALL.0 && w.height >= SMALL.1)
+        .position(|w| w.modal && w.width >= HIDDEN && w.height >= HIDDEN)
+        .or_else(|| {
+            windows
+                .iter()
+                .position(|w| w.width >= SMALL.0 && w.height >= SMALL.1)
+        })
         .or_else(|| windows.iter().position(titled))
         .or_else(|| {
             (0..windows.len())
@@ -134,6 +144,7 @@ mod tests {
             title: title.to_string(),
             width,
             height,
+            modal: false,
             allowed: true,
         }
     }
@@ -160,6 +171,26 @@ mod tests {
             ..seen("Vault", 900, 700)
         };
         assert_eq!(front(&[secret, seen("Settings", 900, 700)]), Some(0));
+    }
+
+    #[test]
+    fn a_small_dialog_is_meant_and_not_the_window_behind_it() {
+        let dialog = |allowed| Seen {
+            modal: true,
+            allowed,
+            ..seen("", 300, 120)
+        };
+        let main = seen("report.md", 1200, 800);
+        // Also one that can't be captured: then none is taken.
+        for allowed in [true, false] {
+            let panel = seen("", 1200, 40);
+            assert_eq!(front(&[panel, dialog(allowed), main.clone()]), Some(1));
+        }
+        let helper = Seen {
+            modal: true,
+            ..seen("", 1, 1)
+        };
+        assert_eq!(front(&[helper, main]), Some(1));
     }
 
     #[test]

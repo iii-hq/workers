@@ -58,6 +58,7 @@ pub fn windows_of(pid: u32) -> Vec<Listed> {
                 title: text(window, "kCGWindowName"),
                 width: bounds.width,
                 height: bounds.height,
+                modal: layer == MODAL,
                 // 0 is kCGWindowSharingNone.
                 allowed: number(window, "kCGWindowSharingState") != Some(0),
             },

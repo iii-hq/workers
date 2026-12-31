@@ -39,15 +39,20 @@ struct Kept {
     id: String,
     shot: Arc<SnapShot>,
     taken: Instant,
-    /// `(used_ms_ago, number)` of each page that asks.
+    /// Of each page that asks: how long ago it was used when one is chosen, and
+    /// its number.
     offers: Vec<(u64, u64)>,
     choose_at: Instant,
-    claimed_until: Option<Instant>,
+    /// The offer of the page that has it, and until when.
+    claimed: Option<(u64, Instant)>,
 }
 
 impl Kept {
-    fn claimed(&self, now: Instant) -> bool {
-        self.claimed_until.is_some_and(|until| now < until)
+    /// The number of the page that has it.
+    fn holder(&self, now: Instant) -> Option<u64> {
+        self.claimed
+            .filter(|(_, until)| now < *until)
+            .map(|(number, _)| number)
     }
 }
 
@@ -83,7 +88,7 @@ impl Shelf {
             taken: now,
             offers: Vec::new(),
             choose_at: now,
-            claimed_until: None,
+            claimed: None,
         });
         let over = inner.kept.len().saturating_sub(MAX_WAITING);
         inner.kept.drain(..over);
@@ -106,27 +111,30 @@ impl Shelf {
         self.lock(now)
             .kept
             .iter()
-            .filter(|k| !k.claimed(now))
+            .filter(|k| k.holder(now).is_none())
             .map(|k| k.id.clone())
             .collect()
     }
 
     /// Ask for one, as a page the person last used `used_ms_ago`. Answers once
     /// the others had time to ask; `None` when another page gets it, or when
-    /// it is gone.
-    pub async fn claim(&self, id: &str, used_ms_ago: u64) -> Option<Arc<SnapShot>> {
+    /// it is gone. The number is what the page reads it with.
+    pub async fn claim(&self, id: &str, used_ms_ago: u64) -> Option<(u64, Arc<SnapShot>)> {
         let (offer, choose_at) = {
             let now = Instant::now();
             let mut inner = self.lock(now);
             inner.number += 1;
-            let offer = (used_ms_ago, inner.number);
+            let number = inner.number;
             let kept = inner.kept.iter_mut().find(|k| k.id == id)?;
-            if kept.claimed(now) {
+            if kept.holder(now).is_some() {
                 return None;
             }
             if kept.offers.is_empty() {
                 kept.choose_at = now + CHOOSING;
             }
+            // They ask one after the other: counted to the same moment.
+            let until_then = kept.choose_at.saturating_duration_since(now).as_millis() as u64;
+            let offer = (used_ms_ago.saturating_add(until_then), number);
             kept.offers.push(offer);
             (offer, kept.choose_at)
         };
@@ -134,24 +142,24 @@ impl Shelf {
         let now = Instant::now();
         let mut inner = self.lock(now);
         let kept = inner.kept.iter_mut().find(|k| k.id == id)?;
-        if kept.claimed(now) || kept.offers.iter().min() != Some(&offer) {
+        if kept.holder(now).is_some() || kept.offers.iter().min() != Some(&offer) {
             return None;
         }
         kept.offers.clear();
-        kept.claimed_until = Some(now + CLAIMED);
-        Some(kept.shot.clone())
+        kept.claimed = Some((offer.1, now + CLAIMED));
+        Some((offer.1, kept.shot.clone()))
     }
 
-    /// For the page that has it: `None` when it is no longer its own. Reading
-    /// keeps it.
-    pub fn read(&self, id: &str) -> Option<Arc<SnapShot>> {
+    /// For the page that has it by this `claim`: `None` when it is no longer its
+    /// own. Reading keeps it.
+    pub fn read(&self, id: &str, claim: u64) -> Option<Arc<SnapShot>> {
         let now = Instant::now();
         let mut inner = self.lock(now);
         let kept = inner.kept.iter_mut().find(|k| k.id == id)?;
-        if !kept.claimed(now) {
+        if kept.holder(now) != Some(claim) {
             return None;
         }
-        kept.claimed_until = Some(now + CLAIMED);
+        kept.claimed = Some((claim, now + CLAIMED));
         Some(kept.shot.clone())
     }
 
@@ -190,13 +198,28 @@ mod tests {
             shelf.claim(&id, u64::MAX),
         );
         assert!(old.is_none() && never.is_none());
-        assert_eq!(last.unwrap().app, "Notes");
+        let (claim, last) = last.unwrap();
+        assert_eq!(last.app, "Notes");
         assert!(shelf.claim(&id, 0).await.is_none(), "it is taken");
         assert!(shelf.waiting().is_empty());
-        assert!(shelf.read(&id).is_some());
+        assert!(shelf.read(&id, claim).is_some());
+        assert!(shelf.read(&id, claim + 1).is_none());
         assert!(shelf.done(&id));
         assert!(!shelf.done(&id));
-        assert!(shelf.read(&id).is_none());
+        assert!(shelf.read(&id, claim).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_page_used_last_gets_it_also_when_it_asks_later() {
+        let shelf = Shelf::default();
+        let id = shelf.add(shot("Notes"));
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // Used since the other one asked, and 300 ms ago by its own clock.
+            shelf.claim(&id, 299).await
+        };
+        let (first, later) = tokio::join!(shelf.claim(&id, 20), later);
+        assert!(first.is_none() && later.is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -211,16 +234,19 @@ mod tests {
     async fn a_page_that_vanished_gives_it_back() {
         let shelf = Shelf::default();
         let id = shelf.add(shot("Notes"));
-        assert!(shelf.read(&id).is_none(), "nobody has it yet");
-        assert!(shelf.claim(&id, 0).await.is_some());
+        assert!(shelf.read(&id, 0).is_none(), "nobody has it yet");
+        let (claim, _) = shelf.claim(&id, 0).await.unwrap();
         tokio::time::advance(CLAIMED - Duration::from_secs(1)).await;
-        assert!(shelf.read(&id).is_some(), "still reading");
+        assert!(shelf.read(&id, claim).is_some(), "still reading");
         tokio::time::advance(CLAIMED - Duration::from_secs(1)).await;
         assert!(shelf.waiting().is_empty());
         tokio::time::advance(Duration::from_secs(2)).await;
-        assert!(shelf.read(&id).is_none());
+        assert!(shelf.read(&id, claim).is_none());
         assert_eq!(shelf.waiting(), vec![id.clone()]);
-        assert!(shelf.claim(&id, 0).await.is_some());
+        // The first page goes on while another one has it.
+        let (other, _) = shelf.claim(&id, 0).await.unwrap();
+        assert!(shelf.read(&id, claim).is_none());
+        assert!(shelf.read(&id, other).is_some());
     }
 
     #[tokio::test(start_paused = true)]

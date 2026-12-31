@@ -75,11 +75,16 @@ pub fn window_text(
             if said.is_empty() || lines.last().is_some_and(|last| last == said) {
                 continue;
             }
-            length += said.chars().count() + 1;
-            if length > MAX_CHARS {
+            let room = MAX_CHARS.saturating_sub(length + 1);
+            let size = said.chars().count();
+            if size > room {
+                // A whole document can be one value.
+                let start: String = said.chars().take(room).collect();
+                lines.extend(Some(start).filter(|start| !start.is_empty()));
                 cut = true;
                 break 'elements;
             }
+            length += size + 1;
             lines.push(said.to_string());
         }
     }
@@ -236,5 +241,16 @@ mod tests {
         let text = read(tree, "Long").unwrap();
         assert!(text.chars().count() <= MAX_CHARS + CUT.len());
         assert!(text.ends_with(CUT));
+    }
+
+    #[test]
+    fn a_document_in_one_piece_is_cut_too() {
+        let tree = FakeTree::new("Notes", 7);
+        let window = window(&tree, "Long", 0);
+        let page = tree.add(window, Role::TextArea, "");
+        tree.edit(page, |el| el.value = Some("ä".repeat(MAX_CHARS + 8_000)));
+        let text = read(tree, "Long").unwrap();
+        let start = text.strip_suffix(&format!("\n{CUT}")).unwrap();
+        assert_eq!(start, "ä".repeat(MAX_CHARS - 1));
     }
 }

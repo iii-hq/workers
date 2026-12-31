@@ -468,8 +468,9 @@ iii.registerFunction(
     parts.push(Buffer.from(data, 'base64'))
     coming.set(id, parts)
     if (offset + parts.at(-1).length < size) return {}
-    await writeFile(`bug-${Date.now()}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`, Buffer.concat(parts))
     coming.delete(id)
+    // Named by its id: one that comes twice is one file.
+    await writeFile(`bug-${id.replace(/[^\w-]/g, '')}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`, Buffer.concat(parts))
     return {}
   },
   { description: 'Take a SnapShot for a bug report', metadata: { snapshot_receiver: { title: 'Bug reports' } } },
@@ -478,16 +479,16 @@ iii.registerFunction(
 
 It is called once for each 512 KiB of the picture, in order, with the same `id`;
 when the person tries again after an error, from `offset` 0. The same `id` is the
-same SnapShot: a second one can only mean that the first answer got lost. `text`
-comes only when the person turned that on. What the function throws is shown to
-them.
+same SnapShot: a second one can only mean that the first answer got lost, so take
+it as the same one. `text` comes only when the person turned that on. What the
+function throws is shown to them.
 
 ### For pages
 
-Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, offset }` and
-`done { id }`. SnapShots need the worker on the Mac itself, and the web console:
-the iii app has no way yet to get a file into its draft. Windows and Linux can't
-take them for now.
+Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, claim, offset }`
+with the `claim` of the answer, and `done { id }`. SnapShots need the worker on
+the Mac itself, and the web console: the iii app has no way yet to get a file
+into its draft. Windows and Linux can't take them for now.
 
 ## Configuration
 

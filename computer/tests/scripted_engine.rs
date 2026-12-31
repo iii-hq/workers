@@ -543,14 +543,14 @@ async fn a_snapshot_is_for_a_page_and_not_for_who_calls_in_an_agents_name() {
         text: Some("Bread".to_string()),
     });
     let mut calls = 0;
-    let mut call = |caller: Value, observer: Option<&str>, function: &str| {
+    let mut call = |caller: Value, observer: Option<&str>, function: &str, claim: &Value| {
         calls += 1;
         let invocation_id = format!("00000000-0000-4000-8000-{calls:012}");
         let mut frame = json!({
             "type": "invokefunction",
             "invocation_id": invocation_id,
             "function_id": function,
-            "data": { "id": id },
+            "data": { "id": id, "claim": claim },
             "caller": caller,
         });
         if let Some(observer) = observer {
@@ -576,7 +576,7 @@ async fn a_snapshot_is_for_a_page_and_not_for_who_calls_in_an_agents_name() {
         (named(""), None, "ask again"),
     ] {
         for function in all {
-            let call = call(caller.clone(), observer, function);
+            let call = call(caller.clone(), observer, function, &json!(1));
             let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
             let error = answer["error"]["message"].as_str().unwrap_or_default();
             assert!(
@@ -586,12 +586,14 @@ async fn a_snapshot_is_for_a_page_and_not_for_who_calls_in_an_agents_name() {
         }
     }
     // It was neither claimed nor forgotten: the person's page still gets it.
+    let mut claim = json!(0);
     for function in all {
-        let call = call(named("browser:4f2c"), None, function);
+        let call = call(named("browser:4f2c"), None, function, &claim);
         let answer = next_matching(&mut captured, |v| v["invocation_id"] == call).await;
         assert!(answer["error"].is_null(), "{function}: {answer}");
         if function == functions::SNAPSHOTS_CLAIM_ID {
             assert_eq!(answer["result"]["snapshot"]["text"], "Bread", "{answer}");
+            claim = answer["result"]["snapshot"]["claim"].clone();
         }
     }
 

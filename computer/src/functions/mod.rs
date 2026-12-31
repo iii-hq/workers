@@ -138,7 +138,7 @@ pub const SNAPSHOTS_CLAIM_DESC: &str = "Ask for a SnapShot, as a console page th
      conversation is refused.";
 pub const SNAPSHOTS_READ_ID: &str = "computer::snapshots::read";
 pub const SNAPSHOTS_READ_DESC: &str = "A part of the picture of a SnapShot the asking page claimed (base64). `not_found` when it is \
-     gone. For the person's own pages; a conversation is refused.";
+     gone, or another page has it. For the person's own pages; a conversation is refused.";
 pub const SNAPSHOTS_DONE_ID: &str = "computer::snapshots::done";
 pub const SNAPSHOTS_DONE_DESC: &str = "The SnapShot is in a draft: forget it here. For the person's own pages; a conversation is \
      refused.";

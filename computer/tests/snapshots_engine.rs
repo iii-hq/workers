@@ -183,7 +183,7 @@ async fn a_page_gets_a_snapshot_and_nobody_who_calls_for_others() {
     for name in ["code-runner", "mcp-server", "queue"] {
         let relay = worker(&engine.url, name).await;
         for function in all {
-            let refused = ask(&relay, function, json!({ "id": id })).await;
+            let refused = ask(&relay, function, json!({ "id": id, "claim": 1 })).await;
             let why = refused.unwrap_err().to_string();
             assert!(why.contains("person's own"), "{name} {function}: {why}");
         }
@@ -213,11 +213,13 @@ async fn a_page_gets_a_snapshot_and_nobody_who_calls_for_others() {
     assert!(why.contains("person's own"), "{why}");
 
     // Nobody took it or put it away: the page gets it.
+    let mut claim = json!(0);
     for function in all {
-        let answer = ask(&page, function, json!({ "id": id })).await;
+        let answer = ask(&page, function, json!({ "id": id, "claim": claim })).await;
         let answer = answer.unwrap_or_else(|why| panic!("{function}: {why}"));
         if function == functions::SNAPSHOTS_CLAIM_ID {
             assert_eq!(answer["snapshot"]["text"], "Bread", "{answer}");
+            claim = answer["snapshot"]["claim"].clone();
         }
     }
     page.shutdown_async().await;

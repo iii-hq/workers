@@ -112,6 +112,8 @@ pub struct ClaimOutput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Claimed {
+    /// What `computer::snapshots::read` asks for: this page has it, no other.
+    pub claim: u64,
     pub app: String,
     /// The window's title. Can be empty.
     pub title: String,
@@ -128,7 +130,8 @@ pub async fn claim(shelf: &Shelf, req: ClaimInput) -> Result<ClaimOutput, Error>
         .claim(&req.id, req.used_ms_ago.unwrap_or(u64::MAX))
         .await;
     Ok(ClaimOutput {
-        snapshot: shot.map(|shot| Claimed {
+        snapshot: shot.map(|(claim, shot)| Claimed {
+            claim,
             app: shot.app.clone(),
             title: shot.title.clone(),
             mime: shot.picture.mime.to_string(),
@@ -141,6 +144,8 @@ pub async fn claim(shelf: &Shelf, req: ClaimInput) -> Result<ClaimOutput, Error>
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadInput {
     pub id: String,
+    /// From the answer of `computer::snapshots::claim`.
+    pub claim: u64,
     /// First byte wanted. Default 0.
     #[serde(default)]
     pub offset: Option<u64>,
@@ -154,7 +159,7 @@ pub struct ReadOutput {
 
 pub fn read(shelf: &Shelf, req: ReadInput) -> Result<ReadOutput, Error> {
     for_people()?;
-    let shot = shelf.read(&req.id).ok_or_else(gone)?;
+    let shot = shelf.read(&req.id, req.claim).ok_or_else(gone)?;
     let bytes = &shot.picture.bytes;
     let size = bytes.len() as u64;
     let from = req.offset.unwrap_or(0).min(size);
@@ -214,16 +219,17 @@ mod tests {
         let bytes: Vec<u8> = (0..MAX_READ + 10).map(|i| i as u8).collect();
         let (shelf, id) = with_one(bytes.clone());
         assert_eq!(waiting(&shelf).unwrap().ids, vec![id.clone()]);
-        let read_from = |offset| {
+        let read_from = |claim, offset| {
             read(
                 &shelf,
                 ReadInput {
                     id: id.clone(),
+                    claim,
                     offset: Some(offset),
                 },
             )
         };
-        assert!(read_from(0).is_err(), "claim it first");
+        assert!(read_from(0, 0).is_err(), "claim it first");
         let claimed = claim(&shelf, asking(&id)).await.unwrap().snapshot.unwrap();
         assert_eq!(
             (claimed.app.as_str(), claimed.size),
@@ -232,7 +238,7 @@ mod tests {
         assert_eq!(claimed.text.as_deref(), Some("Bread"));
         let mut got = Vec::new();
         while (got.len() as u64) < claimed.size {
-            let part = read_from(got.len() as u64).unwrap().data;
+            let part = read_from(claimed.claim, got.len() as u64).unwrap().data;
             got.extend(
                 base64::engine::general_purpose::STANDARD
                     .decode(part)
@@ -240,13 +246,13 @@ mod tests {
             );
         }
         assert_eq!(got, bytes);
-        assert!(read_from(u64::MAX).unwrap().data.is_empty());
+        assert!(read_from(claimed.claim, u64::MAX).unwrap().data.is_empty());
         assert!(
             done(&shelf, DoneInput { id: id.clone() })
                 .unwrap()
                 .forgotten
         );
-        assert!(read_from(0).is_err());
+        assert!(read_from(claimed.claim, 0).is_err());
         let again = claim(&shelf, asking(&id)).await.unwrap();
         assert!(again.snapshot.is_none());
     }
@@ -275,6 +281,7 @@ mod tests {
             assert!(claim(&shelf, asking(&id)).await.is_err());
             let from_start = ReadInput {
                 id: id.clone(),
+                claim: 0,
                 offset: None,
             };
             assert!(read(&shelf, from_start).is_err());

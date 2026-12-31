@@ -149,6 +149,7 @@ async fn both_shift_keys_take_the_front_window_and_nothing_else_does() {
         while (picture.len() as u64) < one.size {
             let next = ReadInput {
                 id: id.clone(),
+                claim: one.claim,
                 offset: Some(picture.len() as u64),
             };
             let part = snapshots::read(&shelf, next).unwrap().data;

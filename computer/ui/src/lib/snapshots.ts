@@ -24,9 +24,17 @@ const NAME_LENGTH = 80
 const SETTLED_MS = 1_500
 /** Another page that got one and vanished has lost it by then (a minute). */
 const RELEASED_MS = 61_000
+/** A `done` that failed comes again this soon: a minute later another page would get it too. */
+const TOLD_MS = 10_000
+/** An answer that takes longer is lost, as when the connection breaks. iii itself waits five minutes. */
+const ANSWER = { timeoutMs: 10_000 }
+/** A part of the picture is up to 1 MiB, and a connection from afar can be slow. */
+const PART = { timeoutMs: 30_000 }
 const ALONE = /^#\/(worker\/|traces)/
 
 export interface Claimed {
+  /** Reads it: this page has it, no other. */
+  claim: number
   app: string
   title: string
   mime: string
@@ -35,7 +43,7 @@ export interface Claimed {
 }
 
 /** `Notes – Shopping`, fit for a file: what the draft shows on the picture. */
-export function snapshotName({ app, title }: Pick<Claimed, 'app' | 'title'>): string {
+export function snapshotName({ app, title }: Pick<Picture, 'app' | 'title'>): string {
   const parts = [app, title]
     .map((part) =>
       part
@@ -64,16 +72,17 @@ export async function claimSnapshot(
   id: string,
   usedMsAgo: number | undefined,
 ): Promise<Picture | null> {
-  const { snapshot } = await iii.call<{ snapshot?: Claimed | null }>(SNAPSHOTS_CLAIM_FUNCTION_ID, {
-    id,
-    ...(usedMsAgo === undefined ? {} : { used_ms_ago: Math.max(0, Math.round(usedMsAgo)) }),
-  })
+  const { snapshot } = await iii.call<{ snapshot?: Claimed | null }>(
+    SNAPSHOTS_CLAIM_FUNCTION_ID,
+    { id, ...(usedMsAgo === undefined ? {} : { used_ms_ago: Math.max(0, Math.round(usedMsAgo)) }) },
+    ANSWER,
+  )
   if (!snapshot) return null
-  const { app, title, mime, text } = snapshot
+  const { claim, app, title, mime, text } = snapshot
   const bytes = new Uint8Array(snapshot.size)
   let got = 0
   while (got < snapshot.size) {
-    const { data } = await iii.call<{ data: string }>(SNAPSHOTS_READ_FUNCTION_ID, { id, offset: got })
+    const { data } = await iii.call<{ data: string }>(SNAPSHOTS_READ_FUNCTION_ID, { id, claim, offset: got }, PART)
     const part = bytesOf(data)
     if (part.length === 0) throw new Error('the SnapShot ended early')
     bytes.set(part.subarray(0, snapshot.size - got), got)
@@ -167,7 +176,9 @@ export function registerSnapshots(host: Host, canAsk = false): () => void {
         end()
       } catch (err) {
         busy = false
-        if (asked.has(leave)) show(`${choice.title} did not say that it has it: ${errorMessage(err)}`)
+        // The script ended meanwhile, and nobody else has it.
+        if (!asked.has(leave)) return void intoTheDraft(picture)
+        show(`${choice.title} did not say that it has it: ${errorMessage(err)}`)
       }
     }
     show(null)
@@ -182,19 +193,19 @@ export function registerSnapshots(host: Host, canAsk = false): () => void {
     try {
       if (!placed.has(id)) {
         const picture = await claimSnapshot(host.iii, id, use.msAgo())
-        if (!picture || ended) return askAgain(RELEASED_MS)
+        if (!picture || ended) return askAgain(id, RELEASED_MS)
         const receivers = canAsk ? await findReceivers(host.iii) : []
         // The next script gets it.
         if (ended) return
         if (receivers.length > 0) askWhere(id, picture, receivers)
-        else if (!intoTheDraft(picture)) return askAgain(RELEASED_MS)
+        else if (!intoTheDraft(picture)) return askAgain(id, RELEASED_MS)
         placed.add(id)
       }
-      await host.iii.call(SNAPSHOTS_DONE_FUNCTION_ID, { id })
+      await host.iii.call(SNAPSHOTS_DONE_FUNCTION_ID, { id }, ANSWER)
       placed.delete(id)
     } catch (err) {
       console.warn('[computer-ui] a SnapShot did not arrive', err)
-      askAgain(RELEASED_MS)
+      askAgain(id, placed.has(id) ? TOLD_MS : RELEASED_MS)
     } finally {
       taking.delete(id)
     }
@@ -204,22 +215,23 @@ export function registerSnapshots(host: Host, canAsk = false): () => void {
     // The worker lists none of these while it waits for their `done`.
     for (const id of [...placed]) await take(id)
     try {
-      const { ids } = await host.iii.call<{ ids: string[] }>(SNAPSHOTS_WAITING_FUNCTION_ID, {})
+      const { ids } = await host.iii.call<{ ids: string[] }>(SNAPSHOTS_WAITING_FUNCTION_ID, {}, ANSWER)
       for (const id of ids) await take(id)
     } catch {
       // An older worker has none.
     }
   }
 
-  // One each: an earlier reason to ask stands beside a later one.
-  const timers = new Set<ReturnType<typeof setTimeout>>()
-  function askAgain(ms: number) {
+  // One for each reason, so that many waiting ones don't add up.
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  function askAgain(why: string, ms: number) {
     if (ended) return
+    clearTimeout(timers.get(why))
     const timer = setTimeout(() => {
-      timers.delete(timer)
+      timers.delete(why)
       void takeWaiting()
     }, ms)
-    timers.add(timer)
+    timers.set(why, timer)
   }
 
   const onUse = () => use.now()
@@ -242,9 +254,9 @@ export function registerSnapshots(host: Host, canAsk = false): () => void {
       // Fires at once with the state as it is, then on each change.
       host.iii.addConnectionStateListener((state) => {
         if (state !== 'connected') return
-        askAgain(SETTLED_MS)
+        askAgain('settled', SETTLED_MS)
         // By then the worker is back too, and has what a page before lost.
-        askAgain(RELEASED_MS)
+        askAgain('released', RELEASED_MS)
       }),
     )
   } catch (err) {
@@ -254,7 +266,7 @@ export function registerSnapshots(host: Host, canAsk = false): () => void {
   return () => {
     ended = true
     for (const leave of [...asked]) leave()
-    for (const timer of timers) clearTimeout(timer)
+    for (const timer of timers.values()) clearTimeout(timer)
     window.removeEventListener('focus', onFocus)
     window.removeEventListener('pointerdown', onUse, { capture: true })
     window.removeEventListener('keydown', onUse, { capture: true })

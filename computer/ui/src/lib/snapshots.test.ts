@@ -1,5 +1,6 @@
 // Run: node --test src/lib/snapshots.test.ts (Node >= 23.6 strips types).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import type { Host } from '@iii-dev/console-ui'
 import { type Choice, openQuestions } from './question.ts'
@@ -25,10 +26,14 @@ interface Behaviour {
   text?: string | null
   broken?: boolean
   deaf?: boolean
+  /** Functions whose answer never comes: iii gives up after what the page asked for, or five minutes. */
+  lost?: string[]
   /** Other workers' functions, as iii lists them. */
   functions?: Array<Record<string, unknown>>
   /** Why the receiver takes nothing. */
   refused?: string
+  /** What the receiver's answer waits for. */
+  slow?: Promise<void>
 }
 const BUGS = {
   function_id: 'bugs::snapshot',
@@ -37,22 +42,34 @@ const BUGS = {
   metadata: { snapshot_receiver: { title: 'Bug reports' } },
 }
 function fakeWorker(options: Behaviour = {}) {
-  const calls: Array<{ fn: string; input: Record<string, unknown> }> = []
-  const call = async (fn: string, input: Record<string, unknown> = {}) => {
-    calls.push({ fn, input })
+  const calls: Array<{ fn: string; input: Record<string, unknown>; timeoutMs?: number }> = []
+  const call = async (fn: string, input: Record<string, unknown> = {}, how?: { timeoutMs?: number }) => {
+    calls.push({ fn, input, timeoutMs: how?.timeoutMs })
+    if (options.lost?.includes(fn)) {
+      await new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), how?.timeoutMs ?? 300_000))
+    }
     if (fn === SNAPSHOTS_WAITING_FUNCTION_ID) return { ids: options.waiting ?? [] }
     if (fn === SNAPSHOTS_CLAIM_FUNCTION_ID) {
       if (options.mine === false) return { snapshot: null }
       return {
-        snapshot: { app: 'Notes', title: 'Shopping', mime: 'image/png', size: 10, text: options.text ?? null },
+        snapshot: {
+          claim: 7,
+          app: 'Notes',
+          title: 'Shopping',
+          mime: 'image/png',
+          size: 10,
+          text: options.text ?? null,
+        },
       }
     }
     if (fn === SNAPSHOTS_READ_FUNCTION_ID) {
+      assert.equal(input.claim, 7)
       const at = input.offset as number
       return { data: options.broken ? '' : Buffer.from(PICTURE.slice(at, at + 4)).toString('base64') }
     }
     if (fn === 'engine::functions::list') return { functions: options.functions ?? [] }
     if (fn === BUGS.function_id) {
+      await options.slow
       // As the engine hands over what a worker threw: no Error.
       if (options.refused) throw { code: 'invocation_failed', message: options.refused }
       return {}
@@ -92,6 +109,11 @@ describe('claiming one', () => {
     assert.deepEqual(
       worker.calls.slice(1).map((c) => c.input.offset),
       [0, 4, 8],
+    )
+    // A large part over a slow connection takes longer than any other answer.
+    assert.deepEqual(
+      worker.calls.map((c) => c.timeoutMs),
+      [10_000, 30_000, 30_000, 30_000],
     )
   })
 
@@ -219,6 +241,41 @@ describe('a console page', () => {
     await settled(61_000)
     assert.equal(drafts.length, 1)
     assert.deepEqual(worker.options.waiting, [])
+  })
+
+  it('says so again before the worker offers it to another page, and once for each', async () => {
+    const worker = fakeWorker({ deaf: true })
+    const { drafts, hear } = open(worker)
+    await settled(1_500)
+    hear({ id: 's1' })
+    hear({ id: 's2' })
+    await settled()
+    worker.calls.length = 0
+    for (let s = 0; s < 50; s += 10) await settled(10_000)
+    const told = worker.names().filter((name) => name === SNAPSHOTS_DONE_FUNCTION_ID).length
+    assert.ok(told >= 10 && told <= 20, `${told}`)
+    worker.options.deaf = false
+    await settled(9_000)
+    await settled(1_000)
+    worker.calls.length = 0
+    await settled(10_000)
+    assert.ok(!worker.names().includes(SNAPSHOTS_DONE_FUNCTION_ID), 'it knows now')
+    assert.equal(drafts.length, 2)
+  })
+
+  it('says so again in time when the answer is lost, and gives up on a list that never comes', async () => {
+    const worker = fakeWorker({ lost: [SNAPSHOTS_DONE_FUNCTION_ID, 'engine::functions::list'] })
+    const { drafts, hear } = open(worker, 'composed', true)
+    await settled(1_500)
+    hear({ id: 's1' })
+    await settled()
+    await settled(5_000)
+    assert.equal(drafts.length, 1)
+    worker.calls.length = 0
+    // The worker offers it to others a minute after it was read.
+    for (let s = 5; s < 55; s += 10) await settled(10_000)
+    assert.ok(worker.names().filter((name) => name === SNAPSHOTS_DONE_FUNCTION_ID).length >= 2)
+    assert.equal(drafts.length, 1)
   })
 
   it('still says so after a reconnect, when the worker lists it no more', async () => {
@@ -394,6 +451,29 @@ describe('a console page', () => {
     assert.equal(drafts.length, 1)
   })
 
+  it('puts one into the draft that a worker refuses after the script ended', async () => {
+    for (const [refused, files] of [
+      ['the disk is full', 1],
+      [undefined, 0],
+    ] as const) {
+      let answer = () => {}
+      const slow = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      const worker = fakeWorker({ functions: [BUGS], refused, slow })
+      const { drafts, hear, end } = open(worker, 'composed', true)
+      hear({ id: 's1' })
+      await settled()
+      await chosen(question().receivers[0])
+      end()
+      assert.equal(drafts.length, 0, 'the worker may still take it')
+      answer()
+      await settled()
+      assert.equal(drafts.length, files)
+      assert.equal(openQuestions().length, 0)
+    }
+  })
+
   it('leaves it to the next script when this one ends while it looks who takes one', async () => {
     const worker = fakeWorker({ functions: [BUGS] })
     let ending = () => {}
@@ -412,6 +492,26 @@ describe('a console page', () => {
 })
 
 describe('who takes one', () => {
+  it('writes one file, also when it comes twice: the README’s worker', async () => {
+    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8')
+    const code = readme.match(/```js\n([^`]*'bugs::snapshot'[\s\S]*?)```/)?.[1] ?? ''
+    const files = new Map<string, Buffer>()
+    let take: (input: unknown) => Promise<unknown> = async () => assert.fail('nothing registered')
+    const iii = {
+      registerFunction: (_: string, run: typeof take) => {
+        take = run
+      },
+    }
+    new Function('iii', 'writeFile', code)(iii, async (name: string, data: Buffer) => void files.set(name, data))
+    const bytes = Uint8Array.from({ length: 600_000 }, (_, i) => i % 251)
+    const picture = { app: 'Notes', title: '', mime: 'image/png', bytes, text: null }
+    const receiver = { functionId: BUGS.function_id, title: 'Bug reports', worker: 'bugs' }
+    const worker = { call: (_: string, input: unknown) => take(input) } as unknown as Host['iii']
+    for (const id of ['s1', 's1', '../s2']) await sendTo(worker, receiver, id, picture)
+    assert.deepEqual([...files.keys()], ['bug-s1.png', 'bug-s2.png'])
+    assert.ok(files.get('bug-s1.png')?.equals(Buffer.from(bytes)))
+  })
+
   it('is whoever says so with a title', async () => {
     const named = (function_id: string, title: unknown) => ({
       ...BUGS,
