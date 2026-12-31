@@ -1,7 +1,7 @@
 /**
- * The faces of the people, and the digits of a count, as pictures. The app's own faces have six quiet colours; here a
- * person is full in the colour they have everywhere, with black letters. The pictures are PNGs of a few hundred bytes,
- * made here and once for each: nothing of them is asked of anybody.
+ * The faces of the people, the digits of a count, and what there is to choose in a question, as pictures. The app's own
+ * faces have six quiet colours; here a person is full in the colour they have everywhere, with black letters. The
+ * pictures are PNGs of a few hundred bytes, made here and once for each: nothing of them is asked of anybody.
  */
 import { createSignal } from '@iii-dev/native-ui'
 import { HUES, hueOf } from '../../ui/src/hue'
@@ -109,12 +109,16 @@ function png(height: number, colours: readonly (readonly number[])[], points?: (
 /** Parts of a point's height that are looked at. */
 const FINE = 4
 
-/** The words in the middle, `size` points tall as type is measured: for each point how much of it they cover, 0 to 3. */
+/**
+ * The words in the middle, `size` points tall as type is measured, or as wide as the picture where that is less: for
+ * each point how much of it they cover, 0 to 3.
+ */
 function written(words: string, size: number): Uint8Array | null {
   const all = letters(words)
   if (!all) return null
-  const step = (size * 0.7275) / CAPITAL
-  let from = (SIDE - all.reduce((sum, l) => sum + l.width, 0) * step) / 2
+  const width = all.reduce((sum, l) => sum + l.width, 0)
+  const step = Math.min((size * 0.7275) / CAPITAL, SIDE / width)
+  let from = (SIDE - width * step) / 2
   const foot = (SIDE + CAPITAL * step) / 2
   const cuts: number[][] = Array.from({ length: SIDE * FINE }, () => [])
   for (const { width, lines } of all) {
@@ -168,7 +172,8 @@ function mayDraw(): boolean {
 /** Goes up when the team has its colours: what was drawn before that is drawn again. */
 export const [painted, setPainted] = createSignal(0)
 
-const colourOf = (name: string) => [1, 3, 5].map((i) => Number.parseInt(HUES[hueOf(name)].slice(i, i + 2), 16))
+const parts = (colour: string) => [1, 3, 5].map((i) => Number.parseInt(colour.slice(i, i + 2), 16))
+const colourOf = (name: string) => parts(HUES[hueOf(name)])
 const between = (a: readonly number[], b: readonly number[], part: number) =>
   a.map((from, i) => Math.round(from + (b[i] - from) * part))
 
@@ -215,13 +220,57 @@ export function pairOf(first: string, second?: string): string | null {
   })
 }
 
-/** The digits of a count in black, for a round of 20. */
-export const digitsOf = (count: number): string | null =>
-  once(`${count}`, () => {
-    const cover = written(count > 99 ? '99+' : String(count), ((count > 99 ? 9 : 11) / 20) * SIDE) as Uint8Array
-    return png(
-      SIDE,
-      [0, 85, 170, 255].map((part) => [...BLACK, part]),
-      (x, y) => cover[y * SIDE + x],
+const black = (words: string, size: number): string | null =>
+  once(`${words} ${size}`, () => {
+    const cover = written(words, size)
+    return (
+      cover &&
+      png(
+        SIDE,
+        [0, 85, 170, 255].map((part) => [...BLACK, part]),
+        (x, y) => cover[y * SIDE + x],
+      )
     )
   })
+
+/** The digits of a count in black, for a round of 20. */
+export const digitsOf = (count: number): string | null =>
+  count > 99 ? black('99+', 0.45 * SIDE) : black(String(count), 0.55 * SIDE)
+
+/* what somebody can choose: a colour, the number of it, and who chose it */
+
+/** Nothing but a colour, to lay under something. */
+export const groundOf = (colour: string): string => once(colour, () => png(4, [parts(colour)])) as string
+
+/** The number that stands large on a choice, across all of its picture. */
+export const figureOn = (words: string): string | null => black(words, SIDE)
+
+/** How tall those who chose stand, one beside the other. */
+const TALLEST = 36
+const STEMS = [20, 12, 16]
+/** So many of them are drawn. */
+const CREW = 3
+/** A small figure for each who chose, a head with two eyes on a stem: 48 wide, the last one at its end. */
+export const crewOf = (many: number): string | null => {
+  const some = Math.min(many, CREW)
+  if (some === 0) return null
+  return once(`crew ${some}`, () =>
+    png(TALLEST * 2, [[0, 0, 0, 0], BLACK], (x, y) => {
+      const [left, up] = [x / 2 - (48 - some * 17 + 5), TALLEST - y / 2]
+      const [who, across] = [Math.floor(left / 17), left % 17]
+      const over = up - STEMS[who]
+      if (left < 0 || across >= 12 || !(over > 3 ? over <= 15 : over <= 0)) return 0
+      const isEye = over > 7 && over <= 11 && [3, 7].some((eye) => across >= eye && across < eye + 2)
+      return isEye ? 0 : 1
+    }),
+  )
+}
+
+/** What takes a choice away. */
+export const crossOf = (): string =>
+  once('cross', () =>
+    png(SIDE, [[0, 0, 0, 0], BLACK], (x, y) => {
+      const [a, b] = [Math.abs(x - y), Math.abs(x + y - SIDE + 1)]
+      return Math.min(a, b) < 4 && Math.max(a, b) < SIDE * 0.32 ? 1 : 0
+    }),
+  ) as string
