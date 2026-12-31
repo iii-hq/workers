@@ -102,6 +102,38 @@ describe('the list', () => {
     expect(did('conversation::read')).toEqual([])
   })
 
+  test('of another team nothing stays, also while the lists of the next one do not come', async () => {
+    const w = world()
+    const { host, say } = await open(w)
+    expect(host.keys('conversations')).toContain('dm')
+    w.failing['conversation::list'] = 'not now'
+    w.status = { ...w.status, team: { id: 'team:2', name: 'ana', host: 'other' } }
+    await say({ type: 'status', status: w.status })
+    expect(host.keys('conversations')).toEqual([])
+    w.failing = {}
+    w.conversations = [{ ...w.conversations[0], id: 'theirs' }]
+    await say({ type: 'lists' })
+    expect(host.keys('conversations')).toEqual(['section Channels', 'theirs'])
+  })
+
+  test('a worker that starts again takes nobody away from what they read', async () => {
+    const w = world()
+    const { host } = await open(w)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    const { status } = w
+    w.status = { ...status, stage: 'starting', team: null }
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(host.keys('messages')).toContain('b')
+    w.status = status
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(host.keys('messages')).toContain('b')
+  })
+
   test('when the worker does not answer, it says so and asks again', async () => {
     const w = world()
     w.failing.status = 'no such function'
@@ -480,5 +512,166 @@ describe('new conversations, search and people', () => {
     const { host } = await open(w)
     expect(host.find('offline')).toBeTruthy()
     expect(host.keys('conversations')).toContain('general')
+  })
+})
+
+describe('coming in without an invite', () => {
+  const team = { id: 'box:1', address: 'wss://box:1', computer: 'team-box', host: 'clara', name: null }
+  const outside = () => {
+    const w = world()
+    w.status = { ...w.status, stage: 'no_team', team: null, me: null }
+    return w
+  }
+
+  test('the teams of the account are there, and one is joined with a tap', async () => {
+    const w = outside()
+    w.found = { teams: [team], opened: 0, sign_in: false }
+    const { host, did } = await open(w)
+    expect(host.findAll('invite')).toHaveLength(0)
+    await host.press('join-box:1')
+    await host.tick(20)
+    expect(did('team::join')).toEqual([{ invite: 'wss://box:1' }])
+    expect(host.find('start')).toBeTruthy()
+  })
+
+  test('who is on the team from another machine goes straight to the chat', async () => {
+    const w = outside()
+    const { host, say } = await open(w)
+    expect(host.find('no-team-found')).toBeTruthy()
+    w.found = { teams: [], opened: 1, sign_in: false }
+    await host.press('look-again')
+    w.status = { ...world().status, stage: 'new_machine', pairing_code: 'AB12-CD34', locked: 2 }
+    await say({ type: 'status', status: w.status })
+    expect(host.keys('conversations')).toContain('general')
+  })
+
+  test('without a sign-in it says where, and looks again when the person comes back', async () => {
+    const w = outside()
+    w.found = { teams: [], opened: 0, sign_in: true }
+    const { host } = await open(w)
+    expect(host.find('sign-in')).toBeTruthy()
+    w.found = { teams: [team], opened: 0, sign_in: false }
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    await host.tick(20)
+    expect(host.find('join-box:1')).toBeTruthy()
+    expect(host.findAll('sign-in')).toHaveLength(0)
+  })
+
+  test('a look that fails is not told as no team', async () => {
+    const w = outside()
+    w.failing['team::find'] = 'iii cloud took too long to answer.'
+    const { host } = await open(w)
+    expect(host.prop('no-team-found', 'text')).toContain('could not be looked up')
+    expect(host.find('look-again')).toBeTruthy()
+    expect(host.find('invite')).toBeTruthy()
+  })
+
+  test('a look that fails after signing in does not ask to sign in again', async () => {
+    const w = outside()
+    w.found = { teams: [], opened: 0, sign_in: true }
+    const { host } = await open(w)
+    expect(host.find('sign-in')).toBeTruthy()
+    w.failing['team::find'] = 'iii cloud took too long to answer.'
+    await host.press('look-again')
+    await host.tick(20)
+    expect(host.findAll('sign-in')).toHaveLength(0)
+    expect(host.prop('no-team-found', 'text')).toContain('could not be looked up')
+  })
+
+  test('an invite can be pasted all the same', async () => {
+    const w = outside()
+    w.found = { teams: [team], opened: 0, sign_in: false }
+    const { host, did } = await open(w)
+    await host.press('have-invite')
+    await host.type('invite', 'wss://box:1#idi_x')
+    await host.press('join-team')
+    await host.tick(20)
+    expect(did('team::join')).toEqual([{ invite: 'wss://box:1#idi_x' }])
+  })
+
+  test('a person hands the way in to others', async () => {
+    const w = world()
+    const { host } = await open(w, { actionMenu: pick('Invite people', 'Invite people') })
+    await host.press('new')
+    await host.tick(20)
+    expect(host.shared[0]).toMatchObject({ title: 'Team chat' })
+    expect((host.shared[0] as { text: string }).text).toContain(w.link)
+    w.link = null
+    await host.press('new')
+    await host.tick(20)
+    expect(host.shared).toHaveLength(1)
+    expect(host.toasts.at(-1)?.text).toContain('invites only')
+  })
+})
+
+describe('a machine that waits to be let in', () => {
+  const waits = () => {
+    const w = world()
+    w.status = { ...w.status, stage: 'new_machine', pairing_code: 'AB12-CD34', locked: 2 }
+    w.conversations = [{ ...w.conversations[0], blocked: 'Let this machine in to write here.' }]
+    return w
+  }
+
+  test('shows the open channels, the code, and what waits', async () => {
+    const { host } = await open(waits())
+    expect(host.keys('conversations')).toEqual(['section Channels', 'general', 'section Not open here yet', 'locked'])
+    expect(host.items('conversations')[3]).toMatchObject({ title: '2 private conversations' })
+    expect(host.prop('outside', 'headline')).toContain('AB12-CD34')
+    expect(host.prop('new', 'visible')).toBe(false)
+    expect(host.prop('machines', 'visible')).toBe(false)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    expect(host.keys('messages')).toContain('b')
+    expect(host.find('read-only')).toBeTruthy()
+    expect(host.findAll('not-in')).toHaveLength(0)
+    expect(host.findAll('message')).toHaveLength(0)
+  })
+
+  test('offers nothing that only a machine that is in can do', async () => {
+    const w = waits()
+    w.machines = w.machines.map((m) => ({ ...m, new: true }))
+    const offered: string[][] = []
+    const actionMenu = (menu: { actions: { label: string }[] }) => {
+      offered.push(menu.actions.map((a) => a.label))
+      return null
+    }
+    const { host, did } = await open(w, { actionMenu })
+    expect(host.findAll('came-in')).toHaveLength(0)
+    await host.itemPress('conversations', 'general')
+    await host.tick(20)
+    for (const key of ['b', 'c']) await host.itemPress('messages', key, { type: 'IconButton' })
+    await host.tick(20)
+    expect(offered).toHaveLength(2)
+    for (const label of ['React', 'Edit', 'Delete']) expect(offered.flat()).not.toContain(label)
+    expect(offered.flat()).toContain('Copy text')
+    expect(did('message::react')).toHaveLength(0)
+  })
+
+  test('can leave, when it is not theirs', async () => {
+    const { host, did } = await open(waits())
+    await host.press('let-in')
+    await host.tick(20)
+    await host.press('leave-team')
+    await host.tick(20)
+    expect(did('team::leave')).toHaveLength(1)
+  })
+
+  test('is let in from there with the recovery code, and the page goes when it is', async () => {
+    const w = waits()
+    const { host, say, did } = await open(w)
+    await host.itemPress('conversations', 'locked')
+    await host.tick(20)
+    await host.type('recovery', 'abcd')
+    await host.press('recover')
+    await host.tick(20)
+    expect(did('setup::recover')).toEqual([{ recovery_code: 'abcd' }])
+    w.status = { ...w.status, stage: 'ready', pairing_code: null, locked: null }
+    w.conversations = world().conversations
+    await say({ type: 'status', status: w.status })
+    expect(host.findAll('let-in-page')).toHaveLength(0)
+    expect(host.keys('conversations')).toContain('dm')
+    expect(host.keys('conversations')).not.toContain('locked')
+    expect(host.findAll('outside')).toHaveLength(0)
   })
 })

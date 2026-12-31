@@ -48,6 +48,16 @@ struct Seat {
     heard: Instant,
 }
 
+impl Seat {
+    fn caller(&self) -> Caller {
+        Caller {
+            name: self.name.clone(),
+            machine: self.machine.clone(),
+            door: self.member_machine.clone(),
+        }
+    }
+}
+
 pub struct Door {
     iii: Arc<IIIClient>,
     service: Arc<Service>,
@@ -236,16 +246,15 @@ impl Door {
                 })
             })
             .transpose()?;
-        self.seats().insert(
-            connection,
-            Seat {
-                name: verified.name.clone(),
-                member_machine: verified.machine,
-                machine: machine.clone(),
-                sink,
-                heard: Instant::now(),
-            },
-        );
+        let seat = Seat {
+            name: verified.name.clone(),
+            member_machine: verified.machine,
+            machine: machine.clone(),
+            sink,
+            heard: Instant::now(),
+        };
+        self.service.came_in(&seat.caller())?;
+        self.seats().insert(connection, seat);
         Ok(Welcome {
             name: verified.name,
             protocol: PROTOCOL,
@@ -262,11 +271,7 @@ impl Door {
         let caller = self
             .seats()
             .get(&connection)
-            .map(|seat| Caller {
-                name: seat.name.clone(),
-                machine: seat.machine.clone(),
-                door: seat.member_machine.clone(),
-            })
+            .map(Seat::caller)
             .ok_or_else(|| ChatError::new(HELLO_FIRST, "Say hello first."))?;
         let service = self.service.clone();
         let (answer, pushes) = tokio::task::spawn_blocking(move || {
@@ -287,13 +292,14 @@ impl Door {
                 .seats()
                 .values()
                 .filter(|seat| push.to.contains(&seat.name))
-                // A machine that is not in the chat hears only that something changed.
+                // A machine that is not in the chat hears that something changed, and what everybody reads.
                 .filter(|seat| {
                     matches!(push.event, api::Event::State { .. })
                         || seat
                             .machine
                             .as_ref()
                             .is_some_and(|m| self.service.machine_key(&seat.name, m).is_some())
+                        || (push.open && self.service.hears_open(&seat.caller()))
                 })
                 .map(|seat| seat.sink.clone())
                 .collect();

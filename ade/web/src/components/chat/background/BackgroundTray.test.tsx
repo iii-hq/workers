@@ -7,6 +7,7 @@ import { BackgroundCallAttachment } from './BackgroundCallAttachment'
 import { BackgroundList, BackgroundTray } from './BackgroundTray'
 import type { BackgroundItem, MonitorEvent } from './background-items'
 import { BackgroundStore, BackgroundStoreContext } from './background-store'
+import { MonitorCard } from './MonitorCard'
 
 const T0 = 1_765_357_200_000
 const NOW = T0 + 252_000
@@ -232,6 +233,45 @@ describe('BackgroundList', () => {
     expect(status('b3')?.textContent).toBe('Exited 0 · 15 s')
     expect(status('b3')?.className ?? '').not.toContain('text-alert')
     expect(status('b4')?.className ?? '').not.toContain('text-alert')
+  })
+
+  it('shows no credential of a command, in the list or on a live monitor card', async () => {
+    const command = 'curl -u me:hunter2 x.dev'
+    const bare = { command, description: undefined }
+    await act(() =>
+      root.render(
+        <>
+          <BackgroundList
+            items={[item({ command }), item({ id: 'b2', n: 2, ...bare })]}
+            now={NOW}
+            onOpen={vi.fn()}
+            onStop={vi.fn()}
+            stopError={none}
+          />
+          {[monitor, { ...monitor, id: 'm2' }].map((shown, i) => (
+            <MonitorCard
+              key={shown.id}
+              item={{ ...shown, ...(i === 0 ? { command } : bare) }}
+              events={[]}
+              now={NOW}
+              onOpen={vi.fn()}
+              onStop={vi.fn()}
+            />
+          ))}
+        </>,
+      ),
+    )
+    const masked = 'curl -u me:••• x.dev'
+    const text = (selector: string) =>
+      container.querySelector(selector)?.textContent
+    expect(text('[data-background-row="b1"]')).toContain(`${masked} · 4:12`)
+    expect(text('[data-background-row="b2"]')).toContain(`${masked} · 4:12`)
+    expect(text('[data-monitor-card="m1"] [data-monitor-meta]')).toBe(
+      `7 events · 4:12 · ${masked}`,
+    )
+    expect(text('[data-monitor-card="m2"]')).toContain(`Monitoring · ${masked}`)
+    // Nor in a title or a label.
+    expect(container.innerHTML).not.toContain('hunter2')
   })
 
   it('Stop asks; a stopping row says "Stopping" on a busy button that ignores clicks; a refused one says why', async () => {
