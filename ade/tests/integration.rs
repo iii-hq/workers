@@ -1007,9 +1007,13 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
         let answer = configuration(client, "set", theme(wrong)).await;
         assert!(answer.is_err(), "{wrong} was stored");
     }
-    configuration(client, "set", json!({ "id": "console-colors-dark", "value": null }))
-        .await
-        .expect("take the theme back");
+    configuration(
+        client,
+        "set",
+        json!({ "id": "console-colors-dark", "value": null }),
+    )
+    .await
+    .expect("take the theme back");
 }
 
 /// iii decision 52 against the engine: the call the console makes for one
