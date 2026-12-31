@@ -1,6 +1,7 @@
 //! `harness::hook::report`: the worker of another harness says what its agent
-//! is about to do, and the harness asks iii's hooks. The worker names the
-//! moment; which hook point that is stays the harness's business.
+//! is about to do, and the harness asks iii's hooks; or what it has done, and
+//! the harness tells them. The worker names the moment; which hook point that is
+//! stays the harness's business.
 
 use std::time::{Duration, Instant};
 
@@ -13,22 +14,36 @@ use super::harnesses::DESCRIBE_SUFFIX;
 use crate::ask_store::{RelayCaller, is_registrant};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::hooks::HookPoint;
 use crate::hooks::foreign::{CHAIN_TIMEOUT, ForeignCall};
 
 pub const ID: &str = "harness::hook::report";
 pub const DESC: &str = "Internal: the worker that runs another harness asks iii's hooks about a call its \
 agent is about to make, before it runs, and says with `wait_ms` how long it can wait. Answers \
 { observed, must_answer, decision?, reason? }: `decision: \"deny\"` refuses the call and `reason` says \
-why. No answer approves a call, and a hook that wants it changed or held refuses it. `must_answer`: \
+why. No answer approves a call, and a hook that wants it changed or held refuses it. With `moment: \
+\"call_ended\"` and the call's `result` it tells them of a call that ended, while the turn's `reports` \
+name that moment: it answers at once, and nothing a hook says counts. `must_answer`: \
 an observer of this chat refuses when it fails, so a worker that cannot reach this function refuses \
 too. The caller is checked by connection, as for harness::ask::relay.";
 
-/// What an agent is about to do, in its worker's words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+/// What an agent is about to do or has done, in its worker's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Moment {
     /// A call is about to run, and waits for the answer.
     CallStarting,
+    /// A call ended, well or not, and the agent goes on.
+    CallEnded,
+}
+
+/// What a call that ended came to, as the chat's transcript has it.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReportedResult {
+    #[serde(default)]
+    pub content: Vec<Value>,
+    #[serde(default)]
+    pub is_error: bool,
 }
 
 /// The call, named as the chat's transcript names it.
@@ -57,6 +72,9 @@ pub struct HookReportRequest {
     pub session_id: String,
     pub moment: Moment,
     pub call: ReportedCall,
+    /// Of a call that ended.
+    #[serde(default)]
+    pub result: Option<ReportedResult>,
     #[serde(default)]
     pub subagent: Option<ReportedSubagent>,
     /// How long the worker can wait for the answer; at most, and by default,
@@ -104,12 +122,15 @@ pub async fn handle(
         ));
     };
     // Before the engine is asked who calls: every tool call comes by here.
-    let bindings = deps.hooks.foreign_bindings(&record.harness, session_id);
+    let point = match request.moment {
+        Moment::CallStarting => HookPoint::PreCall,
+        Moment::CallEnded => HookPoint::PostCall,
+    };
+    let bindings = (deps.hooks).foreign_bindings(point, &record.harness, session_id);
     if bindings.is_empty() {
         return Ok(HookReportResponse::default());
     }
     check_caller(deps, &record, &caller).await?;
-    let must_answer = bindings.iter().any(|binding| binding.fail_closed);
     let subagent = request.subagent.as_ref().map(|agent| json!(agent));
     let call = ForeignCall {
         id: &request.call.id,
@@ -117,6 +138,21 @@ pub async fn handle(
         arguments: &request.call.arguments,
         subagent: subagent.as_ref(),
     };
+    if request.moment == Moment::CallEnded {
+        let Some(result) = &request.result else {
+            return Err(HarnessError::rejected(
+                "no_result",
+                "A call that ended is reported with its result.",
+                json!({ "session_id": session_id }),
+            ));
+        };
+        (deps.hooks).tell_foreign_call_ended(&record, call, &result.content, result.is_error);
+        return Ok(HookReportResponse {
+            observed: true,
+            ..Default::default()
+        });
+    }
+    let must_answer = bindings.iter().any(|binding| binding.fail_closed);
     let wait = request.wait_ms.map_or(CHAIN_TIMEOUT, Duration::from_millis);
     let deadline = asked + wait.min(CHAIN_TIMEOUT);
     let reason = deps

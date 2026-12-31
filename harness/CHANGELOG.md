@@ -21,6 +21,15 @@
   the message (`note: true` in the turn's answer). It stops nothing: a deny is
   ignored and a hook that fails is skipped. Only for harnesses that declare
   `notes`; `harness::harnesses::list` names `pre_prompt` for them.
+- **An `on-post-call` hook hears of the calls of other harnesses.** Its args take
+  `harnesses` as `on-pre-call`'s do. The worker of a harness tells the harness of
+  each call that ended (`harness::hook::report` with `moment: "call_ended"`) while
+  the turn's new `reports` names that moment, so nothing is sent where nobody
+  listens. The agent has read the result by then: nothing waits for such a hook,
+  nothing it answers counts, and each sees the result as it was.
+  `harness::harnesses::list` names `post_call` with an empty `can` for a harness
+  that tells. In a hook's input `step` and `depth` are optional now, as for
+  `on-pre-call`.
 - **An `on-pre-call` hook can cover the chats of other harnesses.** Its args
   take `harnesses` (globs; omit for iii's own chats, as before), and the worker
   of a harness asks through `harness::hook::report` (internal) before its agent

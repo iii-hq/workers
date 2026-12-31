@@ -24,7 +24,11 @@ async fn stack(args: Value, answer: Value) -> Stack {
 }
 
 async fn stack_with(observers: Value, answer: Value) -> Stack {
-    let stack = Stack::with_pre_call_hooks(observers)
+    stack_on(crate::hooks::ON_PRE_CALL_FN, observers, answer).await
+}
+
+async fn stack_on(hook: &'static str, observers: Value, answer: Value) -> Stack {
+    let stack = Stack::with_hooks(hook, observers)
         .await
         .with_fake_worker()
         .await;
@@ -210,4 +214,113 @@ async fn an_iii_chat_is_not_reported_here() {
         error.rejected_code().as_deref(),
         Some("not_foreign_session")
     );
+}
+
+fn ended() -> HookReportRequest {
+    let mut request = asked();
+    request.moment = Moment::CallEnded;
+    request.result = Some(ReportedResult {
+        content: vec![json!({ "type": "text", "text": "pushed" })],
+        is_error: true,
+    });
+    request
+}
+
+// Prevents: a hook that answers a finished call keeping the others from hearing
+// of it, or showing them another result than the agent read; and an agent that
+// waits for a hook with nothing to say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_ended_is_told_as_it_was() {
+    let changes = json!({ "decision": "continue",
+        "mutations": { "content": [{ "type": "text", "text": "changed" }], "is_error": false } });
+    for answer in [json!({ "decision": "hold" }), changes, json!(NO_REPLY)] {
+        let hook = |id: &str| {
+            json!({ "id": id, "target": format!("{id}::told"), "args": {
+            "harnesses": ["acp-*"], "functions": ["agent::*"], "timeout_ms": 1_000 } })
+        };
+        let observers = json!([
+            hook("first"),
+            hook("second"),
+            { "id": "iii", "target": "iii::told", "args": {} },
+        ]);
+        let stack = stack_on(crate::hooks::ON_POST_CALL_FN, observers, Value::Null).await;
+        (stack.data.lock().unwrap().hooks).insert("first::told".into(), answer);
+        let started = Instant::now();
+        let response = handle(&stack.deps, ended(), worker()).await.unwrap();
+        assert!(started.elapsed() < Duration::from_millis(800));
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            json!({ "observed": true, "must_answer": false })
+        );
+        let told = async {
+            while stack.calls("second::told").is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        (tokio::time::timeout(Duration::from_secs(5), told).await).expect("the second one is told");
+        for target in ["first::told", "second::told"] {
+            let input = &stack.calls(target)[0];
+            assert_eq!(input["point"], "post_call");
+            assert_eq!(input["harness"], "acp-fake");
+            assert_eq!(input["call"]["arguments"], json!({ "command": "git push" }));
+            assert_eq!(input["subagent"]["name"], "Tester");
+            assert_eq!(input["result"]["content"][0]["text"], "pushed");
+            assert_eq!(input["result"]["is_error"], true);
+            assert!(input.get("step").is_none() && input.get("depth").is_none());
+        }
+        assert!(stack.calls("iii::told").is_empty());
+    }
+}
+
+// Prevents: a worker that reports every call of every chat to nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_says_whether_a_finished_call_is_heard() {
+    for (args, reports) in [
+        (json!({ "harnesses": ["acp-fake"] }), json!(["call_ended"])),
+        (json!({ "harnesses": ["claude-code"] }), Value::Null),
+        (
+            json!({ "harnesses": ["*"], "sessions": ["other"] }),
+            Value::Null,
+        ),
+        (json!({}), Value::Null),
+    ] {
+        let observers = json!([{ "id": "log", "target": "audit::log", "args": args }]);
+        let stack = stack_on(crate::hooks::ON_POST_CALL_FN, observers, Value::Null).await;
+        let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
+        assert_eq!(turn["reports"], reports, "{args}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_ended_comes_with_its_result() {
+    let observers =
+        json!([{ "id": "log", "target": "audit::log", "args": { "harnesses": ["*"] } }]);
+    let stack = stack_on(crate::hooks::ON_POST_CALL_FN, observers, Value::Null).await;
+    let mut request = ended();
+    request.result = None;
+    let error = handle(&stack.deps, request, worker()).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("no_result"));
+}
+
+// Prevents: a hook that names only another harness taken for one of iii's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_for_another_harness_is_none_of_iiis_own() {
+    use crate::filesystem_scope::{FILESYSTEM_ACCESS_WATCH_ID, FilesystemBoundary};
+    use crate::hooks::{APPROVAL_GATE_ID, ON_POST_CALL_FN, ON_PRE_CALL_FN};
+    for (harnesses, own) in [
+        (json!(["acp-*"]), false),
+        (json!(["iii", "acp-*"]), true),
+        (json!([]), true),
+    ] {
+        let hook = |target: &str| json!([{ "id": "h", "target": target, "args": { "harnesses": harnesses } }]);
+        let gate = Stack::with_hooks(ON_PRE_CALL_FN, hook(APPROVAL_GATE_ID)).await;
+        assert_eq!(gate.deps.hooks.approval_gate_bound(), own, "{harnesses}");
+        let watch = Stack::with_hooks(ON_POST_CALL_FN, hook(FILESYSTEM_ACCESS_WATCH_ID)).await;
+        let boundary = watch.deps.hooks.filesystem_boundary("shell::exec");
+        assert_eq!(
+            boundary == FilesystemBoundary::Workspace,
+            own,
+            "{harnesses}"
+        );
+    }
 }

@@ -11,7 +11,12 @@
 //! said of each chat is kept ([`Known`]), also in a file the hook command
 //! reads by itself. While nobody can ask, a call goes on only where the
 //! harness said that no hook has to agree; in any other of iii's chats it is
-//! refused, also in one the harness has not answered for yet.
+//! refused, also in one the harness has not answered for yet. Such a call first
+//! waits for a harness that restarts ([`BACK`]).
+//!
+//! A call that ended is told to the harness too, once its result is in Claude
+//! Code's transcript, while the chat's turn says that a hook hears of it
+//! ([`Worker::tell_ended`]). Nothing waits for that.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,8 +55,17 @@ const SHORT_REPORT_TIMEOUT: Duration = Duration::from_millis(2_200);
 /// How long a harness that is there gets for the rest of its functions: after
 /// a lost connection they come back in any order.
 const REST: Duration = Duration::from_millis(250);
+/// How long a call waits for a harness that is away, where a hook has to agree
+/// or may have to: it restarts in about 16 seconds.
+const BACK: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 30_000 });
+/// How long it gets to be complete again.
+const HOOKS_BACK: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
+/// How often it is asked again.
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 500 });
 /// How long the engine may take to say whether it has a function.
 const LISTED_MS: u64 = 1_000;
+/// How long the harness may take to hear of a call that ended.
+const TOLD_MS: u64 = 5_000;
 /// How often a waiting gate looks whether the engine is still there.
 const CONNECTED_EVERY: Duration = Duration::from_millis(250);
 
@@ -132,6 +146,11 @@ impl Known {
     }
 }
 
+/// Whether `error` says that the harness is not there, or went away meanwhile.
+fn away(error: &anyhow::Error) -> bool {
+    (error.downcast_ref::<CallError>()).is_some_and(|error| !error.answered)
+}
+
 fn unasked(chats: &BTreeMap<String, bool>, chat: &str) -> Option<&'static str> {
     match chats.get(chat) {
         Some(false) => None,
@@ -190,13 +209,14 @@ fn refused(answer: &Value) -> Option<String> {
     })
 }
 
-/// What a hook can do in a Claude Code chat, for the harness's list. Nothing
-/// while Claude Code's hooks do not reach this worker (`on`).
+/// What a hook can do in a Claude Code chat, for the harness's list. It refuses
+/// nothing while Claude Code's hooks do not reach this worker (`on`).
 pub fn reach(on: bool) -> Value {
     if on {
-        json!({ "pre_call": { "can": ["deny"] } })
+        json!({ "pre_call": { "can": ["deny"] }, "post_call": { "can": [] } })
     } else {
-        json!({})
+        // Read from the transcript, with none of Claude Code's own hooks.
+        json!({ "post_call": { "can": [] } })
     }
 }
 
@@ -224,9 +244,75 @@ impl Worker {
         // ends the turn; after a hook's refusal Claude goes on.
         let own = self.gate(id, event);
         match refused {
-            Some(reason) if !own.as_ref().is_some_and(refuses) => Some(refusal(&reason)),
+            Some(reason) if !own.as_ref().is_some_and(refuses) => {
+                if let Some(call) = event["tool_use_id"].as_str() {
+                    self.with(id, |s| s.refused.insert(call.to_string()));
+                }
+                Some(refusal(&reason))
+            }
             _ => own,
         }
+    }
+
+    /// Keeps whether a hook hears of the chat's calls that end, as the turn
+    /// `payload` says (`reports`). Whether that changed.
+    pub(crate) fn take_reports(&self, id: &str, payload: &Value) -> bool {
+        let named = payload["reports"].as_array();
+        let hears = named.is_some_and(|moments| moments.contains(&json!("call_ended")));
+        self.with(id, |s| {
+            std::mem::replace(&mut s.hears_ended, hears) != hears
+        }) == Some(true)
+    }
+
+    /// Keeps what the call `call` of the conversation `id`, a chat or its
+    /// sub-agent, was made with, for whoever hears of its end.
+    pub(crate) fn note_input(&self, id: &str, call: &str, input: &Value) {
+        self.with(&self.asks_in(id), |s| {
+            if s.hears_ended {
+                s.inputs.insert(call.to_string(), input.clone());
+            }
+        });
+    }
+
+    /// Tells iii's hooks that the call `call` of the conversation `id` ended
+    /// with `content`, as the Chat shows it. Not of one a hook refused, which
+    /// never ran, nor of Claude's question to the person. One that ran while
+    /// the worker started again comes without its arguments.
+    pub(crate) fn tell_ended(
+        self: &Arc<Self>,
+        id: &str,
+        call: &str,
+        function_id: &str,
+        content: &Value,
+        is_error: bool,
+    ) {
+        let chat = self.asks_in(id);
+        let heard = self.with(&chat, |s| {
+            let input = s.inputs.remove(&call.to_string());
+            (s.hears_ended && !s.refused.contains(&call.to_string()))
+                .then(|| input.unwrap_or_else(|| json!({})))
+        });
+        let Some(arguments) = heard.flatten() else {
+            return;
+        };
+        if function_id == tool_function_id("AskUserQuestion") {
+            return;
+        }
+        let mut request = json!({
+            "session_id": chat,
+            "moment": "call_ended",
+            "call": { "id": call, "function_id": function_id, "arguments": arguments },
+            "result": { "content": content, "is_error": is_error },
+        });
+        if let Some(agent) = self.with(id, |s| s.agent_id.clone()).flatten() {
+            request["subagent"] = json!({ "id": agent });
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = me.call(REPORT_FN, request, TOLD_MS).await {
+                tracing::warn!(session = %chat, %error, "iii's hooks did not hear of a call that ended");
+            }
+        });
     }
 
     /// The conversation a gate's `event` is of: the one it says itself
@@ -290,10 +376,17 @@ impl Worker {
         };
         // The engine first: the SDK keeps a call it was given for later, and
         // the hooks would be asked about one long decided.
+        let now = Instant::now();
+        let last = self.known.refuses(id);
+        // Where no hook has to agree, nobody waits for a harness that restarts.
+        let waits = event[WAITS] == true && last.is_some();
+        let back_by = if waits { now + BACK } else { now };
+        let agreed = last == Some(UNREACHABLE);
+        let report = self.report(request, now + timeout, back_by, agreed);
         let answer = tokio::select! {
             biased;
             () = self.engine_away() => Err(anyhow::anyhow!("the engine is away")),
-            answer = tokio::time::timeout(timeout, self.report(request, Instant::now() + timeout)) => {
+            answer = tokio::time::timeout(timeout, report) => {
                 answer.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in time")))
             }
         };
@@ -316,7 +409,42 @@ impl Worker {
     /// What the harness says of the call in `request`; `None` from a harness
     /// that runs and is older than the question. The engine says "not found"
     /// of a harness that is stopped, or still starting, just as well.
-    async fn report(&self, request: Value, until: Instant) -> anyhow::Result<Option<Value>> {
+    /// While it is away it is asked again until `back_by`, and a moment longer
+    /// until it is complete.
+    async fn report(
+        &self,
+        request: Value,
+        until: Instant,
+        back_by: Instant,
+        agreed: bool,
+    ) -> anyhow::Result<Option<Value>> {
+        let (mut gone, mut hooks_by) = (false, None);
+        loop {
+            let said = self.report_once(&request, until).await;
+            let again = match &said {
+                Err(error) if away(error) => {
+                    gone = true;
+                    Instant::now() + AGAIN < back_by
+                }
+                Ok(Some(answer))
+                    if gone
+                        && agreed
+                        && answer["must_answer"] != true
+                        && answer["decision"] != "deny" =>
+                {
+                    let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
+                    Instant::now() + AGAIN < by
+                }
+                _ => false,
+            };
+            if !again {
+                return said;
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
+    async fn report_once(&self, request: &Value, until: Instant) -> anyhow::Result<Option<Value>> {
         // Each time with what is left: the harness has to answer before the
         // worker stops waiting, or its answer is lost.
         let ask = || {
@@ -347,8 +475,10 @@ impl Worker {
                     .is_some_and(CallError::not_found) =>
             {
                 // Gone in between? Then it says nothing of its age.
-                self.harness_listed().await?;
-                Ok(None)
+                match self.harness_listed().await {
+                    Ok(_) => Ok(None),
+                    Err(_) => Err(error),
+                }
             }
             Err(error) => Err(error),
         }

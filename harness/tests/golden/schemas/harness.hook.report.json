@@ -4,12 +4,19 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "Moment": {
-        "description": "What an agent is about to do, in its worker's words.",
+        "description": "What an agent is about to do or has done, in its worker's words.",
         "oneOf": [
           {
             "description": "A call is about to run, and waits for the answer.",
             "enum": [
               "call_starting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A call ended, well or not, and the agent goes on.",
+            "enum": [
+              "call_ended"
             ],
             "type": "string"
           }
@@ -33,6 +40,21 @@
           "function_id",
           "id"
         ],
+        "type": "object"
+      },
+      "ReportedResult": {
+        "description": "What a call that ended came to, as the chat's transcript has it.",
+        "properties": {
+          "content": {
+            "default": [],
+            "items": true,
+            "type": "array"
+          },
+          "is_error": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "ReportedSubagent": {
@@ -61,6 +83,17 @@
       },
       "moment": {
         "$ref": "#/definitions/Moment"
+      },
+      "result": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ReportedResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Of a call that ended."
       },
       "session_id": {
         "description": "The chat; a sub-agent's call names the chat it works for.",

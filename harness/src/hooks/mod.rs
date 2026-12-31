@@ -214,9 +214,9 @@ pub struct CallInput {
     pub description: Option<String>,
 }
 
-/// `harness::hook::on-pre-call` input.
+/// The turn a function call belongs to, in an iii chat or another harness's.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct PreCallInput {
+pub struct CallTurn {
     /// The hook point, as `harness::hooks::list` names it (`pre_call`).
     pub point: String,
     /// The harness that runs the chat (`claude-code`); absent in iii's own.
@@ -240,6 +240,13 @@ pub struct PreCallInput {
     /// an observer can filter on `input.agent_id`; absent when it runs as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+}
+
+/// `harness::hook::on-pre-call` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreCallInput {
+    #[serde(flatten)]
+    pub turn: CallTurn,
     pub call: CallInput,
     /// The session has limits of its own (a policy that asks the person):
     /// the harness judges the call by them after these hooks.
@@ -269,9 +276,13 @@ pub struct CallResultInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PostCallInput {
     #[serde(flatten)]
-    pub turn: HookTurn,
+    pub turn: CallTurn,
     pub call: CallInput,
     pub result: CallResultInput,
+    /// The agent's own sub-agent that made the call, in another harness's
+    /// chat: `{ id, name? }`. `session_id` stays the chat's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Value>,
 }
 
 /// `harness::hook::on-post-turn` input.
@@ -297,7 +308,7 @@ pub struct HookArgs {
     /// session_id globs this hook applies to (omit = every session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<String>>,
-    /// on-pre-call and on-pre-prompt: globs of the harnesses whose chats this
+    /// on-pre-call, on-post-call and on-pre-prompt: globs of the harnesses whose chats this
     /// hook applies to, ids of `harness::harnesses::list` (`iii`,
     /// `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt
     /// for every other harness's. That list says under `hooks` what a hook can
@@ -586,13 +597,21 @@ impl HookRegistry {
         self.iii.is_observed(point.function_id())
     }
 
+    /// The observers of `point` asked for iii's own chats: one that names only
+    /// other harnesses says nothing about a call here.
+    pub(crate) fn own_bindings(&self, point: HookPoint) -> Vec<HookBinding> {
+        let mut bindings = self.bindings(point);
+        bindings.retain(|binding| binding.covers(crate::functions::harnesses::III));
+        bindings
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.
     pub fn approval_gate_bound(&self) -> bool {
-        self.bindings(HookPoint::PreCall)
+        self.own_bindings(HookPoint::PreCall)
             .iter()
-            .any(|b| b.target == APPROVAL_GATE_ID && b.covers(crate::functions::harnesses::III))
+            .any(|b| b.target == APPROVAL_GATE_ID)
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that
@@ -694,7 +713,7 @@ impl HookRegistry {
         &self,
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id)
+        filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id)
     }
 }
 

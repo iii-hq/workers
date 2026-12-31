@@ -81,11 +81,17 @@ export interface HarnessEntry {
   /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
   icon_svg?: string
   capabilities: HarnessCapabilities
-  /**
-   * The hook points (`pre_call`) whose hooks can do something in its chats;
-   * empty when none reaches them. Absent from an engine that doesn't say.
-   */
-  hooks?: string[]
+  /** What iii's hooks do in its chats. Absent from an engine that doesn't say. */
+  hooks?: HarnessHooks
+}
+
+export interface HarnessHooks {
+  /** Refuse its calls: each one, or only those it asks permission for. */
+  refuse?: 'every' | 'asked'
+  /** Add to what its agent reads with a message. */
+  add: boolean
+  /** Hear of each call that ended. */
+  hear: boolean
 }
 
 export interface HarnessCatalog {
@@ -108,12 +114,22 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   background: false,
 }
 
-/** The points of a row's `hooks` where a hook may answer something. */
-function hookPointsOf(value: unknown): string[] {
-  if (!value || typeof value !== 'object') return []
-  return Object.entries(value)
-    .filter(([, reach]) => Array.isArray(reach?.can) && reach.can.length > 0)
-    .map(([point]) => point)
+/** A row's `hooks`: by point, what a hook may answer there (`can`). */
+function hooksOf(value: unknown): HarnessHooks {
+  const points = (value && typeof value === 'object' ? value : {}) as Record<
+    string,
+    { can?: unknown; only_when_asked?: unknown } | null | undefined
+  >
+  const answers = (point: string) => {
+    const can = points[point]?.can
+    return Array.isArray(can) && can.length > 0
+  }
+  const asked = points.pre_call?.only_when_asked === true
+  return {
+    ...(answers('pre_call') ? { refuse: asked ? 'asked' : 'every' } : {}),
+    add: answers('pre_prompt'),
+    hear: Array.isArray(points.post_call?.can),
+  }
 }
 
 /**
@@ -209,7 +225,7 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
         ...(mark ? { mark } : {}),
         ...(iconSvg ? { icon_svg: iconSvg } : {}),
         capabilities: capabilitiesOf(row.capabilities),
-        hooks: hookPointsOf(row.hooks),
+        hooks: hooksOf(row.hooks),
       })
       // iii's own row always has them, so a list without is an older one's.
       saysHooks ||= !!row.hooks
@@ -261,19 +277,29 @@ export function harnessEntry(
 /**
  * What the hooks a person set in iii can do in the chats another harness runs;
  * nothing to say of iii's own, and of an engine that doesn't tell. A hook
- * before a call is asked there only if its `harnesses` name the harness, so
- * the line doesn't say that every hook is.
+ * about calls is asked and told there only if its `harnesses` name the harness,
+ * so the line doesn't say that every hook is.
  */
 export function harnessHooksLine(entry: HarnessEntry): string | undefined {
   if (!entry.hooks || entry.id === DEFAULT_HARNESS_ID) return undefined
-  const refuse = entry.hooks.includes('pre_call')
-  const tell = entry.hooks.includes('pre_prompt')
-  if (refuse && tell)
-    return 'Your iii hooks can add to what it reads with a message. One that names this harness can refuse its calls.'
-  if (refuse) return 'An iii hook that names this harness can refuse its calls.'
-  if (tell)
-    return 'Your iii hooks can add to what it reads with a message, but not refuse its calls.'
-  return 'Your iii hooks don’t reach it.'
+  const { refuse, add, hear } = entry.hooks
+  const calls = [
+    refuse === 'every' && 'can refuse its calls',
+    refuse === 'asked' && 'can refuse the calls it asks permission for',
+    hear && 'hears when a call ends',
+  ].filter(Boolean)
+  const adds = 'Your iii hooks can add to what it reads with a message'
+  const said: string[] = []
+  if (add)
+    said.push(calls.length ? `${adds}.` : `${adds}, but not refuse its calls.`)
+  if (calls.length) {
+    const who = add ? 'One' : 'An iii hook'
+    const end = refuse ? '.' : ', but can’t refuse one.'
+    said.push(`${who} that names this harness ${calls.join(' and ')}${end}`)
+  }
+  if (refuse === 'asked')
+    said.push('No hook can stop what it runs without asking.')
+  return said.join(' ') || 'Your iii hooks don’t reach it.'
 }
 
 /** Whether the selector lets a person start a conversation on it. */

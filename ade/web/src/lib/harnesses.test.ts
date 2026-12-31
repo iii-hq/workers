@@ -405,6 +405,25 @@ describe('what a hook set in iii can do in a harness', () => {
     expect(line(tells)).toContain('but not refuse its calls')
   })
 
+  it('says where a hook only hears of a call', () => {
+    const hears = { post_call: { can: [] } }
+    expect(line({ ...refuses, ...hears })).toBe(
+      'An iii hook that names this harness can refuse its calls and hears when a call ends.',
+    )
+    expect(line({ ...tells, ...hears })).toBe(
+      'Your iii hooks can add to what it reads with a message. One that names this harness hears when a call ends, but can’t refuse one.',
+    )
+  })
+
+  // Prevents: a person who trusts a rule in an agent that runs most of its
+  // commands without asking, where no hook hears of them in time.
+  it('says when a refusal takes an agent that asks', () => {
+    const asks = { pre_call: { can: ['deny'], only_when_asked: true } }
+    expect(line(asks)).toBe(
+      'An iii hook that names this harness can refuse the calls it asks permission for. No hook can stop what it runs without asking.',
+    )
+  })
+
   // Prevents: a person trusting a rule that no hook of theirs enforces there.
   it('says when nothing does', () => {
     for (const none of [undefined, null, {}, { pre_call: { can: [] } }, 'x'])

@@ -319,6 +319,7 @@ impl Worker {
                 b["name"].as_str(),
             ) {
                 self.call_began(id, call, tool, &b["input"]);
+                self.note_input(id, call, &b["input"]);
             }
         }
         let msg_id = m["id"]
@@ -433,6 +434,7 @@ impl Worker {
             } else {
                 map_result_content(&b["content"])
             };
+            self.tell_ended(id, &call, &function, &content, b["is_error"] == true);
             self.append(
                 id,
                 format!("cc_r_{call}"),

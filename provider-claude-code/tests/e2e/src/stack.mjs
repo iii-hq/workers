@@ -77,6 +77,9 @@ export async function startStack(bin) {
     ...claudeEnv,
   }
   const children = {}
+  // Also when the start fails: nothing may outlive the test, or hold it open.
+  const killAll = () => Object.values(children).forEach((child) => child.kill('SIGKILL'))
+  process.once('exit', killAll)
   const start = (name, args) => {
     const log = openSync(at('logs', `${name}.log`), 'a')
     children[name] = spawn(path.join(bin, name), args, { cwd: root, env, stdio: ['ignore', log, log] })
@@ -100,7 +103,8 @@ export async function startStack(bin) {
   worker('session-manager', { adapter: { name: 'fs', config: { data_dir: at('sessions') } } })
   worker('context-manager', { lease_dir: at('leases') })
   worker('cron')
-  worker('harness', { default_filesystem_root: 'off' })
+  const harness = () => worker('harness', { default_filesystem_root: 'off' })
+  harness()
   await until('the harness', () => call('harness::harnesses::list', {}))
   // `stream: false` keeps it in its terminal, where the gate is a hook command.
   worker('provider-claude-code', { harness: { claude: CLAUDE, config_dir: at('home/claude'), state_dir: at('state/claude'), stream: false } })
@@ -112,10 +116,12 @@ export async function startStack(bin) {
     project: at('project'),
     logs: at('logs'),
     kill: (name) => children[name].kill('SIGKILL'),
+    /** Starts the harness again after a `kill`. */
+    harness,
     async stop({ keep }) {
       for (const child of Object.values(children)) child.kill('SIGTERM')
       await sleep(1000)
-      for (const child of Object.values(children)) child.kill('SIGKILL')
+      killAll()
       await iii.shutdown?.()
       api.close()
       if (!keep) rmSync(root, { recursive: true, force: true })

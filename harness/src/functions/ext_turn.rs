@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, STEER_SUFFIX, TURN_SUFFIX};
+use super::hook_report::Moment;
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
@@ -27,7 +28,7 @@ use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::hooks::prompt_note;
+use crate::hooks::{HookPoint, prompt_note};
 use crate::ids;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
@@ -1512,6 +1513,13 @@ async fn launch(
             }
         }
         None => payload["retry"] = json!(true),
+    }
+    // Asked once, as the turn starts: a worker reports nothing nobody hears.
+    if !(deps.hooks)
+        .foreign_bindings(HookPoint::PostCall, &target.harness, session_id)
+        .is_empty()
+    {
+        payload["reports"] = json!([Moment::CallEnded]);
     }
     if let Some(payload) = payload.as_object_mut() {
         payload.extend(opts.wire());

@@ -51,8 +51,9 @@
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **Settings say what your hooks do in each harness.** A harness that is ready has a line on
-  whether a hook set in iii can refuse its calls (one whose `harnesses` name it), can only add to
-  what it reads, or doesn't reach it. An engine that doesn't tell shows no line.
+  whether a hook set in iii can refuse its calls (one whose `harnesses` name it), all of them or
+  only those its agent asks permission for, hears of the ones that ended, can add to what it reads,
+  or doesn't reach it. An engine that doesn't tell shows no line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

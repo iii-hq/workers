@@ -545,6 +545,10 @@ pub struct TurnRequest {
     /// What a hook of iii's tells Claude Code with `message`: never typed.
     #[serde(default)]
     pub note: Option<String>,
+    /// What iii's hooks want to hear of the turn: `call_ended`, each call
+    /// once it ended (`harness::hook::report`).
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 /// Whether the worker took the turn.

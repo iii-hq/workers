@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
-import { startStack, until } from './stack.mjs'
+import { sleep, startStack, until } from './stack.mjs'
 
 const REASON = 'Run the tests before you push.'
 const CHAT = 's_hooks'
@@ -16,6 +16,8 @@ let failed = false
 const asked = []
 /** What the hook that names no harness was asked. */
 const others = []
+/** What the hook that hears of ended calls was told. */
+const heard = []
 /** Runs while the first one thinks. */
 let meanwhile = async () => {}
 
@@ -57,12 +59,20 @@ before(async () => {
     others.push(input)
     return { decision: 'deny', reason: 'never here' }
   })
+  // What it answers counts for nothing: the call is over.
+  stack.iii.registerFunction('rules::heard', async (input) => {
+    heard.push(input)
+    return { decision: 'hold' }
+  })
+  const ended = { function_id: 'harness::hook::on-post-call', args: { harnesses: ['claude-code'] } }
+  stack.iii.observe(ended, 'rules::heard')
   const point = 'harness::hook::on-pre-call'
   stack.iii.observe({ function_id: point, args: { harnesses: ['claude-code'], timeout_ms: 20_000 } }, 'rules::check')
   stack.iii.observe({ function_id: point }, 'rules::iii-only')
-  await until('both hooks', async () => {
+  await until('the hooks', async () => {
     const { hooks } = await stack.call('harness::hooks::list', {})
-    return hooks.find((hook) => hook.point === 'pre_call').observers.length >= 2
+    const observers = (point) => hooks.find((hook) => hook.point === point).observers.length
+    return observers('pre_call') >= 2 && observers('post_call') >= 1
   })
 })
 
@@ -77,6 +87,7 @@ step('the harness says that a hook can refuse there', async () => {
     return harnesses.find((harness) => harness.id === 'claude-code' && harness.state === 'ready')
   })
   assert.deepEqual(entry.hooks.pre_call, { can: ['deny'] })
+  assert.deepEqual(entry.hooks.post_call, { can: [] })
 })
 
 step('a call no hook refuses runs', async () => {
@@ -99,8 +110,41 @@ step('a refused call does not run, and Claude and the person read why', async ()
   assert.ok((await chat()).includes(REASON))
 })
 
+step('a hook hears of the call that ran, and not of the refused one', async () => {
+  const [input] = await until('the hook hears of it', () => heard.length > 0 && heard)
+  assert.equal(input.harness, 'claude-code')
+  assert.equal(input.session_id, CHAT)
+  assert.equal(input.call.function_id, 'claude-code::Bash')
+  assert.equal(input.call.arguments.command, 'touch allowed')
+  assert.equal(input.result.is_error, false)
+  assert.ok(Array.isArray(input.result.content))
+  await sleep(1000)
+  assert.equal(heard.length, 1)
+})
+
 step('a hook that names no harness is not asked', async () => {
   assert.deepEqual(others, [])
+})
+
+// Twenty seconds, as long as an update takes. The hook that was being asked is
+// asked again.
+step('a call that comes as the harness restarts waits for it, and runs', async () => {
+  const before = asked.length
+  let restarted
+  meanwhile = async () => {
+    if (restarted) return
+    stack.kill('harness')
+    restarted = sleep(20_000).then(stack.harness)
+  }
+  const { turn_id } = await send('RUN touch waited')
+  await until('the command runs', () => ran('waited'), 90)
+  meanwhile = async () => {}
+  assert.ok(restarted && asked.length >= before + 2)
+  await until('its turn ends', async () => {
+    const status = await stack.call('harness::status', { session_id: CHAT, verbose: true })
+    return status.turn_id === turn_id && status.status !== 'running'
+  })
+  assert.ok(!(await chat()).includes('could not be asked'))
 })
 
 // The first call loses its answer as the harness goes. For the second one the
@@ -112,7 +156,7 @@ step('with the harness stopped, no call a hook must agree to runs', async () => 
   await send('RUN touch while-away THEN touch still-away')
   await until('the hook is asked', () => asked.length > before)
   const refusals = () => Math.max(...stack.api.requests.map((request) => request.split('could not be asked').length - 1))
-  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 90)
+  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 150)
   assert.ok(!ran('while-away') && !ran('still-away'))
   assert.equal(asked.length, before + 1)
 })

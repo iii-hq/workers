@@ -264,6 +264,10 @@
               "$ref": "#/definitions/HookAnswer"
             },
             "type": "array"
+          },
+          "only_when_asked": {
+            "description": "The hook is asked only about the calls that the agent asks permission for, by its own mode and rules. What it does without asking runs with no hook asked.",
+            "type": "boolean"
           }
         },
         "required": [
