@@ -1374,9 +1374,9 @@ somebody's documents:
 `screenshot-url`, `session-open`, `session-fetch`, `crawl` (`on-crawl-item`
 tells of its pages), `render-html`, `cookies::list`,
 `cookies::set`, `field::get`, `field::edit`, `field::step`, `ask::get`,
-`ask::answer` and `ask::file`. What they take and answer, their error texts,
-the events of picks and frames, and a crawl's pages (`on-crawl-item`,
-`crawl::items`) are not in the engine's traces either.
+`ask::answer` and `ask::file`. What those from `act` to `crawl` take and
+answer, their error texts, the events of picks and frames, and a crawl's pages
+(`on-crawl-item`, `crawl::items`) are not in the engine's traces either.
 
 ### What the worker observes
 
