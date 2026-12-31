@@ -83,8 +83,8 @@ export function useWhen() {
     [format],
   )
   const full = useCallback(
-    (at: number) => formatDateTime(at, { date: { dateStyle: 'full' }, time: { timeStyle: 'short' } }, format),
-    [format],
+    (at: number) => `${formatDateTime(at, { date: { dateStyle: 'full' }, time: false }, format)}, ${time(at)}`,
+    [format, time],
   )
   const day = useCallback((at: number) => {
     const now = Date.now()

@@ -14,6 +14,7 @@ import { laterWords } from './telling'
 
 export const PAGE_ID = 'chat-client'
 const STAYS = 8_000
+const PLACED_EVERY = 250
 const MOST = 3
 const DISMISSED = 'chat-client:notify-dismissed'
 
@@ -129,9 +130,11 @@ function reminderOf(item: LaterItem): Notice {
   }
 }
 
-/** Under the title of a chat that is on screen, so that a notice hides neither its name nor its buttons. */
+/** Under the title and the bookmarks of a chat that is on screen: a notice hides neither its name nor its buttons. */
 function below(): number {
-  const bars = [...document.querySelectorAll('.tc-page .tc-bar')].map((bar) => bar.getBoundingClientRect().bottom)
+  const bars = [...document.querySelectorAll('.tc-page .tc-bar, .tc-page .tc-marks')].map(
+    (bar) => bar.getBoundingClientRect().bottom,
+  )
   return Math.max(56, ...bars.map((bottom) => Math.min(bottom, window.innerHeight / 3) + 8))
 }
 
@@ -206,9 +209,13 @@ export function createNotices(host: Host, model: ChatModel) {
     const drop = (key: string) => setNotices((all) => all.filter((n) => n.key !== key))
     const news = notices.filter((n) => !n.over(state))
     const showing = news.length
-    // biome-ignore lint/correctness/useExhaustiveDependencies: measured again for every notice that comes
+    // A page can open, or go, under a notice that is there.
     useLayoutEffect(() => {
-      if (showing > 0) setTop(below())
+      if (showing === 0) return
+      const place = () => setTop(below())
+      place()
+      const timer = setInterval(place, PLACED_EVERY)
+      return () => clearInterval(timer)
     }, [showing])
     // It is there before the first notice: a reader hears only what comes into it.
     return (

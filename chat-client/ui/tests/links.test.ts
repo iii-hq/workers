@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Person } from '../src/api'
-import { asLink, hostOfLink, linkTo, readLink, storedAt, withBookmark } from '../src/links'
+import { asLink, hostOfLink, linkTo, readLink, storedAt, withBookmark, wordsOf } from '../src/links'
 import { daysAgo } from '../src/order'
 import { matches, nameAll, places, wentTo } from '../src/places'
 
@@ -131,4 +131,10 @@ it('a quote names its message in short', () => {
   expect(readLink('iii://chat/0b5c-1')).toEqual({ message: '0b5c-1' })
   expect(readLink('iii://chat/0b5c-1/more')).toBeNull()
   expect(readLink('iii://storage/files')).toBeNull()
+})
+
+it('a link says each name once', () => {
+  expect(wordsOf('Ana Souza', 'Ana Souza', '0:48')).toBe('Ana Souza, 0:48')
+  expect(wordsOf('#launch', 'Ana Souza', '0:48')).toBe('#launch, Ana Souza, 0:48')
+  expect(wordsOf('#launch', undefined, null)).toBe('#launch')
 })

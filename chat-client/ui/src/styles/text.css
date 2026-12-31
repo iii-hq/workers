@@ -68,6 +68,7 @@
 }
 [data-iii-ui="chat-client"] .tc-text pre code {
   padding: 0;
+  font-size: inherit;
   background: transparent;
   overflow-wrap: normal;
   white-space: pre;
