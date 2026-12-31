@@ -695,7 +695,7 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
 }
 
 pub async fn answer(deps: &Deps, mut req: AnswerRequest) -> Result<Entry, HarnessError> {
-    req.from = crate::sent_from::of_send(&deps.cfg().await, req.from.as_ref(), None);
+    req.from = crate::sent_from::of_send(&*deps.cfg().await, req.from.as_ref(), None);
     loop {
         let before = get(deps, &req.session_id, &req.question_id).await?;
         let next = reserve(&before, req.clone())?;
