@@ -53,7 +53,8 @@ pub const OBSERVE_ID: &str = "harness::observe";
 pub const UNOBSERVE_ID: &str = "harness::unobserve";
 
 /// Side-effect-free "what would the gate decide" probe. Absent when the
-/// deployment runs no approval worker — see [`approval_allows_unattended`].
+/// project has no approval worker, or its worker is away — see
+/// [`approval_allows_unattended`].
 const APPROVAL_EVALUATE_ID: &str = "approval::evaluate";
 
 /// Compose reports each operation's progress as calls of this function, in
@@ -661,6 +662,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // The key that ties another harness's agent to its chat.
+            "harness::chat-key::",
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
@@ -688,6 +691,15 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+        || is_private_state(function_id)
+}
+
+/// Any worker's private state accessors, by the form of their names: one that
+/// claims its state later is not in a list. code-runner has the same.
+pub(crate) fn is_private_state(function_id: &str) -> bool {
+    ["::state::get", "::state::list", "::state::compare-and-set"]
+        .iter()
+        .any(|suffix| function_id.ends_with(suffix))
 }
 
 /// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
@@ -1174,7 +1186,8 @@ async fn handle(
     // for ITS OWN session. The session scope is force-stamped, so an agent
     // can gate its own completions but never anyone else's.
     if req.function_id == crate::hooks::ON_POST_TURN_FN {
-        return observe_post_turn(deps, req, session_id, policy).await;
+        let functions = caller.and_then(|caller| caller.functions);
+        return observe_post_turn(deps, req, session_id, policy, functions).await;
     }
     reject_forbidden_source(&req.function_id)?;
     // An observer reads the calls of its source that other workers make, and
@@ -1370,10 +1383,12 @@ async fn handle(
 
 /// How an observer came out of the bounded wait.
 enum Readiness {
+    /// Or it was: a one-shot that fired at once is over already.
     Active,
     /// Still waiting for its function's worker (or its target).
     Pending,
-    /// Ended in `error` or `disposed`: the reason's code and message.
+    /// Ended in `error`, or `disposed` before it fired: the reason's code and
+    /// message.
     Failed(String),
 }
 
@@ -1390,6 +1405,10 @@ fn no_args_hint(reason: &str) -> &'static str {
 async fn readiness(handle: &ObserverHandle) -> Readiness {
     match tokio::time::timeout(OBSERVE_READY_WAIT, handle.ready()).await {
         Ok(Ok(())) => Readiness::Active,
+        // `ready()` also fails for one that is over because it did its work.
+        Ok(Err(_)) if handle.state() == ObserverState::Disposed && handle.fires() > 0 => {
+            Readiness::Active
+        }
         Ok(Err(error)) => Readiness::Failed(
             handle
                 .reason()
@@ -1637,6 +1656,9 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
+                return Err(HarnessError::InvalidRequest(reason));
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1836,12 +1858,14 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
 /// rule as call bindings: only functions you could call yourself), and the
 /// args' `sessions` scope is FORCE-STAMPED to the calling session —
 /// self-gating only. The harness hosts the hook function; the handle is kept
-/// for owner-checked removal.
+/// for owner-checked removal. What the harness would refuse to call at every
+/// turn's end is refused here, while the agent can still do something else.
 async fn observe_post_turn(
     deps: &Deps,
     req: ObserveRequest,
     session_id: &str,
     policy: &CompiledPolicy,
+    functions: Option<&crate::types::turn::FunctionPolicy>,
 ) -> Result<ObserveResponse, HarnessError> {
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
@@ -1862,6 +1886,25 @@ async fn observe_post_turn(
         validate_post_turn_scope(session_id, args.sessions.take())
             .map_err(HarnessError::InvalidRequest)?,
     );
+    let template = args.payload.clone().unwrap_or_else(|| json!({}));
+    if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
+        return Err(HarnessError::InvalidRequest(reason));
+    }
+    crate::limits::still_runs(functions, &validator, &template).map_err(|e| {
+        let why = e.trim_end_matches('.');
+        HarnessError::InvalidRequest(format!("{why}. {VALIDATOR_ADVICE}"))
+    })?;
+    let limited = policy.asks();
+    approval_allows(
+        deps,
+        &validator,
+        session_id,
+        &template,
+        limited,
+        VALIDATOR_ADVICE,
+    )
+    .await
+    .map_err(HarnessError::InvalidRequest)?;
     let args = serde_json::to_value(&args)
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;
@@ -1870,7 +1913,8 @@ async fn observe_post_turn(
         &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
         validator,
-        ObserverOptions::default(),
+        crate::ids::agents_validator_id(),
+        session_id.to_string(),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -1890,27 +1934,27 @@ async fn observe_post_turn(
     })
 }
 
-/// A post-turn validator's observer. When the engine disposes it while the
-/// harness is away, it is observed again under the same id, the one its agent
-/// holds, as long as the agent still owns it.
-fn observe_validator(
+/// A post-turn validator's observer. The engine puts its metadata on each call of
+/// the validator: the call says which session it is for, as every other one does.
+/// When the engine disposes it while the harness is away, it is observed again
+/// under the same id, the one its agent holds, as long as the agent still owns it.
+pub(crate) fn observe_validator(
     hooks: &crate::hooks::HookRegistry,
     source: Source,
     validator: String,
-    options: ObserverOptions,
+    id: String,
+    session_id: String,
 ) -> ObserverHandle {
+    let options = ObserverOptions::default()
+        .id(id.clone())
+        .metadata(crate::clients::engine::check_stamp(&session_id));
     let handle = hooks
         .iii
         .observe_with(source.clone(), validator.as_str(), options);
-    let (hooks, id) = (hooks.clone(), handle.id().to_string());
+    let hooks = hooks.clone();
     crate::observers::when_disposed_while_away(&handle, move || {
         hooks.replace_owned(&id, || {
-            let handle = observe_validator(
-                &hooks,
-                source,
-                validator,
-                ObserverOptions::default().id(id.clone()),
-            );
+            let handle = observe_validator(&hooks, source, validator, id.clone(), session_id);
             // No agent waits on this observe, so a refusal is only this log line.
             let replaced = handle.clone();
             tokio::spawn(async move {
@@ -1986,6 +2030,9 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
             "`{target}` is not available to agents, including through bindings"
         ));
     }
+    if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
+        return Err(reason);
+    }
     if let Some(e) = unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -2018,10 +2065,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
 /// side-effect-free — probing must not write a pending record nobody asked
 /// for) and bind only what it allows outright.
 ///
-/// Fail-open ONLY when the gate is absent: with no approval worker registered,
-/// a direct call needs no approval either, so the reaction grants nothing the
-/// session did not already have. Any other failure fails CLOSED — an
-/// undetermined verdict must not become a standing unattended call.
+/// Fail-open ONLY when the project has no gate: a direct call needs no approval
+/// there either, so the reaction grants nothing the session did not already
+/// have. Any other failure fails CLOSED, a gate that is away
+/// ([`crate::hooks::HookRegistry::gate_settled`]) included — an undetermined
+/// verdict must not become a standing unattended call.
 ///
 /// `limited`: the session has limits of its own, by which the caller judged
 /// the call. The gate then leaves the asking to them where the person said so.
@@ -2032,18 +2080,48 @@ pub(crate) async fn approval_allows_unattended(
     arguments: &Value,
     limited: bool,
 ) -> Result<(), String> {
+    approval_allows(
+        deps,
+        target,
+        session_id,
+        arguments,
+        limited,
+        OBSERVER_ADVICE,
+    )
+    .await
+}
+
+/// What the agent reads when the gate withholds what an observer would call.
+pub(crate) const OBSERVER_ADVICE: &str = "A call an observer delivers runs outside any turn and \
+     cannot ask for approval, so it cannot be bound. Call it yourself on a turn its notification \
+     starts, or have an operator allow it.";
+
+/// The same, of a post-turn validator.
+pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the end of each turn, \
+     where nobody can be asked, so it must be a function that is allowed without asking. Use \
+     another validator, check the result yourself before you end the turn, or have an operator \
+     allow it.";
+
+/// [`approval_allows_unattended`], telling the agent `advice` when the gate
+/// withholds the call.
+pub(crate) async fn approval_allows(
+    deps: &Deps,
+    target: &str,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+    advice: &str,
+) -> Result<(), String> {
     match approval_verdict(deps, target, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
-            "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
-             runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
-             yourself on a turn its notification starts, or have an operator allow it."
+            "`{target}` is `{verdict}` for this session: {reason}. {advice}"
         )),
         Err(problem) => {
-            tracing::warn!(target, error = %problem, "approval probe failed; refusing the binding");
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
             Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing to \
-                 bind a reaction that would run unattended"
+                "could not check whether `{target}` needs approval ({problem}); refusing a call \
+                 that would run unattended"
             ))
         }
     }
@@ -2051,7 +2129,7 @@ pub(crate) async fn approval_allows_unattended(
 
 /// What the approval gate would decide, without a pending record.
 enum Verdict {
-    /// `allow`, or no approval gate on the bus.
+    /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
         verdict: String,
@@ -2059,8 +2137,8 @@ enum Verdict {
     },
 }
 
-/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the gate is
-/// absent; an undetermined verdict is an `Err`, which callers fail closed.
+/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
+/// no gate; an undetermined verdict is an `Err`, which callers fail closed.
 async fn approval_verdict(
     deps: &Deps,
     target: &str,
@@ -2068,9 +2146,10 @@ async fn approval_verdict(
     arguments: &Value,
     limited: bool,
 ) -> Result<Verdict, String> {
-    // No approval gate on this stack: the same verdict as its absence below,
+    let gated = Box::pin(deps.hooks.gate_settled(None)).await?;
+    // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
-    if deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
+    if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
     let resp = deps
@@ -2086,7 +2165,7 @@ async fn approval_verdict(
         Ok(v) => v,
         Err(e) => {
             let msg = e.to_string();
-            if is_function_absent(&msg) {
+            if !gated && is_function_absent(&msg) {
                 tracing::debug!(target, "approval-gate absent; no approval probe");
                 return Ok(Verdict::Allow);
             }
@@ -3321,6 +3400,9 @@ pub(crate) mod tests {
         "state::claim-namespace",
         "engine::observers::dispose",
         "harness::child-report",
+        crate::chat_key::REGISTER_ID,
+        crate::chat_key::REVOKE_ID,
+        crate::chat_key::CHECK_ID,
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3336,6 +3418,13 @@ pub(crate) mod tests {
         crate::functions::FUNCTION_CALL_ID,
         crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
+        // Any worker's private state, one that is not written yet too.
+        "cron::state::get",
+        "cron::state::list",
+        "cron::state::compare-and-set",
+        "security-scan::state::compare-and-set",
+        "home::state::compare-and-set",
+        "other-worker::state::get",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,
         // Operator-only: approving an entry lets the worker run a command or
@@ -3719,6 +3808,14 @@ pub(crate) mod tests {
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
             ("configuration::set", json!(["default-approval-gate", {}])),
+            ("session::set-meta", json!({ "session_id": "s2" })),
+            ("harness::compact", json!({ "session_id": "s2" })),
+            ("harness::side-chat::close", json!({ "session_id": "s2" })),
+            ("harness::filesystem::revoke", json!({ "root": "/" })),
+            (
+                "harness::send",
+                json!({ "session_id": "s2", "message": "/compact" }),
+            ),
         ] {
             for namespace in [None, Some("other")] {
                 // No engine is connected: a refusal must not wait on a dispatch.
@@ -3731,6 +3828,51 @@ pub(crate) mod tests {
                 assert_eq!(result.details["error"], "policy_denied", "{id}");
                 assert_eq!(result.details["function_id"], id);
             }
+        }
+    }
+
+    #[test]
+    fn what_only_a_person_changes_is_no_binding_target() {
+        let policy = policy_allowing(&["*"]);
+        for id in ["session::append", "laptop::session::append"] {
+            let reason = validate_call_target(id, &policy).unwrap_err();
+            assert!(reason.contains("only a person"), "{id}: {reason}");
+        }
+        for id in [
+            "session::get",
+            "session::archive",
+            "state::set",
+            "configuration::set",
+            "coder::create-file",
+            "fp::pipe",
+            "devin::session::create",
+        ] {
+            assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
+        }
+    }
+
+    /// The agent reads why at once, not from each fire that fails.
+    #[tokio::test]
+    async fn a_target_whose_payload_holds_a_persons_call_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["*"]);
+        for (id, refused) in [("session::append", true), ("session::get", false)] {
+            let calls = json!([{ "function": id, "payload": { "session_id": "s2" } }]);
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "fp::batch", "payload": { "calls": calls } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
         }
     }
 
@@ -3989,8 +4131,6 @@ pub(crate) mod tests {
             "state::list",
             "state::set",
             "state::compare-and-set",
-            "other-worker::state::get",
-            "provider-openai::state::get",
             "provider::openai-codex::login-info",
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
