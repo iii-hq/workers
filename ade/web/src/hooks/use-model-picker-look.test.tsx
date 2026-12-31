@@ -78,9 +78,9 @@ beforeEach(() => {
   } as never)
 })
 
-it('starts with iii’s own look, and keeps the one that is chosen on the engine', async () => {
+it('starts with Classic, and keeps the one that is chosen on the engine', async () => {
   const close = await open()
-  expect(shown()).toBe('iii')
+  expect(shown()).toBe('classic')
   await act(async () =>
     document.querySelector<HTMLElement>('input[value="t3"]')?.click(),
   )
@@ -128,7 +128,7 @@ it('keeps what was chosen while the engine is away, says so, and gives it over l
 it('goes back to the default with the engine, and doesn’t write its old choice again', async () => {
   rememberPickerLook('t3', { saved: true })
   const close = await open()
-  expect(shown()).toBe('iii')
+  expect(shown()).toBe('classic')
   expect(writes).not.toHaveBeenCalled()
   await close()
 })
@@ -137,7 +137,7 @@ it('leaves the entry of a worker that has the same name alone', async () => {
   remote.metadata = null
   remote.value = 'ade:t3'
   const close = await open()
-  expect(shown()).toBe('iii')
+  expect(shown()).toBe('classic')
   await act(async () =>
     document.querySelector<HTMLElement>('input[value="t3"]')?.click(),
   )
@@ -152,7 +152,7 @@ it.each(['my-looks/t3', 'ade:unknown'])(
     rememberPickerLook('t3', { saved: true })
     remote.value = value
     const close = await open()
-    expect(shown()).toBe('iii')
+    expect(shown()).toBe('classic')
     expect(remote.value).toBe(value)
     await close()
     // Nor out of what this browser kept.
@@ -160,7 +160,7 @@ it.each(['my-looks/t3', 'ade:unknown'])(
     window.dispatchEvent(new StorageEvent('storage', { key: null }))
     remote.away = true
     const again = await open()
-    expect(shown()).toBe('iii')
+    expect(shown()).toBe('classic')
     await again()
   },
 )

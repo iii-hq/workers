@@ -1,6 +1,6 @@
-import { LookSketch } from '@/components/chat/model-picker/looks/LookSketch'
+import { LOOKS } from '@/components/chat/model-picker/looks'
 import { useChoosePickerLook } from '@/hooks/use-model-picker-look'
-import { PICKER_LOOKS, usePickerLook } from '@/lib/model-picker-look'
+import { usePickerLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
@@ -19,12 +19,12 @@ export function ModelPickerRow() {
             Couldn’t save it on the engine. It stays this way in this browser.
           </span>
         ) : (
-          PICKER_LOOKS.find(({ id }) => id === look)?.description
+          LOOKS.find(({ id }) => id === look)?.description
         )
       }
       control={
         <fieldset aria-label="Model picker" className="flex gap-4">
-          {PICKER_LOOKS.map(({ id, title }) => (
+          {LOOKS.map(({ id, title, Preview }) => (
             <label
               key={id}
               className={cn(
@@ -42,7 +42,7 @@ export function ModelPickerRow() {
                 onChange={() => choose(id)}
                 className="sr-only"
               />
-              <LookSketch look={id} />
+              <Preview />
               {title}
             </label>
           ))}

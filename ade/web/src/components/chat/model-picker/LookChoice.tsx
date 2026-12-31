@@ -1,6 +1,7 @@
 import { useChoosePickerLook } from '@/hooks/use-model-picker-look'
-import { PICKER_LOOKS, usePickerLook } from '@/lib/model-picker-look'
+import { usePickerLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
+import { LOOKS } from './looks'
 
 /** At the end of the picker's last line: how it looks, changed at once. */
 export function LookChoice() {
@@ -8,15 +9,15 @@ export function LookChoice() {
   const { choose, failed } = useChoosePickerLook()
   return (
     <fieldset
-      aria-label="Look of this picker"
+      aria-label="Style of this picker"
       className="ml-auto flex h-7 shrink-0 items-center gap-2.5 px-2 text-xs text-ink-faint"
     >
       {failed ? (
         <span role="alert">Not saved on the engine</span>
       ) : (
-        <span aria-hidden>Look</span>
+        <span aria-hidden>Style</span>
       )}
-      {PICKER_LOOKS.map(({ id, title, description }) => (
+      {LOOKS.map(({ id, title, description }) => (
         <label
           key={id}
           title={description}

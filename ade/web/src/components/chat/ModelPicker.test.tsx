@@ -18,7 +18,7 @@ import {
   ModelPickerPanel,
   type ModelPickerProps,
 } from './ModelPicker'
-import { BOTH, handOf } from './model-picker/looks/hands'
+import { EVERY, handOf } from './model-picker/looks/hands'
 import type { HarnessChoice } from './model-picker/types'
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -131,12 +131,11 @@ const get = (selector: string) => {
   return found
 }
 const click = (selector: string) => act(async () => get(selector).click())
-const turnOn = (name: string, on = true) =>
-  act(async () =>
-    handOf(look, (one) => document.querySelector(one))
-      .toggle(name, on)
-      .click(),
-  )
+const hand = () => handOf(look, (one) => document.querySelector(one))
+const turnOn = async (name: string, on = true) => {
+  await act(async () => hand().reveal())
+  await act(async () => hand().toggle(name, on).click())
+}
 const trigger = () => get('[data-model-picker-trigger]')
 const row = (id: string) => `[data-model-option="${id}"]`
 const rows = () =>
@@ -145,7 +144,7 @@ const rows = () =>
   )
 const picked = (id: string) => get(row(id)).getAttribute('aria-selected')
 
-describe.each(BOTH)('in the look %s', (drawn) => {
+describe.each(EVERY)('in the look %s', (drawn) => {
   beforeEach(() => {
     look = drawn
   })
@@ -434,6 +433,23 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       expect(search().value).toBe('')
     })
 
+    it('starts afresh, whatever was typed before it was closed', async () => {
+      await render({ openRequest: 0 })
+      await act(async () => trigger().click())
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )?.set?.call(search(), 'opus')
+        search().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(rows()).toEqual([OPUS.id])
+      await act(async () => trigger().click())
+      await render({ openRequest: 1 })
+      expect(search().value).toBe('')
+      expect(rows()).toHaveLength(OPTIONS.length)
+    })
+
     it('opens only the one of two pickers that is seen', async () => {
       vi.mocked(Element.prototype.getClientRects).mockImplementation(function (
         this: Element,
@@ -575,6 +591,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
           onModelOptionsChange: onOptions,
         })
       await show()
+      await act(async () => hand().reveal())
       expect(document.body.textContent).toContain('Brand new')
       // The agent's own mode has a pill of its own.
       expect(document.querySelector('[aria-label^="Mode:"]')).toBeNull()
@@ -601,7 +618,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
         speed: 'fast',
         onSpeedChange: onSpeed,
       })
-      await click('[data-effort-level="High"]')
+      await act(async () => hand().level('High').click())
       expect(onEffort).toHaveBeenCalledWith('high')
       expect(onSpeed).not.toHaveBeenCalled()
       onEffort.mockClear()
@@ -612,8 +629,10 @@ describe.each(BOTH)('in the look %s', (drawn) => {
         speed: 'standard',
         onSpeedChange: onSpeed,
       })
-      const fast = [...document.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Fast',
+      const fast = [
+        ...document.querySelectorAll<HTMLElement>('button, [role="switch"]'),
+      ].find(
+        (one) => one.textContent === 'Fast' || one.ariaLabel?.includes('Fast'),
       )
       await act(async () => fast?.click())
       expect(onSpeed).toHaveBeenCalledWith('fast')

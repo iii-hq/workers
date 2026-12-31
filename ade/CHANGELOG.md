@@ -63,24 +63,6 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
-- **A model's name in the picker has the row to itself.** Where two providers serve the same model,
-  the provider stands under the name instead of beside it, where it cut the name off. A long name
-  takes a second line.
-- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
-  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
-  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
-  last model lookup stands in xAI's settings.
-- **One picker for the harness, the model and its options.** The composer's model button opens
-  one picker for all three: the harnesses, their models beside them, and next to those the effort,
-  speed and other options of the current model. One line runs through what is set, a dotted one
-  shows what you only look at. It keeps its size, searches all harnesses and works by keyboard
-  alone. It says what a switch of harness does to the chat before you click, and why something
-  can't be changed. The separate harness button is gone.
-- **Two looks for the model picker.** iii's own, or T3 Code's, whose picker it is inside. Change it
-  in the picker's last line or in Settings › Appearance; it changes at once, and on every device.
-- **The models you use come first.** A harness with more than twelve models shows your starred ones,
-  the ones you used last there, and then the newest of each line. All the others are one row below.
-  A search goes over all.
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
   was refused, and when the folder can't be reached. A chat keeps the folder it was
@@ -98,6 +80,29 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A model's name in the picker comes first.** In Line and T3 Code's style it has the row to
+  itself: where two providers serve the same model, the provider stands under the name, and a long
+  name takes a second line. In Classic the provider stays beside it and gives way first.
+- **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
+  one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
+  are starred, and the five that stand first. It does so for every harness. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  one picker for all three: the harnesses in a thin column, their models beside them, and with
+  those the effort, speed and other options of the current model. It searches all harnesses and
+  works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
+  can't be changed. The separate harness button is gone.
+- **Three styles for the model picker.** Classic is the one you know, with the thin column of
+  harnesses and, where a model has a choice, its context size; on a phone it stays the sheet with
+  each provider's models, and the harnesses stand over them. Line shows harness, model and effort
+  in three columns with one line through what is set, and a dotted one to what you only look at.
+  T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
+  it changes at once, and on every device.
+- **The models you use come first.** A harness with many models shows your starred ones, in the
+  order you give them, the ones you used last there, and then the newest of each line. All the
+  others are one row below. You can star as many as you like; Classic shows the first five.
+  A search goes over all.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

@@ -5,6 +5,9 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
+
+import type { ConnectionKind } from '@/lib/provider-connection'
+import { providerForModel } from '../../model-picker-presentation'
 import {
   modelPickerAllModelsKey,
   modelPickerLegacySectionKey,
@@ -34,6 +37,11 @@ export interface ModelPickerItem {
   name: string
   shortName?: string
   subProvider?: string
+  /** Who serves it, also where its name alone says which it is. */
+  provider?: string
+  paidBy?: ConnectionKind
+  maker?: string
+  providerIcon?: string
   badge?: 'new'
   isLegacy: boolean
   isUnavailable: boolean
@@ -89,9 +97,11 @@ export function adjacentModelPickerProvider(input: {
   direction: 1 | -1
   disabledInstanceIds: ReadonlySet<ProviderInstanceId>
   selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId>
+  /** Off for a look where they have no tab of their own. */
+  withFavorites?: boolean
 }): PickerTab {
   const providers: PickerTab[] = [
-    FAVORITES_TAB,
+    ...(input.withFavorites === false ? [] : [FAVORITES_TAB as PickerTab]),
     ...input.entries
       .filter(
         (entry) =>
@@ -103,9 +113,7 @@ export function adjacentModelPickerProvider(input: {
   ]
   const index = providers.indexOf(input.selected)
   if (index < 0)
-    return input.direction === 1
-      ? FAVORITES_TAB
-      : (providers.at(-1) ?? FAVORITES_TAB)
+    return providers.at(input.direction === 1 ? 0 : -1) ?? FAVORITES_TAB
   return (
     providers[
       (index + input.direction + providers.length) % providers.length
@@ -135,6 +143,10 @@ export function flattenPickerModels(
           name: model.name,
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          ...(model.provider ? { provider: model.provider } : {}),
+          ...(model.paidBy ? { paidBy: model.paidBy } : {}),
+          ...(model.maker ? { maker: model.maker } : {}),
+          ...(model.providerIcon ? { providerIcon: model.providerIcon } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           isLegacy: model.isLegacy === true,
           isUnavailable: model.isUnavailable === true,
@@ -207,7 +219,8 @@ export function filterPickerModels(input: {
       name: model.name,
       slug: model.slug,
       ...(model.shortName ? { shortName: model.shortName } : {}),
-      ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+      // Found by who serves or made it, whatever its id says.
+      subProvider: model.subProvider ?? model.provider,
       driverKind: model.entry.driverKind,
       providerDisplayName: model.entry.displayName,
       isFavorite: isFavorite(model),
@@ -222,6 +235,31 @@ export function filterPickerModels(input: {
       instanceOrder: tab === FAVORITES_TAB ? instanceOrder : [],
     },
   )
+}
+
+export const providerIdOf = (model: ModelPickerItem) =>
+  model.maker ?? providerForModel(model.slug)
+
+/** By provider and else as they are; what has none, such as a fixed row, leads. */
+export const sortByProvider = (models: ReadonlyArray<ModelPickerItem>) =>
+  [...models].sort(
+    (a, b) =>
+      (a.provider ?? '').localeCompare(b.provider ?? '', 'en') ||
+      // Two can have one name.
+      (a.provider
+        ? (providerIdOf(a) ?? '').localeCompare(providerIdOf(b) ?? '', 'en')
+        : 0),
+  )
+
+/** Unfolded, the older models stand with the others of their provider. */
+export function withOlderAmongTheirs(rows: PickerRows): PickerRows {
+  if (!rows.legacy?.isExpanded) return rows
+  const visibleModels = sortByProvider(rows.visibleModels)
+  return {
+    ...rows,
+    visibleModels,
+    keys: [...visibleModels.map(keyOf), rows.legacy.key],
+  }
 }
 
 export interface SubProviderSection {

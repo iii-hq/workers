@@ -6,13 +6,13 @@
  */
 import { type KeyboardEvent, use } from 'react'
 import { levelNote } from '@/lib/level-notes'
-import { usePickerLook } from '@/lib/model-picker-look'
+import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { levelBars } from './EffortGlyph'
 import type { ColumnControl } from './effort-controls'
 import { selectableProviderOptionChoices } from './lib/model-options'
-import { LOOKS } from './looks'
+import type { LevelRowProps } from './looks/look'
 import {
   getTraitsSectionVisibility,
   type TraitsSelection,
@@ -47,7 +47,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   if (!event.currentTarget.contains(event.target as Node)) return
   const rows = Array.from(
     event.currentTarget.querySelectorAll<HTMLButtonElement>(
-      '[data-effort-row]:not(:disabled)',
+      '[data-effort-row]:not(:disabled), [data-effort-levels] input:not(:disabled)',
     ),
   )
   const focused = event.currentTarget.ownerDocument.activeElement
@@ -77,7 +77,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
 }
 
 function EffortLevels(props: { traits: TraitsSelectionInput }) {
-  const { classes, controlsOf, Options } = LOOKS[usePickerLook()]
+  const { controlsOf, Levels, Options } = useChosenLook().look
   const traits = traitsSelection(props.traits)
   const { effort, others } = controlsOf(
     traits.selectDescriptors,
@@ -100,22 +100,18 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
       </>
     )
   }
-  if (!effort && others.length === 0) return <NoEffortRow />
   // Ultrathink in the prompt locks the levels; the first option then holds the tab stop.
   const locked =
     effort?.descriptor.id === traits.primarySelectDescriptor?.id &&
     traits.ultrathinkInBodyText
   return (
     <>
-      {effort ? (
-        <div
-          role="radiogroup"
-          aria-label={effort.descriptor.label}
-          className={classes.levels}
-        >
-          <Levels control={effort} traits={traits} locked={locked} />
-        </div>
-      ) : null}
+      <Levels
+        label={effort?.descriptor.label ?? 'Effort'}
+        levels={effort ? levelsOf(effort, traits, locked) : []}
+        note={locked ? ULTRATHINK_IN_BODY_NOTE : null}
+        alone={others.length === 0}
+      />
       {others.length > 0 ? (
         <Options
           controls={others}
@@ -128,25 +124,21 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
   )
 }
 
-function Levels(props: {
-  control: ColumnControl
-  traits: TraitsSelection
-  locked: boolean
-}) {
-  const { LevelRow } = LOOKS[usePickerLook()]
-  const { control, traits, locked } = props
+function levelsOf(
+  control: ColumnControl,
+  traits: TraitsSelection,
+  locked: boolean,
+): LevelRowProps[] {
   if (control.kind === 'boolean') {
     const { descriptor } = control
     const current = descriptor.currentValue === true
-    return ([true, false] as const).map((value) => (
-      <LevelRow
-        key={String(value)}
-        label={value ? 'On' : 'Off'}
-        selected={current === value}
-        tabStop={current === value}
-        onPick={() => traits.changeBoolean(descriptor.id, value)}
-      />
-    ))
+    return [true, false].map((value) => ({
+      id: String(value),
+      label: value ? 'On' : 'Off',
+      selected: current === value,
+      tabStop: current === value,
+      onPick: () => traits.changeBoolean(descriptor.id, value),
+    }))
   }
   const { descriptor } = control
   const value = traits.selectValue(descriptor)
@@ -154,51 +146,26 @@ function Levels(props: {
   // An "Ultrathink:" prefix selects a level the column does not offer.
   const shown = choices.some((option) => option.id === value)
   const bars = levelBars(descriptor)
-  return (
-    <>
-      {locked ? (
-        <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
-          {ULTRATHINK_IN_BODY_NOTE}
-        </div>
-      ) : null}
-      {choices.map((option, index) => (
-        <LevelRow
-          key={option.id}
-          label={option.label}
-          bars={bars.get(option.id)}
-          selected={option.id === value}
-          tabStop={shown ? option.id === value : index === 0}
-          description={option.description}
-          note={levelNote(option.id)}
-          // One that is called so needs no second word for it.
-          isDefault={option.isDefault && !option.label.startsWith('Default')}
-          disabled={locked}
-          onPick={() => traits.changeSelect(descriptor, option.id)}
-        />
-      ))}
-    </>
-  )
-}
-
-function NoEffortRow() {
-  const { classes } = LOOKS[usePickerLook()]
-  return (
-    <div
-      className={cn(
-        'flex h-8 items-center px-2 text-ink-faint text-sm',
-        classes.noLevels,
-      )}
-    >
-      No effort levels
-    </div>
-  )
+  return choices.map((option, index) => ({
+    id: option.id,
+    label: option.label,
+    bars: bars.get(option.id),
+    selected: option.id === value,
+    tabStop: shown ? option.id === value : index === 0,
+    description: option.description,
+    note: levelNote(option.id),
+    // One that is called so needs no second word for it.
+    isDefault: option.isDefault && !option.label.startsWith('Default'),
+    disabled: locked,
+    onPick: () => traits.changeSelect(descriptor, option.id),
+  }))
 }
 
 /** The model picker's effort column: the selected model's levels and its other options. */
 export function ComposerEffortColumn(props: {
   traits: TraitsSelectionInput | null
 }) {
-  const { classes, controlsOf, EffortHeading } = LOOKS[usePickerLook()]
+  const { classes, controlsOf, EffortHeading, Levels } = useChosenLook().look
   const picker = use(DockedPickerContext)
   const visibility = props.traits
     ? getTraitsSectionVisibility(props.traits)
@@ -227,7 +194,7 @@ export function ComposerEffortColumn(props: {
         {props.traits ? (
           <EffortLevels traits={props.traits} />
         ) : (
-          <NoEffortRow />
+          <Levels label="Effort" levels={[]} note={null} alone />
         )}
       </div>
     </>

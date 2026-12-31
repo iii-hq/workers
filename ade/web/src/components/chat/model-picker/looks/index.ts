@@ -1,9 +1,7 @@
-import type { PickerLookId } from '@/lib/model-picker-look'
-import { III_LOOK } from './iii'
-import type { PickerLook } from './look'
-import { T3_LOOK } from './t3'
+import { CLASSIC } from './classic'
+import { LINE } from './iii'
+import type { OfferedLook } from './look'
+import { T3 } from './t3'
 
-export const LOOKS: Record<PickerLookId, PickerLook> = {
-  iii: III_LOOK,
-  t3: T3_LOOK,
-}
+/** Every look there is. The first is the one nobody has to choose. */
+export const LOOKS: ReadonlyArray<OfferedLook> = [CLASSIC, LINE, T3]

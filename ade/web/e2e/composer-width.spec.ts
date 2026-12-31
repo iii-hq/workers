@@ -96,7 +96,7 @@ test("a narrow composer keeps the word Auto, not its settings' button", async ({
   page,
 }) => {
   const row = page.locator('.composer-desktop-toolbar')
-  const gear = row.locator('[data-auto-allowlist]:visible')
+  const gear = row.locator('.composer-fold-extra:visible')
   await show(page, 760, true)
   await expect(gear).toHaveCount(1)
   await show(page, 430, true)

@@ -84,7 +84,6 @@ export function PermissionModePicker({
           <span className="composer-fold-extra inline-flex">
             <IconButton
               label="Configure the Auto mode allowlist"
-              data-auto-allowlist
               disabled={disabled}
               onClick={() =>
                 openGeneralSettingsRow([

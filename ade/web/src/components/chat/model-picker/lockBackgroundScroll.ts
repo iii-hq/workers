@@ -5,7 +5,7 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 const SCROLLS =
-  '[data-model-picker-content], [data-model-picker-effort], [data-model-picker-option-menu]'
+  '[data-model-picker-content], [data-model-picker-effort], [data-model-picker-option-menu], [data-model-picker-manage]'
 
 export function lockBackgroundScroll(popup: HTMLElement | null) {
   if (!popup) return

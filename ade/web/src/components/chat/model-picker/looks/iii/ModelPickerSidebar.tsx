@@ -135,7 +135,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string
-  /** Pins an Add provider action under the scrolling provider list. */
+  /** Adds an Add provider action at the foot, or after the last harness. */
   onAddProvider?: () => void
 }) {
   const showFavorites = props.showFavorites ?? true
@@ -196,19 +196,19 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               onSelectInstance={props.onSelectInstance}
             />
           ))}
+          {props.onAddProvider ? (
+            <Toolbar.Button
+              className={cn(RAIL_BUTTON_CLASS_NAME, 'mt-auto shrink-0')}
+              onClick={props.onAddProvider}
+              type="button"
+              aria-label="Add provider"
+            >
+              <PlusIcon className="size-4 shrink-0" aria-hidden />
+              <RailName>Add provider</RailName>
+            </Toolbar.Button>
+          ) : null}
         </div>
       </div>
-      {props.onAddProvider ? (
-        <Toolbar.Button
-          className={cn(RAIL_BUTTON_CLASS_NAME, 'shrink-0')}
-          onClick={props.onAddProvider}
-          type="button"
-          aria-label="Add provider"
-        >
-          <PlusIcon className="size-4 shrink-0" aria-hidden />
-          <RailName>Add provider</RailName>
-        </Toolbar.Button>
-      ) : null}
     </Toolbar.Root>
   )
 })

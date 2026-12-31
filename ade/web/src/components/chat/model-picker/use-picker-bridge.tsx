@@ -4,6 +4,7 @@
  */
 import { useRef } from 'react'
 import { useHarnessModels } from '@/hooks/use-harness-models'
+import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   BUILT_IN_HARNESS,
@@ -17,11 +18,14 @@ import { requestModelLibrary } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import {
   listedIn,
+  moveStar,
   rememberEffort,
   savePinnedModels,
   toggleStar,
   usePinnedModels,
 } from '@/lib/pinned-models'
+import { accountOf } from '@/lib/provider-accounts'
+import { connectionKindOf } from '@/lib/provider-connection'
 import { playUiSound } from '@/lib/ui-sounds'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
@@ -41,6 +45,7 @@ import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import {
+  choiceLabel,
   chosenOptions,
   effortOn,
   isEffort,
@@ -58,7 +63,6 @@ import {
   providerReason,
 } from './lib/iii-reasons'
 import { providerInstanceEntry } from './lib/instances'
-import type { ModelPick } from './lib/picker-props'
 import { modelsUsedLast } from './lib/top-models'
 import type { ProviderOptionSelection } from './lib/types'
 import { PickerNote } from './PickerNote'
@@ -147,6 +151,7 @@ export function usePickerBridge(
   const stored = usePinnedModels()
   const hidden = useHiddenModels()
   const ownProviders = input.providers ?? ctx?.presentProviders ?? []
+  const accounts = useModelAccounts(ownProviders)
   const own = ownEntry(harness, choice)
   const entries = choice?.entries.some(({ id }) => id === harness)
     ? choice.entries
@@ -187,6 +192,15 @@ export function usePickerBridge(
       ? [ownModelRow(entry)]
       : pickerModels(offered, {
           providerName: (id) => providerLabel(list.providers, id),
+          providerIcon: (id) =>
+            list.providers.find((one) => one.id === id)?.icon_svg,
+          byMaker: entry.id !== DEFAULT_HARNESS_ID,
+          paidBy: (id) =>
+            connectionKindOf(
+              id,
+              list.providers.find((one) => one.id === id),
+              accountOf(accounts, id),
+            ),
           ...(isOwn ? { current: value, loading: reading } : {}),
         })
     return providerInstanceEntry(
@@ -319,6 +333,9 @@ export function usePickerBridge(
         DEFAULT_EFFORT,
     )
 
+  const isStarred = (instanceId: string, id: ModelId) =>
+    listedIn(stored, instanceId).some((one) => one.id === id && !one.off)
+
   const pick = (instanceId: string, slug: string) => {
     playUiSound('switch')
     if (slug === AUTOMATIC_MODEL) {
@@ -408,10 +425,20 @@ export function usePickerBridge(
           .filter((entry) => listOf(entry).state === 'loading')
           .map(({ id }) => id),
       ),
-      favorites: entries.flatMap(({ id }): ModelPick[] =>
+      favorites: entries.flatMap(({ id }) =>
         listedIn(stored, id)
           .filter((entry) => !entry.off)
-          .map((entry) => ({ instanceId: id, model: entry.id })),
+          .map((entry) => {
+            const level =
+              id === harness && entry.id === value
+                ? thinkingLevel
+                : entry.effort
+            return {
+              instanceId: id,
+              model: entry.id,
+              startsAt: choiceLabel(level),
+            }
+          }),
       ),
       usedLast: open ? modelsUsedLast(ctx?.conversations ?? []) : [],
       onToggleFavorite: (instanceId, slug) =>
@@ -423,6 +450,17 @@ export function usePickerBridge(
             instanceId === harness && slug === value
               ? thinkingLevel
               : startOf(instanceId, slug),
+          ),
+        ),
+      onMoveFavorite: (instanceId, slug, to) =>
+        savePinnedModels(
+          moveStar(
+            isStarred(instanceId, slug)
+              ? stored
+              : toggleStar(stored, slug, instanceId, startOf(instanceId, slug)),
+            slug,
+            instanceId,
+            to,
           ),
         ),
       // One that needs signing in says so itself, and can be opened for that.
@@ -438,6 +476,7 @@ export function usePickerBridge(
           ? providerReason(listOf(entry).providers, slug)
           : null
       },
+      reasonForAll: lockedReason ?? (switching ? CHECKING : null),
       onInstanceModelChange: pick,
       ...(choice || canConfigure
         ? {
@@ -465,6 +504,16 @@ export function usePickerBridge(
       ...(canConfigure ||
       choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID)
         ? { onAddProvider: addProvider }
+        : {}),
+      ...(ctx &&
+      (canConfigure ||
+        choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID))
+        ? {
+            onConfigureProvider: (providerId: string) => {
+              onClose()
+              requestModelLibrary({ view: 'provider', providerId })
+            },
+          }
         : {}),
       listFooter: (
         <>

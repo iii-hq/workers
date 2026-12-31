@@ -1,17 +1,16 @@
 import type { CSSProperties } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
-import { usePickerLook } from '@/lib/model-picker-look'
+import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import type { ModelPickerContentProps } from './lib/picker-props'
-import { LOOKS } from './looks'
 import { Combobox } from './ui/combobox'
 import { usePicker } from './use-picker'
 
 /** The picker without its popup: one inside, drawn by the look one chose. */
 export function ModelPickerContent(props: ModelPickerContentProps) {
-  const look = usePickerLook()
-  const { Columns, Line, classes, chromeUnits, words } = LOOKS[look]
-  const picker = usePicker(props, words.starred)
+  const { id, look } = useChosenLook()
+  const { Columns, Line, classes, chromeUnits, list } = look
+  const picker = usePicker(props, list)
   return (
     <div
       ref={picker.contentRef}
@@ -39,7 +38,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         } as CSSProperties
       }
       data-model-picker-content
-      data-picker-look={look}
+      data-picker-look={id}
       data-model-tab={picker.isSearching ? 'search' : picker.tab}
     >
       {!props.docked && Line ? <Line within={picker.contentRef} /> : null}

@@ -17,7 +17,7 @@ import { getPromptControlledTraits } from './lib/model-traits'
 import { adjacentModelPickerProvider } from './lib/picker-rows'
 import type { ProviderOptionDescriptor } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
-import { BOTH, handOf } from './looks/hands'
+import { EVERY, handOf } from './looks/hands'
 import { getTraitsSectionVisibility } from './traits'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -150,7 +150,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-describe.each(BOTH)('in the look %s', (drawn) => {
+describe.each(EVERY)('in the look %s', (drawn) => {
   beforeEach(() => {
     look = drawn
   })
@@ -158,19 +158,19 @@ describe.each(BOTH)('in the look %s', (drawn) => {
   describe('options that can only be looked at', () => {
     it('take no click', async () => {
       await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
+      const hand = handOf(look, (one) => document.querySelector(one))
+      await act(async () => hand.reveal())
       const controls = [
         ...all('[data-model-picker-effort] button'),
         ...all('[role="radio"]:not(input)'),
-        handOf(look, (one) => document.querySelector(one)).toggle(
-          'Ultracode',
-          true,
-        ),
+        hand.toggle('Ultracode', true),
       ]
       expect(controls.length).toBeGreaterThan(6)
       for (const control of controls) {
-        expect(control.matches(':disabled'), control.textContent ?? '').toBe(
-          true,
-        )
+        expect(
+          control.matches(':disabled, [aria-disabled="true"]'),
+          control.textContent ?? '',
+        ).toBe(true)
         await act(async () => control.click())
       }
       expect(onChange).not.toHaveBeenCalled()
@@ -179,6 +179,8 @@ describe.each(BOTH)('in the look %s', (drawn) => {
     it('close a menu that was open', async () => {
       await show([EFFORT, MODE])
       const row = all('[aria-label="Style: Usual"]')[0]
+      if (handOf(look, () => null).hasNoMenus)
+        return expect(row).toBeUndefined()
       await act(async () => row?.click())
       expect(all('[role="menuitemradio"]').length).toBe(3)
       await show([EFFORT, MODE], true)

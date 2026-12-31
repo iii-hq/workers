@@ -63,7 +63,7 @@ const TYPES: Record<string, string> = {
 }
 
 /** The look a test draws; without one it is the one that is chosen. */
-let look: 'iii' | 't3' | '' = ''
+let look: 'classic' | 'iii' | 't3' | '' = ''
 
 async function openPage(page: Page, query: string) {
   page.on('pageerror', (error) => {
@@ -99,7 +99,11 @@ async function openPicker(page: Page, query = '') {
     )
 }
 
-async function boxOf(page: Page, selector = BOX) {
+/** On a phone Classic is a sheet from below, the others stay a window. */
+const holderOf = (page: Page) =>
+  look === 'classic' && (page.viewportSize()?.width ?? 0) < 768 ? SHEET : BOX
+
+async function boxOf(page: Page, selector = holderOf(page)) {
   await page.evaluate(async () => {
     await new Promise((done) => requestAnimationFrame(done))
     await new Promise((done) => requestAnimationFrame(done))
@@ -122,11 +126,33 @@ async function take(page: Page, option: string, name: string) {
   const side = page
     .getByRole('radiogroup', { name: option })
     .getByRole('radio', { name, exact: true })
+  if (look === 'classic' && name === 'On') {
+    const more = page.locator('details', { hasText: 'More options' })
+    if ((await more.getAttribute('open')) === null)
+      await more.locator('summary').click()
+    return page.getByRole('switch', { name: option }).click()
+  }
   if (look !== 't3') return side.click()
   if (name === 'On') return page.getByRole('button', { name: option }).click()
   await page.getByRole('button', { name: `${option}: ` }).click()
   await page.getByRole('menuitemradio', { name }).click()
 }
+const level = (page: Page, name: string) =>
+  look === 'classic'
+    ? page.getByRole('button', {
+        name: `${name} reasoning effort`,
+        exact: true,
+      })
+    : page.locator(`[data-effort-level="${name}"]`)
+/** Looks a model up first where a list starts with a few. */
+async function pick(page: Page, slug: string, name: string) {
+  if (look === 'classic') await page.getByPlaceholder(SEARCH).fill(name)
+  await option(page, slug).click()
+}
+const allRow = (page: Page, count: number) =>
+  page.getByRole('option', {
+    name: new RegExp(`^All (${count} models|models ?${count})$`),
+  })
 const shot = (page: Page, name: string) =>
   process.env.PICKER_SHOTS
     ? page.screenshot({
@@ -157,7 +183,7 @@ const middleOf = async (page: Page, selector: string) => {
   return { ...box, y: box.y + box.height / 2 }
 }
 
-for (const drawn of ['iii', 't3'] as const) {
+for (const drawn of ['classic', 'iii', 't3'] as const) {
   test.describe(`in the look ${drawn}`, () => {
     test.beforeEach(() => {
       look = drawn
@@ -175,7 +201,10 @@ for (const drawn of ['iii', 't3'] as const) {
       for (const name of [
         'Codex',
         'Grok',
-        look === 't3' ? 'Favorites' : 'Starred',
+        // Classic has no tab for them: they lead the list of their harness.
+        ...(look === 'classic'
+          ? []
+          : [look === 't3' ? 'Favorites' : 'Starred']),
         'iii',
       ]) {
         await tab(page, name).click()
@@ -208,9 +237,14 @@ for (const drawn of ['iii', 't3'] as const) {
       )
       await page.keyboard.press('ArrowDown')
       await page.keyboard.press('Enter')
-      await expect(page.locator('[data-effort-level="Medium"]')).toBeFocused()
-      await page.keyboard.press('ArrowDown')
-      await page.keyboard.press('Enter')
+      if (look === 'classic') {
+        await expect(page.getByRole('slider')).toBeFocused()
+        await page.keyboard.press('ArrowRight')
+      } else {
+        await expect(level(page, 'Medium')).toBeFocused()
+        await page.keyboard.press('ArrowDown')
+        await page.keyboard.press('Enter')
+      }
       await page.keyboard.press('Escape')
       await expect(page.locator(BOX)).toHaveCount(0)
       await expect(page.locator(TRIGGER)).toBeFocused()
@@ -230,7 +264,8 @@ for (const drawn of ['iii', 't3'] as const) {
       await page.keyboard.press('Escape')
       await expect(page.locator(BOX)).toHaveCount(0)
       await page.locator(TRIGGER).click()
-      await expect(option(page, 'codex::sol')).toBeVisible()
+      if (look !== 'classic')
+        await expect(option(page, 'codex::sol')).toBeVisible()
       await shot(page, 'opens-on-favorites')
       await page.keyboard.press('Enter')
       await expect(page.locator(TRIGGER)).toHaveAttribute(
@@ -247,10 +282,11 @@ for (const drawn of ['iii', 't3'] as const) {
       await option(page, 'claude::opus').click()
       const box = await boxOf(page)
       await take(page, 'Ultracode', 'On')
-      await page.locator('[data-effort-level="Max"]').click()
+      await level(page, 'Max').click()
       await take(page, 'Context window', '1M')
       await shot(page, 'claude')
-      expect(await boxOf(page)).toEqual(box)
+      // Classic grows for the options one asks for.
+      if (look !== 'classic') expect(await boxOf(page)).toEqual(box)
       await expect(page.locator(TRIGGER)).toHaveAttribute(
         'aria-label',
         /Opus 5.6, Max · 1M · Show thinking Off · Ultracode, Claude Code/,
@@ -267,7 +303,7 @@ for (const drawn of ['iii', 't3'] as const) {
         'aria-label',
         /Acme model 20,/,
       )
-      await page.getByRole('option', { name: 'All 24 models' }).click()
+      await allRow(page, 24).click()
       await page.getByPlaceholder(SEARCH).focus()
       for (let i = 0; i < 17; i += 1) await page.keyboard.press('ArrowDown')
       await expect(page.locator('[data-highlighted]')).toBeInViewport({
@@ -298,6 +334,7 @@ for (const drawn of ['iii', 't3'] as const) {
         expect(list?.height).toBeLessThanOrEqual(box.height)
         expect(list?.width).toBeGreaterThan(box.width - 4)
         // Every row can be reached: the list scrolls to its last one.
+        await page.getByPlaceholder(SEARCH).focus()
         await page.keyboard.press('ArrowUp')
         await expect(page.locator('[data-highlighted]')).toBeInViewport({
           ratio: 1,
@@ -345,7 +382,7 @@ for (const drawn of ['iii', 't3'] as const) {
           expect(await boxOf(page), text).toEqual(box)
         }
         // A model whose effort is fixed has a column too.
-        await option(page, 'acme::model-3').click()
+        await pick(page, 'acme::model-3', 'acme model 3')
         expect((await boxOf(page)).width).toEqual(box.width)
         expect((await boxOf(page)).x).toEqual(box.x)
       })
@@ -358,11 +395,14 @@ for (const drawn of ['iii', 't3'] as const) {
         await openPicker(page, `?at=${at}`)
         const label = await page.locator(TRIGGER).boundingBox()
         const box = await boxOf(page)
-        for (const level of ['Low', 'Extra High']) {
-          await page.locator(`[data-effort-level="${level}"]`).click()
-          expect(await boxOf(page), level).toEqual(box)
+        for (const name of ['Low', 'Extra High']) {
+          await level(page, name).click()
+          expect(await boxOf(page), name).toEqual(box)
         }
-        await page.getByRole('radio', { name: 'Fast', exact: true }).click()
+        await (look === 'classic'
+          ? page.getByRole('switch', { name: 'Fast' })
+          : page.getByRole('radio', { name: 'Fast', exact: true })
+        ).click()
         expect(await boxOf(page)).toEqual(box)
         // The label did change its size, or this would prove nothing.
         expect((await page.locator(TRIGGER).boundingBox())?.width).not.toBe(
@@ -427,12 +467,10 @@ for (const drawn of ['iii', 't3'] as const) {
       const levels = 'Default,Low,Medium,High,Extra,Max,Ultra,Persistent'
       await openPicker(page, `?at=right&levels=${levels}`)
       const column = page.locator('[data-model-picker-effort]')
-      await expect(column.locator('[data-effort-level]')).toHaveCount(8)
-      await expect(
-        column.getByText('Can use a lot of your limit'),
-      ).toBeInViewport({
-        ratio: 1,
-      })
+      const note = column.getByText('Can use a lot of your limit')
+      for (const name of levels.split(','))
+        await expect(level(page, name)).toBeInViewport({ ratio: 1 })
+      if (look !== 'classic') await expect(note).toBeInViewport({ ratio: 1 })
       expect(
         await column.evaluate((root) =>
           [root, ...root.querySelectorAll('*')]
@@ -440,8 +478,9 @@ for (const drawn of ['iii', 't3'] as const) {
             .map((one) => one.scrollHeight - one.clientHeight),
         ),
       ).toEqual([0])
-      await column.locator('[data-effort-level="Persistent"]').click()
+      await level(page, 'Persistent').click()
       await expect(page.locator(TRIGGER)).toContainText('Persistent')
+      await expect(note).toBeInViewport({ ratio: 1 })
       await shot(page, 'eight-levels-note')
     })
 
@@ -471,103 +510,349 @@ for (const drawn of ['iii', 't3'] as const) {
       expect(await footOf('[data-model-picker-effort]')).toBeLessThanOrEqual(
         (await boxOf(page, last)).y,
       )
-      await option(page, 'acme::model-2').click()
-      await expect(page.locator('[data-effort-level="Medium"]')).toBeVisible()
+      await pick(page, 'acme::model-2', 'acme model 2')
+      await expect(level(page, 'Medium')).toBeVisible()
     })
   })
 }
 
-test('one line runs through what is set, a dotted one to what is looked at', async ({
-  page,
-}) => {
-  await openPicker(page)
-  await tab(page, 'Claude Code').click()
-  // Only looked at: nothing is set there yet.
-  await boxOf(page)
-  const harness = '[data-model-picker-provider="claude-code"]'
-  const opus = '[data-model-option="claude::opus"]'
-  let [model, level, look] = await lineOf(page)
-  expect([model, level]).toEqual([null, null])
-  expect(look?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
-  expect(look?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
-  await expect(page.locator('[data-effort-of]')).toHaveText('of Acme model 1')
+test.describe('the line', () => {
+  test.beforeEach(() => {
+    look = 'iii'
+  })
+  test.afterEach(() => {
+    look = ''
+  })
 
-  await option(page, 'claude::opus').click()
-  await page.locator('[data-effort-level="Max"]').click()
-  await page.mouse.move(0, 0)
-  await expect(async () => {
+  test('one line runs through what is set, a dotted one to what is looked at', async ({
+    page,
+  }) => {
+    await openPicker(page)
+    await tab(page, 'Claude Code').click()
+    // Only looked at: nothing is set there yet.
     await boxOf(page)
-    ;[model, level, look] = await lineOf(page)
-    expect(look).toBeNull()
-    expect(model?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
-    expect(model?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
-    expect(level?.to.y).toBeCloseTo(
-      (await middleOf(page, '[data-effort-level="Max"]')).y,
+    const harness = '[data-model-picker-provider="claude-code"]'
+    const opus = '[data-model-option="claude::opus"]'
+    let [model, level, look] = await lineOf(page)
+    expect([model, level]).toEqual([null, null])
+    expect(look?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
+    expect(look?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
+    await expect(page.locator('[data-effort-of]')).toHaveText('of Acme model 1')
+
+    await option(page, 'claude::opus').click()
+    await page.locator('[data-effort-level="Max"]').click()
+    await page.mouse.move(0, 0)
+    await expect(async () => {
+      await boxOf(page)
+      ;[model, level, look] = await lineOf(page)
+      expect(look).toBeNull()
+      expect(model?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
+      expect(model?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
+      expect(level?.to.y).toBeCloseTo(
+        (await middleOf(page, '[data-effort-level="Max"]')).y,
+        0,
+      )
+    }).toPass({ timeout: 5_000 })
+  })
+
+  test('in a search the dotted line leads to the row that is marked', async ({
+    page,
+  }) => {
+    await openPicker(page, '?many=112')
+    for (const [text, slug] of [
+      ['model 5', 'acme::model-5'],
+      ['model 50', 'acme::model-50'],
+      ['opus', 'claude::opus'],
+    ]) {
+      await page.getByPlaceholder(SEARCH).fill(text)
+      await expect(option(page, slug)).toHaveAttribute('data-highlighted', '')
+      await expect(async () => {
+        const row = await middleOf(page, `[data-model-option="${slug}"]`)
+        expect((await lineOf(page))[2]?.to.y).toBeCloseTo(row.y, 0)
+      }).toPass({ timeout: 5_000 })
+    }
+  })
+
+  test('the line ends where the chosen model went out of sight, and leads back', async ({
+    page,
+  }) => {
+    await openPicker(page, '?many=112')
+    await page.getByRole('option', { name: 'All 112 models' }).click()
+    const list = page.locator('[data-model-picker-list]')
+    const back = page.getByRole('button', { name: 'Show the chosen model' })
+    await expect(back).toBeHidden()
+    await list.evaluate((one) => one.scrollTo(0, 2_000))
+    await expect(back).toBeVisible()
+    const box = await boxOf(page, '[data-model-picker-list]')
+    const [model, level] = await lineOf(page)
+    expect(Math.abs((model?.to.y ?? 0) - box.y)).toBeLessThan(6)
+    expect(level).not.toBeNull()
+    await back.click()
+    await expect(option(page, 'acme::model-1')).toBeInViewport({ ratio: 1 })
+    await expect(back).toBeHidden()
+  })
+
+  test('on a phone the line goes on from the model to the level, and no key caps', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPicker(page)
+    await boxOf(page)
+    await expect(page.locator(`${BOX} [data-slot="kbd"]:visible`)).toHaveCount(
       0,
     )
-  }).toPass({ timeout: 5_000 })
+    const [, level] = await lineOf(page)
+    const chosen = await middleOf(page, '[data-line-model="set"]')
+    const medium = await middleOf(page, '[data-effort-level="Medium"]')
+    expect(level?.from.y).toBeCloseTo(chosen.y, 0)
+    expect(level?.from.x).toBeGreaterThan(chosen.x + 40)
+    expect(level?.to.y).toBeCloseTo(medium.y, 0)
+  })
 })
 
-test('in a search the dotted line leads to the row that is marked', async ({
-  page,
-}) => {
-  await openPicker(page, '?many=112')
-  for (const [text, slug] of [
-    ['model 5', 'acme::model-5'],
-    ['model 50', 'acme::model-50'],
-    ['opus', 'claude::opus'],
-  ]) {
-    await page.getByPlaceholder(SEARCH).fill(text)
-    await expect(option(page, slug)).toHaveAttribute('data-highlighted', '')
-    await expect(async () => {
-      const row = await middleOf(page, `[data-model-option="${slug}"]`)
-      expect((await lineOf(page))[2]?.to.y).toBeCloseTo(row.y, 0)
-    }).toPass({ timeout: 5_000 })
+test.describe('Classic', () => {
+  test.beforeEach(() => {
+    look = 'classic'
+  })
+  test.afterEach(() => {
+    look = ''
+  })
+  const starred = (page: Page) =>
+    page
+      .locator('[data-model-option]:has([data-model-star="on"])')
+      .evaluateAll((rows) =>
+        rows.map((row) => (row as HTMLElement).dataset.modelOption),
+      )
+  const three = ['acme::model-1', 'borealis::model-9', 'cobalt::model-3']
+  async function starThree(page: Page) {
+    await openPicker(page, '?at=right')
+    for (const slug of three) {
+      await page
+        .getByPlaceholder(SEARCH)
+        .fill(slug.replace('::model-', ' model '))
+      await option(page, slug).hover()
+      await option(page, slug).locator('[data-model-star]').click()
+    }
+    await page.getByPlaceholder(SEARCH).fill('')
+    await expect.poll(() => starred(page)).toEqual(three)
   }
-})
 
-test('the line ends where the chosen model went out of sight, and leads back', async ({
-  page,
-}) => {
-  await openPicker(page, '?many=112')
-  await page.getByRole('option', { name: 'All 112 models' }).click()
-  const list = page.locator('[data-model-picker-list]')
-  const back = page.getByRole('button', { name: 'Show the chosen model' })
-  await expect(back).toBeHidden()
-  await list.evaluate((one) => one.scrollTo(0, 2_000))
-  await expect(back).toBeVisible()
-  const box = await boxOf(page, '[data-model-picker-list]')
-  const [model, level] = await lineOf(page)
-  expect(Math.abs((model?.to.y ?? 0) - box.y)).toBeLessThan(6)
-  expect(level).not.toBeNull()
-  await back.click()
-  await expect(option(page, 'acme::model-1')).toBeInViewport({ ratio: 1 })
-  await expect(back).toBeHidden()
-})
+  test('is as small as its rows', async ({ page }) => {
+    await openPicker(page, '?at=right')
+    const { width, height } = await boxOf(page)
+    expect([width, height]).toEqual([444, 486])
+  })
 
-test('on a phone the line goes on from the model to the level, and no key caps', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await openPicker(page)
-  await boxOf(page)
-  await expect(page.locator(`${BOX} [data-slot="kbd"]:visible`)).toHaveCount(0)
-  const [, level] = await lineOf(page)
-  const chosen = await middleOf(page, '[data-line-model="set"]')
-  const medium = await middleOf(page, '[data-effort-level="Medium"]')
-  expect(level?.from.y).toBeCloseTo(chosen.y, 0)
-  expect(level?.from.x).toBeGreaterThan(chosen.x + 40)
-  expect(level?.to.y).toBeCloseTo(medium.y, 0)
+  test('has every star in the order the person drags it to', async ({
+    page,
+  }) => {
+    await starThree(page)
+    const grip = option(page, three[0]).getByRole('button', { name: /^Move/ })
+    const box = await grip.boundingBox()
+    if (!box) throw new Error('no grip')
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + 90, { steps: 6 })
+    await page.mouse.up()
+    await expect
+      .poll(() => starred(page))
+      .toEqual([three[1], three[2], three[0]])
+    // The model stays the one it was: a drag picks nothing.
+    await expect(page.locator(TRIGGER)).toHaveAttribute(
+      'aria-label',
+      /Acme model 1,/i,
+    )
+    // By keyboard alone: Tab leads from the search to the first grip.
+    await page.getByPlaceholder(SEARCH).focus()
+    await page.keyboard.press('Tab')
+    await expect(
+      page.getByRole('button', { name: /^Move/ }).first(),
+    ).toBeFocused()
+    await page.keyboard.press('End')
+    await expect
+      .poll(() => starred(page))
+      .toEqual([three[2], three[0], three[1]])
+    await expect(
+      page.getByRole('button', { name: /^Move/ }).last(),
+    ).toBeFocused()
+  })
+
+  test('keeps the effort and its last line in a short window', async ({
+    page,
+  }) => {
+    for (const height of [420, 300]) {
+      await page.setViewportSize({ width: 1180, height })
+      await openPicker(page, '?at=right')
+      await expect(page.getByPlaceholder(SEARCH)).toBeInViewport({ ratio: 1 })
+      await expect(
+        page.getByRole('button', { name: 'Manage models' }),
+      ).toBeInViewport({ ratio: 1 })
+      // Seen at once where there is room, else after scrolling to it.
+      const fast = page.getByRole('switch', { name: 'Fast' })
+      if (height < 400) await fast.scrollIntoViewIfNeeded()
+      await expect(fast).toBeInViewport({ ratio: 1 })
+      const last = await boxOf(page, '[data-model-details-trigger]')
+      const { y, height: tall } = await boxOf(page, '[role="switch"]')
+      expect(y + tall, `${height} px`).toBeLessThanOrEqual(last.y)
+    }
+  })
+
+  test('shows the way to all models also with the own one far down', async ({
+    page,
+  }) => {
+    // Five starred ones, and the chat on a sixth.
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        'iii-chat-favorite-models',
+        JSON.stringify(
+          [1, 2, 3, 4, 5].map((n) => ({
+            id: `acme::model-${n}`,
+            effort: 'default',
+            harness: 'iii',
+          })),
+        ),
+      ),
+    )
+    await openPage(page, '?at=right&model=cobalt::model-2')
+    await page.locator(TRIGGER).click()
+    await expect(option(page, 'cobalt::model-2')).toBeInViewport({ ratio: 1 })
+    await expect(allRow(page, 26)).toBeInViewport({ ratio: 1 })
+  })
+
+  test('is a sheet on a phone, every model under its provider', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPicker(page, '?at=right')
+    const sheet = page.locator(SHEET)
+    const box = await boxOf(page)
+    expect(box.height).toBeGreaterThan(600)
+    await expect(sheet.getByRole('heading', { name: 'Model' })).toBeVisible()
+    const headings = sheet.locator('[data-provider-group]')
+    await expect(headings.first()).toContainText('Acme')
+    // Its first model stands right under it, and none of another one between.
+    await page.getByPlaceholder(SEARCH).focus()
+    await page.keyboard.press('ArrowUp')
+    await expect(option(page, 'cobalt::model-3')).toBeInViewport({ ratio: 1 })
+    await expect(headings.last()).toContainText('Cobalt')
+    await option(page, 'cobalt::model-1').click()
+    expect(await boxOf(page)).toEqual(box)
+    await level(page, 'High').click()
+    await page.getByRole('button', { name: 'Close model picker' }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.locator(TRIGGER)).toHaveAttribute(
+      'aria-label',
+      /Cobalt model 1, High/i,
+    )
+    await expect(page.locator(TRIGGER)).toBeFocused()
+  })
+
+  test('its sheet can be used whole on a phone that lies on its side, and a small tablet', async ({
+    page,
+  }) => {
+    for (const [width, height] of [
+      [740, 360],
+      [700, 900],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await openPicker(page, '?at=right')
+      const box = await boxOf(page)
+      const last = page.locator('[data-model-details-trigger]')
+      await last.scrollIntoViewIfNeeded()
+      await expect(last).toBeInViewport({ ratio: 1 })
+      const foot = await boxOf(page, '[data-model-details-trigger]')
+      // At the foot of the sheet, with no gap under it.
+      expect(foot.y + foot.height).toBeLessThanOrEqual(box.y + box.height)
+      expect(foot.y + foot.height).toBeGreaterThan(box.y + box.height - 40)
+      await page.getByRole('switch', { name: 'Fast' }).click()
+      await expect(page.locator(TRIGGER)).toHaveAttribute('aria-label', /Fast/)
+    }
+  })
+
+  test('keeps what was typed when another style draws it in another frame', async ({
+    page,
+  }) => {
+    look = ''
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPicker(page, '?at=right')
+    await page.getByPlaceholder(SEARCH).fill('cobalt')
+    const choice = page.getByRole('group', { name: 'Style of this picker' })
+    await choice.getByText('T3 Code').click()
+    await expect(page.locator(BOX)).toBeVisible()
+    await expect(page.getByPlaceholder(SEARCH)).toHaveValue('cobalt')
+    await choice.getByText('Classic').click()
+    await expect(page.getByPlaceholder(SEARCH)).toHaveValue('cobalt')
+    await expect(page.locator(BOX)).toHaveCount(0)
+  })
+
+  test('shortens a long name before anything beside it goes out of sight', async ({
+    page,
+  }) => {
+    for (const width of [390, 1180]) {
+      await page.setViewportSize({ width, height: 844 })
+      await openPicker(page, '?at=right&long')
+      const row = option(page, 'acme::model-1')
+      const box = await row.boundingBox()
+      const tick = await row.locator('svg').last().boundingBox()
+      if (!box || !tick) throw new Error('no row')
+      expect(tick.x + tick.width, `${width} px`).toBeLessThanOrEqual(
+        box.x + box.width,
+      )
+      expect(
+        await row.evaluate((one) => one.scrollWidth <= one.clientWidth),
+        `${width} px`,
+      ).toBe(true)
+    }
+  })
+
+  test('manages models in a dialog over it, and is there again after it', async ({
+    page,
+  }) => {
+    await starThree(page)
+    await page.getByRole('button', { name: 'Manage models' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Models' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('[data-model-slot] button')).toHaveCount(3)
+    // Its list goes by the wheel, though the page behind the picker is held.
+    const list = dialog.locator('ol').locator('..')
+    await dialog.getByRole('button', { name: 'Star: Acme model 9' }).hover()
+    await page.mouse.wheel(0, 300)
+    await expect
+      .poll(() => list.evaluate((one) => one.scrollTop))
+      .toBeGreaterThan(0)
+    // The first Escape clears the search, the picker and the dialog stay.
+    await dialog.getByLabel('Search models').fill('cobalt')
+    await page.keyboard.press('Escape')
+    await expect(dialog.getByLabel('Search models')).toHaveValue('')
+    await dialog.getByRole('button', { name: 'Star: Cobalt model 1' }).click()
+    await expect(dialog.locator('[data-model-slot] button')).toHaveCount(4)
+    await dialog
+      .getByRole('button', { name: 'Star: Cobalt model 2' })
+      .dragTo(dialog.locator('[data-model-slot="0"]'))
+    await expect(dialog.locator('[data-model-slot="0"]')).toContainText(
+      /Cobalt model 2/i,
+    )
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect
+      .poll(() => starred(page))
+      .toEqual(['cobalt::model-2', ...three, 'cobalt::model-1'])
+  })
 })
 
 test('the look changes at once, with what one looked at and typed', async ({
   page,
 }) => {
   await openPicker(page)
+  // Nobody chose one yet.
+  await expect(
+    page.locator('[data-picker-look="classic"]').first(),
+  ).toBeVisible()
   await tab(page, 'Claude Code').click()
   await option(page, 'claude::opus').click()
   await page.getByPlaceholder(SEARCH).fill('sonnet')
-  const choice = page.getByRole('group', { name: 'Look of this picker' })
+  const choice = page.getByRole('group', { name: 'Style of this picker' })
   await choice.getByText('T3 Code').click()
   await expect(page.locator('[data-picker-look="t3"]').first()).toBeVisible()
   await expect(page.locator('[data-picker-line]')).toHaveCount(0)
@@ -577,7 +862,7 @@ test('the look changes at once, with what one looked at and typed', async ({
   await page.reload()
   await page.locator(TRIGGER).click()
   await expect(page.locator('[data-picker-look="t3"]').first()).toBeVisible()
-  await choice.getByText('iii', { exact: true }).click()
+  await choice.getByText('Line', { exact: true }).click()
   await expect(page.locator('[data-picker-line]')).toHaveCount(1)
 })
 
@@ -619,18 +904,24 @@ for (const agent of ['', '&agent']) {
   })
 }
 
-/** Waits two frames: the first may still draw what was there before. */
-const twoFrames = (page: Page) =>
+/** Waits until the page is drawn anew and nothing in it moves any more. */
+const drawn = (page: Page) =>
   page.evaluate(async () => {
-    for (let frame = 0; frame < 2; frame += 1)
+    // One change can set off the next: a button that shrinks makes room.
+    for (let still = 0; still < 2; ) {
       await new Promise(requestAnimationFrame)
+      const moving = document
+        .getAnimations()
+        .filter((one) => one.playState === 'running')
+      still = moving.length > 0 ? 0 : still + 1
+    }
   })
 
 /** Makes the window that wide, and waits until the page is drawn that way. */
 async function narrowWindowTo(page: Page, width: number) {
   await page.setViewportSize({ width, height: 700 })
   await page.waitForFunction((px) => window.innerWidth === px, width)
-  await twoFrames(page)
+  await drawn(page)
 }
 
 /** Makes the pane that wide, and waits until the row is drawn that way. */
@@ -639,7 +930,7 @@ async function narrowTo(page: Page, width: number) {
     (px) => document.body.style.setProperty('--pane', `${px}px`),
     width,
   )
-  await twoFrames(page)
+  await drawn(page)
 }
 
 for (const [name, query] of [
@@ -648,10 +939,13 @@ for (const [name, query] of [
   ['that level and Fast', '&effort=persistent&fast'],
   ['a model that is gone', '&effort=medium&model=openai::gpt-gone'],
   ['both', '&effort=persistent&model=openai::gpt-gone'],
+  ['asked every time', '&effort=medium&manual'],
 ]) {
   test(`in a narrow pane the model's logo stays, and nothing lies over anything: ${name}`, async ({
     page,
   }) => {
+    // With all of these buttons "Manual" leaves the model less room than "Auto".
+    const manual = query.includes('manual')
     await openPage(page, `?at=row&levels=Low,Medium,Persistent${query}`)
     // The pane gets narrow, not the window: under 640 px that would be a phone,
     // under 768 px some buttons already are a phone's. The row folds by its
@@ -668,6 +962,7 @@ for (const [name, query] of [
     ] as const) {
       await narrowWindowTo(page, viewport)
       for (const width of widths) {
+        if (manual && width < 300) continue
         await narrowTo(page, width)
         const seen = await page.locator(TRIGGER).evaluate((trigger) => {
           const row = trigger.closest('.composer-desktop-toolbar') as Element
@@ -682,6 +977,9 @@ for (const [name, query] of [
             [...trigger.querySelectorAll(selector)].filter(
               (el) => box(el).width > 0 && box(el).top < edge.bottom,
             )
+          const mode = row.querySelector(
+            '[data-fold="permissions"] [data-slot="select-label"]',
+          )
           const harness = drawn('[data-model-picker-trigger-icon] *')
           const model = drawn('[data-model-picker-name-logo] *')
           const name = drawn('[data-model-picker-name]')
@@ -714,17 +1012,23 @@ for (const [name, query] of [
             inRow: buttons.every(
               (one) => one.left >= box(row).left && one.right <= box(row).right,
             ),
+            // Whether the agent asks is said in a word at any width.
+            mode:
+              mode !== null &&
+              box(mode).width > 0 &&
+              mode.scrollWidth <= mode.clientWidth,
           }
         })
         const stays = query.includes('persistent')
         const wide = width > (stays ? 596 : 500)
         expect.soft(seen, `${width} px in a window of ${viewport} px`).toEqual({
           logo: wide ? 'harness' : 'model',
-          name: wide || (!stays && width >= 330),
+          name: wide || (!stays && width >= (manual ? 340 : 330)),
           enough: true,
           // A level that goes is cut down to nothing before the name is.
           level: stays
-            ? width >= 280
+            ? // Under that a letter of it may still show.
+              width >= 280 || expect.any(Boolean)
             : width > 500 && width < 540
               ? expect.any(Boolean)
               : wide,
@@ -732,10 +1036,11 @@ for (const [name, query] of [
           inside: true,
           apart: true,
           inRow: true,
+          mode: true,
         })
       }
     }
-    if (query.includes('persistent')) return
+    if (query.includes('persistent') || manual) return
     // A short name needs less room than the first letters of a long one.
     await narrowTo(page, 300)
     expect(

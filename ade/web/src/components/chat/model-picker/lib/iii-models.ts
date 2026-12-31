@@ -5,7 +5,9 @@
  */
 
 import { levelNote } from '@/lib/level-notes'
+import type { ConnectionKind } from '@/lib/provider-connection'
 import {
+  CATALOG_MODEL_KEY_SEP,
   DEFAULT_SPEED,
   type ModelId,
   type ModelOption,
@@ -19,9 +21,11 @@ import {
   formatModelLabel,
   modelNameFromId,
   providerForModel,
+  providerName,
 } from '../../model-picker-presentation'
 import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
+import { agentModelNames, makerOf } from './makers'
 import { selectableProviderOptionChoices } from './model-options'
 import { serviceTierSpeed } from './model-traits'
 import type {
@@ -171,20 +175,39 @@ export function pickerModels(
   options: ReadonlyArray<ModelOption>,
   input: {
     providerName: (providerId: string) => string
+    paidBy?: (providerId: string) => ConnectionKind
+    providerIcon?: (providerId: string) => string | undefined
+    /** An agent that runs several makers' models: named by those, it is one provider itself. */
+    byMaker?: boolean
     current?: ModelId | null
     loading?: boolean
   },
 ): ModelEsque[] {
-  const names = options.map((option) => formatModelLabel(option.label))
+  const names = input.byMaker
+    ? agentModelNames(options)
+    : options.map((option) => formatModelLabel(option.label))
   const models = options.map((option, index): ModelEsque => {
     const name = names[index]
     const provider = providerForModel(option.id)
+    const maker = input.byMaker ? makerOf(option) : null
     const twice = names.indexOf(name) !== names.lastIndexOf(name)
     return {
       slug: option.id,
       name,
       ...(twice && provider
         ? { subProvider: input.providerName(provider) }
+        : {}),
+      // An id without a provider is the agent's own: nobody else serves it.
+      ...(provider && option.id.includes(CATALOG_MODEL_KEY_SEP)
+        ? {
+            provider: maker
+              ? (providerName(maker) ?? maker)
+              : input.providerName(provider),
+            ...(maker
+              ? { maker }
+              : { providerIcon: input.providerIcon?.(provider) }),
+            paidBy: input.paidBy?.(provider),
+          }
         : {}),
       ...(option.older ? { isLegacy: true } : {}),
       capabilities: { optionDescriptors: optionDescriptorsOf(option) },

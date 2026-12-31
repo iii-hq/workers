@@ -216,6 +216,25 @@ function withStar(
     : entry
 }
 
+/** The model's star at place `to` among those of the harness; the others keep theirs. */
+export function moveStar(
+  stored: readonly PinnedModel[],
+  id: ModelId,
+  harness: string,
+  to: number,
+): PinnedModel[] {
+  const its = listedIn(stored, harness).filter((entry) => !entry.off)
+  const from = its.findIndex((entry) => entry.id === id)
+  if (from < 0) return [...stored]
+  const next = [...its]
+  next.splice(to, 0, ...next.splice(from, 1))
+  // They change places with each other only.
+  return stored.map((entry) => {
+    const at = its.indexOf(entry)
+    return at < 0 ? entry : (next[at] ?? entry)
+  })
+}
+
 /** The effort a favorite is used at, also of one whose star may come back. */
 export function rememberEffort(
   stored: readonly PinnedModel[],

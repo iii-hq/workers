@@ -5,13 +5,19 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
-import { usePickerLook } from '@/lib/model-picker-look'
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { LookChoice } from './LookChoice'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
-import { LOOKS } from './looks'
+import { placeOfStar } from './lib/star-place'
 import { ModelPickerContent } from './ModelPickerContent'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -46,9 +52,15 @@ function focusEffort(
       '[data-effort-level][aria-checked="true"]:not(:disabled)',
     ) ??
     column?.querySelector<HTMLElement>('[data-effort-level]:not(:disabled)')
+  // Or one control for all of them, such as a slider.
+  const levels =
+    level ??
+    column?.querySelector<HTMLElement>(
+      '[data-effort-levels] input:not(:disabled)',
+    )
   // No aria-checked here: an On switch is checked but is not where focus belongs.
   const row =
-    level ??
+    levels ??
     (rows === 'any'
       ? column?.querySelector<HTMLElement>('[data-effort-row]:not(:disabled)')
       : null)
@@ -66,8 +78,10 @@ export function DockedModelPicker({
   className,
   ...picker
 }: DockedModelPickerProps) {
-  const look = usePickerLook()
-  const { classes, LastLine, Line } = LOOKS[look]
+  const { id: lookId, look } = useChosenLook()
+  const { classes, LastLine, Line, Manage } = look
+  const [isManaging, setIsManaging] = useState(false)
+  const [tab, setTab] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   /** The model just picked, until the chat has it: it may check it first. */
   const picked = useRef<ModelPick | null>(null)
@@ -80,9 +94,19 @@ export function DockedModelPicker({
     focusEffort(rootRef, 'levels')
   }, [activeInstanceId, model])
 
+  const managed =
+    picker.instanceEntries.find(({ instanceId }) => instanceId === tab) ??
+    picker.instanceEntries.find(
+      ({ instanceId }) => instanceId === activeInstanceId,
+    )
+  const offered = (
+    picker.modelOptionsByInstance.get(managed?.instanceId ?? '') ?? []
+  ).filter((one) => !one.isFixed)
+
   const content = (
     <ModelPickerContent
       {...picker}
+      onTabChange={setTab}
       listFooter={
         effortColumn ? (
           picker.listFooter
@@ -113,13 +137,16 @@ export function DockedModelPicker({
       <div
         ref={rootRef}
         data-model-picker-docked
-        data-picker-look={look}
+        data-picker-look={lookId}
         // On by hand: a model still on its way no longer takes the focus along.
         onKeyDownCapture={() => {
           picked.current = null
         }}
         className={cn(
           'relative flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
+          // A sheet is lower than what is in it on a phone that lies on its side.
+          look.sheet !== undefined &&
+            'min-w-0 overflow-y-auto overscroll-contain',
           className,
         )}
       >
@@ -164,11 +191,38 @@ export function DockedModelPicker({
             {footer}
           </fieldset>
         ) : null}
-        <LastLine>
+        <LastLine onManage={Manage ? () => setIsManaging(true) : undefined}>
           {details}
           <LookChoice />
         </LastLine>
       </div>
+      {Manage && isManaging && managed ? (
+        <Manage
+          onClose={() => setIsManaging(false)}
+          harness={managed.displayName}
+          models={offered}
+          starred={picker.favorites.flatMap((star) => {
+            const its = offered.find(({ slug }) => slug === star.model)
+            return its && star.instanceId === managed.instanceId
+              ? [{ model: its, startsAt: star.startsAt }]
+              : []
+          })}
+          onToggle={(slug) => picker.onToggleFavorite(managed.instanceId, slug)}
+          onPlace={(slug, to) =>
+            picker.onMoveFavorite?.(
+              managed.instanceId,
+              slug,
+              placeOfStar(
+                picker.favorites,
+                managed.instanceId,
+                new Set(offered.map((one) => one.slug)),
+                to,
+              ),
+            )
+          }
+          onAddProvider={picker.onAddProvider}
+        />
+      ) : null}
     </DockedPickerContext>
   )
 }

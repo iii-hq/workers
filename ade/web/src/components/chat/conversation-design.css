@@ -983,7 +983,8 @@
 
 @container (max-width: 40rem) {
   .composer-fold[data-fold="memory"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 }
@@ -992,9 +993,6 @@
   /* Auto and Full keep their word at any width: it decides whether the agent
      asks. Their icon and Auto's gear go (the allowlist stays in Settings). */
   .composer-fold[data-fold="permissions"] .composer-fold-extra,
-  .composer-desktop-toolbar
-    .composer-fold[data-fold="permissions"]
-    [data-slot="select-chevron"],
   .composer-desktop-toolbar
     .composer-fold[data-fold="permissions"]:not([data-quiet])
     [data-slot="select-leading"] {
@@ -1168,6 +1166,11 @@
 }
 
 @container (max-width: 20rem) {
+  /* The permission mode's word needs all of its button. */
+  .composer-desktop-toolbar .composer-fold[data-fold="permissions"] button {
+    padding-inline: 0;
+  }
+
   /* The logo alone needs this much of the button. */
   .composer-desktop-toolbar [data-model-picker-trigger] {
     padding-inline: 6px;

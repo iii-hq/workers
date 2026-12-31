@@ -6,6 +6,8 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { Button } from '@/components/shadcn/button'
+import { useChosenLook } from '@/lib/model-picker-look'
+import { cn } from '@/lib/utils'
 import type { ProviderInstanceEntry } from './lib/instances'
 import type { ProviderInstanceId } from './lib/types'
 import { ComboboxEmpty } from './ui/combobox'
@@ -21,6 +23,7 @@ export function ModelPickerProviderNotices({
   emptyLabel: string
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined
 }) {
+  const { look } = useChosenLook()
   if (setupEntries.length === 0)
     return (
       <ComboboxEmpty className="empty:h-0">
@@ -28,7 +31,9 @@ export function ModelPickerProviderNotices({
       </ComboboxEmpty>
     )
   return (
-    <div className="max-h-44 shrink-0 overflow-y-auto p-1 in-data-[picker-look=t3]:border-t in-data-[picker-look=t3]:border-border/70 in-data-[picker-look=t3]:p-2">
+    <div
+      className={cn('max-h-44 shrink-0 overflow-y-auto', look.classes.notices)}
+    >
       {setupEntries.map((entry) => (
         <div
           key={entry.instanceId}

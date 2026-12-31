@@ -10,10 +10,6 @@ import { providerModelKey } from './model-ordering'
 import type { ModelPick } from './picker-props'
 import type { ModelPickerItem } from './picker-rows'
 
-/** Up to this many a list is short enough to be there whole. */
-const SHORT_LIST = 12
-const HANDFUL = 8
-
 /** The models of the person's own chats, the one used last first. */
 export function modelsUsedLast(
   conversations: ReadonlyArray<
@@ -78,16 +74,23 @@ export function topModels(
   favorites: ReadonlySet<string>,
   usedLast: ReadonlyArray<string>,
   canPick: (model: ModelPickerItem) => boolean,
+  { short, first, stars }: { short: number; first: number; stars?: number },
 ): ModelPickerItem[] | null {
-  if (models.length <= SHORT_LIST) return null
+  if (models.length <= short) return null
   const keyOf = (model: ModelPickerItem) =>
     modelPickerModelKey(model.instanceId, model.slug)
   const byKey = new Map(models.map((model) => [keyOf(model), model]))
-  const always = models.filter(
-    (model) =>
-      model.isFixed ||
-      favorites.has(providerModelKey(model.instanceId, model.slug)),
-  )
+  const always = [
+    // "Automatic" is no model among others.
+    ...models.filter((model) => model.isFixed),
+    ...models
+      .filter(
+        (model) =>
+          !model.isFixed &&
+          favorites.has(providerModelKey(model.instanceId, model.slug)),
+      )
+      .slice(0, stars),
+  ]
   const offered = models.filter(
     (model) => !model.isLegacy && !model.isUnavailable && canPick(model),
   )
@@ -97,6 +100,11 @@ export function topModels(
     ...offered,
     ...models,
   ].filter((model) => !always.includes(model))
-  const room = Math.max(HANDFUL - always.length, 1)
+  // The chat's own model is among them in any case.
+  const own = byKey.get(usedLast[0] ?? '')
+  const room = Math.max(
+    first - always.length,
+    own && !always.includes(own) ? 1 : 0,
+  )
   return [...always, ...[...new Set(others)].slice(0, room)]
 }

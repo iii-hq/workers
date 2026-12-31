@@ -85,6 +85,8 @@ const get = (selector: string) => {
   return found
 }
 const click = (selector: string) => act(async () => get(selector).click())
+const onLevels = () =>
+  document.activeElement?.closest('[data-effort-levels]') != null
 const TRIGGER = '[data-model-picker-trigger]'
 
 beforeEach(() => {
@@ -103,9 +105,9 @@ it('stays open after a pick, and goes on to the levels once the chat has the mod
   await click('[data-model-option="a::sol"]')
   expect(onPick).toHaveBeenCalledWith('iii', 'a::sol')
   // The chat may check the model first.
-  expect(document.activeElement?.hasAttribute('data-effort-level')).toBe(false)
+  expect(onLevels()).toBe(false)
   await render('a::sol')
-  expect(document.activeElement?.getAttribute('data-effort-level')).toBe('High')
+  expect(onLevels()).toBe(true)
 })
 
 it('leaves the focus with somebody who went on typing meanwhile', async () => {
