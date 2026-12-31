@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::task::JoinSet;
 
+/// The most sub-agents of a chat that are followed, and of a parent in one
+/// answer.
+const MOST: usize = 128;
+
 #[derive(Default)]
 pub(super) struct Children(HashMap<String, Child>);
 
@@ -22,12 +26,15 @@ impl Children {
         let mut parents = vec![root.to_string()];
         while let Some(parent) = parents.pop() {
             let page = server
-                .get(&format!("session?parentID={parent}&limit=128"))
+                .get(&format!("session?parentID={parent}&limit={MOST}"))
                 .await?;
-            if page["cursor"]["next"].is_string() {
+            let list = page["data"].as_array().ok_or_else(lost)?;
+            // Not by `cursor.next`: OpenCode names one after any list that
+            // isn't empty, the last one too.
+            if list.len() >= MOST {
                 return Err(too_much());
             }
-            for info in page["data"].as_array().ok_or_else(lost)? {
+            for info in list {
                 if info["parentID"] != parent {
                     continue;
                 }
@@ -43,7 +50,7 @@ impl Children {
     }
 
     fn remember(&mut self, key: &str, parent: &str, info: &Value) -> Result<(), Refusal> {
-        if self.0.len() >= 128 && !self.0.contains_key(key) {
+        if self.0.len() >= MOST && !self.0.contains_key(key) {
             return Err(too_much());
         }
         self.0.entry(key.into()).or_insert_with(|| Child {

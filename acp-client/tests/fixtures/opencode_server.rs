@@ -110,8 +110,8 @@ pub(super) fn serve() {
             "/api/session?parentID=ses_chat&limit=128" => json!({"data":[
                 {"id":"ses_child","parentID":"ses_chat","title":"Inspect"},
                 {"id":"ses_other","parentID":"ses_unknown"}
-            ]}),
-            "/api/session?parentID=ses_child&limit=128" => json!({"data":[]}),
+            ],"cursor":{"previous":"p","next":"n"}}),
+            "/api/session?parentID=ses_child&limit=128" => json!({"data":[],"cursor":{}}),
             "/api/session/active" if exists("still-active") => json!({"data":{"ses_child":{}}}),
             "/api/session/active" => json!({"data":{}}),
             "/api/session/ses_chat" if exists("busy") => {
