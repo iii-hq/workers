@@ -480,6 +480,35 @@ fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
     !automated && written && req.idempotency_key.is_some()
 }
 
+/// What a person writes with. The engine says who calls, and a caller that is
+/// not here is a worker like any other: what it says is cut ([`typed`]).
+const PERSONS_CLIENTS: [&str; 4] = ["provider-claude-code", "slack", "telegram-bot", "voice"];
+/// The same, by how their names begin: each window has one of its own. The
+/// last is a page in a browser, as the ADE is.
+const PERSONS_WINDOWS: [&str; 5] = [
+    "ide-android-",
+    "ide-apple-",
+    "iii-desktop-",
+    "harness-tui-",
+    "browser:",
+];
+
+/// Whether a person typed or said this message, so that it is theirs to say
+/// whatever they like. By who sends it alone: a worker that tries again sends
+/// with an `idempotency_key` too, and quotes what it was given.
+fn typed(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    let client = ctx
+        .and_then(|ctx| ctx.caller.as_ref())
+        .and_then(|caller| caller.worker_name.as_deref())
+        .is_some_and(|name| {
+            PERSONS_CLIENTS.contains(&name)
+                || PERSONS_WINDOWS
+                    .iter()
+                    .any(|window| name.starts_with(window))
+        });
+    client && written_by_a_person(ctx, req)
+}
+
 /// The text of a person's message that may answer a card, `None` when it has
 /// none (attachments only) or was said aloud (`options.voice`): a card takes a
 /// tap, never a voice.
@@ -561,7 +590,7 @@ async fn handle_with_delivery_lock(
     // hold. What a person wrote is theirs, and what the agent wrote it knew.
     let a_workers = channel == DeliveryChannel::Direct
         && !allow_reserved_idempotency_key
-        && !written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
+        && !typed(iii_sdk::current_invocation().as_ref(), &req);
     if a_workers {
         let session_id = req.session_id.clone().unwrap_or_default();
         req.message = without_private_values(deps, &session_id, req.message).await;
@@ -3624,6 +3653,62 @@ mod tests {
         ] {
             assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
         }
+    }
+
+    /// Prevents: a worker that sends with a key of its own, as one that tries
+    /// again does, taken for a person, with what it quotes left as it is.
+    #[test]
+    fn only_what_a_person_writes_with_is_not_cut() {
+        let ctx = |name: Option<&str>, metadata: Option<Value>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: name.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: None,
+        };
+        let send = |key: Option<&str>| -> SendRequest {
+            serde_json::from_value(serde_json::json!({ "session_id": "s",
+                "message": "charge 71 failed", "idempotency_key": key }))
+            .unwrap()
+        };
+        let keyed = send(Some("charge-71"));
+        for name in [
+            "ide-android-ab12-9f3c01aa",
+            "ide-apple-ab12-9f3c01aa",
+            "iii-desktop-9f3c01aa",
+            "harness-tui-9f3c",
+            "browser:9f3c",
+            "slack",
+            "telegram-bot",
+            "voice",
+            "provider-claude-code",
+        ] {
+            assert!(typed(Some(&ctx(Some(name), None)), &keyed), "{name}");
+            // One of an agent, made through it.
+            let stamp = crate::clients::engine::session_stamp("agent");
+            assert!(
+                !typed(Some(&ctx(Some(name), Some(stamp))), &keyed),
+                "{name}"
+            );
+        }
+        for name in [
+            "payments",
+            "browser",
+            "slack-2",
+            "my-iii-desktop-1",
+            "queue",
+        ] {
+            assert!(!typed(Some(&ctx(Some(name), None)), &keyed), "{name}");
+        }
+        assert!(!typed(Some(&ctx(None, None)), &keyed));
+        assert!(!typed(None, &keyed));
+        assert!(!typed(Some(&ctx(Some("slack"), None)), &send(None)));
     }
 
     fn catalog_model(row: serde_json::Value) -> Model {
