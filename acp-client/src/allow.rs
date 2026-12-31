@@ -29,7 +29,7 @@ pub(crate) fn answer(
         // `allow_always` could end the agent's asking about a later change
         // outside the folder.
         AutoAllow::Edits => permission::allow_once_option(params),
-        AutoAllow::Off | AutoAllow::Chat => None,
+        AutoAllow::Unread | AutoAllow::Off | AutoAllow::Chat => None,
     }
 }
 
@@ -141,7 +141,7 @@ pub(crate) fn allows(
     match level {
         AutoAllow::All => true,
         // `Chat` is read as another level before a request is judged.
-        AutoAllow::Off | AutoAllow::Chat => false,
+        AutoAllow::Unread | AutoAllow::Off | AutoAllow::Chat => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
             Some("edit" | "delete" | "move") => {
@@ -232,6 +232,27 @@ fn inside(folder: &Path, path: &Path) -> bool {
             && !in_repository(folder, at)
     };
     kept(&real) && kept(&name) && !shared(&real)
+}
+
+/// Whether a change of `path` is one a person expects of a chat in `folder`:
+/// `inside`, and not in a folder that holds settings of tools. A card names a
+/// file in one with its path.
+pub(crate) fn is_ordinary(folder: &Path, path: &Path) -> bool {
+    let is_settings = |name: Component| {
+        let own = [".codex", ".agents", ".aws"];
+        own.iter()
+            .any(|own| name.as_os_str().eq_ignore_ascii_case(own))
+    };
+    // By the name asked for too: such a folder can be a link to another name.
+    let asked = path.strip_prefix(folder).unwrap_or(path);
+    let Some(folder) = resolved(folder).filter(|_| !asked.components().any(is_settings)) else {
+        return false;
+    };
+    let kept = |at: &PathBuf| {
+        let below = at.strip_prefix(&folder);
+        below.is_ok_and(|below| !below.components().any(is_settings))
+    };
+    inside(&folder, path) && [resolved(path), named_at(path)].iter().flatten().all(kept)
 }
 
 /// Where the last name of `path` is: `path` resolved, but for a link at its

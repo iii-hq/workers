@@ -331,8 +331,8 @@ async fn with_no_auto_allow_key_a_chat_on_full_is_allowed_without_a_card() {
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
 }
 
-/// How requests are answered is the worker's; which mode the agent runs in
-/// stays the agent's own, such as one its environment started it in.
+/// How requests are answered is the worker's; an agent without Codex's modes
+/// keeps its own.
 #[tokio::test]
 async fn neither_the_default_nor_a_level_sets_the_agents_mode() {
     let levels = [
@@ -463,6 +463,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
         asks_in: &[],
     }];
     let found = Scripted::new(json!({}));

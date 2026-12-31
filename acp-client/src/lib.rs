@@ -4,6 +4,7 @@ mod allow;
 mod between;
 pub mod builtin;
 pub mod cache;
+pub mod codex;
 mod codex_folder;
 pub mod config;
 pub mod configuration;

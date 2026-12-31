@@ -89,10 +89,14 @@ export function agentOptionsNotes(
   running: boolean,
   permissionMode: PermissionMode | null,
 ): string[] {
-  const requests = requestsNote(view, permissionMode)
-  return running
-    ? ['Takes effect with your next message.', requests]
-    : [requests]
+  const notes = [requestsNote(view, permissionMode)]
+  // Also beside a picked option such as Plan, which shows every request.
+  if (permissionMode !== null && view.modeFollows)
+    notes.unshift('The permission mode sets this mode too, until you pick one.')
+  else if (permissionMode !== null && requestsRule(view) === null)
+    notes.unshift('What this agent asks about is up to its own mode.')
+  if (running) notes.unshift('Takes effect with your next message.')
+  return notes
 }
 
 function ChoiceText({

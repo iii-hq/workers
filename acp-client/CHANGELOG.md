@@ -16,9 +16,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
   - `true`, `"edits"` and `false` mean what they did, and win over the chat's
     mode. A mode picked in the agent's own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
@@ -26,6 +23,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
+  written out leave its mode alone, and so does an engine without
+  approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
+- **Codex can run without its adapter.** The new setting `codex_app_server`
+  (default `false`) runs a chat's turns through the installed Codex itself.
+  See "Codex without the adapter" in the README for what is different and
+  what isn't there yet.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.

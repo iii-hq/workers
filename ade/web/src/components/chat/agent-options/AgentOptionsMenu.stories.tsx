@@ -67,6 +67,7 @@ const CODEX: AgentOptionsView = {
   chosen: true,
   asks: true,
   autoAllow: 'chat',
+  modeFollows: false,
 }
 
 /** A handle that applies picks at once, so the story can be clicked through. */
