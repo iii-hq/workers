@@ -1066,8 +1066,18 @@ pub(crate) async fn inject(
                 ..Default::default()
             }
         });
-    let member_of = crate::projects::clones::member_of(stored.as_ref().map(|s| &s.metadata));
-    crate::projects::clones::refuse_turn(deps, member_of, opts.cwd.as_deref()).await?;
+    // It goes on where it worked before, whatever project it is in by now. Nobody
+    // can send this again: where no turn may start, it stays behind the next one.
+    let member_of = crate::projects::clones::member_of(stored.as_ref().map(|s| &s.metadata))
+        .filter(|_| previous.is_none());
+    if let Err(why) =
+        crate::projects::clones::refuse_turn(deps, member_of, opts.cwd.as_deref()).await
+    {
+        tracing::info!(session_id, %why, "a notice waits behind the next turn");
+        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        let last = previous.map(|record| record.turn_id).unwrap_or_default();
+        return Ok(outcome(last, true, false));
+    }
     // A row a failed drain left behind would run this message a second time,
     // here or in the drain a held turn's restart below can run.
     if let Some(id) = entry_id {

@@ -5210,8 +5210,10 @@ async fn a_notice_starts_no_foreign_turn_before_the_repository_is_there() {
         let message = AgentMessage::user_text("[notification] done");
         crate::functions::send::inject(&stack.deps, "s1", message, Some(id), None)
     };
-    let code = notice("e_1").await.err().unwrap().rejected_code();
-    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert!(
+        notice("e_1").await.unwrap().queued,
+        "nobody can send it again"
+    );
     assert!(stack.appended("s1").is_empty());
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
     is_cloned(&stack.deps).await;

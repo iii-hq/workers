@@ -11,6 +11,7 @@ mod watch;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -410,9 +411,49 @@ async fn waited_for(
     let own = projects
         .iter()
         .find(|project| Some(project.id.as_str()) == project_id);
-    let here = root.and_then(|root| project_of(root, projects));
+    let plain = root.map(plain);
+    let here = plain.as_deref().and_then(|root| project_of(root, projects));
     let mut both = [own, here].into_iter().flatten();
-    Ok(both.find_map(|project| Some((project.name.clone(), Unfinished::of(project)?))))
+    let waits = |project: &Project| Some((project.name.clone(), Unfinished::of(project)?));
+    if let Some(found) = both.find_map(waits) {
+        return Ok(Some(found));
+    }
+    let Some(root) = root.filter(|_| projects.iter().any(|p| Unfinished::of(p).is_some())) else {
+        return Ok(None);
+    };
+    // Another way to write the same folder: a link can be in the way to the
+    // project's as well as in the way to this one.
+    let mut both = projects.clone();
+    for project in &mut both {
+        if Unfinished::of(project).is_some() {
+            let mut reals = Vec::with_capacity(project.folders.len());
+            for folder in &project.folders {
+                reals.push(real(folder).await);
+            }
+            project.folders.append(&mut reals);
+        }
+    }
+    Ok(project_of(&real(root).await, &both).and_then(waits))
+}
+
+/// `folder` as it is written, without `..`.
+fn plain(folder: &str) -> String {
+    super::normalize_folder(folder, None).unwrap_or_else(|_| folder.to_string())
+}
+
+/// `folder` without links and `..`, as far down as it is there.
+async fn real(folder: &str) -> String {
+    if let Ok(real) = tokio::fs::canonicalize(folder).await {
+        return real.to_string_lossy().into_owned();
+    }
+    let plain = plain(folder);
+    for there in Path::new(&plain).ancestors() {
+        if let Ok(real) = tokio::fs::canonicalize(there).await {
+            let rest = Path::new(&plain).strip_prefix(there).unwrap_or(there);
+            return real.join(rest).to_string_lossy().into_owned();
+        }
+    }
+    plain
 }
 
 /// Without the projects, the folder says whether its repository can still be

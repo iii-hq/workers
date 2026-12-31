@@ -16,6 +16,7 @@ use crate::functions::projects::{
     delete, list, update,
 };
 use crate::projects::clones::{member_of, refuse_turn, settle};
+use crate::projects::repository::tests::waits_for_a_clone;
 
 const ACME: &str = "https://github.com/acme/web";
 
@@ -984,6 +985,67 @@ async fn no_turn_starts_before_the_repository_is_there() {
     fake.ide().silent = false;
     fake.done();
     refuse_turn(deps, member, Some("/w/web")).await.unwrap();
+    // It is there now, whether the ide worker answers or not.
+    fake.ide().silent = true;
+    refuse_turn(deps, member, Some("/w/web")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_way_to_write_the_folder_waits() {
+    // The project's folder is written with a link in it or without, right
+    // above it or further up, and is there or not: a clone's gets its name
+    // last.
+    let written: &[&str] = match cfg!(unix) {
+        true => &[
+            "code/web",
+            "link/web",
+            "code/new",
+            "link/new",
+            "code/api/new",
+            "link/api/new",
+            "link/api/gone/new",
+        ],
+        false => &["code/web", "code/new", "code/api/new"],
+    };
+    for project in written {
+        let fake = Fake::new().await;
+        let top = fake.dir.path().canonicalize().unwrap();
+        let at = |name: &str| top.join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(at("code/web")).unwrap();
+        std::fs::create_dir_all(at("code/api")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(at("code"), at("link")).unwrap();
+        let _kept = waits_for_a_clone(&fake.deps, &at(project)).await;
+        let (_, name) = project.split_once('/').unwrap();
+        let mut ways = vec![
+            format!("code/{name}"),
+            format!("code/{name}/"),
+            format!("code/{name}/src"),
+            format!("code/api/../{name}"),
+            format!("code/gone/../{name}/src"),
+        ];
+        if cfg!(unix) {
+            ways.extend([
+                format!("link/{name}"),
+                format!("link/{name}/src"),
+                format!("link/api/../{name}"),
+            ]);
+        }
+        for way in ways {
+            let refused = refuse_turn(&fake.deps, None, Some(&at(&way))).await;
+            let refused = refused.expect_err(&format!("{project}: {way}"));
+            assert_eq!(code(&refused), "clone_unfinished", "{project}: {way}");
+        }
+        for elsewhere in [
+            "code/api".to_string(),
+            "code".to_string(),
+            format!("code/{name}/../api"),
+            format!("code/{name}site"),
+        ] {
+            let turn = refuse_turn(&fake.deps, None, Some(&at(&elsewhere))).await;
+            assert!(turn.is_ok(), "{project}: {elsewhere}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1514,21 +1514,33 @@ pub async fn inject(
     }
     let cfg = deps.cfg().await;
 
-    let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
                  inherit model/options from"
             ))
         })?;
-    crate::projects::clones::refuse_turn(
-        deps,
-        crate::projects::clones::member_of(stored.as_ref().map(|stored| &stored.metadata)),
-        options.filesystem_root(),
-    )
-    .await?;
+    let options = last.options;
+    // It goes on where it worked before, whatever project it is in by now. Nobody
+    // can send this again: where no turn may start, it stays for the next one.
+    let waits = crate::projects::clones::refuse_turn(deps, None, options.filesystem_root()).await;
+    if let Err(why) = waits {
+        tracing::info!(session_id, %why, "a notice waits for the next turn");
+        let session = deps.session().await;
+        session
+            .append(session_id, &message, entry_id, None, origin)
+            .await?;
+        return Ok(StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: last.turn_id,
+            merged: false,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        });
+    }
 
     deliver(
         deps,

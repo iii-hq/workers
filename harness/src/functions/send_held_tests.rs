@@ -802,15 +802,32 @@ async fn a_message_into_a_folder_that_is_being_cloned_is_refused_before_it_is_st
         .await
         .unwrap();
 
-    // An observer's notice starts no turn there either.
+    // An observer's notice starts no turn there either. Nobody can send it
+    // again, so it is kept for the next one.
     let mut record = stored(&stack, "s1").await;
     record.options.metadata = Some(json!({ "fs_scope": { "root": "/repo" } }));
     put(&stack, &record).await;
+    let notice = || AgentMessage::user_text("done");
+    let kept = inject(&stack.deps, "s1", notice(), Some("e_1"), None).await;
+    let kept = kept.unwrap();
+    assert_eq!((kept.turn_id, kept.queued), (record.turn_id.clone(), true));
+    assert_eq!(stack.data.lock().unwrap().messages["s1"].len(), 1);
+    assert_eq!(stored(&stack, "s1").await.turn_id, record.turn_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_goes_on_in_a_chat_that_works_elsewhere() {
+    let stack = stack().await;
+    let (_dir, project) = waits_for_a_clone(&stack.deps, "/repo").await;
+    stack.reset("s1", TurnStatus::Completed).await;
+    let mut record = stored(&stack, "s1").await;
+    record.options.metadata = Some(json!({ "fs_scope": { "root": "/work" } }));
+    put(&stack, &record).await;
+    // It was moved to the project meanwhile.
+    stack.data.lock().unwrap().metadata = json!({ "project_id": project });
     let notice = AgentMessage::user_text("done");
-    let refused = inject(&stack.deps, "s1", notice, None, None).await;
-    let code = refused.err().unwrap().rejected_code();
-    assert_eq!(code.as_deref(), Some("clone_unfinished"));
-    assert!(!stack.data.lock().unwrap().messages.contains_key("s1"));
+    let started = inject(&stack.deps, "s1", notice, Some("e_1"), None).await;
+    assert_ne!(started.unwrap().turn_id, record.turn_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

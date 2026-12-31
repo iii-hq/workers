@@ -28,6 +28,14 @@ pub const STOP_CLONE_ID: &str = "harness::projects::stop-clone";
 pub const STOP_CLONE_DESC: &str = "Internal control-plane: stop the clone of a project { id }. What was fetched is deleted, the \
      project stays. Answers { revision, project }; not_cloning when it isn't being cloned.";
 pub const RETRY_CLONE_ID: &str = "harness::projects::retry-clone";
+/// No agent may call these.
+pub const PERSONS: &[&str] = &[
+    CLONE_ID,
+    CREATE_NEW_ID,
+    STOP_CLONE_ID,
+    RETRY_CLONE_ID,
+    crate::projects::clones::ON_CLONE_CHANGED_ID,
+];
 pub const RETRY_CLONE_DESC: &str = "Internal control-plane: start the clone of a project { id } again, from the beginning, that \
      failed, was stopped or was interrupted. One that is under way goes on. One with an account that \
      the ide worker has lost is account_needed: a screen of iii starts it for the person \
