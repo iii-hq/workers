@@ -13,7 +13,7 @@ import { addFile, type Draft, getDraft, placeDraft, saveDraft, sendDraft, setDra
 import { emojiNamed, withEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { FileGlyph } from './files'
-import { format, type Mark, markOfKey, marksAt, newLine, type Written } from './format'
+import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from './format'
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { Paused } from './paused'
@@ -198,6 +198,9 @@ export function Composer({
       return
     }
     if (!(await mayTell())) return
+    // Pressed, and then nothing was written: the marks are not what was meant.
+    const said = withoutEmpty({ text, from: caret, to: Math.min(selected.to, text.length) })
+    if (said !== text && getDraft(key).text === text) setText(said)
     setCaret(0)
     if (sendDraft(model, key, conversation.id, thread)) onSent?.()
   }
@@ -232,6 +235,12 @@ export function Composer({
   const write = (next: Written) => {
     const element = field.current
     if (!element) return
+    const goOn = () => {
+      setCaret(next.from, next.to)
+      setGoTo({ at: next.from, end: next.to })
+    }
+    // Only the caret moved, out of a mark: `delete` would take the letter before it.
+    if (next.text === text) return goOn()
     let from = 0
     while (from < text.length && from < next.text.length && text[from] === next.text[from]) from++
     let end = 0
@@ -242,8 +251,7 @@ export function Composer({
     element.setSelectionRange(from, text.length - end)
     const typed = put ? document.execCommand('insertText', false, put) : document.execCommand('delete')
     if (!typed || element.value !== next.text) setText(next.text)
-    setCaret(next.from, next.to)
-    setGoTo({ at: next.from, end: next.to })
+    goOn()
   }
   const mark = (which: Mark) => {
     const { selectionStart: from, selectionEnd: to } = field.current ?? { selectionStart: caret, selectionEnd: caret }

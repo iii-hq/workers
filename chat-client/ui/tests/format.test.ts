@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { format, type Mark, markOfKey, marksAt, newLine, type Written } from '../src/format'
+import { format, type Mark, markOfKey, marksAt, newLine, type Written, withoutEmpty } from '../src/format'
 import { parse } from '../src/parse'
 
 /** `‹` and `›` stand where the selection begins and ends, `|` for a caret. */
@@ -67,8 +67,45 @@ describe('a mark', () => {
     expect(press('```\n|', 'block')).toBe('|')
   })
 
+  it.each([
+    ['bold', 'at **ten|**', 'at **ten**|'],
+    ['italic', 'at _ten|_ we', 'at _ten_| we'],
+    ['strike', '~~ten|~~', '~~ten~~|'],
+    ['code', 'run `ls|`', 'run `ls`|'],
+    // The space that was typed before the press is not marked.
+    ['bold', '**ten |**', '**ten** |'],
+    ['bold', '** ten|**', ' **ten**|'],
+    ['bold', '**one** and **two|**', '**one** and **two**|'],
+    // Out of one, still in the other.
+    ['bold', '**_ten|_**', '**_ten_**_|_'],
+    ['italic', '**_ten|_**', '**_ten_|**'],
+    ['italic', '**_ten_**_|_', '**_ten_**|'],
+    ['italic', 'a_name _so|_', 'a_name _so_|'],
+    // Nothing was written: it goes.
+    ['bold', 'at **|** we', 'at | we'],
+    ['bold', '** |**', ' |'],
+    ['bold', '**_|_**', '_|_'],
+    ['italic', 'un_|_able', 'un|able'],
+    // The caret is not at the end of it.
+    ['bold', '**one** |**two**', '**one** **|****two**'],
+    ['bold', '**|ten**', '|ten'],
+    ['strike', '~t|en~', 't|en'],
+  ] as [Mark, string, string][])('pressed again after writing, %s: %s', (mark, before, after) => {
+    expect(press(before, mark)).toBe(after)
+  })
+
+  it('that nothing was written in does not go out', () => {
+    const sent = (text: string) => withoutEmpty(read(text))
+    expect(sent('**_ten_**_|_')).toBe('**_ten_**')
+    expect(sent('**_|_**')).toBe('')
+    expect(sent('at **ten|**')).toBe('at **ten**')
+    expect(sent('```\n|\n```')).toBe('```\n\n```')
+    expect(sent('```|```')).toBe('``````')
+    expect(sent('a ** b|')).toBe('a ** b')
+  })
+
   it('is read by the page as what it is', () => {
-    const names = { people: new Set<string>(), channels: new Set<string>(), emoji: new Set<string>() }
+    const names = { people: new Map<string, string>(), channels: new Set<string>(), emoji: new Set<string>() }
     const kinds = (text: string) =>
       parse(text, names).map((b) => (b.is === 'text' ? b.children.map((c) => c.is) : b.is))
     for (const [mark, is] of [
@@ -91,6 +128,12 @@ describe('the buttons that are pressed', () => {
   it.each([
     ['at **t|en**', 'bold'],
     ['at **ten** |we', ''],
+    ['at **ten**|', ''],
+    // While it is written: with nothing in it yet, and after each space.
+    ['at **|**', 'bold'],
+    ['**one |**', 'bold'],
+    ['**_one |_**', 'bold italic'],
+    ['~~t|en~~ ~x~', 'strike'],
     ['**_t|en_**', 'bold italic'],
     ['**ten** and **el|even**', 'bold'],
     ['`a b| c`', 'code'],
