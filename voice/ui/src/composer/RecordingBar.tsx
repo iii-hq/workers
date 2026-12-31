@@ -17,7 +17,7 @@ import { IconButton } from '@iii-dev/console-ui'
 import { Check, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { DictationController, DictationStatus } from '../lib/dictation'
-import { deepActiveElement, dictationStartedByTouch, editableTarget, takeFocusOnTouch } from '../lib/focus-target'
+import { deepActiveElement, dictationStartedByTouch, editableTarget, isTouchPointer, takeFocusOnTouch } from '../lib/focus-target'
 import { formatClock } from '../lib/format'
 import { LiveWaveform } from '../lib/live-waveform'
 
@@ -52,7 +52,11 @@ export function RecordingBar({
   }, [])
 
   return (
-    <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation">
+    // The caret, or the button a finger pressed, keeps the focus. The row around it cancels every
+    // press for that, which costs a tap its click in WebKit: a finger's press stays in here.
+    <div className="voice-recording-bar" data-status={status} data-holding={holding || undefined} role="group" aria-label="Dictation"
+      onPointerDown={(event) => { if (isTouchPointer(event)) event.stopPropagation() }}
+      onMouseDown={(event) => event.preventDefault()}>
       <IconButton
         label="Cancel dictation"
         tooltip="Discard"

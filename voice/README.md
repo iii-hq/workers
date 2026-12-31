@@ -27,6 +27,7 @@ Three surfaces, one worker:
    lands in the composer when you stop, ready to edit before sending. `As I said
    it`, right above the composer, puts the words you said in its place, and
    another click puts it back.
+   Escape throws the recording away.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words

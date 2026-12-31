@@ -37,6 +37,10 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "voice::on-config-change";
 /// The configuration worker's change event.
 const ON_UPDATED_FN: &str = "configuration::on-updated";
+/// For each try to read. An engine that restarts loses the answer, and the
+/// reloads after it wait for this one. A save has the SDK's longer time: sent
+/// again too early, it could replace what somebody saved in between.
+const READ_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
 /// number for a linear backoff.
@@ -388,7 +392,8 @@ async fn call_configuration(
         function_id: function_id.to_string(),
         payload,
         action: None,
-        timeout_ms: None,
+        // A save that is sent again too early could replace a newer one.
+        timeout_ms: (function_id == "configuration::get").then_some(READ_TIMEOUT_MS),
     };
     iii.call(request.namespace("default")).await
 }
