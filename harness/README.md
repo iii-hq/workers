@@ -377,6 +377,15 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
 
+iii's own prompt ends with a few words on widgets ("Showing something") where the
+conversation can write them: `widgets::write` is on the engine and the policy offers it.
+The first prompt of the conversation decides, and later ones repeat it, so a worker that
+comes or goes changes no prompt that a provider has cached. iii's own words are the embedded
+prompt and a profile that the directory marks as built in, or as the `iii/base` kit's and not
+modified, and that extends nothing. A prompt or a profile that a person wrote or edited stays
+as it is, and a sub-agent has no such words. They are a fixed table of the harness
+(`src/prompt/lines.rs`): a worker can't add a sentence there.
+
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
 characters when longer (never refused for its length), and becomes the title of a newly created child session; `icon` and `color` are
@@ -512,7 +521,8 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added; the
+identity. Nothing built-in sits underneath it and no prefix is added (only iii's own
+profiles may end with the words on widgets, see [System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
