@@ -104,6 +104,13 @@
   words stay as its title only until then (`title_by: "client"`).
 - A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
   symbol over the code, and a click opens the file, at the lines it names (`src/app.ts:12-20`).
+- **Search says why it found a chat by its pull request or branch.** With no message to show, the
+  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
+  that finds chats by them.
+- **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
+  which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
+  Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks
+  for less transparency.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
@@ -111,9 +118,6 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **Search says why it found a chat by its pull request or branch.** With no message to show, the
-  palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
-  that finds chats by them.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -204,6 +208,9 @@
   used no row yet, they answer the only waiting call.
 - "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
   "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
+- **Light and dark change in one frame.** Buttons, fields, chosen rows and an open menu kept the old
+  colours and faded for a moment on a page that had changed already. The same for the contrast, and
+  when the device changes by itself.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

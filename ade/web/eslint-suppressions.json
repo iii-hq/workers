@@ -366,11 +366,6 @@
       "count": 1
     }
   },
-  "src/components/chat/lexical/FlipMenu.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "src/components/chat/lexical/SlashCommandsPlugin.tsx": {
     "ade/no-hidden-read": {
       "count": 1

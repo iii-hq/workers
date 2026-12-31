@@ -270,7 +270,13 @@ export function JudgeSetupPill({ disabled }: { disabled?: boolean }) {
           {adding ? 'Adding decision model' : 'Add a decision model'}
         </span>
       </PopoverTrigger>
-      <PopoverContent ref={popupRef} side="top" align="start" className="w-96">
+      <PopoverContent
+        ref={popupRef}
+        side="top"
+        align="start"
+        className="w-96"
+        solid
+      >
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon">

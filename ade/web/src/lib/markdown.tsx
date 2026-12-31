@@ -69,13 +69,13 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
-import { fenceTitle, LINES } from '@/lib/fence-title'
-import { sharedNames } from '@/lib/file-label'
 import {
   CHIP_MARK_CLASS,
   OPEN,
   rehypeChipMarks,
 } from '@/lib/attachments/chip-marks'
+import { fenceTitle, LINES } from '@/lib/fence-title'
+import { sharedNames } from '@/lib/file-label'
 import {
   type FileMentionRef,
   parseFileMentionInner,
