@@ -1079,7 +1079,7 @@ async fn queue_command(
         let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
         match target {
             Some(_) => super::ext_turn::start_idle(deps, session_id, None).await?,
-            None => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
+            None => crate::turn_loop::alone::start_waiting(deps, session_id, true).await?,
         }
     }
     Ok(Some(SendResponse {

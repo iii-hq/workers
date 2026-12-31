@@ -126,7 +126,7 @@ async fn release_one(
         let _guard = deps.locks.guard(session_id).await;
         match foreign {
             true => ext_turn::start_idle(deps, session_id, Some(asked_at)).await?,
-            false => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
+            false => crate::turn_loop::alone::start_waiting(deps, session_id, true).await?,
         }
     }
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
