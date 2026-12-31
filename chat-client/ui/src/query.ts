@@ -50,19 +50,12 @@ export function put(query: string, filter: string, instead?: Filter): string {
   return `${query.trimEnd()} ${filter} `.trimStart()
 }
 
-/** As `after:` takes it: the day so many before today, where the person is. */
-export function daysAgo(days: number, now = new Date()): string {
-  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`
-}
-
-/** The usual days. */
-export const DAYS: readonly { label: string; filter: () => string }[] = [
-  { label: 'Today', filter: () => 'on:today' },
-  { label: 'Yesterday', filter: () => 'on:yesterday' },
-  { label: 'Last 7 days', filter: () => `after:${daysAgo(7)}` },
-  { label: 'Last 30 days', filter: () => `after:${daysAgo(30)}` },
+/** The usual days. Which they are, the worker says: it is told where the person is. */
+export const DAYS: readonly { label: string; filter: string }[] = [
+  { label: 'Today', filter: 'on:today' },
+  { label: 'Yesterday', filter: 'on:yesterday' },
+  { label: 'Last 7 days', filter: 'after:7d' },
+  { label: 'Last 30 days', filter: 'after:30d' },
 ]
 
 export const HAS: readonly { label: string; filter: string }[] = [

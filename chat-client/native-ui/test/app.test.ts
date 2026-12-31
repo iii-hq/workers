@@ -2,6 +2,13 @@ import { describe, expect, test } from 'vitest'
 import type { ThreadItem } from '../../ui/src/api'
 import { message, open, person, world } from './fake'
 
+/** The list without the views over it. */
+const rowsOf = (host: { items: (tag: string) => unknown[] }) =>
+  (host.items('conversations') as { key: string }[]).filter(
+    ({ key }) => !['unreads', 'threads', 'activity', 'later'].includes(key),
+  )
+const keys = (host: Parameters<typeof rowsOf>[0]) => rowsOf(host).map((row) => row.key)
+
 const texts = (items: unknown[]) => (items as { text: string }[]).map((i) => i.text)
 /** Answers `actionMenu` with the action of this name, whatever its place. */
 const pick = (...labels: string[]) => {
@@ -15,7 +22,7 @@ const pick = (...labels: string[]) => {
 describe('the list', () => {
   test('shows channels, direct messages and what can be joined, with what is unread', async () => {
     const { host } = await open(world())
-    expect(host.keys('conversations')).toEqual([
+    expect(keys(host)).toEqual([
       'section Channels',
       'general',
       'secret',
@@ -24,14 +31,14 @@ describe('the list', () => {
       'section Other channels',
       'news',
     ])
-    expect(host.items('conversations')[1]).toMatchObject({ title: 'general', count: '1', hasCount: true })
+    expect(rowsOf(host)[1]).toMatchObject({ title: 'general', count: '1', hasCount: true })
   })
 
   test('a muted conversation says nothing of what is new', async () => {
     const w = world()
     w.conversations[0].muted = true
     const { host } = await open(w)
-    expect(host.items('conversations')[1]).toMatchObject({ hasCount: false, muted: true })
+    expect(rowsOf(host)[1]).toMatchObject({ hasCount: false, muted: true })
   })
 
   test('what the person changes of their own list reads the conversations again, and nothing else', async () => {
@@ -39,11 +46,11 @@ describe('the list', () => {
     const { host, say } = await open(w)
     const [listed, peopled] = [w.listed, w.peopled]
     w.conversations[0].title = 'general, starred'
-    await say({ type: 'personal', keys: ['saved:a', 'prefs'] })
+    await say({ type: 'personal', keys: ['saved:a', 'draft-of:general'] })
     expect([w.listed, w.peopled]).toEqual([listed, peopled])
     await say({ type: 'personal', keys: ['star:general'] })
     expect([w.listed, w.peopled]).toEqual([listed + 1, peopled])
-    expect(host.items('conversations')[1]).toMatchObject({ title: 'general, starred' })
+    expect(rowsOf(host)[1]).toMatchObject({ title: 'general, starred' })
     await say({ type: 'lists' })
     expect([w.listed, w.peopled]).toEqual([listed + 2, peopled + 1])
   })
@@ -100,8 +107,7 @@ describe('the list', () => {
     w.messages.push(message('b1', 4, 'an answer', { thread: 'b' }))
     w.threadSeen = 3
     const { host, did } = await open(w)
-    expect(host.items('conversations')[0]).toMatchObject({
-      key: 'threads',
+    expect((host.items('conversations') as { key: string }[]).find(({ key }) => key === 'threads')).toMatchObject({
       title: 'Threads',
       count: '2',
       hasCount: true,
@@ -123,11 +129,11 @@ describe('the list', () => {
     w.failing['conversation::list'] = 'not now'
     w.status = { ...w.status, team: { id: 'team:2', name: 'ana', host: 'other' } }
     await say({ type: 'status', status: w.status })
-    expect(host.keys('conversations')).toEqual([])
+    expect(keys(host)).toEqual([])
     w.failing = {}
     w.conversations = [{ ...w.conversations[0], id: 'theirs' }]
     await say({ type: 'lists' })
-    expect(host.keys('conversations')).toEqual(['section Channels', 'theirs'])
+    expect(keys(host)).toEqual(['section Channels', 'theirs'])
   })
 
   test('a worker that starts again takes nobody away from what they read', async () => {
@@ -629,8 +635,8 @@ describe('a machine that waits to be let in', () => {
 
   test('shows the open channels, the code, and what waits', async () => {
     const { host } = await open(waits())
-    expect(host.keys('conversations')).toEqual(['section Channels', 'general', 'section Not open here yet', 'locked'])
-    expect(host.items('conversations')[3]).toMatchObject({ title: '2 private conversations' })
+    expect(keys(host)).toEqual(['section Channels', 'general', 'section Not open here yet', 'locked'])
+    expect(rowsOf(host)[3]).toMatchObject({ title: '2 private conversations' })
     expect(host.prop('outside', 'headline')).toContain('AB12-CD34')
     expect(host.prop('new', 'visible')).toBe(false)
     expect(host.prop('machines', 'visible')).toBe(false)

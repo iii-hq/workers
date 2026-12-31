@@ -2,7 +2,6 @@ import { describe, expect, it, test } from 'vitest'
 import type { Conversation, Filter, Person } from '../src/api'
 import {
   chipLabel,
-  daysAgo,
   goTo,
   looked,
   nothing,
@@ -114,11 +113,6 @@ describe('where words lead', () => {
     ])
     expect(placesFor([talk('Ana Souza', 'direct', [ana])], 'ana', 'ana')[0].filter).toBe('in:@ana')
   })
-})
-
-test('days are of the calendar', () => {
-  expect(daysAgo(7, new Date(2027, 0, 3, 0, 30))).toBe('2026-12-27')
-  expect(daysAgo(30, new Date(2027, 2, 31, 23, 59))).toBe('2027-03-01')
 })
 
 test('the last searches are kept once each', () => {

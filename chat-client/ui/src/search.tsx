@@ -200,7 +200,7 @@ function Options({ chip, onChoose }: { chip: Chip; onChoose: (filter: string, mo
   }
   return (
     <>
-      <Choose label="When" onChoose={onChoose} options={DAYS.map((d) => ({ id: d.filter(), label: d.label }))} />
+      <Choose label="When" onChoose={onChoose} options={DAYS.map((d) => ({ id: d.filter, label: d.label }))} />
       <div className="tc-choose__days">
         <label htmlFor={first}>After</label>
         <Input

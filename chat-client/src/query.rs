@@ -2,7 +2,7 @@
 //!
 //! The only one that reads it: the pages get back which filters were understood and where they stand in what was typed.
 
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// What a filter is about.
@@ -190,11 +190,15 @@ pub fn bare(text: &str) -> String {
     plain.flat_map(char::to_lowercase).collect()
 }
 
-/// A day as it is typed in a filter: `2026-12-01`, `today` or `yesterday`.
+/// A day as it is typed in a filter: `2026-12-01`, `today`, `yesterday`, or `7d` for so many days ago.
 pub fn day(value: &str, today: NaiveDate) -> Option<NaiveDate> {
     match value.to_lowercase().as_str() {
         "today" => Some(today),
         "yesterday" => today.pred_opt(),
+        ago if ago.ends_with('d') => {
+            let days = ago.trim_end_matches('d').parse::<u16>().ok()?;
+            today.checked_sub_days(Days::new(days.into()))
+        }
         date => NaiveDate::parse_from_str(date, "%Y-%m-%d").ok(),
     }
 }
@@ -305,7 +309,8 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 12, 29)
         );
         assert_eq!(day("today", today), Some(today));
-        for wrong in ["2026-13-01", "soon", "", "12/01"] {
+        assert_eq!(day("30d", today), NaiveDate::from_ymd_opt(2026, 11, 30));
+        for wrong in ["2026-13-01", "soon", "", "12/01", "d", "-1d", "99999d"] {
             assert_eq!(day(wrong, today), None, "{wrong}");
         }
     }

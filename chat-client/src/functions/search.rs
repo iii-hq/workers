@@ -16,7 +16,7 @@ use crate::session::Session;
 struct SearchInput {
     /// Words that are all in the message, in any order; accents do not matter. `"two words"` stand as they are, `-word`
     /// is not in it. Filters: `from:@bia`, `in:#general` or `in:@bia`, `has:link`, `has:file`, `has:pin`, `is:saved`,
-    /// `before:2026-12-01`, `after:`, `on:` (also `today` and `yesterday`).
+    /// `before:2026-12-01`, `after:`, `on:` (also `today`, `yesterday` and `7d` for seven days ago).
     query: String,
     /// Only in this one: its id, `#channel` or `@person`.
     #[serde(default)]
