@@ -860,6 +860,38 @@ async fn without_the_hook_that_had_to_agree_the_person_decides() {
     }
 }
 
+// Prevents: another yes than the first one going to the agent with the hook
+// that is back not asked.
+#[tokio::test]
+async fn every_yes_goes_back_to_the_hooks() {
+    let mut access = wants("network");
+    access["options"] = json!([
+        {"optionId": "turn", "name": "Yes, for this answer", "kind": "allow_once"},
+        {"optionId": "review", "name": "Yes, with review", "kind": "allow_once"},
+        {"optionId": "no", "name": "No", "kind": "reject_once"},
+    ]);
+    for (back, got) in [(true, "no"), (false, "review")] {
+        let lab = lab(V1, vec![wants("ls"), access.clone()], fast_run()).await;
+        let is_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let there = is_back.clone();
+        hooks_say(&lab, move |command| {
+            Ok(match command {
+                "ls" => json!({"observed": true, "must_answer": true}),
+                _ if there.load(std::sync::atomic::Ordering::SeqCst) => {
+                    json!({"observed": true, "must_answer": true, "decision": "deny"})
+                }
+                _ => json!({"observed": false, "must_answer": false}),
+            })
+        });
+        lab.turn("t1", false).await;
+        lab.card(2).await;
+        is_back.store(back, std::sync::atomic::Ordering::SeqCst);
+        lab.pick(2, "Yes, with review").await;
+        assert_eq!(lab.got(2).await, got);
+        assert_eq!(lab.ends("t1").await, "completed");
+    }
+}
+
 // Prevents: a request whose every yes holds for more than one call declined
 // with no word on why, or allowed past the hook.
 #[tokio::test]

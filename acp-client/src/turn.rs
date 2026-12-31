@@ -2688,8 +2688,7 @@ impl Turn {
                 missing: Some(params),
             } => {
                 let outcome = permission::outcome_for(card, reject.as_deref(), req);
-                let once = permission::allow_once_option(params);
-                if once.is_some_and(|once| outcome == permission::selected(&once)) {
+                if permission::allows(params, &outcome) {
                     let stays = card.keeps(req).is_some();
                     self.row.question_id = None;
                     self.save().await;
