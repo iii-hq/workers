@@ -28,6 +28,10 @@ describe('turnLabel', () => {
     expect(turnLabel({ started_at: Date.UTC(2026, 7, 20, 12, 0), file_count: 1 })).toMatch(/1 file$/)
     expect(turnLabel({ started_at: Date.UTC(2026, 7, 20, 12, 0), file_count: 3 })).toMatch(/3 files$/)
     expect(turnLabel({ started_at: Number.NaN, file_count: 0 })).toBe('turn · 0 files')
+    // The list may lack some: at least so many.
+    const unlisted = 'the turn changed more files than its list holds'
+    expect(turnLabel({ started_at: Number.NaN, file_count: 400, unlisted })).toBe('turn · 400+ files')
+    expect(turnLabel({ started_at: Number.NaN, file_count: 1, unlisted })).toBe('turn · 1+ files')
   })
 })
 

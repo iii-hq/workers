@@ -6,8 +6,9 @@
 //! A snapshot of the whole root when a turn starts, and another when it
 //! ends, gives every file the turn is credited with an exact before and
 //! after, however the bytes got there. Which files a turn is credited with
-//! is still decided by the hooks, the watcher and the claims in `turns.rs`;
-//! a tree never says who wrote.
+//! is decided by the hooks, the watcher and the claims in `turns.rs`; a tree
+//! never says who wrote. It only names what those can't see, a permission or a
+//! link that changed, while nobody else worked in the root.
 //!
 //! Snapshots live in a private bare repository per root under the turn
 //! store, never in the user's `.git`: `GIT_DIR` points there,
@@ -18,7 +19,7 @@
 //! delta-packed by the repository's own `gc --auto`. Trees are pinned under
 //! `refs/turns/<session>/<turn>/{before,after}` and dropped with the turn.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -55,7 +56,11 @@ const EXCLUDES: &[&str] = &[
 /// First line of every repository's `info/exclude`. Changing it migrates
 /// every existing repository on its next open (see `apply_rules`), as a
 /// change to the rules themselves does.
-const RULES_VERSION: &str = "# ide turn snapshots, rules v2";
+const RULES_VERSION: &str = "# ide turn snapshots, rules v3";
+
+/// The private repository's `info/attributes`: a tree holds what is in a file, not
+/// what a filter makes of it. With Git LFS set up that would be a pointer.
+const ATTRIBUTES: &str = "* -filter -text -ident -working-tree-encoding\n";
 
 /// Free space a snapshot needs on the turn store's disk. Below it the snapshot
 /// is skipped: a turn without trees beats a disk at 0 B, where every worker of
@@ -63,18 +68,43 @@ const RULES_VERSION: &str = "# ide turn snapshots, rules v2";
 // ponytail: a fixed floor; a share of the disk if small volumes need more.
 pub const MIN_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// What a tree says of a path besides its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// `100755` runs, `120000` is a link, `160000` a repository of its own.
+    pub mode: u32,
+    pub oid: String,
+}
+
+/// The name of a file with ignore rules for its folder.
+const IGNORE_FILE: &str = ".gitignore";
+
+/// How many left-out paths a snapshot names at most.
+const MAX_LEFT_OUT: usize = 1_000;
+
+/// A tree of the root, and what it lacks.
+#[derive(Debug)]
+pub struct Taken {
+    pub tree: String,
+    /// What was there, isn't ignored, and still isn't in the tree: files over the
+    /// size cap, and what git couldn't read. A folder ends with `/`. `None` when
+    /// there is too much of it to name.
+    pub left_out: Option<Vec<String>>,
+}
+
 /// One side of a file in a tree.
 #[derive(Debug)]
 pub enum Body {
     /// The path is not in the tree, and the snapshot would have taken it:
     /// it did not exist when the tree was written.
     Missing,
-    /// The path is not in the tree because snapshots leave it out (an
-    /// exclude rule, or bigger than the snapshot cap), so the tree says
-    /// nothing about it. Never read as "did not exist": a revert would
+    /// The path is not in the tree, and that may be because the snapshot left
+    /// it out (an exclude rule of then or now, the size cap, a repository of its
+    /// own, a file git couldn't read), so the tree says nothing about it. The same
+    /// when the tree can't be read. Never read as "did not exist": a revert would
     /// delete a file the turn only modified.
     Excluded,
-    /// The blob is larger than the caller's per-file cap.
+    /// The blob is larger than the caller's per-file cap, or can't be read.
     TooLarge,
     Bytes(Vec<u8>),
 }
@@ -166,7 +196,12 @@ impl SnapshotRepo {
             tracing::warn!(error = %e, "turn snapshots: the repository cannot be used");
             return None;
         }
-        repo.apply_rules(&rules).await;
+        // Without them a snapshot would hold what it shouldn't. No snapshot leaves an undo
+        // with less to bring back, and it says so.
+        if let Err(e) = repo.apply_rules(&rules).await {
+            tracing::warn!(error = %e, "turn snapshot: its rules can't be written");
+            return None;
+        }
         // Refreshed on every open: a root may become a repository later.
         if let Ok(out) = repo.plain(&["rev-parse", "--git-path", "objects"]).await {
             let objects = Path::new(out.trim());
@@ -220,25 +255,35 @@ impl SnapshotRepo {
     /// Write `rules` to `info/exclude` when they changed, so a repository
     /// created by an older build follows the current ones. The session
     /// indexes built under the old rules go with them.
-    async fn apply_rules(&self, rules: &str) {
+    async fn apply_rules(&self, rules: &str) -> std::io::Result<()> {
         let path = self.git_dir.join("info/exclude");
-        if tokio::fs::read_to_string(&path).await.ok().as_deref() == Some(rules) {
-            return;
+        let attributes = self.git_dir.join("info/attributes");
+        let holds = async |file: &Path, text: &str| {
+            let there = tokio::fs::read_to_string(file).await;
+            there.is_ok_and(|there| there == text)
+        };
+        let are_ours = holds(&attributes, ATTRIBUTES).await;
+        if are_ours && holds(&path, rules).await {
+            return Ok(());
         }
-        let _ = tokio::fs::create_dir_all(self.git_dir.join("info")).await;
-        let _ = tokio::fs::write(&path, rules).await;
+        tokio::fs::create_dir_all(self.git_dir.join("info")).await?;
+        tokio::fs::write(&attributes, ATTRIBUTES).await?;
+        tokio::fs::write(&path, rules).await?;
         let current = format!("-{}", self.rules_tag);
         if let Ok(mut entries) = tokio::fs::read_dir(&self.git_dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let name = entry.file_name().to_string_lossy().into_owned();
+                // What an index holds was made by the attributes of then, and git
+                // takes a file that didn't change from there.
                 if name.starts_with("index-")
-                    && !name.ends_with(&current)
+                    && !(are_ours && name.ends_with(&current))
                     && !name.ends_with(".lock")
                 {
                     let _ = tokio::fs::remove_file(entry.path()).await;
                 }
             }
         }
+        Ok(())
     }
 
     /// The session's index under the current exclude rules.
@@ -247,16 +292,29 @@ impl SnapshotRepo {
             .join(format!("index-{session_stem}-{}", self.rules_tag))
     }
 
-    /// The tree of the root as it is right now, written through the
-    /// session's own index. Files over `max_file_bytes` are left out, and
-    /// nothing is written while the turn store's disk has less than
-    /// `min_free_bytes` free ([`MIN_FREE_BYTES`] outside tests).
+    /// [`Self::take`], for a test that asks for the tree only.
+    #[cfg(test)]
     pub async fn snapshot(
         &self,
         session_stem: &str,
         max_file_bytes: u64,
         min_free_bytes: u64,
     ) -> Result<String, String> {
+        self.take(session_stem, max_file_bytes, min_free_bytes)
+            .await
+            .map(|taken| taken.tree)
+    }
+
+    /// The tree of the root as it is right now, written through the
+    /// session's own index. Files over `max_file_bytes` are left out, and
+    /// nothing is written while the turn store's disk has less than
+    /// `min_free_bytes` free ([`MIN_FREE_BYTES`] outside tests).
+    pub async fn take(
+        &self,
+        session_stem: &str,
+        max_file_bytes: u64,
+        min_free_bytes: u64,
+    ) -> Result<Taken, String> {
         if let Some(free) = free_bytes(&self.git_dir)
             && free < min_free_bytes
         {
@@ -353,8 +411,31 @@ impl SnapshotRepo {
             }
             _ => return Err(stderr.trim().to_string()),
         }
+        // Asked only when there is something: it reads the folder once more.
+        let left_out = if too_large.is_empty() && added.status.success() {
+            Some(Vec::new())
+        } else {
+            self.not_in(&index).await
+        };
         let tree = self.git(Some(&index), &["write-tree"]).await?;
-        Ok(String::from_utf8_lossy(&tree).trim().to_string())
+        Ok(Taken {
+            tree: String::from_utf8_lossy(&tree).trim().to_string(),
+            left_out,
+        })
+    }
+
+    /// What is in the root, isn't ignored, and is not in `index`. See
+    /// [`Taken::left_out`].
+    async fn not_in(&self, index: &Path) -> Option<Vec<String>> {
+        let args = ["ls-files", "-z", "-o", "--exclude-standard"];
+        let listed = self.git(Some(index), &args).await.ok()?;
+        let paths: Vec<String> = listed
+            .split(|b| *b == 0)
+            .filter(|rel| !rel.is_empty())
+            .take(MAX_LEFT_OUT + 1)
+            .map(|rel| String::from_utf8_lossy(rel).into_owned())
+            .collect();
+        (paths.len() <= MAX_LEFT_OUT).then_some(paths)
     }
 
     pub async fn keep_ref(&self, name: &str, oid: &str) {
@@ -369,19 +450,100 @@ impl SnapshotRepo {
         let _ = self.git(None, &["gc", "--auto", "-q"]).await;
     }
 
+    /// Everything in `tree`. None when it can't be read, which is no empty tree.
+    pub async fn entries(&self, tree: &str) -> Option<BTreeMap<String, Entry>> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", tree];
+        let listing = self.git(None, &args).await.ok()?;
+        let entries = listing
+            .split(|b| *b == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                let (meta, path) = entry.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let mode = u32::from_str_radix(meta.next()?, 8).ok()?;
+                let oid = meta.nth(1)?.to_string();
+                Some((path.to_string(), Entry { mode, oid }))
+            })
+            .collect();
+        Some(entries)
+    }
+
+    /// The files in both trees of which no watch tells that they changed: those that
+    /// hold the same and only run or don't run any more, and links that lead somewhere
+    /// else. One that is only in one of the trees can have been left out of the other.
+    /// `None` when git can't compare them.
+    pub async fn unseen_changes(&self, before: &str, after: &str) -> Option<Vec<String>> {
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-renames",
+            before,
+            after,
+        ];
+        let listing = match self.git(None, &args).await {
+            Ok(listing) => listing,
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: trees can't be compared");
+                return None;
+            }
+        };
+        let mut fields = listing.split(|b| *b == 0).map(std::str::from_utf8);
+        let mut changed = Vec::new();
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            // A name that isn't text can't be on a turn's list.
+            let (Ok(meta), Ok(path)) = (meta, path) else {
+                continue;
+            };
+            let meta: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+            let [was, is, was_oid, oid, "M" | "T"] = meta[..] else {
+                continue;
+            };
+            let files = [was, is].iter().all(|mode| *mode != "160000");
+            if files && (was_oid == oid || was == "120000" || is == "120000") {
+                changed.push(path.to_string());
+            }
+        }
+        Some(changed)
+    }
+
+    /// Where the links `oids` lead, by oid. [`Self::bodies`] has no text for a link.
+    pub async fn links(&self, oids: &HashSet<&str>) -> HashMap<String, Vec<u8>> {
+        let mut led = HashMap::new();
+        for oid in oids {
+            if let Ok(to) = self.git(None, &["cat-file", "blob", oid]).await {
+                led.insert(oid.to_string(), to);
+            }
+        }
+        led
+    }
+
     /// The bodies of `rels` in `tree`, read in two batched calls: one
     /// listing, one `cat-file --batch`. Blobs over `max_bytes` are not read.
+    /// `left_out` is the tree's [`Taken::left_out`].
     pub async fn bodies(
         &self,
         tree: &str,
         rels: &[String],
         max_bytes: u64,
         snapshot_max_file_bytes: u64,
+        left_out: Option<&[String]>,
     ) -> HashMap<String, Body> {
         let mut out: HashMap<String, Body> = HashMap::new();
-        let Ok(listing) = self.git(None, &["ls-tree", "-r", "-l", "-z", tree]).await else {
-            return out;
+        let listing = match self.git(None, &["ls-tree", "-r", "-l", "-z", tree]).await {
+            Ok(listing) => listing,
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: tree can't be read");
+                let unknown = rels.iter().map(|rel| (rel.clone(), Body::Excluded));
+                return unknown.collect();
+            }
         };
+        // Repositories of their own, of which the tree has nothing but a commit's
+        // name, and the ignore rules of then.
+        let mut nested: Vec<String> = Vec::new();
+        let mut rules: HashMap<String, String> = HashMap::new();
+        let mut cases: HashSet<String> = HashSet::new();
         let wanted: HashSet<&str> = rels.iter().map(String::as_str).collect();
         let mut to_read: Vec<(String, String)> = Vec::new();
         for entry in listing.split(|b| *b == 0) {
@@ -389,16 +551,28 @@ impl SnapshotRepo {
             let Some((meta, path)) = entry.split_once('\t') else {
                 continue;
             };
-            if !wanted.contains(path) {
-                continue;
-            }
             let mut fields = meta.split_whitespace();
-            let (Some(_mode), Some(kind), Some(oid), Some(size)) =
+            let (Some(mode), Some(kind), Some(oid), Some(size)) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             else {
                 continue;
             };
-            if kind != "blob" {
+            if kind == "commit" {
+                nested.push(format!("{path}/"));
+            }
+            if cfg!(any(target_os = "macos", windows)) {
+                cases.insert(any_case(path));
+            }
+            // The body of a link is where it leads, which is no text for a file.
+            let is_link = mode == "120000";
+            if !is_link && path.rsplit('/').next() == Some(IGNORE_FILE) {
+                rules.insert(path.to_string(), oid.to_string());
+            }
+            if kind != "blob" || !wanted.contains(path) {
+                continue;
+            }
+            if is_link {
+                out.insert(path.to_string(), Body::Excluded);
                 continue;
             }
             let size: u64 = size.parse().unwrap_or(0);
@@ -413,8 +587,26 @@ impl SnapshotRepo {
             .filter(|rel| !out.contains_key(*rel) && !to_read.iter().any(|(p, _)| p == *rel))
             .collect();
         let excluded = self.left_out(&absent, snapshot_max_file_bytes).await;
+        let (ignored_then, untold) = self.ignored_then(&absent, &rules).await;
+        nested.extend(untold);
+        let unknown = |rel: &str| {
+            let named = left_out.is_none_or(|paths| {
+                let holds = |path: &String| path.ends_with('/') && rel.starts_with(path.as_str());
+                paths.iter().any(|path| path == rel || holds(path))
+            });
+            // macOS can write the same name in two ways.
+            let two_ways = cfg!(target_os = "macos") && !rel.is_ascii();
+            // There and on Windows `a.txt` is `A.txt`.
+            let any_case =
+                cfg!(any(target_os = "macos", windows)) && cases.contains(&any_case(rel));
+            named
+                || two_ways
+                || any_case
+                || nested.iter().any(|folder| rel.starts_with(folder.as_str()))
+        };
         for rel in absent {
-            let body = if excluded.contains(rel.as_str()) {
+            let left_out = excluded.contains(rel) || ignored_then.contains(rel) || unknown(rel);
+            let body = if left_out {
                 Body::Excluded
             } else {
                 Body::Missing
@@ -435,6 +627,7 @@ impl SnapshotRepo {
             Ok(child) => child,
             Err(e) => {
                 tracing::warn!(error = %e, "turn snapshot: cat-file failed to start");
+                out.extend(to_read.into_iter().map(|(path, _)| (path, Body::Excluded)));
                 return out;
             }
         };
@@ -443,6 +636,7 @@ impl SnapshotRepo {
             let _ = stdin.write_all(request.as_bytes()).await;
         }
         let Ok(result) = child.wait_with_output().await else {
+            out.extend(to_read.into_iter().map(|(path, _)| (path, Body::Excluded)));
             return out;
         };
         let mut blobs: HashMap<String, Vec<u8>> = HashMap::new();
@@ -463,18 +657,120 @@ impl SnapshotRepo {
                 continue;
             }
             let size: usize = size.and_then(|s| s.parse().ok()).unwrap_or(0);
-            let end = (cursor + size).min(bytes.len());
+            let end = cursor + size;
+            if end > bytes.len() {
+                // Cut short: no body.
+                break;
+            }
             blobs.insert(oid.to_string(), bytes[cursor..end].to_vec());
             cursor = end + 1;
         }
         for (path, oid) in to_read {
-            let body = match blobs.remove(&oid) {
+            // Two files can hold the same.
+            let body = match blobs.get(&oid).cloned() {
                 Some(bytes) => Body::Bytes(bytes),
-                None => Body::Missing,
+                None => Body::Excluded,
             };
             out.insert(path, body);
         }
         out
+    }
+
+    /// Which of `rels` the ignore files of `then` (by their paths, the blobs) left
+    /// out. And the folders, each with a `/`,
+    /// below which that can't be told.
+    async fn ignored_then(
+        &self,
+        rels: &[&String],
+        then: &HashMap<String, String>,
+    ) -> (HashSet<String>, Vec<String>) {
+        let mut folders: HashSet<&str> = HashSet::new();
+        for rel in rels {
+            folders.insert("");
+            folders.extend(rel.match_indices('/').map(|(at, _)| &rel[..=at]));
+        }
+        let ignore_files: Vec<String> = folders
+            .iter()
+            .map(|folder| format!("{folder}{IGNORE_FILE}"))
+            .collect();
+        let folder_of = |file: &str| file[..file.len() - IGNORE_FILE.len()].to_string();
+        // One of today that the tree lacks is new, unless it is ignored itself.
+        let new: Vec<&String> = ignore_files
+            .iter()
+            .filter(|file| {
+                let there = std::fs::symlink_metadata(self.root.join(file));
+                !then.contains_key(*file) && there.is_ok_and(|meta| meta.is_file())
+            })
+            .collect();
+        let untold = self.left_out(&new, u64::MAX).await;
+        let untold = untold.iter().map(|file| folder_of(file)).collect();
+        let old: Vec<(&String, &String)> = ignore_files
+            .iter()
+            .filter_map(|file| Some((file, then.get(file)?)))
+            .collect();
+        if old.is_empty() {
+            return (HashSet::new(), untold);
+        }
+        // They are laid out in a folder of their own, and git is asked there.
+        let laid_out = self
+            .git_dir
+            .with_extension(format!("rules-{}", uuid::Uuid::new_v4().simple()));
+        let asked = self.ask_ignored(&laid_out, &old, rels).await;
+        let _ = tokio::fs::remove_dir_all(&laid_out).await;
+        match asked {
+            Ok(ignored) => (ignored, untold),
+            Err(e) => {
+                tracing::warn!(error = %e, "turn snapshot: the ignore rules of then can't be asked");
+                (HashSet::new(), vec![String::new()])
+            }
+        }
+    }
+
+    /// Which of `rels` the `files` (path and blob) ignore, laid out in `folder`.
+    async fn ask_ignored(
+        &self,
+        folder: &Path,
+        files: &[(&String, &String)],
+        rels: &[&String],
+    ) -> Result<HashSet<String>, String> {
+        for (file, oid) in files {
+            let rules = self.git(None, &["cat-file", "blob", oid]).await?;
+            let path = folder.join(file);
+            let made = async {
+                tokio::fs::create_dir_all(path.parent().unwrap_or(folder)).await?;
+                tokio::fs::write(&path, rules).await
+            };
+            made.await.map_err(|e| e.to_string())?;
+        }
+        let mut child = self
+            .command(None)
+            .args(["check-ignore", "-z", "--stdin", "--no-index"])
+            .current_dir(folder)
+            .env("GIT_WORK_TREE", folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut asked: Vec<u8> = Vec::new();
+        for rel in rels {
+            asked.extend(rel.as_bytes());
+            asked.push(0);
+        }
+        // On its own task: git answers while it reads.
+        if let Some(mut stdin) = child.stdin.take() {
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&asked).await;
+            });
+        }
+        let done = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        if !matches!(done.status.code(), Some(0 | 1)) {
+            return Err(String::from_utf8_lossy(&done.stderr).trim().to_string());
+        }
+        let ignored = done.stdout.split(|b| *b == 0).filter(|rel| !rel.is_empty());
+        Ok(ignored
+            .map(|rel| String::from_utf8_lossy(rel).into_owned())
+            .collect())
     }
 
     /// Which of `rels`, absent from a tree, snapshots leave out: matched by
@@ -787,12 +1083,32 @@ async fn remove_if_there(path: &Path) -> std::io::Result<()> {
 pub fn rel_under(root: &str, path: &str) -> Option<String> {
     let root = Path::new(root);
     let strip = |p: &Path| {
-        p.strip_prefix(root)
-            .ok()
-            .filter(|rel| !rel.as_os_str().is_empty())
-            .map(|rel| rel.to_string_lossy().into_owned())
+        let rel = p.strip_prefix(root).ok()?;
+        // As a tree names it: `src//a` and `src/./a` are `src/a`. With a `..` the
+        // disk has to say what it is.
+        let names: Option<Vec<_>> = rel
+            .components()
+            .map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+                _ => None,
+            })
+            .collect();
+        names
+            .map(|names| names.join("/"))
+            .filter(|rel| !rel.is_empty())
     };
-    strip(Path::new(path)).or_else(|| std::fs::canonicalize(path).ok().and_then(|p| strip(&p)))
+    // Its folder, not the file: a link is a file of its own.
+    let resolved = || {
+        let path = Path::new(path);
+        let folder = std::fs::canonicalize(path.parent()?).ok()?;
+        strip(&folder.join(path.file_name()?))
+    };
+    strip(Path::new(path)).or_else(resolved)
+}
+
+/// `path` for a disk that tells no upper case from lower case.
+fn any_case(path: &str) -> String {
+    path.to_lowercase()
 }
 
 /// `path`, canonical when it exists.
@@ -876,6 +1192,13 @@ mod tests {
             ref_name("s-1", "t:1/x", Side::Before),
             "refs/turns/s-1/t-1-x/before"
         );
+    }
+
+    #[test]
+    fn a_name_in_another_case_is_the_same_where_the_disk_says_so() {
+        assert_eq!(any_case("src/README.md"), any_case("SRC/Readme.md"));
+        assert_eq!(any_case("É.txt"), any_case("é.txt"));
+        assert_ne!(any_case("a.txt"), any_case("b.txt"));
     }
 
     #[test]
@@ -1343,6 +1666,48 @@ mod tests {
         assert_eq!(listed(&repo, &tree).await, vec!["notes.md"]);
     }
 
+    /// Without its rules a snapshot would hold what they leave out, and what a filter
+    /// makes of a file. So there is none, until they can be written.
+    #[tokio::test]
+    async fn without_its_rules_there_is_no_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let repos = store.join("repos");
+        let open = async || SnapshotRepo::open_with(&repos, &root, &store, None).await;
+        let Some(repo) = open().await else {
+            eprintln!("git is not available; skipping");
+            return;
+        };
+        let info = repo.git_dir.join("info");
+        for name in ["attributes", "exclude"] {
+            // As after an update of the rules, with a folder where the file goes.
+            std::fs::write(info.join("exclude"), "older\n").unwrap();
+            std::fs::remove_file(info.join(name)).unwrap();
+            std::fs::create_dir(info.join(name)).unwrap();
+            assert!(open().await.is_none(), "{name}");
+            std::fs::remove_dir(info.join(name)).unwrap();
+            assert!(open().await.is_some(), "{name}");
+            let written = std::fs::read_to_string(info.join("attributes")).unwrap();
+            assert_eq!(written, ATTRIBUTES);
+        }
+
+        // The attributes alone are gone: they come back, and no index made without them
+        // stays.
+        std::fs::write(root.join("notes.md"), "old\n").unwrap();
+        let taken = repo.take("s1", DEFAULT_SNAPSHOT_MAX_FILE_BYTES, 0).await;
+        taken.unwrap();
+        assert!(repo.index_path("s1").exists());
+        open().await.unwrap();
+        assert!(repo.index_path("s1").exists(), "nothing to do");
+        std::fs::remove_file(info.join("attributes")).unwrap();
+        open().await.unwrap();
+        assert!(info.join("attributes").exists());
+        assert!(!repo.index_path("s1").exists());
+    }
+
     #[test]
     fn free_bytes_reads_the_disk() {
         if cfg!(unix) {
@@ -1395,7 +1760,7 @@ mod tests {
         let rels: Vec<String> = ["data/iii.db", "big.bin", "gone.txt", "notes.md"]
             .map(str::to_string)
             .to_vec();
-        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32).await;
+        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32, Some(&[])).await;
         assert!(
             matches!(bodies["data/iii.db"], Body::Excluded),
             "{bodies:?}"
@@ -1470,7 +1835,7 @@ mod tests {
         };
         let tree = repo.snapshot("s1", 32, 0).await.unwrap();
         let rels: Vec<String> = ["link/x", "gone.txt"].map(str::to_string).to_vec();
-        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32).await;
+        let bodies = repo.bodies(&tree, &rels, u64::MAX, 32, Some(&[])).await;
         assert!(matches!(bodies["link/x"], Body::Excluded), "{bodies:?}");
         assert!(matches!(bodies["gone.txt"], Body::Excluded), "{bodies:?}");
     }

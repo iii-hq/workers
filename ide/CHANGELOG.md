@@ -369,6 +369,28 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **"Undo this turn" brings back links and permissions.** A link that a turn led elsewhere was left as
+  it was. A script that lost its run permission wasn't in the turn's list, so it never got it back,
+  and undoing an edit took it away. With the snapshot from before the turn both come back now. The
+  turn lists a file whose permission alone changed, and a link to a folder that leads somewhere else
+  now, once it has run to its end, unless another chat's calls ran in the same folder meanwhile. A
+  change made outside the chats, as in a terminal, can't be told from the turn's.
+  Undoing a permission leaves the text alone, so what was written there since stays.
+- **An undo says when a turn changed more than its list names,** as after a `chmod -R` of a large
+  folder: `shell::turns::revert` answers with `unlisted`, and the note under the turn says why.
+  `shell::turns::list` has it too: the timeline and the line under the chat then count with a plus,
+  as "400+ files" for a full list, and the timeline's question before undoing the turn says that the
+  rest stays. The question no longer has a number: it counted new files that stay as well.
+- **An undo no longer writes through a link.** What is behind a link that the turn made, led
+  elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
+  unless the file it leads to is on the list too.
+- **Undoing a turn no longer deletes a file that was there before.** New files that a
+  command made, changed or moved there stay, and the answer (`left`) and the timeline name
+  them. A file goes only when a file function made it and nobody has changed it since.
+  What still can't be told is a file from elsewhere over one of the project that has a new
+  time by then: the project's text is written over it.
+- **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
+  With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.
@@ -380,6 +402,13 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **Every way to undo a turn asks first.** The Revert button in the diff of a
+  turn's file and the command "Revert the last turn" put the files back at
+  once, and edits made to them after the turn were gone without a word. Both
+  now ask the question the Timeline asks. It also names unsaved changes,
+  which used to be a question of their own, and the command takes the last turn
+  that changed a file, once no turn is running. Undoing one file no longer
+  takes the unsaved mark from the others, whose edits then went with their tab.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say

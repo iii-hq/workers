@@ -39,12 +39,14 @@ export function useShellReviewSummaryBridge({
   sourceId,
   turnId,
   files,
+  hasMore,
   onSelectFile,
 }: {
   sessionId: string | null | undefined
   sourceId: string
   turnId: string | null
   files: readonly ShellReviewFileSummary[]
+  hasMore: boolean
   onSelectFile: (path: string) => void
 }) {
   const selectRef = useRef(onSelectFile)
@@ -52,8 +54,8 @@ export function useShellReviewSummaryBridge({
 
   useEffect(() => {
     if (!sessionId) return
-    publishShellReviewSummary(sessionId, { sourceId, turnId, files })
-  }, [sessionId, sourceId, turnId, files])
+    publishShellReviewSummary(sessionId, { sourceId, turnId, files, hasMore })
+  }, [sessionId, sourceId, turnId, files, hasMore])
 
   useEffect(() => {
     if (!sessionId) return

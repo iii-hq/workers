@@ -21,7 +21,7 @@
 //! sessions and pruned oldest-first past a byte cap, so history cannot grow
 //! into the engine's state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,9 +39,15 @@ use tokio::sync::Mutex;
 use crate::code::functions::create_file::content_revision;
 use crate::config::TurnsConfig;
 use crate::filesystem_access::{OwnFiles, own_files_refusal};
-use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
+use crate::turn_snapshot::{Body, Side, SnapshotRepo, Taken, ref_name, rel_under};
 
+mod disk;
+mod evidence;
 mod maintenance;
+#[cfg(test)]
+mod undo_tests;
+
+use evidence::{Age, Look, MISSING, Start, Times, UNKNOWN, has_no_text, older_text};
 
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
 const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
@@ -149,6 +155,19 @@ pub struct FileRecord {
     /// Absent means the working copy is the body after this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<PreImage>,
+    /// What was here, by its hash, when it was last seen with a time from before the turn
+    /// or from about its start. When that isn't what the file held before, a command put
+    /// it here, and it can be the only one, whatever was written into it since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older: Option<String>,
+    /// A tool made the file where there was none, and only tools wrote to it since: the
+    /// revision that the last of them says it wrote. Undo removes nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
+    /// The revision that the last tool to write it says it wrote. None when it doesn't say:
+    /// what is on the disk after its call can be somebody else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -171,6 +190,17 @@ pub struct TurnRecord {
     pub title: Option<String>,
     #[serde(default)]
     pub files: Vec<FileRecord>,
+    /// Whether "there was no file" was only noted where somebody had looked. An older
+    /// version noted it of files that just seemed new, and its records lack this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub knows_before: bool,
+    /// Why some of what the turn changed may be missing from `files`. Absent when
+    /// nothing is known to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
+    /// When the agent could take its first step, unix ms: the snapshot was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<u64>,
     /// Trees of the root around the turn (see `turn_snapshot`): where
     /// `shell::turns::get` reads the sides of every file from, hooked or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +217,10 @@ pub struct TurnSnapshot {
     /// When `before` was taken, unix ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_at: Option<u64>,
+    /// What was there and is not in `before`: files over the size cap, and what
+    /// git couldn't read; a folder ends with `/`. Absent when it isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_left_out: Option<Vec<String>>,
     /// The tree when the turn ended; absent while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
@@ -376,7 +410,10 @@ pub fn touches(call: &HookCall, details: Option<&Value>) -> Vec<Touch> {
             .unwrap_or_default()
     };
     match call.function_id.as_str() {
-        "shell::fs::write" => one("modified", str_at(args, "path"), None),
+        "shell::fs::write" => match args.get("files") {
+            Some(files) => file_paths(Some(files), "modified"),
+            None => one("modified", str_at(args, "path"), None),
+        },
         "shell::fs::rm" => one("deleted", str_at(args, "path"), None),
         "shell::fs::mv" => one(
             "moved",
@@ -412,6 +449,81 @@ pub fn touches(call: &HookCall, details: Option<&Value>) -> Vec<Touch> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// What a tool says of a file that it wrote. Never what is on the disk by the time that
+/// its call is recorded: something else can be there by then.
+#[derive(Debug, PartialEq, Eq)]
+enum Wrote {
+    /// It doesn't say what.
+    Something,
+    /// The revision of all that is in the file.
+    All(String),
+    /// It read one revision, and wrote another one over it.
+    Over { read: String, revision: String },
+}
+
+impl Wrote {
+    fn revision(&self) -> Option<String> {
+        match self {
+            Self::Something => None,
+            Self::All(revision) | Self::Over { revision, .. } => Some(revision.clone()),
+        }
+    }
+}
+
+/// What the call wrote into its touch number `index` ([`touches`]). `None` when it says
+/// that it didn't.
+fn wrote(call: &HookCall, details: Option<&Value>, index: usize) -> Option<Wrote> {
+    let answer = |list: &str| details?.get(list)?.get(index);
+    let text =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let done = answer("results").and_then(|result| result.get("success"));
+    if call.function_id.starts_with("coder::") && done == Some(&Value::Bool(false)) {
+        return None;
+    }
+    let said = match call.function_id.as_str() {
+        "coder::scaffold-worker" => answer("files")
+            .and_then(|file| text(file, "revision"))
+            .map(Wrote::All),
+        "coder::create-file" | "coder::update-file" => {
+            let said = |key: &str| answer("results").and_then(|result| text(result, key));
+            match (said("read_revision"), said("revision")) {
+                (Some(read), Some(revision)) => Some(Wrote::Over { read, revision }),
+                (None, Some(revision)) if call.function_id == "coder::create-file" => {
+                    Some(Wrote::All(revision))
+                }
+                _ => None,
+            }
+        }
+        // It writes a text as it got it. A stream it doesn't.
+        "shell::fs::write" => {
+            let args = &call.arguments;
+            let is_here = match args.get("target") {
+                None | Some(Value::Null) => true,
+                Some(target) => target.get("kind").is_some_and(|kind| kind == "host"),
+            };
+            let file = match args.get("files") {
+                Some(files) => files.get(index),
+                None => Some(args),
+            };
+            let content = file.and_then(|file| text(file, "content"));
+            content
+                .filter(|_| is_here)
+                .map(|content| Wrote::All(content_revision(content.as_bytes())))
+        }
+        _ => None,
+    };
+    Some(said.unwrap_or(Wrote::Something))
+}
+
+/// A change by a tool, and what it found there.
+struct Seen {
+    change: FileRecord,
+    look: Option<Look>,
+    /// There was nothing at all, not even a link that leads nowhere.
+    was_empty: bool,
+    wrote: Wrote,
 }
 
 pub fn session_root(metadata: Option<&Value>) -> Option<String> {
@@ -499,6 +611,8 @@ fn adoptable_project_path(root: &Path, path: &Path) -> bool {
     )
 }
 
+/// The files of a project that look new, with their revisions. That is no proof: one
+/// that was moved there and then replaced looks new as well.
 fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String)> {
     struct Candidate {
         path: PathBuf,
@@ -533,7 +647,8 @@ fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String)> {
                 stack.push(path);
                 continue;
             }
-            if !metadata.is_file() || candidates.len() >= MAX_FILES_PER_TURN {
+            // One more than the list holds, so that the turn notes that it is full.
+            if !metadata.is_file() || candidates.len() > MAX_FILES_PER_TURN {
                 continue;
             }
             candidates.push(Candidate {
@@ -563,11 +678,16 @@ fn scan_adopted_project(root: &Path, started_at: u64) -> Vec<(String, String)> {
 }
 
 struct ReadImage {
+    /// When it was looked at, unix ms.
+    at: u64,
+    times: Option<Times>,
     image: PreImage,
     body: Option<Vec<u8>>,
 }
 
 async fn read_pre_image(path: &str) -> ReadImage {
+    let at = now_ms();
+    let times = Times::of(path);
     let blank = PreImage {
         revision: None,
         content: None,
@@ -576,11 +696,22 @@ async fn read_pre_image(path: &str) -> ReadImage {
         missing: false,
         binary: false,
     };
+    // What a link leads to is not its own: put back it would be a file in its place.
+    if times.is_some_and(|times| times.is_link) {
+        return ReadImage {
+            at,
+            times,
+            image: blank,
+            body: None,
+        };
+    }
     match tokio::fs::read(path).await {
         Ok(bytes) => {
             let revision = Some(content_revision(&bytes));
             if std::str::from_utf8(&bytes).is_err() {
                 return ReadImage {
+                    at,
+                    times,
                     image: PreImage {
                         revision,
                         binary: true,
@@ -591,6 +722,8 @@ async fn read_pre_image(path: &str) -> ReadImage {
             }
             if bytes.len() > MAX_PRE_IMAGE_BYTES {
                 return ReadImage {
+                    at,
+                    times,
                     image: PreImage {
                         revision,
                         truncated: true,
@@ -600,11 +733,15 @@ async fn read_pre_image(path: &str) -> ReadImage {
                 };
             }
             ReadImage {
+                at,
+                times,
                 image: PreImage { revision, ..blank },
                 body: Some(bytes),
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ReadImage {
+            at,
+            times,
             image: PreImage {
                 missing: true,
                 ..blank
@@ -612,6 +749,8 @@ async fn read_pre_image(path: &str) -> ReadImage {
             body: None,
         },
         Err(_) => ReadImage {
+            at,
+            times,
             image: blank,
             body: None,
         },
@@ -631,16 +770,31 @@ async fn read_revision(path: &str) -> Option<String> {
 pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
     if let Some(existing) = turn.files.iter_mut().find(|f| f.path == change.path) {
         existing.last_seen = change.last_seen;
-        existing.cause = change.cause;
-        existing.after_revision = change.after_revision;
+        // What is known of a file says more than how it looks when its folder is adopted.
+        let adopted = change.cause == ADOPTED;
+        let nobody_looked = existing.cause == ADOPTED && !adopted;
+        if !adopted {
+            existing.cause = change.cause;
+        }
+        // What an adopted folder holds by now is no word on what the turn left there.
+        if !adopted {
+            existing.after_revision = change.after_revision;
+            existing.made = change.made;
+            existing.said = change.said;
+        }
         existing.kind = match (existing.kind.as_str(), change.kind.as_str()) {
             (_, "deleted") => "deleted".to_string(),
             ("created", _) => "created".to_string(),
             ("deleted", "created") | ("deleted", "modified") => "modified".to_string(),
+            (known, _) if adopted => known.to_string(),
             (_, next) => next.to_string(),
         };
         if existing.before.is_none() {
             existing.before = change.before;
+        }
+        if nobody_looked {
+            // The cause that says so is gone.
+            existing.before.get_or_insert(UNKNOWN);
         }
         if change.from.is_some() {
             existing.from = change.from;
@@ -648,13 +802,50 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         if existing.agent.is_none() {
             existing.agent = change.agent;
         }
+        if change.older.is_some() {
+            existing.older = change.older;
+        }
+        if existing.older == existing.after_revision {
+            // What a tool moved here keeps its time, and is known.
+            existing.older = None;
+        }
         return;
     }
     if turn.files.len() >= MAX_FILES_PER_TURN {
+        turn.leaves_out(LIST_IS_FULL);
         return;
     }
     turn.files.push(change);
 }
+
+const LIST_IS_FULL: &str = "the turn changed more files than its list holds";
+const NO_ROOM_FOR_MODES: &str =
+    "the turn changed the permissions or links of more files than its list has room for";
+const NOT_ALONE: &str = "another chat worked in the same folder meanwhile, so permissions and \
+                         links that the turn changed may be missing";
+const NOT_COMPARED: &str = "the snapshots around the turn couldn't be compared, so permissions \
+                            and links that it changed may be missing";
+
+impl TurnRecord {
+    /// Note that `files` lacks something. The first reason stays.
+    fn leaves_out(&mut self, why: &str) {
+        self.unlisted.get_or_insert_with(|| why.to_string());
+    }
+}
+
+/// The cause of a change that only the workspace watch saw.
+const OBSERVED: &str = "observed";
+
+/// Whether `body` is what Git LFS puts in the place of a file.
+fn is_pointer(body: &[u8]) -> bool {
+    body.starts_with(b"version https://git-lfs.github.com/spec/")
+}
+
+/// The cause of a file of an adopted project. Nobody looked before it.
+const ADOPTED: &str = "ade::working-directory::propose";
+
+/// The one function that says it made a file without a look before.
+const SCAFFOLD: &str = "coder::scaffold-worker";
 
 /// Fold a change the workspace watch saw into the turn. Unlike a hooked
 /// write there is no pre-image and no function id; when the path is already
@@ -679,13 +870,14 @@ pub fn record_observed(
         return;
     }
     if turn.files.len() >= MAX_FILES_PER_TURN {
+        turn.leaves_out(LIST_IS_FULL);
         return;
     }
     turn.files.push(FileRecord {
         path,
         root: Some(root.to_string()),
         kind: kind.to_string(),
-        cause: "observed".to_string(),
+        cause: OBSERVED.to_string(),
         first_seen: at,
         last_seen: at,
         from: None,
@@ -693,6 +885,9 @@ pub fn record_observed(
         after_revision: None,
         agent,
         after: None,
+        older: None,
+        made: None,
+        said: None,
     });
 }
 
@@ -762,6 +957,9 @@ fn turn_mut<'a>(record: &'a mut SessionRecord, turn_id: &str, at: u64) -> &'a mu
         ended_at: None,
         title: None,
         snapshot: None,
+        knows_before: true,
+        unlisted: None,
+        ready_at: None,
         files: Vec::new(),
     });
     record.turns.last_mut().expect("just pushed")
@@ -953,6 +1151,18 @@ struct Claim {
 struct Activity {
     in_flight: usize,
     last_end: u64,
+    /// When the last hooked call ended; `last_end` is the end of a turn too.
+    last_call: u64,
+    /// The workspace roots its hooked calls named; None for a call that named none.
+    roots: HashMap<Option<String>, RootCalls>,
+}
+
+/// The hooked calls of a session in one root.
+#[derive(Debug, Default, Clone)]
+struct RootCalls {
+    running: usize,
+    /// When the last one began or ended.
+    last: u64,
 }
 
 pub struct TurnLog {
@@ -1118,6 +1328,15 @@ impl TurnLog {
             .in_flight += 1;
     }
 
+    /// A call of `session_id` that names `root` begins or ends.
+    fn in_root(&self, session_id: &str, root: &Option<String>, count: impl FnOnce(&mut RootCalls)) {
+        let mut activity = self.activity();
+        let entry = activity.entry(session_id.to_string()).or_default();
+        let calls = entry.roots.entry(root.clone()).or_default();
+        count(calls);
+        calls.last = now_ms();
+    }
+
     /// ... and ended.
     pub fn end_call(&self, session_id: &str) {
         self.end_call_at(session_id, now_ms());
@@ -1127,6 +1346,7 @@ impl TurnLog {
         let mut activity = self.activity();
         let entry = activity.entry(session_id.to_string()).or_default();
         entry.in_flight = entry.in_flight.saturating_sub(1);
+        entry.last_call = entry.last_call.max(at);
         entry.last_end = entry.last_end.max(at);
     }
 
@@ -1141,6 +1361,36 @@ impl TurnLog {
         self.activity().get(session_id).is_some_and(|activity| {
             activity.in_flight > 0 || at.saturating_sub(activity.last_end) <= ACTIVITY_GRACE_MS
         })
+    }
+
+    /// Whether what changed in `root` between two photos can only be this session's: it
+    /// had a hooked call since the first, and no other session had one there. `None` when
+    /// it had none itself.
+    fn worked_alone_since(&self, root: &Path, session_id: &str, since: u64) -> Option<bool> {
+        let busy: Vec<(bool, Vec<Option<String>>)> = self
+            .activity()
+            .iter()
+            .filter(|(_, activity)| activity.in_flight > 0 || activity.last_call >= since)
+            .map(|(session, activity)| {
+                // A call that still runs can have begun before `since`.
+                let roots = activity
+                    .roots
+                    .iter()
+                    .filter(|(_, calls)| calls.running > 0 || calls.last >= since)
+                    .map(|(root, _)| root.clone());
+                (session.as_str() == session_id, roots.collect())
+            })
+            .collect();
+        let meets = |other: &Option<String>| {
+            other.as_ref().is_none_or(|other| {
+                let other = std::fs::canonicalize(other).unwrap_or_else(|_| other.into());
+                other.starts_with(root) || root.starts_with(&other)
+            })
+        };
+        let others = busy
+            .iter()
+            .any(|(own, roots)| !own && roots.iter().any(meets));
+        busy.iter().any(|(own, _)| *own).then_some(!others)
     }
 
     /// A `turn-started` event: a top-level turn opens its record and takes
@@ -1289,12 +1539,18 @@ impl TurnLog {
             let Some(tree) = tree else {
                 continue;
             };
+            let left_out = match side {
+                Side::Before => snapshot.before_left_out.as_deref(),
+                // A file that is there and not in it keeps the working copy.
+                Side::After => Some(&[][..]),
+            };
             let bodies = repo
                 .bodies(
                     tree,
                     &paths,
                     MAX_RESPONSE_BODY_BYTES as u64,
                     self.store.snapshot_max_file_bytes,
+                    left_out,
                 )
                 .await;
             for (index, rel) in &rels {
@@ -1395,6 +1651,20 @@ impl TurnLog {
         };
         let target = self.resolve_root(&session_id, &turn_id);
         self.snapshot_turn(&target, &root, Side::Before).await;
+        let at = now_ms();
+        let note = |record: &mut SessionRecord| {
+            let mut turns = record.turns.iter_mut();
+            // A sub-agent comes later, and is of the same turn.
+            // Nor is it the first step where there are changes already.
+            if let Some(turn) = turns.find(|turn| turn.turn_id == target.turn_id)
+                && turn.files.is_empty()
+            {
+                turn.ready_at.get_or_insert(at);
+            }
+        };
+        if let Err(e) = self.update(&target.session_id, note).await {
+            tracing::warn!(error = %e, "turn log: the first step's time was not recorded");
+        }
     }
 
     /// `post_turn`: photograph the root as the turn leaves it. A child's
@@ -1444,15 +1714,15 @@ impl TurnLog {
         };
         let stem = session_file_stem(&target.session_id);
         let taken_at = now_ms();
-        let tree = match repo
-            .snapshot(
+        let Taken { tree, left_out } = match repo
+            .take(
                 &stem,
                 self.store.snapshot_max_file_bytes,
                 self.store.snapshot_min_free_bytes,
             )
             .await
         {
-            Ok(tree) => tree,
+            Ok(taken) => taken,
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -1466,6 +1736,10 @@ impl TurnLog {
         repo.keep_ref(&ref_name(&stem, &target.turn_id, side), &tree)
             .await;
         let canonical_root = repo.root().to_string_lossy().into_owned();
+        let unseen = match side {
+            Side::Before => Some(Unseen::default()),
+            Side::After => self.unseen_changes(&repo, target, &tree).await,
+        };
         let at = now_ms();
         let result = self
             .update_locked(&target.session_id, |record| {
@@ -1474,6 +1748,7 @@ impl TurnLog {
                     root: canonical_root.clone(),
                     before: None,
                     before_at: None,
+                    before_left_out: None,
                     after: None,
                     after_at: None,
                 });
@@ -1484,6 +1759,7 @@ impl TurnLog {
                         root: canonical_root,
                         before: None,
                         before_at: None,
+                        before_left_out: None,
                         after: None,
                         after_at: None,
                     };
@@ -1492,11 +1768,32 @@ impl TurnLog {
                     Side::Before => {
                         snapshot.before = Some(tree);
                         snapshot.before_at = Some(taken_at);
+                        snapshot.before_left_out = left_out;
                     }
                     Side::After => {
                         snapshot.after = Some(tree);
                         snapshot.after_at = Some(taken_at);
                     }
+                }
+                let root = snapshot.root.clone();
+                let Some(unseen) = unseen else {
+                    turn.leaves_out(NOT_COMPARED);
+                    return;
+                };
+                for path in unseen.paths {
+                    if turn.files.iter().any(|file| file.path == path) {
+                        continue;
+                    }
+                    if unseen.can_be_anothers {
+                        turn.leaves_out(NOT_ALONE);
+                        break;
+                    }
+                    // A `chmod -R` leaves room for what else the turn changes.
+                    if turn.files.len() >= MAX_FILES_PER_TURN / 2 {
+                        turn.leaves_out(NO_ROOM_FOR_MODES);
+                        break;
+                    }
+                    record_observed(turn, path, &root, "modified", taken_at, None);
                 }
             })
             .await;
@@ -1506,6 +1803,42 @@ impl TurnLog {
         if side == Side::After {
             tokio::spawn(async move { repo.gc_auto().await });
         }
+    }
+
+    /// What the trees around the turn show and no hook or watch told, by path. Nothing for
+    /// a turn without calls, or when the photo comes from after it: it is somebody else's.
+    /// `None` when the trees can't be compared.
+    async fn unseen_changes(
+        &self,
+        repo: &SnapshotRepo,
+        target: &RootTurn,
+        after: &str,
+    ) -> Option<Unseen> {
+        let Ok(record) = self.store.load(&target.session_id).await else {
+            return Some(Unseen::default());
+        };
+        let snapshot = record
+            .turns
+            .last()
+            .filter(|turn| turn.turn_id == target.turn_id && turn.ended_at.is_none())
+            .and_then(|turn| turn.snapshot.as_ref())
+            .filter(|snapshot| Path::new(&snapshot.root) == repo.root());
+        let Some((before, since)) = snapshot.and_then(|s| Some((s.before.clone()?, s.before_at?)))
+        else {
+            return Some(Unseen::default());
+        };
+        let Some(alone) = self.worked_alone_since(repo.root(), &target.session_id, since) else {
+            return Some(Unseen::default());
+        };
+        let changed = repo.unseen_changes(&before, after).await?;
+        let changed = changed
+            .into_iter()
+            .map(|rel| repo.root().join(rel).to_string_lossy().into_owned())
+            .filter(|path| !self.claimed_by_other(path, &target.session_id));
+        Some(Unseen {
+            paths: changed.collect(),
+            can_be_anothers: !alone,
+        })
     }
 
     /// Open a top-level turn without a title (tests and older callers).
@@ -1542,11 +1875,48 @@ impl TurnLog {
             session_id: session_id.to_string(),
             name: None,
         });
+        let record = self
+            .store
+            .load(&target.session_id)
+            .await
+            .unwrap_or_default();
+        let mut turns = record.turns.iter();
+        let turn = turns.find(|turn| turn.turn_id == target.turn_id);
+        let known = turn.map(|turn| turn.files.iter().map(|file| file.path.clone()));
+        let known: HashSet<String> = known.into_iter().flatten().collect();
+        // One that isn't recorded yet begins now.
+        let start = turn.map_or(
+            Start {
+                begun: at,
+                ready: at,
+            },
+            TurnRecord::start,
+        );
+        let look = move || {
+            let looked_at = changes.into_iter().enumerate().map(|(n, (path, kind))| {
+                // No list holds more.
+                let is_read = n < MAX_FILES_PER_TURN || known.contains(&path);
+                let older = is_read.then(|| older_text(&path, start)).flatten();
+                (path, kind, older)
+            });
+            looked_at.collect::<Vec<_>>()
+        };
+        let Ok(changes) = tokio::task::spawn_blocking(look).await else {
+            return;
+        };
         let result = self
             .update(&target.session_id, |record| {
                 let turn = turn_mut(record, &target.turn_id, at);
-                for (path, kind) in changes {
-                    record_observed(turn, path, root, kind, at, agent.clone());
+                for (path, kind, older) in changes {
+                    record_observed(turn, path.clone(), root, kind, at, agent.clone());
+                    // Now it can be seen, later it may have been replaced.
+                    if older.is_some()
+                        && let Some(file) = turn.files.iter_mut().find(|file| file.path == path)
+                        && older != file.after_revision
+                    {
+                        file.before.get_or_insert(UNKNOWN);
+                        file.older = older;
+                    }
                 }
             })
             .await;
@@ -1564,6 +1934,9 @@ impl TurnLog {
             let entry = activity.entry(session_id.to_string()).or_default();
             entry.in_flight = 0;
             entry.last_end = entry.last_end.max(at);
+            for calls in entry.roots.values_mut() {
+                calls.running = 0;
+            }
         }
         self.update(session_id, |record| {
             // A stopped turn that is still observing completes twice; it ended at the first.
@@ -1608,21 +1981,17 @@ impl TurnLog {
                         path,
                         root: Some(root.clone()),
                         kind: "created".into(),
-                        cause: "ade::working-directory::propose".into(),
+                        cause: ADOPTED.into(),
                         first_seen: at,
                         last_seen: at,
                         from: None,
-                        before: Some(PreImage {
-                            revision: None,
-                            content: None,
-                            truncated: false,
-                            stored: false,
-                            missing: true,
-                            binary: false,
-                        }),
+                        before: None,
                         after_revision: Some(after_revision),
                         agent: None,
                         after: None,
+                        older: None,
+                        made: None,
+                        said: None,
                     },
                 );
             }
@@ -1644,11 +2013,12 @@ impl TurnLog {
         // contested workspace watch attributes its writes by.
         let target = self.resolve_root(&session_id, &turn_id);
         self.begin_call(&target.session_id);
+        let root = session_root(input.metadata.as_ref());
+        self.in_root(&target.session_id, &root, |calls| calls.running += 1);
         let touches = touches(&call, None);
         if touches.is_empty() {
             return;
         }
-        let root = session_root(input.metadata.as_ref());
         let mut pending = self.pending.lock().await;
         for touch in touches {
             let path = absolute_path(&touch.path, root.as_deref());
@@ -1676,19 +2046,23 @@ impl TurnLog {
         }
         let target = self.resolve_root(&session_id, &turn_id);
         self.end_call(&target.session_id);
+        let root = session_root(input.metadata.as_ref());
+        self.in_root(&target.session_id, &root, |calls| {
+            calls.running = calls.running.saturating_sub(1);
+        });
         let touches = touches(&call, input.result.as_ref().map(|r| &r.details));
         if touches.is_empty() {
             return;
         }
         let failed = input.result.as_ref().is_some_and(|r| r.is_error);
-        let root = session_root(input.metadata.as_ref());
         let agent = (target.session_id != session_id).then(|| AgentRef {
             session_id: session_id.clone(),
             name: agent_name(input.metadata.as_ref()),
         });
         let at = now_ms();
-        let mut changes: Vec<FileRecord> = Vec::new();
-        for touch in touches {
+        let details = input.result.as_ref().map(|result| &result.details);
+        let mut changes: Vec<Seen> = Vec::new();
+        for (index, touch) in touches.into_iter().enumerate() {
             let path = absolute_path(&touch.path, root.as_deref());
             // The write is done and another session's watch has yet to see
             // it: the claim runs from here.
@@ -1699,28 +2073,47 @@ impl TurnLog {
                 path: path.clone(),
             };
             let pending = self.pending.lock().await.remove(&key);
-            if failed {
+            let look = pending.as_ref().map(|read| (read.at, read.times));
+            let found = pending
+                .as_ref()
+                .and_then(|read| read.image.revision.clone());
+            // It only writes into a folder that is empty or not there, and says what it
+            // made afterwards.
+            let scaffolds = call.function_id == SCAFFOLD;
+            let was_empty = match &pending {
+                Some(read) => read.image.missing && read.times.is_none(),
+                None => scaffolds,
+            };
+            let Some(wrote) = wrote(&call, details, index).filter(|_| !failed) else {
+                // The tool changed nothing here.
                 continue;
-            }
+            };
             let before = match pending {
                 Some(ReadImage {
                     mut image,
                     body: Some(body),
+                    ..
                 }) => {
                     if let Some(revision) = image.revision.as_deref() {
                         image.stored = self.store.put_blob(revision, &body).await;
                     }
                     Some(image)
                 }
-                Some(ReadImage { image, body: None }) => Some(image),
+                Some(ReadImage {
+                    image, body: None, ..
+                }) => Some(image),
+                None if scaffolds => Some(MISSING),
                 None => None,
             };
             let after_revision = if touch.kind == "deleted" {
                 None
+            } else if let Some(revision) = wrote.revision() {
+                // Not what is there: something else can have come since.
+                Some(revision)
             } else {
                 read_revision(&path).await
             };
-            changes.push(FileRecord {
+            let change = FileRecord {
                 path,
                 root: root.clone(),
                 kind: touch.kind.to_string(),
@@ -1732,6 +2125,15 @@ impl TurnLog {
                 after_revision,
                 agent: agent.clone(),
                 after: None,
+                older: found,
+                made: None,
+                said: wrote.revision(),
+            };
+            changes.push(Seen {
+                change,
+                look,
+                was_empty,
+                wrote,
             });
         }
         if changes.is_empty() {
@@ -1740,7 +2142,63 @@ impl TurnLog {
         if let Err(e) = self
             .update(&target.session_id, |record| {
                 let turn = turn_mut(record, &target.turn_id, at);
-                for change in changes {
+                let start = turn.start();
+                for seen in changes {
+                    let Seen {
+                        mut change,
+                        look,
+                        was_empty,
+                        wrote,
+                    } = seen;
+                    let text = look
+                        .and_then(|(_, times)| times)
+                        .map(|times| times.text(start));
+                    let found = change.older.take();
+                    // Through a link a tool reads another file.
+                    let is_link = look
+                        .and_then(|(_, times)| times)
+                        .is_some_and(|it| it.is_link);
+                    if text.is_some_and(|age| age < Age::Turn) && !is_link {
+                        change.older = found.clone();
+                    }
+                    let known = turn.files.iter_mut().find(|file| file.path == change.path);
+                    // What a tool had moved here keeps its time, and is no other one.
+                    let is_left = |known: &&mut FileRecord| {
+                        known.after_revision.is_some() && known.after_revision == found
+                    };
+                    if known.as_ref().is_some_and(is_left) {
+                        change.older = None;
+                    }
+                    // The chain of what tools wrote has no gap: it starts where there was
+                    // nothing, and each found what the last one had left.
+                    let is_ours = match known.as_ref() {
+                        None => was_empty,
+                        Some(known) => match (&known.made, look) {
+                            (Some(made), _) => was_empty || found.as_ref() == Some(made),
+                            // The watch told of what this tool wrote before the tool did.
+                            (None, Some((at, _))) => was_empty && at < known.first_seen,
+                            (None, None) => false,
+                        },
+                    };
+                    let is_read = match &wrote {
+                        Wrote::Over { read, .. } => found.as_ref() == Some(read),
+                        _ => true,
+                    };
+                    change.made = wrote.revision().filter(|_| is_ours && is_read);
+                    if let Some(known) = known
+                        && let Some((looked_at, _)) = look
+                        && has_no_text(known.before.as_ref())
+                    {
+                        // Something of the turn was at the file before the look: what the
+                        // look found is only how it was before the turn when nobody had
+                        // written into it.
+                        let first = looked_at < known.first_seen;
+                        if first || text == Some(Age::Before) {
+                            known.before = change.before.take().or(known.before.take());
+                        } else {
+                            change.before = None;
+                        }
+                    }
                     record_file(turn, change);
                 }
             })
@@ -1768,6 +2226,30 @@ pub struct TurnSummary {
     pub file_count: usize,
     /// Paths with their change kind, without bodies.
     pub files: Vec<FileHead>,
+    /// Why some of what the turn changed may be missing from `files`: then it changed
+    /// `file_count` files or more. Absent when nothing is known to be missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
+}
+
+impl From<&TurnRecord> for TurnSummary {
+    fn from(turn: &TurnRecord) -> Self {
+        let files = turn.files.iter().map(|f| FileHead {
+            path: f.path.clone(),
+            kind: f.kind.clone(),
+            root: f.root.clone(),
+            agent: f.agent.clone(),
+        });
+        Self {
+            turn_id: turn.turn_id.clone(),
+            started_at: turn.started_at,
+            ended_at: turn.ended_at,
+            title: turn.title.clone(),
+            file_count: turn.files.len(),
+            files: files.collect(),
+            unlisted: turn.unlisted.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -2046,28 +2528,7 @@ pub fn register(
                 let log = log.clone();
                 async move {
                     let record = log.load(&input.session_id).await?;
-                    let turns = record
-                        .turns
-                        .iter()
-                        .rev()
-                        .map(|turn| TurnSummary {
-                            turn_id: turn.turn_id.clone(),
-                            started_at: turn.started_at,
-                            ended_at: turn.ended_at,
-                            title: turn.title.clone(),
-                            file_count: turn.files.len(),
-                            files: turn
-                                .files
-                                .iter()
-                                .map(|f| FileHead {
-                                    path: f.path.clone(),
-                                    kind: f.kind.clone(),
-                                    root: f.root.clone(),
-                                    agent: f.agent.clone(),
-                                })
-                                .collect(),
-                        })
-                        .collect();
+                    let turns = record.turns.iter().rev().map(TurnSummary::from).collect();
                     Ok::<ListOutput, Error>(ListOutput {
                         session_id: record.session_id,
                         turns,
@@ -2077,7 +2538,8 @@ pub fn register(
             .description(
                 "List the turns of a harness session with the files each one changed through \
                  shell or coder functions, newest first. Paths and kinds only; use \
-                 shell::turns::get for the pre-images.",
+                 shell::turns::get for the pre-images. A list holds at most 400 files. \
+                 `unlisted` says why some of what a turn changed may be missing.",
             ),
         );
     }
@@ -2126,7 +2588,7 @@ pub fn register(
                     let resolver = resolver.read().await.clone();
                     let allow = |path: &str| {
                         resolver
-                            .deny_only(path)
+                            .deny_entry(path)
                             .map(|_| ())
                             .map_err(crate::code::error::err_to_string)
                     };
@@ -2142,9 +2604,14 @@ pub fn register(
             })
             .description(
                 "Undo the file changes one turn made, from the pre-images kept in the change \
-                 history: created files are removed, modified and deleted files get their \
-                 earlier body back, moved files return to their original path. Pass `paths` to \
-                 revert a subset. Per-file results say what happened; bodies that were never \
+                 history: a file that a file function made is removed while it is exactly as \
+                 that left it, modified and deleted files get their earlier body back, moved \
+                 files return to their original path, anything else stays as it is. New files \
+                 that a command made, changed or moved there always stay, and so do those that \
+                 `shell::fs::sed` or a stream wrote: `left` names them, and that is no failure. \
+                 Without a snapshot from before the turn nobody knows that they are new: then \
+                 they are `unavailable`. \
+                 Pass `paths` to revert a subset. Per-file results say what happened; bodies that were never \
                  stored are reported, not guessed.",
             ),
         );
@@ -2157,11 +2624,13 @@ pub fn register(
 
 // ── shell::turns::revert ──────────────────────────────────────────────
 //
-// Roll a turn back file by file from the pre-images the hooks kept. A
-// created file is removed, a modified or deleted one gets its stored
-// body back, a moved one goes back where it came from. Files whose body
-// was never stored (over the cap, binary, unreadable at the time) are
-// reported, never guessed at; the caller decides what to do with them.
+// Roll a turn back file by file from the pre-images the hooks kept. A file
+// is removed only when a tool made it and it holds exactly what that wrote: a time
+// is no proof, as a copy from another disk has new ones. A modified or deleted one
+// gets its stored body back, a moved one goes back where it came from. Files
+// whose body was never stored (over the cap, binary, unreadable at the time)
+// or that may have been there before are reported, never guessed at; the
+// caller decides what to do with them.
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RevertInput {
@@ -2182,10 +2651,12 @@ pub struct RevertFileResult {
     pub path: String,
     /// The recorded change kind that was undone.
     pub kind: String,
-    /// `restored` (body written back), `removed`, `moved-back`, or
-    /// `skipped` (nothing to undo, e.g. a delete of a file that never
-    /// existed).
+    /// `restored` (body written back), `removed`, `moved-back`, `skipped`
+    /// (nothing to undo, e.g. a delete of a file that never existed), `left`
+    /// (a new file that stays, see `left` of the answer) or `unavailable`.
     pub action: String,
+    /// Whether it is as before the turn. A file that is `left` isn't, and that is no
+    /// failure.
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -2198,8 +2669,18 @@ pub struct RevertOutput {
     pub results: Vec<RevertFileResult>,
     /// Files whose revert succeeded (skips included).
     pub reverted: usize,
-    /// Files whose revert failed; their `error` says why.
+    /// Files whose revert failed; their `error` says why. Without those in `left`.
     pub failed: usize,
+    /// The new files that stay, by path: nothing proves that only file functions wrote
+    /// them, so they can be the only copies. Whoever doesn't need them deletes them.
+    /// Without a snapshot from before the turn nobody knows that a file is new: then it is
+    /// `unavailable` in `results`. An ignored one that a command made is on no list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// Why changes of the turn may still be there that `results` doesn't name: the
+    /// turn's list lacks them. Only when the whole turn was to be undone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlisted: Option<String>,
 }
 
 /// How a recorded change is undone, decided from the record alone so the
@@ -2242,26 +2723,205 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         return RevertStep::Restore { revision };
     }
     match file.kind.as_str() {
+        // One that a tool made and then moved is here again once that is undone.
+        "deleted" if file.made.is_some() => RevertStep::Remove,
         "deleted" if missing_before => RevertStep::Skip,
-        // A pre-image that says the file was there, with no body kept: the
-        // watcher's "created" was a truncating write (FSEvents), and
-        // removing the file would lose it.
+        // A pre-image that doesn't say that there was no file: the watcher's
+        // "created" may have been a truncating write (FSEvents), and removing
+        // the file would lose it.
         "created" if file.before.as_ref().is_some_and(|before| !before.missing) => {
             RevertStep::Unavailable(
-                "the file existed before the turn, but its body was not kept \
-                 (too large, or left out of the turn snapshots)",
+                "what was there before the turn isn't known or was not kept, so the \
+                 file stays as it is",
             )
         }
-        // The path did not exist before the turn, whatever the watcher
-        // called the change.
+        // Only the watcher says so, and it calls a file created that a command
+        // deleted and wrote again, as `git checkout` does. Without a snapshot from
+        // before the turn nothing says that there was none.
+        "created" if file.before.is_none() || file.cause == ADOPTED => RevertStep::Unavailable(
+            "nothing was kept from before the turn, so the file may have been there already",
+        ),
         "created" => RevertStep::Remove,
         _ if missing_before => RevertStep::Remove,
         _ if file.before.is_none() => RevertStep::Unavailable(
             "no pre-image was recorded for this change (observed through the watcher)",
         ),
         _ => RevertStep::Unavailable(
-            "the pre-image body is not in the store (too large, binary, or pruned)",
+            "what was there before the turn isn't known or was not kept (too large, \
+             binary, left out of the snapshot, or pruned), so the file stays as it is",
         ),
+    }
+}
+
+const LINK: u32 = 0o120000;
+
+const NEW_AND_STAYS: &str = "it is new here, and nothing proves that only file functions \
+                             wrote it, so it can be the only copy and stays";
+
+/// Those of `paths` where something is, each file once, however its path was written.
+async fn still_there(paths: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut there = Vec::new();
+    for path in paths {
+        let at = Path::new(&path);
+        let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+            continue;
+        };
+        let Ok(folder) = tokio::fs::canonicalize(folder).await else {
+            continue;
+        };
+        let place = folder.join(name);
+        if tokio::fs::symlink_metadata(&place).await.is_ok() && seen.insert(place) {
+            there.push(path);
+        }
+    }
+    there
+}
+
+/// What the trees around a turn show that nobody told of.
+#[derive(Default)]
+struct Unseen {
+    paths: Vec<String>,
+    /// Another chat worked in the folder too: whose a change is can't be told.
+    can_be_anothers: bool,
+}
+
+/// What an undo knows of the turn's files besides their old bodies.
+#[derive(Default)]
+struct Before {
+    start: Start,
+    ended_at: Option<u64>,
+    root: String,
+    /// A tree of the turn can't be read now. What a tool saw alone doesn't say what was
+    /// there before: a command can have been there first. And without the one from after
+    /// it nothing says that a text was not the turn's.
+    is_unread: bool,
+    /// The git mode each file had, by path.
+    modes: HashMap<String, u32>,
+    /// The files git holds as the same before and after the turn, and whether they run
+    /// where they didn't, or the other way round.
+    same: HashMap<String, bool>,
+    /// The files that run or not as before the turn, whatever else it changed in them.
+    runs_as_before: HashSet<String>,
+    /// The files of the turn that are undone now.
+    files: HashSet<String>,
+    /// The links that stood above a file, by path in the root.
+    links: HashSet<String>,
+    /// Files behind such a link that the turn led elsewhere or took away, with the link.
+    /// Which of the files it led to was changed isn't known.
+    behind: HashMap<String, String>,
+    /// The files of which it is known that there was none.
+    new: HashSet<String>,
+}
+
+impl Before {
+    /// The link above `path` from before the turn that isn't as it was. Asked before an
+    /// undo changes anything, since that brings links back.
+    async fn changed_link_above(&self, path: &str) -> Option<String> {
+        let rel = rel_under(&self.root, path)?;
+        for above in Path::new(&rel).ancestors().skip(1) {
+            if !self.links.contains(above.to_string_lossy().as_ref()) {
+                continue;
+            }
+            let link = Path::new(&self.root).join(above);
+            let as_it_was = match disk::link_made_at(&link).await {
+                Some(made) => Age::of(made, self.start) == Age::Before,
+                // A folder in its place holds what the turn put there.
+                None => tokio::fs::symlink_metadata(&link).await.is_ok(),
+            };
+            if !as_it_was {
+                return Some(link.to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+
+    /// Whether `path` is the link that it was before the turn, whose undo is `step`: git
+    /// holds it as the same, it leads where it led, or no tree has it, as an ignored one,
+    /// and it is older than the turn. One that leads where it led since the turn ended was
+    /// brought back, by an undo before this one: it says nothing of what it leads to.
+    /// What is no such link is [`Age::Turn`].
+    async fn link(&self, path: &str, step: &RevertStep) -> Age {
+        let made = disk::link_made_at(Path::new(path)).await;
+        match (self.modes.get(path), step) {
+            (None, _) => made.map_or(Age::Turn, |made| Age::of(made, self.start)),
+            (Some(&LINK), _) if self.same.contains_key(path) => Age::Before,
+            (Some(&LINK), RevertStep::Restore { revision }) => {
+                let ended_at = self.ended_at.unwrap_or(self.start.begun);
+                let is_back = disk::held(path).await == Some((true, revision.clone()));
+                match made {
+                    Some(made) if is_back && made < ended_at => Age::Before,
+                    _ => Age::Turn,
+                }
+            }
+            _ => Age::Turn,
+        }
+    }
+
+    /// Whether the file holds exactly what tools of ours wrote, where there had been none.
+    /// Only then is it known to be the turn's.
+    async fn is_as_tools_left_it(file: &FileRecord) -> bool {
+        match disk::held(&file.path).await {
+            Some((is_link, now)) => !is_link && Some(now) == file.made,
+            // Nothing is there to lose.
+            None => tokio::fs::symlink_metadata(&file.path).await.is_err(),
+        }
+    }
+
+    /// Whether what is at the file's place is from before the turn, or may be, and isn't
+    /// what `step` puts back or takes away from there.
+    async fn holds_another(&self, file: &FileRecord, step: &RevertStep, start: Start) -> bool {
+        let revision = match step {
+            RevertStep::Restore { revision } => Some(revision),
+            RevertStep::MoveBack { .. } => None,
+            _ => return false,
+        };
+        // Where git holds the same before and after, nothing came there.
+        if self.same.contains_key(&file.path) {
+            return false;
+        }
+        // It was seen here once: what was written into it since doesn't change that. What
+        // the file held before the turn is no other one.
+        let own = file
+            .before
+            .as_ref()
+            .and_then(|before| before.revision.as_ref());
+        if file.older.as_ref().is_some_and(|older| Some(older) != own) {
+            return true;
+        }
+        let Some(times) = Times::of(&file.path) else {
+            return false;
+        };
+        // A folder that a tool moved goes back whole, with all that is in it.
+        if revision.is_none() && Path::new(&file.path).is_dir() {
+            return false;
+        }
+        // The watch tells nothing of what the snapshot leaves out, so there only the text
+        // can say it.
+        let is_watched = self.modes.contains_key(&file.path) || revision.is_none();
+        if is_watched && times.text(start) == Age::Turn {
+            return false;
+        }
+        let now = disk::held(&file.path).await.map(|(_, revision)| revision);
+        now.is_none() || (now != file.after_revision && now.as_ref() != revision)
+    }
+
+    /// The link above `path` that the turn made, or can have made: what is behind it is
+    /// none of the turn's files.
+    async fn new_link_above(&self, path: &str) -> Option<String> {
+        // Git keeps no file behind a link. So where the tree has the file, a link above
+        // it is new there, however old it is.
+        let was_plain = Path::new(path).starts_with(&self.root) && self.modes.contains_key(path);
+        for above in Path::new(path).ancestors().skip(1) {
+            let Some(made) = disk::link_made_at(above).await else {
+                continue;
+            };
+            let inside = above != Path::new(&self.root) && above.starts_with(&self.root);
+            if (was_plain && inside) || Age::of(made, self.start) > Age::Before {
+                return Some(above.to_string_lossy().into_owned());
+            }
+        }
+        None
     }
 }
 
@@ -2284,29 +2944,180 @@ impl TurnLog {
             .into_iter()
             .find(|turn| turn.turn_id == turn_id)
             .ok_or_else(|| Error::Handler("turn is not present in session history".into()))?;
-        let turn = self.seed_before_from_tree(turn).await;
-        let wanted: Option<std::collections::HashSet<&str>> =
+        let wanted: Option<HashSet<&str>> =
             only.map(|paths| paths.iter().map(String::as_str).collect());
+        let is_wanted = |path: &str| wanted.as_ref().is_none_or(|set| set.contains(path));
+        let (turn, mut before) = self.seed_before_from_tree(turn, &is_wanted).await;
+        let start = turn.start();
+        let knows_before = turn.knows_before;
+        let unlisted = turn.unlisted.clone().filter(|_| only.is_none());
+        before.files.retain(|path| is_wanted(path));
+        for file in &turn.files {
+            for path in std::iter::once(&file.path).chain(&file.from) {
+                if let Some(link) = before.changed_link_above(path).await {
+                    before.behind.insert(file.path.clone(), link);
+                }
+            }
+        }
         // Later changes are undone first so a file moved and then edited
         // in the same turn lands back in its original place with its
-        // original body.
-        let mut files = turn.files;
-        files.sort_by_key(|file| std::cmp::Reverse(file.last_seen));
-        let mut results = Vec::new();
-        for file in files {
-            if wanted
-                .as_ref()
-                .is_some_and(|set| !set.contains(file.path.as_str()))
-            {
+        // original body. Links go before that: a file whose folder the turn made
+        // a link goes back into the folder, not to where the link leads. What is a
+        // folder now goes last, when it is empty again, but not one that was moved: what
+        // was in it before goes back into it.
+        // Where another file of the project came to stand comes last: by then that one is
+        // back at its own place.
+        // What a tool moved away from a place comes before what else happened there, and
+        // before what it had been moved there by. Not where something new has come to that
+        // place since, as after a backup: that has to go first, and the times say so.
+        let moved_to: HashMap<String, String> = turn
+            .files
+            .iter()
+            .filter_map(|file| Some((file.from.clone()?, file.path.clone())))
+            .collect();
+        let moves_before = |path: &str| {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return 0;
+            }
+            let mut at = path;
+            let mut count = 0;
+            let next = |at: &str| {
+                let mut above = Path::new(at).ancestors();
+                above.find_map(|at| moved_to.get(at.to_string_lossy().as_ref()))
+            };
+            // Moved to and fro they lead to each other.
+            while let Some(to) = next(at).filter(|_| count <= moved_to.len()) {
+                at = to;
+                count += 1;
+            }
+            count
+        };
+        let mut files = Vec::new();
+        for file in turn.files {
+            let turn = match file.from {
+                Some(_) => 1,
+                None => disk::turn_to_undo(&file.path).await,
+            };
+            let is_last = before
+                .holds_another(&file, &revert_step(&file), start)
+                .await;
+            files.push((is_last, moves_before(&file.path), turn, file));
+        }
+        // Of one moment, what goes makes room for what comes back.
+        files.sort_by_cached_key(|(is_last, moves, turn, file)| {
+            let comes_back = revert_step(file) != RevertStep::Remove;
+            let last_seen = std::cmp::Reverse(file.last_seen);
+            (*is_last, *moves, *turn, last_seen, comes_back)
+        });
+        // What is back, and whether as a link ([`disk::held`]).
+        let mut back: HashSet<(bool, String)> = HashSet::new();
+        let mut results: Vec<RevertFileResult> = Vec::new();
+        let mut left: Vec<String> = Vec::new();
+        let mut undone: Vec<String> = Vec::new();
+        // The places to which this undo moved something back.
+        let mut home: HashSet<String> = HashSet::new();
+        for (_, _, _, file) in files {
+            if !is_wanted(&file.path) {
                 continue;
             }
-            let step = revert_step(&file);
-            let outcome = self.apply_revert(&file, &step, allow, own).await;
+            let is_there = tokio::fs::symlink_metadata(&file.path).await.is_ok();
+            let mut step = revert_step(&file);
+            if step == RevertStep::Remove && file.kind == "deleted" && !is_there {
+                step = RevertStep::Skip;
+            }
+            if step == RevertStep::Remove && !knows_before {
+                step = RevertStep::Unavailable(
+                    "the turn was recorded by an older version, which took files for new \
+                     that may have been there already, so it stays",
+                );
+            }
+            let ends_it = match &step {
+                RevertStep::Remove | RevertStep::Restore { .. } => true,
+                // What stood there goes with it, unless a tool saw that nothing did.
+                RevertStep::MoveBack { .. } => {
+                    !file.before.as_ref().is_some_and(|before| before.missing)
+                }
+                _ => false,
+            };
+            if ends_it && before.is_unread && rel_under(&before.root, &file.path).is_some() {
+                step = RevertStep::Unavailable(
+                    "the snapshot from before the turn can't be read now, so the file stays as it is",
+                );
+            }
+            if step == RevertStep::Remove && !Before::is_as_tools_left_it(&file).await {
+                step = RevertStep::Unavailable(NEW_AND_STAYS);
+            }
+            // A folder is there again as soon as something in it is.
+            if step == RevertStep::Skip && is_there && !Path::new(&file.path).is_dir() {
+                step = RevertStep::Unavailable(match home.contains(&file.path) {
+                    true => NEW_AND_STAYS,
+                    false => "it was deleted, and something is there again, which stays",
+                });
+            }
+            if before.holds_another(&file, &step, start).await {
+                let is_safe = disk::held(&file.path).await.is_some_and(|now| {
+                    let was_link = before.modes.get(&file.path) == Some(&LINK);
+                    let same =
+                        matches!(&step, RevertStep::Restore { revision } if (was_link, revision) == (now.0, &now.1));
+                    // Changed since, but what it was is back where it came from.
+                    let was = back.iter().any(|(_, text)| Some(text) == file.older.as_ref());
+                    same || was || back.contains(&now)
+                });
+                if !is_safe || matches!(step, RevertStep::MoveBack { .. }) {
+                    step = RevertStep::Unavailable(
+                        "what is here now is from before the turn or may be, and this can be \
+                         the only one, so it stays",
+                    );
+                }
+            }
+            // Behind a link that was changed it can be anybody's: `apply_revert` says so.
+            let is_behind = before.behind.contains_key(&file.path)
+                || before.new_link_above(&file.path).await.is_some();
+            let is_new = matches!(step, RevertStep::Unavailable(_))
+                && !is_behind
+                && (step == RevertStep::Unavailable(NEW_AND_STAYS)
+                    || (knows_before && before.new.contains(&file.path)));
+            let is_left = is_new && is_there;
+            if is_left {
+                step = RevertStep::Unavailable(NEW_AND_STAYS);
+                left.push(file.path.clone());
+            } else if is_new {
+                // Gone again, so it is as before.
+                step = RevertStep::Skip;
+            }
+            let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
+            let link = match ends_it {
+                true => before.link(&file.path, &step).await,
+                false => Age::Turn,
+            };
+            if link < Age::Turn {
+                // It is as it was. What it leads to can be a file of the turn itself.
+                let to = tokio::fs::canonicalize(&file.path).await.ok();
+                let to = to.map(|to| to.to_string_lossy().into_owned());
+                let is_undone = to.is_some_and(|to| before.files.contains(&to));
+                step = if link == Age::Before && is_undone {
+                    RevertStep::Skip
+                } else {
+                    RevertStep::Unavailable("it is a link, and what it leads to was changed")
+                };
+            }
+            let outcome = self.apply_revert(&file, &step, &before, allow, own).await;
+            // Only what can be read there: a permission comes back without the text.
+            if let (RevertStep::Restore { .. }, Ok(())) = (&step, &outcome) {
+                back.extend(disk::held(&file.path).await);
+            }
+            if outcome.is_ok() && before.new.contains(&file.path) {
+                undone.push(file.path.clone());
+            }
+            if let (RevertStep::MoveBack { from, .. }, Ok(())) = (&step, &outcome) {
+                home.insert(from.clone());
+            }
             let action = match &step {
                 RevertStep::Remove => "removed",
                 RevertStep::Restore { .. } => "restored",
                 RevertStep::MoveBack { .. } => "moved-back",
                 RevertStep::Skip => "skipped",
+                RevertStep::Unavailable(_) if is_left => "left",
                 RevertStep::Unavailable(_) => "unavailable",
             };
             results.push(RevertFileResult {
@@ -2317,14 +3128,28 @@ impl TurnLog {
                 error: outcome.err(),
             });
         }
+        // Whatever came back to such a place, as one that was moved to and fro.
+        left.append(&mut undone);
+        let left = still_there(left).await;
+        // The same file can be on the list under two names, and be gone by the other one.
+        for result in results.iter_mut().filter(|result| result.action == "left") {
+            if tokio::fs::symlink_metadata(&result.path).await.is_err() {
+                result.action = "skipped".to_string();
+                result.success = true;
+                result.error = None;
+            }
+        }
         let reverted = results.iter().filter(|r| r.success).count();
-        let failed = results.len() - reverted;
+        let is_failure = |r: &&RevertFileResult| !r.success && r.action != "left";
+        let failed = results.iter().filter(is_failure).count();
         Ok(RevertOutput {
             session_id: session_id.to_string(),
             turn_id: turn_id.to_string(),
             results,
             reverted,
             failed,
+            left,
+            unlisted,
         })
     }
 
@@ -2332,17 +3157,58 @@ impl TurnLog {
         &self,
         file: &FileRecord,
         step: &RevertStep,
+        before: &Before,
         allow: &(dyn Fn(&str) -> Result<(), String> + Sync),
         own: Option<&OwnFiles>,
     ) -> Result<(), String> {
         allow(&file.path)?;
+        // Before anything of it is changed, its permission too.
         if let Some(own) = own {
-            self.check_own(own, file, step).await?;
+            self.check_own(own, file, step, before).await?;
+        }
+        if let Some(link) = before.behind.get(&file.path) {
+            return Err(format!(
+                "{link} was a link before the turn and may have changed since, so nothing behind it \
+                 was touched"
+            ));
+        }
+        for path in std::iter::once(&file.path).chain(&file.from) {
+            if let Some(link) = before.new_link_above(path).await {
+                return Err(format!(
+                    "{link} is a link now, and nothing behind it was touched"
+                ));
+            }
+        }
+        let mode = before.modes.get(&file.path).copied();
+        if let RevertStep::Restore { revision } = step
+            && let Some(runs_changed) = before.same.get(&file.path)
+        {
+            // Its content is nobody's to put back: somebody may have edited it since.
+            return match mode {
+                Some(mode) if mode != LINK => {
+                    // Where the turn left it alone it is somebody else's change.
+                    if *runs_changed {
+                        disk::set_runs(&file.path, mode).await?;
+                    }
+                    // Written again since, or a snapshot from before one took the line
+                    // endings as they are.
+                    if *runs_changed || read_revision(&file.path).await.as_ref() == Some(revision) {
+                        Ok(())
+                    } else {
+                        Err(
+                            "git sees no change by this turn, and it holds something else \
+                             now, so its text was left"
+                                .into(),
+                        )
+                    }
+                }
+                _ => Ok(()),
+            };
         }
         match step {
             RevertStep::Skip => Ok(()),
             RevertStep::Unavailable(reason) => Err((*reason).to_string()),
-            RevertStep::Remove => match tokio::fs::metadata(&file.path).await {
+            RevertStep::Remove => match tokio::fs::symlink_metadata(&file.path).await {
                 Ok(md) if md.is_dir() => tokio::fs::remove_dir(&file.path)
                     .await
                     .map_err(|e| format!("remove directory failed: {e}")),
@@ -2352,13 +3218,20 @@ impl TurnLog {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("stat failed: {e}")),
             },
-            RevertStep::Restore { revision } => self.write_blob(&file.path, revision).await,
+            RevertStep::Restore { revision } => {
+                // A permission the turn left alone is as somebody has it now.
+                let there = tokio::fs::symlink_metadata(&file.path).await;
+                let keeps = before.runs_as_before.contains(&file.path)
+                    && there.is_ok_and(|there| there.is_file());
+                let mode = mode.filter(|_| !keeps);
+                self.write_blob(&file.path, revision, mode).await
+            }
             RevertStep::MoveBack { from, overwritten } => {
                 allow(from)?;
-                if tokio::fs::metadata(from).await.is_ok() {
+                if tokio::fs::symlink_metadata(from).await.is_ok() {
                     return Err(format!("cannot move back: {from} exists"));
                 }
-                if tokio::fs::metadata(&file.path).await.is_err() {
+                if tokio::fs::symlink_metadata(&file.path).await.is_err() {
                     return Err("cannot move back: the moved file is gone".into());
                 }
                 if let Some(parent) = Path::new(from).parent() {
@@ -2370,7 +3243,7 @@ impl TurnLog {
                     .await
                     .map_err(|e| format!("move back failed: {e}"))?;
                 match overwritten {
-                    Some(revision) => self.write_blob(&file.path, revision).await,
+                    Some(revision) => self.write_blob(&file.path, revision, mode).await,
                     None => Ok(()),
                 }
             }
@@ -2384,6 +3257,7 @@ impl TurnLog {
         own: &OwnFiles,
         file: &FileRecord,
         step: &RevertStep,
+        before: &Before,
     ) -> Result<(), String> {
         let path = Path::new(&file.path);
         if own.holds(path, true) {
@@ -2393,7 +3267,7 @@ impl TurnLog {
             RevertStep::Restore { revision } => Some(revision),
             RevertStep::MoveBack { from, overwritten } => {
                 let to = Path::new(from);
-                if own.holds(to, true) || own.holds_entry(to, || std::fs::read(path)) {
+                if own.holds(to, true) || own.holds_entry(to, || disk::read_as_if_at(to, path)) {
                     return Err(own_files_refusal(from));
                 }
                 overwritten.as_ref()
@@ -2404,7 +3278,13 @@ impl TurnLog {
             Some(revision) => self.store.get_blob(revision).await,
             None => None,
         };
-        if body.is_some_and(|body| own.holds_entry(path, || Ok(body))) {
+        // A link has in it what it leads to.
+        let is_link = before.modes.get(&file.path) == Some(&LINK);
+        let read = |body: Vec<u8>| match is_link {
+            true => std::fs::read(disk::led_to(path, &body)),
+            false => Ok(body),
+        };
+        if body.is_some_and(|body| own.holds_entry(path, || read(body))) {
             return Err(own_files_refusal(&file.path));
         }
         Ok(())
@@ -2412,90 +3292,224 @@ impl TurnLog {
 
     /// Before a revert: the before tree knows every file's body, hooked or
     /// not. Put the bodies into the blob store so the plan finds them under
-    /// a stored revision like any hook-kept pre-image.
-    async fn seed_before_from_tree(&self, mut turn: TurnRecord) -> TurnRecord {
-        let Some((root, tree)) = turn
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| Some((snapshot.root.clone(), snapshot.before.clone()?)))
-        else {
-            return turn;
+    /// a stored revision like any hook-kept pre-image. It knows too which were links
+    /// and which ran, and what wasn't there and may be the new name of another file.
+    /// `is_wanted`: whether a path is undone now.
+    async fn seed_before_from_tree(
+        &self,
+        mut turn: TurnRecord,
+        is_wanted: &(dyn Fn(&str) -> bool + Sync),
+    ) -> (TurnRecord, Before) {
+        let mut before = Before {
+            start: turn.start(),
+            ended_at: turn.ended_at,
+            ..Before::default()
         };
+        let Some((snapshot, tree)) = turn
+            .snapshot
+            .clone()
+            .and_then(|snapshot| snapshot.before.clone().map(|tree| (snapshot, tree)))
+        else {
+            return (turn, before);
+        };
+        // The record can be made after the photo, and the turn at work by then.
+        before.start.begun = before.start.begun.min(turn.started_at);
+        before.files = turn.files.iter().map(|file| file.path.clone()).collect();
+        let left_out = snapshot.before_left_out.clone();
+        let root = snapshot.root.clone();
+        before.root = root.clone();
+        before.is_unread = true;
         let Some(repo) =
             SnapshotRepo::open(&self.repos_dir(), Path::new(&root), &self.store.dir).await
         else {
-            return turn;
+            return (turn, before);
         };
+        let Some(entries) = repo.entries(&tree).await else {
+            return (turn, before);
+        };
+        let after = match &snapshot.after {
+            Some(after) => match repo.entries(after).await {
+                Some(after) => after,
+                None => return (turn, before),
+            },
+            None => Default::default(),
+        };
+        before.is_unread = false;
         let rels: Vec<(usize, String)> = turn
             .files
             .iter()
             .enumerate()
             .filter_map(|(index, file)| rel_under(&root, &file.path).map(|rel| (index, rel)))
             .collect();
+        let is_link = |rel: &Path| {
+            let entry = entries.get(rel.to_string_lossy().as_ref());
+            entry.is_some_and(|entry| entry.mode == LINK)
+        };
         let paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
+        for file in &turn.files {
+            for path in std::iter::once(&file.path).chain(&file.from) {
+                let Some(rel) = rel_under(&root, path) else {
+                    continue;
+                };
+                let above = Path::new(&rel).ancestors().skip(1);
+                let links = above.filter(|above| is_link(above));
+                before
+                    .links
+                    .extend(links.map(|link| link.to_string_lossy().into_owned()));
+            }
+        }
         let bodies = repo
-            .bodies(&tree, &paths, u64::MAX, self.store.snapshot_max_file_bytes)
+            .bodies(
+                &tree,
+                &paths,
+                u64::MAX,
+                self.store.snapshot_max_file_bytes,
+                left_out.as_deref(),
+            )
             .await;
-        for (index, rel) in rels {
-            let image = match bodies.get(&rel) {
+        // An ignore file that was ignored itself isn't in the tree, so its rules of then
+        // aren't known when the turn has changed it.
+        let untold: Vec<&str> = rels
+            .iter()
+            .filter(|(index, rel)| {
+                let known = matches!(bodies.get(rel), Some(Body::Bytes(_)));
+                !known && turn.files[*index].kind != "created"
+            })
+            .filter_map(|(_, rel)| rel.strip_suffix(".gitignore"))
+            .filter(|folder| folder.is_empty() || folder.ends_with('/'))
+            .collect();
+        // It held a file that isn't on the turn's list, so nobody brings that one back.
+        // What a tool moved goes back with all that is in it.
+        let undone = || turn.files.iter().filter(|file| is_wanted(&file.path));
+        let from = undone().filter_map(|file| file.from.as_deref());
+        let moved: HashSet<String> = from.filter_map(|path| rel_under(&root, path)).collect();
+        let listed: HashSet<String> = undone()
+            .filter_map(|file| rel_under(&root, &file.path))
+            .collect();
+        let comes_back = |path: &String| {
+            let mut above = Path::new(path).ancestors();
+            listed.contains(path) || above.any(|at| moved.contains(at.to_string_lossy().as_ref()))
+        };
+        let is_moved_folder = |rel: &str| {
+            let inside = format!("{rel}/");
+            let mut held = entries
+                .range(inside.clone()..)
+                .map(|(path, _)| path)
+                .take_while(|path| path.starts_with(&inside));
+            held.any(|path| !comes_back(path))
+        };
+        for (index, rel) in &rels {
+            let file = &mut turn.files[*index];
+            file.before = Some(match bodies.get(rel) {
+                // Older snapshots have what a filter made of a file.
+                Some(Body::Bytes(bytes)) if left_out.is_none() && is_pointer(bytes) => {
+                    file.before.take().unwrap_or(UNKNOWN)
+                }
                 Some(Body::Bytes(bytes)) => {
                     let revision = content_revision(bytes);
                     let stored = self.store.put_blob(&revision, bytes).await;
                     PreImage {
                         revision: Some(revision),
-                        content: None,
                         truncated: false,
                         stored,
-                        missing: false,
-                        binary: false,
+                        ..UNKNOWN
                     }
                 }
-                Some(Body::Missing) => PreImage {
-                    revision: None,
-                    content: None,
-                    truncated: false,
-                    stored: false,
-                    missing: true,
-                    binary: false,
-                },
-                // The tree says nothing about a path the snapshots leave out:
-                // whether it existed is unknown, so a hook's pre-image stays,
-                // and without one the revert must not remove the file.
-                Some(Body::Excluded) if turn.files[index].before.is_none() => PreImage {
-                    revision: None,
-                    content: None,
-                    truncated: true,
-                    stored: false,
-                    missing: false,
-                    binary: false,
-                },
-                _ => continue,
-            };
-            turn.files[index].before = Some(image);
+                // The tree names it, and its text can't be read: texts are borrowed from the
+                // folder's own repository, which can have dropped one. So it was there,
+                // also when a tool saw no file, after a command.
+                _ if entries.contains_key(rel)
+                    && file.before.as_ref().is_some_and(|before| before.missing) =>
+                {
+                    UNKNOWN
+                }
+                // What somebody saw at the time says more than that it isn't in the tree.
+                _ if file.before.is_some() => continue,
+                // A folder that a command moved away: a tree names only what was in it.
+                Some(Body::Missing) if file.kind == "deleted" && is_moved_folder(rel) => UNKNOWN,
+                Some(Body::Missing) if file.kind == "deleted" => MISSING,
+                _ => UNKNOWN,
+            });
         }
-        turn
+        // A link comes back as a link, and a script that ran runs again.
+        let was = |rel: &String| entries.get(rel);
+        let oids: HashSet<&str> = rels
+            .iter()
+            .filter_map(|(_, rel)| was(rel).filter(|entry| entry.mode == LINK))
+            .map(|entry| entry.oid.as_str())
+            .collect();
+        let led = repo.links(&oids).await;
+        for (index, rel) in &rels {
+            let file = &mut turn.files[*index];
+            let Some(entry) = was(rel) else {
+                continue;
+            };
+            if entry.mode == LINK {
+                let Some(to) = led.get(&entry.oid) else {
+                    continue;
+                };
+                let revision = content_revision(to);
+                let stored = self.store.put_blob(&revision, to).await;
+                file.before = Some(PreImage {
+                    revision: Some(revision),
+                    truncated: false,
+                    stored,
+                    ..UNKNOWN
+                });
+            }
+            before.modes.insert(file.path.clone(), entry.mode);
+            // A link and a file that holds the same are two things.
+            let Some(after) = after
+                .get(rel)
+                .filter(|after| (after.mode == LINK) == (entry.mode == LINK))
+            else {
+                continue;
+            };
+            let stale = snapshot.after_at.is_none_or(|at| file.last_seen > at);
+            // Also when it was seen again since: that a permission changed, nobody tells.
+            if after.mode == entry.mode && entry.mode != LINK {
+                before.runs_as_before.insert(file.path.clone());
+            }
+            // Seen again after the photo: what came since is somebody else's, as it can be
+            // the person's, unless it is what a file function of the turn wrote.
+            let is_tools = async || {
+                let now = disk::held(&file.path).await.map(|(_, now)| now);
+                now.is_some() && now == file.said
+            };
+            if after.oid == entry.oid && !(stale && is_tools().await) {
+                let runs_changed = !stale && after.mode != entry.mode;
+                before.same.insert(file.path.clone(), runs_changed);
+            }
+        }
+        before.new = rels
+            .iter()
+            .filter(|(_, rel)| {
+                matches!(bodies.get(rel), Some(Body::Missing))
+                    && !untold.iter().any(|folder| rel.starts_with(folder))
+            })
+            .map(|(index, _)| &turn.files[*index])
+            .filter(|file| file.kind != "deleted" && file.cause != ADOPTED)
+            .map(|file| file.path.clone())
+            .collect();
+        (turn, before)
     }
 
-    async fn write_blob(&self, path: &str, revision: &str) -> Result<(), String> {
+    /// `mode`: git's, when the tree before the turn has the file.
+    async fn write_blob(
+        &self,
+        path: &str,
+        revision: &str,
+        mode: Option<u32>,
+    ) -> Result<(), String> {
         let Some(body) = self.store.get_blob(revision).await else {
             return Err("the pre-image body is no longer in the store".into());
         };
-        if let Some(parent) = Path::new(path).parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("create parent failed: {e}"))?;
-        }
-        let tmp = format!("{path}.iii-revert.tmp");
-        tokio::fs::write(&tmp, &body)
-            .await
-            .map_err(|e| format!("write failed: {e}"))?;
-        if let Err(e) = tokio::fs::rename(&tmp, path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!("replace failed: {e}"));
-        }
-        Ok(())
+        disk::replace(path, &body, mode).await
     }
 }
+
+#[cfg(all(test, unix))]
+mod revert_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2524,7 +3538,7 @@ mod tests {
         assert_eq!(parent.session_id.as_deref(), Some("p-1"));
     }
 
-    fn log_in(dir: &Path) -> Arc<TurnLog> {
+    pub(super) fn log_in(dir: &Path) -> Arc<TurnLog> {
         Arc::new(TurnLog::new(
             TurnStore::new(dir.join("turns"), 1024 * 1024).with_snapshot_min_free_bytes(0),
         ))
@@ -2589,6 +3603,9 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
+            unlisted: None,
+            ready_at: None,
             files: vec![FileRecord {
                 path: "/w/a.txt".into(),
                 root: Some("/w".into()),
@@ -2608,6 +3625,9 @@ mod tests {
                 after_revision: Some("sha256:bb".into()),
                 agent: None,
                 after: None,
+                older: None,
+                made: None,
+                said: None,
             }],
         };
         record_observed(&mut turn, "/w/a.txt".into(), "/w", "modified", 9, None);
@@ -2627,6 +3647,9 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
+            unlisted: None,
+            ready_at: None,
             files: Vec::new(),
         };
         record_observed(&mut turn, "/w/gen.txt".into(), "/w", "created", 5, None);
@@ -2723,6 +3746,9 @@ mod tests {
             ended_at: None,
             title: None,
             snapshot: None,
+            knows_before: true,
+            unlisted: None,
+            ready_at: None,
             files: Vec::new(),
         };
         let before = PreImage {
@@ -2745,6 +3771,9 @@ mod tests {
             after_revision: Some(format!("sha256:{at}")),
             agent: None,
             after: None,
+            older: None,
+            made: None,
+            said: None,
         };
         record_file(&mut turn, change("created", None, 1));
         record_file(&mut turn, change("modified", Some(before.clone()), 2));
@@ -2768,6 +3797,9 @@ mod tests {
                 ended_at: None,
                 title: None,
                 snapshot: None,
+                knows_before: true,
+                unlisted: None,
+                ready_at: None,
                 files: Vec::new(),
             });
         }
@@ -2776,7 +3808,7 @@ mod tests {
         assert_eq!(record.turns[0].turn_id, "t3");
     }
 
-    fn turn_hook(session: &str, turn: &str, root: &str) -> HookInput {
+    pub(super) fn turn_hook(session: &str, turn: &str, root: &str) -> HookInput {
         HookInput {
             metadata: Some(json!({ "fs_scope": { "root": root } })),
             call: None,
@@ -2857,7 +3889,7 @@ mod tests {
     }
 
     /// git in `root`, with the developer's own config out of the way.
-    async fn git_in(root: &Path, args: &[&str]) -> Option<String> {
+    pub(super) async fn git_in(root: &Path, args: &[&str]) -> Option<String> {
         let out = tokio::process::Command::new("git")
             .current_dir(root)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -2935,6 +3967,7 @@ mod tests {
 
         log.on_turn_started("s1", "t1").await.unwrap();
         log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        super::undo_tests::step_later().await;
         std::fs::write(&big, vec![b'b'; 64]).unwrap();
         log.fold_observed(
             "s1",
@@ -2984,6 +4017,7 @@ mod tests {
 
         log.on_turn_started("s1", "t1").await.unwrap();
         log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        super::undo_tests::step_later().await;
         std::fs::write(&big, vec![b'b'; 64]).unwrap();
         log.fold_observed(
             "s1",
@@ -3055,6 +4089,7 @@ mod tests {
 
         log.on_turn_started("s1", "t1").await.unwrap();
         log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        super::undo_tests::step_later().await;
         // Writes no hook saw: a patch applied by hand and a file born.
         std::fs::write(&a, "v2\n").unwrap();
         let born = root.join("new.txt");
@@ -3133,8 +4168,12 @@ mod tests {
             .unwrap();
         assert_eq!(out.failed, 0, "{:?}", out.results);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1\n");
-        assert!(!born.exists());
-        assert!(!late.exists());
+        // No tool made these two, so they are named, and whoever wants to deletes them.
+        let mut left = out.left;
+        left.sort();
+        assert_eq!(left, [late.to_string_lossy(), born.to_string_lossy()]);
+        std::fs::remove_file(&born).unwrap();
+        std::fs::remove_file(&late).unwrap();
 
         // The developer's repository was only read: a clean status, no refs.
         assert_eq!(
@@ -3343,11 +4382,7 @@ mod tests {
         let files = &record.turns[0].files;
         assert_eq!(files.len(), 3);
         assert!(files.iter().all(|file| file.kind == "created"));
-        assert!(
-            files
-                .iter()
-                .all(|file| file.before.as_ref().is_some_and(|before| before.missing))
-        );
+        assert!(files.iter().all(|file| file.before.is_none()));
         assert!(
             files
                 .iter()
@@ -3375,6 +4410,9 @@ mod tests {
             after_revision: None,
             agent: None,
             after: None,
+            older: None,
+            made: None,
+            said: None,
         }
     }
 
@@ -3497,9 +4535,18 @@ mod tests {
                     ended_at: Some(9),
                     title: None,
                     snapshot: None,
+                    knows_before: true,
+                    unlisted: None,
+                    ready_at: None,
                     files: vec![
-                        record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2),
-                        record(&p("b.txt"), "created", Some(missing.clone()), None, 3),
+                        FileRecord {
+                            after_revision: Some(content_revision(b"new a")),
+                            ..record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2)
+                        },
+                        FileRecord {
+                            made: Some(content_revision(b"created")),
+                            ..record(&p("b.txt"), "created", Some(missing.clone()), None, 3)
+                        },
                         record(&p("c.txt"), "deleted", Some(stored(&rc)), None, 4),
                         record(
                             &p("e.txt"),
@@ -3538,7 +4585,7 @@ mod tests {
 
         // A subset revert touches only the named paths; a denied path fails
         // without touching disk.
-        std::fs::write(ws.join("a.txt"), "new again").unwrap();
+        std::fs::write(ws.join("a.txt"), "new a").unwrap();
         let deny = |path: &str| {
             if path.ends_with("a.txt") {
                 Err("denied".to_string())
@@ -3552,16 +4599,22 @@ mod tests {
             .unwrap();
         assert_eq!(out.results.len(), 1);
         assert_eq!(out.failed, 1);
-        assert_eq!(
-            std::fs::read_to_string(ws.join("a.txt")).unwrap(),
-            "new again"
-        );
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "new a");
         let out = log
             .revert("s", "t1", Some(&[p("a.txt")]), &allow, None)
             .await
             .unwrap();
         assert_eq!(out.reverted, 1);
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "old a");
+
+        // No snapshot knows it: what isn't what the turn left can be anybody's.
+        std::fs::write(ws.join("a.txt"), "theirs").unwrap();
+        let out = log
+            .revert("s", "t1", Some(&[p("a.txt")]), &allow, None)
+            .await
+            .unwrap();
+        assert_eq!(out.failed, 1);
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "theirs");
     }
 
     /// An agent's revert (the call carries the harness's scope) puts nothing
@@ -3597,20 +4650,26 @@ mod tests {
         std::fs::write(root.join("notes/c.md"), "new").unwrap();
         let moved_out = p("config/default-state.yaml");
         let files = vec![
-            record(
-                &p("data/harness-projects.json"),
-                "modified",
-                Some(stored(&r_old)),
-                None,
-                2,
-            ),
-            record(
-                &p("config/default-harness.yaml"),
-                "created",
-                missing(),
-                None,
-                3,
-            ),
+            FileRecord {
+                after_revision: Some(content_revision(b"{}")),
+                ..record(
+                    &p("data/harness-projects.json"),
+                    "modified",
+                    Some(stored(&r_old)),
+                    None,
+                    2,
+                )
+            },
+            FileRecord {
+                made: Some(r_entry.clone()),
+                ..record(
+                    &p("config/default-harness.yaml"),
+                    "created",
+                    missing(),
+                    None,
+                    3,
+                )
+            },
             record(&p("notes/a.yaml"), "moved", missing(), Some(&moved_out), 4),
             record(
                 &p("config/default-queue.yaml"),
@@ -3626,7 +4685,10 @@ mod tests {
                 Some(&p("notes/cron.yaml")),
                 6,
             ),
-            record(&p("notes/c.md"), "modified", Some(stored(&r_old)), None, 7),
+            FileRecord {
+                after_revision: Some(content_revision(b"new")),
+                ..record(&p("notes/c.md"), "modified", Some(stored(&r_old)), None, 7)
+            },
         ];
         std::fs::write(root.join("config/default-cron.yaml"), "id: default-cron\n").unwrap();
         log.store
@@ -3638,6 +4700,9 @@ mod tests {
                     ended_at: Some(9),
                     title: None,
                     snapshot: None,
+                    knows_before: true,
+                    unlisted: None,
+                    ready_at: None,
                     files,
                 }],
             })
@@ -3828,6 +4893,9 @@ mod tests {
                     ended_at: Some(2),
                     title: Some("first".into()),
                     snapshot: None,
+                    knows_before: true,
+                    unlisted: None,
+                    ready_at: None,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r1)), None, 1)],
                 },
                 TurnRecord {
@@ -3836,6 +4904,9 @@ mod tests {
                     ended_at: Some(4),
                     title: None,
                     snapshot: None,
+                    knows_before: true,
+                    unlisted: None,
+                    ready_at: None,
                     files: vec![record("/w/a.txt", "modified", Some(stored(&r2)), None, 3)],
                 },
             ],

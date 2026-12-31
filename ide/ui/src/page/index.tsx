@@ -163,7 +163,7 @@ import { TerminalPanel } from './TerminalPanel'
 import { TimelineTab } from './TimelineTab'
 import { TurnReviewBridge } from './TurnReviewBridge'
 import type { TreeChange } from './tree-model'
-import { describeRevert, revertTurn } from './turn-revert'
+import { describeRevert, lastWithChanges, revertQuestion, revertTurn } from './turn-revert'
 import { useHarnessTurn, useTurnsChanged } from './turn'
 import { fetchSessionTurns, relativeToRoot, type SessionTurnSummary, turnTitle } from './turns'
 import { useCompareRefs } from './use-compare-refs'
@@ -478,6 +478,8 @@ export function ShellExplorerPage({
 
   // ── turns ──
   const [sessionTurns, setSessionTurns] = useState<readonly SessionTurnSummary[]>([])
+  const sessionTurnsRef = useRef(sessionTurns)
+  sessionTurnsRef.current = sessionTurns
   const sessionTurnsSeqRef = useRef(0)
   const sessionTurnsKeyRef = useRef('')
   const sessionTurnsShapeRef = useRef('')
@@ -1154,35 +1156,45 @@ export function ShellExplorerPage({
     afterDiskChange()
   }, [refreshTree, refreshSessionTurns, turnCache, afterDiskChange])
 
+  // Asks here, so that every way to it does: later edits are lost.
   const revertTurnFiles = useCallback(
     async (turnId: string, paths?: readonly string[]) => {
       if (!conversationId || reverting !== null) return
-      if (!(await confirmDiscardAllEdits())) return
+      // Only the drafts of what goes back are dropped, and only they lose their mark:
+      // another file without it would close with its edits, and nobody asks.
+      const only = paths?.map((path) => relativeToRoot(path, rootRef.current ?? ''))
+      const goesBack = (rel: string) => only === undefined || only.includes(rel)
+      const unsaved = [...dirtyPathsRef.current].filter(goesBack).length
+      if (!(await confirm(revertQuestion(sessionTurnsRef.current, turnId, paths, unsaved)))) return
       setReverting(turnId)
       setTimelineNote(null)
       try {
         const result = await revertTurn(host, conversationId, turnId, paths)
-        setTimelineNote(describeRevert(result))
+        const pathOf = (path: string) => relativeToRoot(path, rootRef.current ?? '') ?? path
+        setTimelineNote(describeRevert(result, pathOf))
       } catch (error: unknown) {
         setTimelineNote(`revert failed: ${errorMessage(error)}`)
       } finally {
         setReverting(null)
+        // Only the timeline shows the note, and an undo can start elsewhere.
+        setSideTab('timeline')
+        setCollapsed(false)
         // Reverted files may be open: drop their buffers so the reload
         // shows the restored body instead of the draft.
-        if (paths === undefined) {
+        if (only === undefined) {
           objectUrlsRef.current.releaseAll()
           cacheRef.current.clear()
         } else {
-          for (const path of paths) {
-            const rel = relativeToRoot(path, rootRef.current ?? '')
-            if (rel !== null) dropFileCache(rel)
-          }
+          for (const rel of only) if (rel !== null) dropFileCache(rel)
         }
-        setDirtyPaths((previous) => (previous.size === 0 ? previous : new Set()))
+        setDirtyPaths((previous) => {
+          const rest = [...previous].filter((rel) => !goesBack(rel))
+          return rest.length === previous.size ? previous : new Set(rest)
+        })
         afterRevert()
       }
     },
-    [conversationId, reverting, confirmDiscardAllEdits, host, afterRevert, dropFileCache],
+    [conversationId, reverting, confirm, host, afterRevert, dropFileCache],
   )
 
   // ── diff tab loading (the active diff only; others keep what they had) ──
@@ -2314,11 +2326,13 @@ export function ShellExplorerPage({
         {
           id: 'revert-last-turn',
           title: 'Revert the last turn',
-          detail: 'Put every file the last turn changed back',
+          detail: 'Put the files the last turn changed back. New files from commands stay',
           keywords: ['rollback', 'undo', 'turn', 'timeline'],
-          enabled: () => !!verbsRef.current.conversationId && verbsRef.current.sessionTurns.length > 0,
+          enabled: () =>
+            !!verbsRef.current.conversationId &&
+            !!lastWithChanges(verbsRef.current.sessionTurns, turnActiveRef.current),
           run: () => {
-            const last = verbsRef.current.sessionTurns[0]
+            const last = lastWithChanges(verbsRef.current.sessionTurns, turnActiveRef.current)
             if (last) void verbsRef.current.revertTurnFiles(last.turn_id)
           },
         },

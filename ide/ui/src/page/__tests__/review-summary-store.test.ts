@@ -27,12 +27,14 @@ describe('Shell review summary store', () => {
     publishShellReviewSummary(sessionId, {
       sourceId: 'tab-a',
       turnId: 'turn-1',
+      hasMore: true,
       files,
     })
 
     expect(getShellReviewSummary(sessionId)).toEqual({
       sourceId: 'tab-a',
       turnId: 'turn-1',
+      hasMore: true,
       files: [{ path: 'src/app.ts', state: 'ready', add: 12, del: 3 }],
     })
     expect(listener).toHaveBeenCalledTimes(1)
@@ -46,11 +48,13 @@ describe('Shell review summary store', () => {
     publishShellReviewSummary(sessionId, {
       sourceId: 'tab-a',
       turnId: 'turn-a',
+      hasMore: false,
       files: [{ path: 'a.ts', state: 'ready', add: 1, del: 0 }],
     })
     publishShellReviewSummary(sessionId, {
       sourceId: 'tab-b',
       turnId: 'turn-b',
+      hasMore: false,
       files: [{ path: 'b.ts', state: 'ready', add: 2, del: 1 }],
     })
 
@@ -67,6 +71,7 @@ describe('Shell review summary store', () => {
     publishShellReviewSummary(sessionId, {
       sourceId: 'tab-a',
       turnId: 'turn-a',
+      hasMore: false,
       files: [
         {
           path: 'large.ts',

@@ -6,7 +6,7 @@
    turn's diff of it as a tab; a turn or a single file can be rolled back
    from the worker's pre-image store. */
 
-import { ConfirmDialog, EmptyState, IconButton } from '@iii-dev/console-ui'
+import { EmptyState, IconButton } from '@iii-dev/console-ui'
 import { Bot, ChevronDown, ChevronRight, FolderTree, List, RefreshCw, Undo2 } from '@iii-workers/icons'
 import { memo, useCallback, useEffect, useState } from 'react'
 import { ChangeEntries, treeInset } from './ChangeEntries'
@@ -29,6 +29,7 @@ interface TimelineTabProps {
   onRefresh: () => void
   onOpenFile: (turnId: string, relPath: string, pin: boolean) => void
   onOpenWorkingFile: (relPath: string) => void
+  /** These two ask first. */
   onRevertTurn: (turnId: string) => void
   onRevertFile: (turnId: string, absPath: string) => void
 }
@@ -61,10 +62,6 @@ function kindStatus(kind: string): string {
 
 const VIEW_STORAGE_KEY = 'iii::ide::timeline-view-mode'
 
-type PendingRevert =
-  | { kind: 'turn'; turnId: string; title: string; count: number }
-  | { kind: 'file'; turnId: string; path: string }
-
 function TimelineTabView({
   turns,
   root,
@@ -89,7 +86,6 @@ function TimelineTabView({
     writeScmViewMode(next, VIEW_STORAGE_KEY)
   }
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
-  const [pending, setPending] = useState<PendingRevert | null>(null)
 
   // Groups open by default; the ones the user closed stay closed. A turn
   // that starts running while an older one was collapsed still opens.
@@ -159,7 +155,8 @@ function TimelineTabView({
                 onToggle={toggle}
                 onOpenFile={onOpenFile}
                 onOpenWorkingFile={onOpenWorkingFile}
-                onRevert={setPending}
+                onRevertTurn={onRevertTurn}
+                onRevertFile={onRevertFile}
               />
             )
           })}
@@ -170,27 +167,6 @@ function TimelineTabView({
           {note}
         </div>
       ) : null}
-      <ConfirmDialog
-        open={pending !== null}
-        onOpenChange={(open) => {
-          if (!open) setPending(null)
-        }}
-        title={pending?.kind === 'turn' ? `Revert "${pending.title}"?` : `Revert ${pending ? basename(pending.path) : ''}?`}
-        description={
-          pending?.kind === 'turn'
-            ? `Every file this turn changed goes back to how it was before the turn: ${pending.count} ${pending.count === 1 ? 'file' : 'files'}. Edits made after the turn to the same files are lost.`
-            : 'The file goes back to how it was before this turn. Later edits to it are lost.'
-        }
-        confirmLabel={pending?.kind === 'turn' ? 'Revert turn' : 'Revert file'}
-        onConfirm={() => {
-          const target = pending
-          setPending(null)
-          if (!target) return
-          if (target.kind === 'turn') onRevertTurn(target.turnId)
-          else onRevertFile(target.turnId, target.path)
-        }}
-        onCancel={() => setPending(null)}
-      />
     </div>
   )
 }
@@ -212,7 +188,8 @@ const TurnSection = memo(function TurnSection({
   onToggle,
   onOpenFile,
   onOpenWorkingFile,
-  onRevert,
+  onRevertTurn,
+  onRevertFile,
 }: {
   turn: SessionTurnSummary
   ordinal: number
@@ -228,7 +205,8 @@ const TurnSection = memo(function TurnSection({
   onToggle: (turnId: string) => void
   onOpenFile: (turnId: string, relPath: string, pin: boolean) => void
   onOpenWorkingFile: (relPath: string) => void
-  onRevert: (pending: PendingRevert) => void
+  onRevertTurn: (turnId: string) => void
+  onRevertFile: (turnId: string, absPath: string) => void
 }) {
   const title = turnTitle(turn, ordinal)
   const meta = turnLabel(turn)
@@ -242,7 +220,7 @@ const TurnSection = memo(function TurnSection({
           className="shui-timeline-turn-main"
           aria-expanded={open}
           onClick={() => onToggle(turn.turn_id)}
-          title={`${title}\n${meta}\n${turn.turn_id}`}
+          title={`${title}\n${meta}${turn.unlisted ? ` (${turn.unlisted})` : ''}\n${turn.turn_id}`}
         >
           {open ? <ChevronDown aria-hidden className="chevron" /> : <ChevronRight aria-hidden className="chevron" />}
           <span className="label">{title}</span>
@@ -253,7 +231,7 @@ const TurnSection = memo(function TurnSection({
           <IconButton
             label="Revert this turn"
             disabled={locked || running || turn.file_count === 0}
-            onClick={() => onRevert({ kind: 'turn', turnId: turn.turn_id, title, count: turn.file_count })}
+            onClick={() => onRevertTurn(turn.turn_id)}
           >
             <Undo2 aria-hidden />
           </IconButton>
@@ -314,7 +292,7 @@ const TurnSection = memo(function TurnSection({
                     <IconButton
                       label="Revert this file"
                       disabled={locked || running}
-                      onClick={() => onRevert({ kind: 'file', turnId: turn.turn_id, path: file.path })}
+                      onClick={() => onRevertFile(turn.turn_id, file.path)}
                     >
                       <Undo2 aria-hidden />
                     </IconButton>
