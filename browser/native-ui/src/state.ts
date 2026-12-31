@@ -1,32 +1,41 @@
 /**
- * The app's state (design §8.5): the tab list as rows ready to draw, the
- * selected tab, and per open tab what its page shows (address, title,
+ * The app's state (design §8.5): the tabs, by id, and as rows ready to draw
+ * for an app without the grid, the selected one, and per open tab what its page shows (address, title,
  * loading, zoom, find, editing, keyboard, handoffs, errors). Frames never
  * pass through here (D5). One VM per worker, so module state is the app's.
  */
 
-import { createList, createSignal, iii } from '@iii-dev/native-ui'
-import { displayUrl, isBlank, NOT_WEB, tabTitle, webUrl } from './address'
+import { batch, createList, createSignal, createStore, iii, reconcile, untrack, unwrap } from '@iii-dev/native-ui'
+import { displayUrl, isBlank, isFault, NOT_WEB, tabTitle, webUrl } from './address'
 import {
   browser,
   EVENT,
   type HistoryResult,
+  holderOf,
   type Navigated,
   type SessionInfo,
   type SessionStarted,
   type SessionStopped,
   type SessionUpdated,
+  type Step,
   type WaitingHandoff,
+  waitsFor,
 } from './api'
 import { readable } from './format'
+
+/** Whether this iii app draws what came with catalogue `n`. One that doesn't say is of the first. */
+export const since = (n: number): boolean => (iii.env.catalog ?? 1) >= n
+
+/** A computer: the tabs are at the left and a page's bar is over it. Else it is held in the hands. */
+export const desk = (): boolean => !/^(android|ios|ipados)$/.test(iii.env.platform)
 
 type Signal<T> = ReturnType<typeof createSignal<T>>
 export type Accessor<T> = Signal<T>[0]
 export type Setter<T> = Signal<T>[1]
 
-// ── The tab list ────────────────────────────────────────────────────────────
+// ── The tabs ────────────────────────────────────────────────────────────────
 
-/** A row of the tab list. */
+/** A row of the tab list (an iii app from before the grid). */
 export interface TabRow {
   key: string
   /** The List's template: 0 an awake tab, 1 a group header, 2 a sleeping tab. */
@@ -40,15 +49,54 @@ export interface TabRow {
 
 export const tabs = createList<TabRow>({ key: 'key', kind: 'kind' })
 
-const [sessions, setSessions] = createSignal<readonly SessionInfo[]>([])
+const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i])
+
+/** What is known of each tab, by its id: a field that changes redraws only what shows it. */
+const [known, setKnown] = createStore<Record<string, SessionInfo>>({})
+/** The tabs in the worker's order. */
+const [order, setOrder] = createSignal<readonly string[]>([], { equals: same })
 const [selected, setSelectedId] = createSignal<string | null>(null)
 const [loaded, setLoaded] = createSignal(false)
 const [listError, setListError] = createSignal<string | null>(null)
 const [starting, setStarting] = createSignal(false)
+/** The screen of a new tab, where nothing is open yet: whether it will be incognito. Null: it isn't up. */
+const [draft, setDraft] = createSignal<{ incognito: boolean } | null>(null)
 
-export { listError, loaded, selected, sessions, starting }
+export { draft, listError, loaded, order, selected, setDraft, starting }
 
-export const sessionOf = (id: string): SessionInfo | undefined => sessions().find((s) => s.session_id === id)
+export const sessionOf = (id: string): SessionInfo | undefined => known[id]
+
+/** Every tab, in the worker's order. */
+export const sessions = (): SessionInfo[] => order().flatMap((id) => known[id] ?? [])
+
+const pick = (is: (s: SessionInfo) => boolean) =>
+  order().filter((id) => {
+    const s = known[id]
+    return s !== undefined && is(s)
+  })
+
+/** The tabs as the grid has them: who waits for a person, then the others, then the incognito ones. */
+export const waiting = () => pick((s) => s.waits === true)
+export const regular = () => pick((s) => s.waits !== true && !s.incognito)
+export const incognito = () => pick((s) => s.waits !== true && s.incognito === true)
+
+function setSessions(list: readonly SessionInfo[]): void {
+  batch(() => {
+    const ids = list.map((s) => s.session_id)
+    const there = new Set(ids)
+    for (const id of Object.keys(unwrap(known))) if (!there.has(id)) setKnown(id, undefined as unknown as SessionInfo)
+    for (const s of list) setKnown(s.session_id, reconcile(s))
+    setOrder(ids)
+  })
+}
+
+/** Takes tab `id` out of what is shown. */
+function drop(id: string): void {
+  if (known[id]) setSessions(plain().filter((s) => s.session_id !== id))
+}
+
+/** The tabs as they are now, to read and to pass on. */
+const plain = (): SessionInfo[] => untrack(order).flatMap((id) => unwrap(known)[id] ?? [])
 
 /** Regular tabs, then incognito ones, each group in the worker's order. */
 export function ordered(list: readonly SessionInfo[]): SessionInfo[] {
@@ -97,17 +145,60 @@ const held = new Map<string, SessionInfo>()
 const MISSING = 'missing'
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
+/** Tabs the person closed that Undo still brings back, each as it is by now: out of sight, and not stopped yet. */
+const undoable = new Map<string, { info: SessionInfo; stop: () => void }>()
 let reading = false
 let readAgain = false
 let refreshTimer: number | undefined
 /** Counts what was heard or answered of handoffs: a read that began before
  * the last of it does not know it. */
 let handoffNews = 0
+/** Counts what was heard of the tabs, and the last of it of each: the same, for each on its own. */
+let news = 0
+const heardAt = new Map<string, number>()
+
+/** What an event says of a tab. */
+type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks'>>
+
+/** An event, or an answer, says how tab `id` is now: no wait for the next read. */
+function heard(id: string, now: Heard): void {
+  heardAt.set(id, ++news)
+  const s = unwrap(known)[id]
+  if (s) setKnown(id, reconcile(joined(s, now)))
+  const away = undoable.get(id)
+  if (away) away.info = joined(away.info, now)
+  const step = now.holder?.step
+  const tab = openTabs.get(id)
+  // Whoever came there may have done something by now.
+  if (tab && now.holder) tab.anew = false
+  if (step && tab) heardSteps(tab, [step])
+}
+
+function joined(s: SessionInfo, now: Heard): SessionInfo {
+  const next = { ...s, ...now }
+  next.waits = waitsFor(next)
+  return next
+}
 
 /** Changes what tab `tab` waits for a person to do, on an event or an answer. */
 export function heardHandoff(tab: OpenTab, next: (queue: readonly Handoff[]) => readonly Handoff[]): void {
   handoffNews++
   tab.setHandoffs(next)
+}
+
+/** What was asked by `id` is over, or is being answered. */
+export function handoffOver(tab: OpenTab, id: string): void {
+  tab.setDone((ids) => (ids.includes(id) ? ids : [...ids, id]))
+  heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+}
+
+/** What `tab` waits for the person to do: the queue's first, else what its holder says before the queue is there. */
+export function askedOf(tab: OpenTab): Handoff | null {
+  const first = tab.handoffs()[0]
+  if (first) return first
+  const holder = sessionOf(tab.id)?.holder
+  const request = holder?.kind === 'asked' ? holder.request : undefined
+  return request && !tab.done().includes(request.handoff_id) ? handoffOf(request) : null
 }
 
 /** Answers on their way to the worker: a read may still list what they answer. */
@@ -117,11 +208,12 @@ const answering = new Set<string>()
 export async function answerHandoff(tab: OpenTab, id: string): Promise<void> {
   answering.add(id)
   const asked = tab.handoffs().find((h) => h.id === id)
-  heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
+  handoffOver(tab, id)
   try {
     await browser.handoffDone(tab.id, id)
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
+    tab.setDone((ids) => ids.filter((other) => other !== id))
     // Without waiting for a read, which may not get through either.
     if (asked && !tab.closed()) heardHandoff(tab, (queue) => [asked, ...queue.filter((h) => h.id !== id)])
   } finally {
@@ -140,12 +232,13 @@ export async function refresh(): Promise<void> {
   }
   reading = true
   try {
-    const news = handoffNews
-    const known = [...held.values()]
+    const asked = handoffNews
+    const began = news
+    const opened = [...held.values()]
     const list = await browser.list()
-    const current = news === handoffNews
-    for (const tab of known) if (held.get(tab.session_id) === tab) held.delete(tab.session_id)
-    applyList(list, current)
+    const current = asked === handoffNews
+    for (const tab of opened) if (held.get(tab.session_id) === tab) held.delete(tab.session_id)
+    applyList(list, current, began)
     if (!current) readAgain = true
     setListError(null)
   } catch (err) {
@@ -169,23 +262,35 @@ export function refreshSoon(ms = 150): void {
   }, ms)
 }
 
-function applyList(fresh: SessionInfo[], handoffsCurrent: boolean): void {
+function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number): void {
   for (const s of fresh) held.delete(s.session_id)
-  const list = [...fresh, ...held.values()]
-  const ids = new Set(list.map((s) => s.session_id))
+  const all = [...fresh, ...held.values()].map((s) => {
+    // Heard after this read began: that is newer.
+    const id = s.session_id
+    const now = (heardAt.get(id) ?? 0) > began ? (undoable.get(id)?.info ?? unwrap(known)[id]) : undefined
+    return now
+      ? joined(s, { url: now.url, title: now.title, active: now.active, holder: now.holder, asks: now.asks })
+      : s
+  })
+  const ids = new Set(all.map((s) => s.session_id))
   for (const id of [...closing]) if (!ids.has(id)) closing.delete(id)
+  for (const id of [...undoable.keys()]) if (!ids.has(id)) undoable.delete(id)
+  for (const id of [...heardAt.keys()]) if (!ids.has(id)) heardAt.delete(id)
   // The open tab left the list without the event (missed while hidden): it was
   // closed, nobody knows why, or a read that was slow does not know it yet.
   const sel = selected()
   const gone = sel && !ids.has(sel) ? openTabs.get(sel) : undefined
   const back = gone ? sessionOf(gone.id)?.opener : undefined
   if (gone && !gone.closed()) markClosed(gone, MISSING)
-  for (const s of list) {
+  for (const s of all) {
+    const away = undoable.get(s.session_id)
+    if (away) away.info = s
     const tab = openTabs.get(s.session_id)
     if (!tab) continue
     if (tab.closed() === MISSING) tab.setClosed(null)
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
+    if (s.holder?.step) heardSteps(tab, [s.holder.step])
     // A handoff requested before this app looked, or over since.
     if (handoffsCurrent && s.handoffs && !tab.closed())
       tab.setHandoffs(s.handoffs.filter((h) => !answering.has(h.handoff_id)).map(handoffOf))
@@ -195,8 +300,8 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean): void {
     openTabs.delete(id)
     reloadAfterLoad.delete(id)
   }
-  setSessions(list)
-  if (back && ids.has(back)) select(back)
+  setSessions(all.filter((s) => !undoable.has(s.session_id)))
+  if (back && ids.has(back)) show(back)
 }
 
 /** The tab whose page opened tab `id`, while that is there: where its end leads back to. */
@@ -205,33 +310,64 @@ function openerOf(id: string): string | undefined {
   return opener && sessionOf(opener) ? opener : undefined
 }
 
-/** Opens tab `id` (the detail), or closes the detail with null. */
+/** Opens tab `id` (the detail), or closes the detail with null: the person's choice, in place of a new tab's screen. */
 export function select(id: string | null): void {
-  if (id) {
-    const info = sessionOf(id)
-    const tab = openTab(id)
-    tab.waking = info?.active === false
-    // The tab becomes a phone the size of the view when RemoteScreen
-    // resizes it; a page loaded before that keeps the desktop user agent.
-    if (tab.waking || !seen.has(id)) watchMode(id)
-    seen.add(id)
-    if (info) {
-      tab.setUrl(info.url)
-      tab.setTitle(info.title ?? '')
-    }
-  }
-  setSelectedId(id)
+  batch(() => {
+    setDraft(null)
+    show(id)
+  })
 }
 
-/** Ids in the order the list shows them. */
+/** The same where nobody picked it: a new tab's screen stays over it, with what is typed there. */
+function show(id: string | null): void {
+  batch(() => {
+    if (id) {
+      const info = sessionOf(id)
+      const tab = openTab(id)
+      tab.setWaking(info?.active === false)
+      if (info?.active === false) {
+        tab.lastUsed = info.last_used_ms
+        tab.anew = true
+      }
+      // The tab becomes a phone the size of the view when RemoteScreen
+      // resizes it; a page loaded before that keeps the desktop user agent.
+      if (tab.waking() || !seen.has(id)) watchMode(id)
+      seen.add(id)
+      if (info) {
+        tab.setUrl(info.url)
+        tab.setTitle(info.title ?? '')
+      }
+    }
+    setSelectedId(id)
+  })
+}
+
+/** Ids in the order the screen shows them. */
 export function tabOrder(): string[] {
   return ordered(sessions()).map((s) => s.session_id)
 }
 
-/** `sessions::start`, then the new tab opens with its address field ready (design §8.4). */
-export async function newTab(incognito = false): Promise<void> {
-  if (starting()) return
+/** Counts the new tabs asked for: one that is slow to start takes the place of its own screen, not of a later one. */
+let drafts = 0
+
+/** The screen of a new tab: nothing opens in the worker before the person says where to go. */
+export function openNew(incognito = false): void {
+  drafts++
+  setDraft({ incognito })
+}
+
+/** How long a new tab waits for its size before it goes where it was sent. */
+const SIZED_MS = 1500
+
+/**
+ * `sessions::start`, then the new tab opens and goes to `url`. False when
+ * there is none. `from`: the closed tab whose place it takes; without one it
+ * takes the new tab's screen, where the person still is.
+ */
+export async function openAt(url: string, incognito: boolean, from?: OpenTab): Promise<boolean> {
+  if (starting()) return false
   setStarting(true)
+  const asked = drafts
   try {
     const started = await browser.start(incognito)
     if (typeof started?.session_id !== 'string' || !started.session_id) {
@@ -245,39 +381,117 @@ export async function newTab(incognito = false): Promise<void> {
       active: true,
     }
     held.set(info.session_id, info)
-    setSessions((list) => (list.some((s) => s.session_id === info.session_id) ? list : [...list, info]))
+    if (!sessionOf(info.session_id)) setSessions([...plain(), info])
     // A blank tab has nothing loaded with the old user agent.
     seen.add(info.session_id)
-    select(info.session_id)
-    openTab(info.session_id).setEditing(true)
+    // The person may have gone elsewhere meanwhile: the tab opens, and they stay there.
+    const here = from ? selected() === from.id : draft() !== null && drafts === asked
+    if (here) (from ? show : select)(info.session_id)
+    const tab = openTab(info.session_id)
+    tab.setLoading(true)
+    // The page is asked for once the tab is a phone (or this wide), so that it loads once.
+    const go = () => {
+      clearTimeout(timer)
+      tab.sized = undefined
+      void navigate(tab, url)
+    }
+    const timer = setTimeout(go, here ? SIZED_MS : 0)
+    tab.sized = go
     refreshSoon(0)
+    return true
   } catch (err) {
     iii.ui.toast(readable(err), 'error')
+    return false
   } finally {
     setStarting(false)
   }
 }
 
+/** How long a tab that was closed can come back, where nothing says that its notice went away. */
+const UNDO_MS = 15_000
+
+/** Says that something is done, with an Undo while it is said. */
+function undo(text: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), UNDO_MS)
+    const over = (undone: boolean) => {
+      clearTimeout(timer)
+      resolve(undone)
+    }
+    iii.ui.toast(text, { action: 'Undo' }).then(over, () => over(false))
+  })
+}
+
 /**
- * `sessions::stop`; the open tab moves to the one that opened it, else to its
- * right neighbour, else the left one, else the list.
+ * Closes tab `id`: the open one moves to the one that opened it, else to the
+ * next one that is awake, else to the one before that is, else to the list.
+ * It goes at once from what is shown, and is stopped once Undo is over.
  */
 export async function closeTab(id: string): Promise<void> {
-  if (selected() === id) {
-    const order = tabOrder()
-    const i = order.indexOf(id)
-    select(openerOf(id) ?? order[i + 1] ?? order[i - 1] ?? null)
+  const info = unwrap(known)[id]
+  const wasOpen = selected() === id
+  if (wasOpen) {
+    // Nobody picked the next one: it is the one that opened this, or one that is awake.
+    const all = tabOrder()
+    const i = all.indexOf(id)
+    const awake = [...all.slice(i + 1), ...all.slice(0, i).reverse()].find(
+      (other) => sessionOf(other)?.active !== false,
+    )
+    show(openerOf(id) ?? awake ?? null)
+  }
+  if (since(3) && info) {
+    const at = order().indexOf(id)
+    const kept = { info: { ...info }, stop: () => {} }
+    const undone = await new Promise<boolean>((resolve) => {
+      kept.stop = () => resolve(false)
+      undoable.set(id, kept)
+      drop(id)
+      void undo(`Closed ${tabTitle(info.title, info.url)}`).then(resolve)
+    })
+    // It stopped on its own meanwhile.
+    if (!undoable.delete(id)) {
+      if (undone) iii.ui.toast('That tab was closed meanwhile')
+      return
+    }
+    if (undone) {
+      const list = plain()
+      if (!sessionOf(id)) setSessions([...list.slice(0, at), kept.info, ...list.slice(at)])
+      if (wasOpen) show(id)
+      refreshSoon(0)
+      return
+    }
   }
   closing.add(id)
   reloadAfterLoad.delete(id)
   held.delete(id)
-  setSessions((list) => list.filter((s) => s.session_id !== id))
+  drop(id)
   try {
     await browser.stop(id)
   } catch (err) {
     closing.delete(id)
     iii.ui.toast(`Couldn't close the tab: ${readable(err)}`, 'error')
   } finally {
+    refreshSoon(0)
+  }
+}
+
+/** Nobody is there any more to undo anything: what was closed is stopped now. */
+export function closeNow(): void {
+  for (const { stop } of [...undoable.values()]) stop()
+}
+
+/** Takes the page for the person, or gives it back. */
+export async function hold(tab: OpenTab, mine: boolean): Promise<void> {
+  if (tab.taking() || tab.closed()) return
+  tab.setTaking(true)
+  try {
+    const r = await (mine ? browser.take(tab.id) : browser.giveBack(tab.id))
+    if (r && 'holder' in r) heard(tab.id, { holder: holderOf(r.holder) })
+    if (r?.ok === false) iii.ui.toast(mine ? "Couldn't take the page" : "Couldn't give the page back")
+  } catch (err) {
+    iii.ui.toast(readable(err), 'error')
+  } finally {
+    tab.setTaking(false)
     refreshSoon(0)
   }
 }
@@ -292,9 +506,20 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
   } else if (fn === EVENT.sessionStopped) {
     const reason = (payload as SessionStopped).reason
     stopped(id, typeof reason === 'string' && reason ? reason : 'unknown')
-  } else if (tab && !tab.closed()) {
-    if (fn === EVENT.sessionUpdated) updated(tab, payload as SessionUpdated)
-    else if (fn === EVENT.navigated) navigated(tab, (payload as Navigated).url)
+  } else if (fn === EVENT.sessionUpdated) {
+    const p = payload as SessionUpdated
+    const now: Heard = {}
+    if (typeof p.url === 'string' && p.url) now.url = p.url
+    if (typeof p.title === 'string') now.title = p.title
+    if (typeof p.active === 'boolean') now.active = p.active
+    if (p.holder !== undefined) now.holder = holderOf(p.holder)
+    if (typeof p.asks === 'number') now.asks = p.asks
+    heard(id, now)
+    if (tab && !tab.closed()) updated(tab, p)
+  } else if (fn === EVENT.navigated) {
+    const { url } = payload as Navigated
+    if (typeof url === 'string' && url) heard(id, { url })
+    if (tab && !tab.closed()) navigated(tab, url)
   }
   refreshSoon()
 }
@@ -305,7 +530,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
  */
 function started(p: SessionStarted): void {
   const from = p.opener ? sessionOf(p.opener) : undefined
-  if (!from || from.session_id !== selected() || (p.by !== 'person' && p.by !== 'agent')) return
+  if (!from || from.session_id !== selected() || draft() || (p.by !== 'person' && p.by !== 'agent')) return
   const info: SessionInfo = {
     session_id: p.session_id,
     url: typeof p.url === 'string' ? p.url : '',
@@ -315,12 +540,12 @@ function started(p: SessionStarted): void {
     opener: from.session_id,
   }
   held.set(info.session_id, info)
-  setSessions((list) => {
-    if (list.some((s) => s.session_id === info.session_id)) return list
-    let at = list.indexOf(from) + 1
+  if (!sessionOf(info.session_id)) {
+    const list = plain()
+    let at = list.findIndex((s) => s.session_id === from.session_id) + 1
     while (list[at]?.opener === from.session_id) at++
-    return [...list.slice(0, at), info, ...list.slice(at)]
-  })
+    setSessions([...list.slice(0, at), info, ...list.slice(at)])
+  }
   // It is a phone already, and its page must not load twice: the address of a
   // sign-in is often good for one time.
   seen.add(info.session_id)
@@ -340,10 +565,11 @@ function stopped(id: string, reason: string): void {
   const back = selected() === id ? openerOf(id) : undefined
   reloadAfterLoad.delete(id)
   held.delete(id)
-  setSessions((list) => (list.some((s) => s.session_id === id) ? list.filter((s) => s.session_id !== id) : list))
+  undoable.delete(id)
+  drop(id)
   const tab = openTabs.get(id)
   if (tab && !closing.has(id) && !tab.closed()) markClosed(tab, reason)
-  if (back) select(back)
+  if (back) show(back)
 }
 
 /** The page of a tab that stopped: the reason, and no banner, panel, bar or wait left over. */
@@ -354,6 +580,7 @@ function markClosed(tab: OpenTab, reason: string): void {
   tab.setFind(null)
   tab.setEditing(false)
   tab.setKeyboard(false)
+  tab.setWaking(false)
   if (tab.settleTimer !== undefined) clearTimeout(tab.settleTimer)
   tab.settleTimer = undefined
   tab.setLoading(false)
@@ -407,10 +634,28 @@ export interface OpenTab {
   /** The history button waiting for its answer. */
   busy: Accessor<HistoryAction | null>
   setBusy: Setter<HistoryAction | null>
+  /** What agents did here lately, the newest first. */
+  steps: Accessor<readonly Step[]>
+  setSteps: Setter<readonly Step[]>
+  /** Reads of them asked for, and the last of those whose answer is in: an earlier one that comes later is old. */
+  stepReads: { asked: number; read: number }
   /** Opened asleep: the live view wakes it. */
-  waking: boolean
+  waking: Accessor<boolean>
+  setWaking: Setter<boolean>
+  /** *Take over* or *Give it back* waiting for its answer. */
+  taking: Accessor<boolean>
+  setTaking: Setter<boolean>
+  /** What was asked and is over, or is being answered: the holder may still say it. */
+  done: Accessor<readonly string[]>
+  setDone: Setter<readonly string[]>
+  /** Of one opened asleep: when it was last used, in ms. */
+  lastUsed?: number
+  /** Its page loads as this app wakes it: nobody did anything there since. */
+  anew?: boolean
   /** navigate calls of this app in flight. */
   navigating: number
+  /** A new tab that has somewhere to go: called once it has its size. */
+  sized?: () => void
   /** The 3 s fallback of a navigation the page made. */
   settleTimer?: number
 }
@@ -433,10 +678,15 @@ export function openTab(id: string): OpenTab {
   const [error, setError] = createSignal<{ url: string; detail: string } | null>(null)
   const [closed, setClosed] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal<HistoryAction | null>(null)
+  const [steps, setSteps] = createSignal<readonly Step[]>([])
+  const [waking, setWaking] = createSignal(false)
+  const [taking, setTaking] = createSignal(false)
+  const [done, setDone] = createSignal<readonly string[]>([])
   tab = {
     id,
     url,
-    setUrl,
+    // The page that didn't load keeps the address it was asked for.
+    setUrl: ((next: string) => (isFault(next) ? url() : setUrl(next))) as Setter<string>,
     title,
     setTitle,
     loading,
@@ -457,12 +707,70 @@ export function openTab(id: string): OpenTab {
     setClosed,
     busy,
     setBusy,
-    waking: false,
+    steps,
+    setSteps,
+    stepReads: { asked: 0, read: 0 },
+    waking,
+    setWaking,
+    taking,
+    setTaking,
+    done,
+    setDone,
     navigating: 0,
   }
   openTabs.set(id, tab)
   return tab
 }
+
+// ── What agents do in it ────────────────────────────────────────────────────
+
+/** As many as the worker keeps. */
+const STEPS = 50
+/** Steps heard, by the count of {@link news} at the time: a read that began before does not know them. */
+const stepHeardAt = new WeakMap<Step, number>()
+
+/** One an event, a list or a holder told of: of two with one id the later change is so, whichever came first. */
+export function heardSteps(tab: OpenTab, steps: readonly Step[]): void {
+  news++
+  // Its own ones: what is stored of a tab changes in place.
+  const own = steps.map((s) => ({ ...s }))
+  for (const s of own) stepHeardAt.set(s, news)
+  tab.setSteps((old) => mergeSteps(old, own))
+}
+
+/** Reads them: what the worker no longer has goes (it began again), and what was heard meanwhile stays. */
+export async function readSteps(tab: OpenTab): Promise<void> {
+  const began = news
+  const nth = ++tab.stepReads.asked
+  const read = await browser.steps(tab.id)
+  if (nth < tab.stepReads.read) return
+  tab.stepReads.read = nth
+  tab.setSteps((old) =>
+    mergeSteps(
+      read,
+      old.filter((s) => (stepHeardAt.get(s) ?? 0) > began),
+    ),
+  )
+}
+
+export function mergeSteps(a: readonly Step[], b: readonly Step[]): readonly Step[] {
+  const byId = new Map<number, Step>()
+  for (const s of [...a, ...b]) {
+    const there = byId.get(s.id)
+    if (!there || s.rev > there.rev) byId.set(s.id, s)
+  }
+  return [...byId.values()].sort((x, y) => y.id - x.id).slice(0, STEPS)
+}
+
+/** The step to show of the agent that has the page: not one of another agent's, from before. */
+export function currentStep(tab: OpenTab): Step | null {
+  const holder = sessionOf(tab.id)?.holder
+  const newest = tab.steps()[0]
+  if (holder?.kind !== 'agent' || !newest) return null
+  return holder.step || newest.began >= (holder.since ?? 0) ? newest : null
+}
+
+// ── Going places ────────────────────────────────────────────────────────────
 
 /**
  * The page the app loads: the bar shows while the call is out. Every path
@@ -548,9 +856,13 @@ function navigated(tab: OpenTab, url: string): void {
 function updated(tab: OpenTab, p: SessionUpdated): void {
   if (typeof p.url === 'string' && p.url && tab.navigating === 0) tab.setUrl(p.url)
   if (typeof p.title === 'string') tab.setTitle(p.title)
+  // Awake, and its picture on the way: the last one goes even if that doesn't come.
+  if (p.active === true && tab.waking()) setTimeout(() => tab.setWaking(false), 3000)
   if (p.active === false) {
     // Asleep: it wakes as a desktop, and the live view makes it a phone again.
-    tab.waking = true
+    tab.setWaking(true)
+    tab.lastUsed = sessionOf(tab.id)?.last_used_ms
+    tab.anew = true
     watchMode(tab.id)
   }
   if (tab.settleTimer !== undefined) settle(tab)
@@ -592,7 +904,9 @@ function watchMode(id: string): void {
 export function framed(tab: OpenTab, width: number, modeChanged?: unknown): void {
   if (typeof modeChanged === 'boolean') {
     modeWatch.delete(tab.id)
-    if (modeChanged) reloadForMode(tab)
+    if (tab.sized) tab.sized()
+    else if (modeChanged) reloadForMode(tab)
+    else tab.anew = false
     return
   }
   if (!modeWatch.has(tab.id) || typeof width !== 'number') return
@@ -604,6 +918,19 @@ export function framed(tab: OpenTab, width: number, modeChanged?: unknown): void
   }
 }
 
+/**
+ * Whether an agent works in the page. To look at it from a phone takes nothing
+ * from the agent, and to load it again would: what it wrote there. Its next
+ * page is a phone's anyway. One that just woke has nothing to lose, unless an
+ * agent has it, or asked for something there: that agent may have gone on
+ * since, and nothing here says so in time.
+ */
+function agentsPage(tab: OpenTab): boolean {
+  const info = sessionOf(tab.id)
+  const holder = info?.holder?.kind
+  return holder === 'agent' || holder === 'asked' || (info?.conversation != null && !tab.anew)
+}
+
 function reloadForMode(tab: OpenTab): void {
   if (tab.closed()) return
   if (tab.navigating > 0) {
@@ -611,7 +938,10 @@ function reloadForMode(tab: OpenTab): void {
     return
   }
   // A blank page has nothing to reload: its next navigation carries the phone user agent.
-  if (isBlank(tab.url())) return
+  const stays = isBlank(tab.url()) || agentsPage(tab)
+  // It has its size: from now on there is something to lose, also once that agent is gone.
+  tab.anew = false
+  if (stays) return
   tab.setLoading(true)
   browser
     .history(tab.id, 'reload')
