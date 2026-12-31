@@ -116,6 +116,10 @@ CREATE TABLE given (
   session TEXT PRIMARY KEY, conversation TEXT NOT NULL, message TEXT NOT NULL, agent TEXT NOT NULL,
   at INTEGER NOT NULL) WITHOUT ROWID;
 ",
+    // Who may hear the person, outside this machine.
+    "
+CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -144,6 +148,7 @@ const PRIVATE: &[&str] = &[
     "reminded",
     "offers",
     "given",
+    "agreed",
 ];
 
 /// The data is of a version of the chat after this one.

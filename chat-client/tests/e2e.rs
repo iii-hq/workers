@@ -1734,7 +1734,9 @@ impl Asked {
         let (asked, name) = (self.0.clone(), id.to_owned());
         machine.iii.register_function(
             id,
-            RegisterFunction::new(move |input: Value| {
+            RegisterFunction::new(move |mut input: Value| {
+                // Which worker calls, by the engine's own account.
+                input.as_object_mut().unwrap().remove("_caller_worker_id");
                 let answer = answer(&input);
                 asked.lock().unwrap().push((name.clone(), input));
                 answer
@@ -1945,8 +1947,9 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
             ((wave * 12_000.0) as i16).to_le_bytes()
         })
         .collect();
-    let speak = async |id: &Value| {
-        for (seq, part) in tone.chunks(16_000).enumerate() {
+    let speak = async |id: &Value, parts: std::ops::Range<usize>| {
+        let all = tone.chunks(16_000).enumerate();
+        for (seq, part) in all.filter(|(seq, _)| parts.contains(seq)) {
             let audio =
                 json!({ "id": id, "seq": seq, "pcm16": base64.encode(part), "last": seq == 3 });
             ana.get("chat-client::voice::audio", audio.clone()).await;
@@ -1960,7 +1963,12 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
     let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
     assert_eq!(begun["words"], false, "{begun:#}");
     assert!(begun["why"].as_str().unwrap().contains("Voice worker"));
-    speak(&begun["id"]).await;
+    assert_eq!(begun["ask"], Value::Null);
+    speak(&begun["id"], 0..4).await;
+    // As words alone there is nothing, and the sound stays for a voice message.
+    let end = json!({ "id": begun["id"], "as": "words" });
+    let none = ana.ask("chat-client::voice::end", end).await;
+    assert_eq!(refused(none), "NO_WORDS");
     let end = json!({ "id": begun["id"], "as": "voice" });
     let voice = ana.get("chat-client::voice::end", end).await["voice"].take();
     assert_eq!(
@@ -1984,29 +1992,74 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
     let sound = base64.decode(sound["data"].as_str().unwrap()).unwrap();
     assert_eq!((&sound[..4], &sound[44..]), (&b"RIFF"[..], tone.as_slice()));
 
-    // Somebody listens: the words come while she speaks, and stand in the message.
+    // Somebody listens, outside her machine: as the voice worker does it, only with her yes.
     let worker = Asked::default();
     let told = Arc::new(Mutex::new(String::new()));
     let output = told.clone();
     worker.stand_in(&ana, "voice::dictation::start", move |input| {
         *output.lock().unwrap() = input["output_function_id"].as_str().unwrap().to_owned();
+        if input["agreed"] != json!(["elevenlabs"]) {
+            let refusal = json!({
+                "code": "not_agreed", "message": "ElevenLabs listens now, and you have not said yes to it yet.",
+                "for": "listening", "service": { "id": "elevenlabs", "name": "ElevenLabs" },
+                "ways_out": ["agree", "choose"],
+            });
+            return Err(Error::Remote {
+                code: "invocation_failed".into(),
+                message: refusal.to_string(),
+                stacktrace: None,
+            });
+        }
         Ok(json!({ "session_id": "d-1", "model": "small", "sample_rate": 16000, "live_words": true }))
     });
     worker.stand_in(&ana, "voice::dictation::push", |_| {
         Ok(json!({ "ok": true }))
     });
-    worker.stand_in(&ana, "voice::dictation::stop", |_| {
-        Ok(json!({ "session_id": "d-1", "text": "The money is in the blue folder.", "segments": 1, "duration_secs": 2.0 }))
+    let hears = Arc::new(Mutex::new(Some("The money is in the blue folder.")));
+    let text = hears.clone();
+    worker.stand_in(&ana, "voice::dictation::stop", move |_| {
+        let text = text.lock().unwrap().ok_or_else(|| Error::Remote {
+            code: "invocation_failed".into(),
+            message: "it broke".into(),
+            stacktrace: None,
+        })?;
+        Ok(json!({ "session_id": "d-1", "text": text, "segments": [], "duration_secs": 2.0,
+            "cleanup_problem": { "code": "not_agreed", "message": "These are your words as you said them." } }))
     });
-    until("voice is there", async || {
-        let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
-        let drop = json!({ "id": begun["id"], "as": "drop" });
+    let service = json!({ "service": "elevenlabs", "name": "ElevenLabs" });
+    let drop = async |id: &Value| {
+        let drop = json!({ "id": id, "as": "drop" });
         assert_eq!(ana.get("chat-client::voice::end", drop).await, json!({}));
-        begun["words"] == true
+    };
+    until("voice asks for a yes", async || {
+        let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+        drop(&begun["id"]).await;
+        begun["ask"] == service
     })
     .await;
     let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
-    speak(&begun["id"]).await;
+    assert_eq!(begun["words"], false);
+    assert!(begun["why"].as_str().unwrap().contains("ElevenLabs"));
+    speak(&begun["id"], 0..2).await;
+    let agree = |service: &str| json!({ "id": begun["id"], "service": service });
+    // Only she says it, and only to whom she was shown.
+    let turn = [("iii.session.id", "s_1")];
+    let own = ana.ask("chat-client::voice::agree", agree("elevenlabs"));
+    assert_eq!(refused(run_with_baggage(&turn, own).await), "PERSON_ONLY");
+    let other = ana.ask("chat-client::voice::agree", agree("sarvam")).await;
+    assert_eq!(refused(other), "INVALID");
+    let agreed = async || ana.get("chat-client::voice::agreed", json!({})).await["services"].take();
+    assert_eq!(agreed().await, json!([]));
+    assert!(worker.of("voice::dictation::push").is_empty());
+    // Pressed twice.
+    for _ in 0..2 {
+        let words = ana.get("chat-client::voice::agree", agree("elevenlabs"));
+        assert_eq!(words.await, json!({ "words": true, "why": "" }));
+    }
+    assert_eq!(agreed().await, json!([service]));
+
+    // The words come while she speaks, and stand in the message.
+    speak(&begun["id"], 2..4).await;
     let output = told.lock().unwrap().clone();
     let words = json!({ "session_id": "d-1", "seq": 1, "kind": "partial", "segment": 0, "text": "The money", "timestamp_ms": 0 });
     ana.get(&output, words).await;
@@ -2057,16 +2110,70 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
     let heard: Vec<u8> = pushed.iter().flat_map(part).collect();
     assert_eq!(heard, tone);
     let stops = worker.of("voice::dictation::stop");
-    assert_eq!(stops.last().unwrap()["cleanup"], false);
+    assert_eq!(
+        stops,
+        [json!({ "session_id": "d-1", "agreed": ["elevenlabs"], "cleanup": false })]
+    );
     let send = json!({ "conversation": "#finance", "text": "", "voice": voice });
     let spoken = ana.get("chat-client::message::send", send).await["message"].take();
     until("Bia reads what was said", async || {
         last(&bia, "#finance").await["voice"]["words"] == "The money is in the blue folder."
     })
     .await;
+    // A voice message that she does not send after all is nowhere any more. One that she sent stays.
+    let files = async || server.get("chat-server::status", json!({})).await["files"].take();
+    assert_eq!(files().await, 2);
+    drop(&begun["id"]).await;
+    assert_eq!(files().await, 2);
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    assert_eq!(
+        (&begun["words"], &begun["ask"]),
+        (&json!(true), &Value::Null)
+    );
+    speak(&begun["id"], 0..4).await;
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    ana.get("chat-client::voice::end", end).await;
+    assert_eq!(files().await, 3);
+    drop(&begun["id"]).await;
+    assert_eq!(files().await, 2);
+    // So is a file that is taken out of the field.
+    let add = json!({ "conversation": "#finance", "name": "a.txt", "data": base64.encode("abc") });
+    let file = ana.get("chat-client::file::add", add).await["file"]["id"].take();
+    assert_eq!(files().await, 3);
+    let take = json!({ "id": file });
+    for _ in 0..2 {
+        assert_eq!(
+            ana.get("chat-client::file::drop", take.clone()).await,
+            json!({})
+        );
+    }
+    assert_eq!(files().await, 2);
+    let sent = json!({ "id": voice["file"] });
+    assert_eq!(
+        refused(ana.ask("chat-client::file::drop", sent).await),
+        "FILE_IN_USE"
+    );
+
+    // Nothing was heard, or what listened broke: the sound can still be sent.
+    for (says, code) in [(Some(" "), "NO_WORDS"), (None, "NO_ANSWER")] {
+        *hears.lock().unwrap() = says;
+        let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+        speak(&begun["id"], 0..4).await;
+        let end = |what: &str| json!({ "id": begun["id"], "as": what });
+        let none = ana.ask("chat-client::voice::end", end("words")).await;
+        assert_eq!(refused(none), code);
+        let voice = ana.get("chat-client::voice::end", end("voice")).await["voice"].take();
+        assert_eq!(
+            (&voice["seconds"], &voice["words"]),
+            (&json!(2), &json!(""))
+        );
+        drop(&begun["id"]).await;
+    }
+    *hears.lock().unwrap() = Some("The money is in the blue folder.");
+
     // Only words, for the field.
-    let begun = ana.get("chat-client::voice::begin", begin).await;
-    speak(&begun["id"]).await;
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    speak(&begun["id"], 0..4).await;
     let end = json!({ "id": begun["id"], "as": "words" });
     let text = ana.get("chat-client::voice::end", end.clone()).await;
     assert_eq!(text, json!({ "text": "The money is in the blue folder." }));
@@ -2075,6 +2182,31 @@ async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() 
         text,
         "its answer was lost, and it is asked again"
     );
+    let stops = worker.of("voice::dictation::stop");
+    let as_set = json!({ "session_id": "d-1", "agreed": ["elevenlabs"] });
+    assert_eq!(stops.last(), Some(&as_set));
+
+    // She takes her yes back while she speaks: who listens hears no more, and is asked for again.
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    speak(&begun["id"], 0..2).await;
+    let forget = json!({ "service": "elevenlabs" });
+    assert_eq!(
+        ana.get("chat-client::voice::forget", forget).await,
+        json!({})
+    );
+    let heard = worker.of("voice::dictation::push").len();
+    speak(&begun["id"], 2..4).await;
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    let voice = ana.get("chat-client::voice::end", end).await["voice"].take();
+    assert_eq!(voice["seconds"], 2);
+    drop(&begun["id"]).await;
+    assert_eq!(worker.of("voice::dictation::push").len(), heard);
+    let stops = worker.of("voice::dictation::stop");
+    assert_eq!(stops.last().unwrap()["discard"], true);
+    assert_eq!(agreed().await, json!([]));
+    let begun = ana.get("chat-client::voice::begin", begin).await;
+    assert_eq!(begun["ask"], service);
+    drop(&begun["id"]).await;
     // The server has it sealed, and no log has it.
     assert_eq!(server.files_with("blue folder"), [""; 0]);
     let logs = ana.files_with("blue folder");

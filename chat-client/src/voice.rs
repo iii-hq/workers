@@ -2,18 +2,20 @@
 //! the `voice` worker hears in it.
 //!
 //! The sound stays in the memory of this machine until the person is done, and what was begun and left is thrown away.
-//! Who listens is what the person chose in the settings of `voice`; where nobody does, the message is its sound alone.
+//! Who listens is what the person chose in the settings of `voice`, and a service outside this machine only once they said
+//! yes to it here: `voice` holds the sound back from any other. Where nobody listens, the message is its sound alone.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use iii_chat_protocol::entry::MAX_TEXT;
+use iii_chat_protocol::entry::{MAX_TEXT, line};
 use iii_chat_protocol::parts::MAX_PEAKS;
 use iii_chat_protocol::{ChatError, Res};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
+use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +25,9 @@ use tokio::task::JoinHandle;
 use crate::chat::Chat;
 use crate::events::ChatEvent;
 use crate::link::ask;
-use crate::session::new_id;
+use crate::others;
+use crate::session::{Session, new_id};
+use crate::store::Store;
 
 /// The sound is 16 kHz, one channel, 16 bits.
 const RATE: usize = 16_000;
@@ -85,6 +89,8 @@ struct Recording {
     ended: Option<(As, Ended)>,
     /// On to `voice`, one part after the other and beside the calls of the page.
     listener: Option<Listener>,
+    /// Who would listen if the person said yes.
+    asked: Option<Service>,
 }
 
 type Listener = (UnboundedSender<Vec<u8>>, JoinHandle<()>);
@@ -202,8 +208,6 @@ fn as_words(text: &str) -> String {
 
 #[derive(Default)]
 struct One {
-    /// The dictation of `voice`, when somebody listens.
-    dictation: Option<String>,
     /// By itself: `voice` ends a dictation once its last words were taken here, and who ends it holds the rest.
     shown: Mutex<Shown>,
     /// It ended, and only its answer is kept.
@@ -214,6 +218,8 @@ struct One {
 /// What a page shows while somebody speaks.
 #[derive(Default)]
 struct Shown {
+    /// The dictation of `voice` that writes the words, while somebody listens.
+    dictation: Option<String>,
     words: Words,
     seconds: u32,
     /// Of the part that came last.
@@ -278,6 +284,15 @@ impl Recordings {
     }
 }
 
+/// Somebody outside this machine who writes down what is said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Service {
+    /// What `voice` calls it, such as `elevenlabs`.
+    pub service: String,
+    /// What it is called for a person.
+    pub name: String,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Begun {
     pub id: String,
@@ -285,6 +300,68 @@ pub struct Begun {
     pub words: bool,
     /// Why nobody does, when words were wanted. Else empty.
     pub why: String,
+    /// Who would, once the person says yes to it with `chat-client::voice::agree`. Until then it hears nothing.
+    pub ask: Option<Service>,
+}
+
+/// Whether somebody writes down what is said after the person said yes.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Heard {
+    pub words: bool,
+    /// Why nobody does. Else empty.
+    pub why: String,
+}
+
+impl Store {
+    /// Who may hear the person, the first one they said yes to first.
+    pub fn agreed(&self) -> Res<Vec<Service>> {
+        self.rows(
+            "SELECT service, name FROM agreed ORDER BY at, service",
+            [],
+            |r| {
+                Ok(Service {
+                    service: r.get(0)?,
+                    name: r.get(1)?,
+                })
+            },
+        )
+    }
+
+    pub fn agree(&self, to: &Service, at: i64) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO agreed (service, name, at) VALUES (?1, ?2, ?3)",
+            params![to.service, to.name, at],
+        )
+        .map(drop)
+    }
+
+    /// Takes a yes back. Answers whether there was one.
+    pub fn disagree(&self, service: &str) -> Res<bool> {
+        self.run("DELETE FROM agreed WHERE service = ?1", [service])
+            .map(|n| n > 0)
+    }
+}
+
+/// The ids of those that may hear the person, as `voice` takes them. It is always told, also of nobody: without the field
+/// it gives the sound to whoever was chosen.
+fn yeses(session: &Session) -> Res<Vec<String>> {
+    let agreed = session.core().store.agreed()?;
+    Ok(agreed.into_iter().map(|to| to.service).collect())
+}
+
+/// Whom the person has to say yes to, when that is why `voice` refused.
+fn needs_yes(error: &Error) -> Option<Service> {
+    let Error::Remote { message, .. } = error else {
+        return None;
+    };
+    let told = others::inside(message);
+    let text = |field: &str| told["service"][field].as_str().map(|text| line(text, 80));
+    let service = text("id").filter(|id| !id.is_empty() && told["code"] == "not_agreed")?;
+    let name = text("name").filter(|name| !name.is_empty());
+    Some(Service {
+        name: name.unwrap_or_else(|| service.clone()),
+        service,
+    })
 }
 
 /// A voice message to send: the `voice` of `chat-client::message::send`.
@@ -327,6 +404,11 @@ async fn stop(iii: &IIIClient, dictation: &str, how: Value) -> Result<Value, Err
     ask(iii, STOP, stop, STOP_MS).await
 }
 
+fn listener(iii: &Arc<IIIClient>, dictation: String) -> Listener {
+    let (send, parts) = unbounded_channel();
+    (send, tokio::spawn(listen(iii.clone(), dictation, parts)))
+}
+
 /// Gives a dictation what is said. After a part that it does not take it hears no more, and what it heard stays.
 async fn listen(
     iii: Arc<IIIClient>,
@@ -357,7 +439,8 @@ impl Chat {
     }
 
     pub async fn voice_begin(self: &Arc<Self>, conversation: &str, words: bool) -> Res<Begun> {
-        self.session()?.may_write(conversation)?;
+        let session = self.session()?;
+        session.may_write(conversation)?;
         self.throw_away().await;
         if self.recordings.open() >= AT_ONCE {
             return Err(ChatError::new(
@@ -365,38 +448,31 @@ impl Chat {
                 "Something else is being recorded on this machine.",
             ));
         }
-        let (mut dictation, mut why) = (None, String::new());
+        let (mut dictation, mut why, mut asked) = (None, String::new(), None);
         if words {
-            // The sound goes to whom the person chose there, with their yes to it.
-            let start = json!({ "output_function_id": HEARD, "sample_rate": RATE });
-            match self.other("Voice", START, start, START_MS).await {
-                Ok(answer) => dictation = answer["session_id"].as_str().map(str::to_owned),
-                Err(error) if error.code == "NOT_HERE" => {
-                    why = "The Voice worker is not running on this machine.".into();
-                }
-                Err(error) => why = error.message,
-            }
-            if dictation.is_none() && why.is_empty() {
-                why = "Voice did not begin.".into();
+            match self.dictate(&session).await {
+                Ok(begun) => dictation = Some(begun),
+                Err(not) => (why, asked) = not,
             }
         }
         let id = new_id();
-        let recording = Recording {
-            conversation: conversation.to_owned(),
-            listener: dictation.clone().map(|dictation| {
-                let (send, parts) = unbounded_channel();
-                let listener = listen(self.iii.clone(), dictation, parts);
-                (send, tokio::spawn(listener))
-            }),
-            ..Recording::default()
-        };
         let begun = Begun {
             id: id.clone(),
             words: dictation.is_some(),
             why,
+            ask: asked.clone(),
+        };
+        let recording = Recording {
+            conversation: conversation.to_owned(),
+            listener: dictation.clone().map(|it| listener(&self.iii, it)),
+            asked,
+            ..Recording::default()
         };
         let one = Arc::new(One {
-            dictation,
+            shown: Mutex::new(Shown {
+                dictation,
+                ..Shown::default()
+            }),
             recording: tokio::sync::Mutex::new(recording),
             ..One::default()
         });
@@ -416,6 +492,108 @@ impl Chat {
         Ok(begun)
     }
 
+    /// Asks `voice` to write down what is said. Else: why nobody does, and whom the person can say yes to.
+    async fn dictate(&self, session: &Session) -> Result<String, (String, Option<Service>)> {
+        let agreed = yeses(session).map_err(|error| (error.message, None))?;
+        let start = json!({ "output_function_id": HEARD, "sample_rate": RATE, "agreed": agreed });
+        let error = match ask(&self.iii, START, start, START_MS).await {
+            Ok(answer) => {
+                let id = answer["session_id"].as_str().map(str::to_owned);
+                let id = id.ok_or_else(|| ("Voice did not begin.".into(), None))?;
+                // A yes that was taken back while `voice` began.
+                if yeses(session).ok().as_ref() != Some(&agreed) {
+                    self.discard(&id).await;
+                    return Err(("Who may hear you changed. Begin again.".into(), None));
+                }
+                return Ok(id);
+            }
+            Err(error) => error,
+        };
+        let asked = needs_yes(&error);
+        let problem = others::problem("Voice", error);
+        let why = match problem.code.as_str() {
+            "NOT_HERE" => "The Voice worker is not running on this machine.".into(),
+            _ => problem.message,
+        };
+        Err((why, asked))
+    }
+
+    /// The person says yes to who was asked for, for this recording and those after it: all that was said until now is
+    /// written down, too.
+    pub async fn voice_agree(&self, id: &str, service: &str) -> Res<Heard> {
+        let session = self.session()?;
+        let one = self.recordings.of(id)?;
+        let asked = one.recording.lock().await.asked.clone();
+        let asked = asked.filter(|asked| asked.service == service);
+        // Only to a name that they saw.
+        let asked =
+            asked.ok_or_else(|| ChatError::invalid("This recording did not ask for it."))?;
+        session.core().store.agree(&asked, session.now())?;
+        let heard = |why: &str| Heard {
+            words: why.is_empty(),
+            why: why.into(),
+        };
+        if one.shown().dictation.is_some() {
+            return Ok(heard(""));
+        }
+        let dictation = match self.dictate(&session).await {
+            Ok(dictation) => dictation,
+            Err((why, _)) => return Ok(heard(&why)),
+        };
+        // Meanwhile it may have ended, or have been answered twice.
+        let mut recording = one.recording.lock().await;
+        let before = one.shown().dictation.clone();
+        if recording.text.is_some() || before.is_some() {
+            drop(recording);
+            self.discard(&dictation).await;
+            return Ok(heard(match before {
+                Some(_) => "",
+                None => "This recording is over.",
+            }));
+        }
+        let (send, listener) = listener(&self.iii, dictation.clone());
+        let _ = send.send(recording.sound.clone());
+        recording.listener = Some((send, listener));
+        let mut shown = one.shown();
+        shown.words = Words::default();
+        shown.dictation = Some(dictation);
+        Ok(heard(""))
+    }
+
+    /// Takes a yes back. Whoever listens now hears no more.
+    pub async fn voice_forget(&self, service: &str) -> Res<()> {
+        if !self.session()?.core().store.disagree(service)? {
+            return Ok(());
+        }
+        let all: Vec<Shared> = {
+            let all = self.recordings.all();
+            all.values().map(|(_, one)| one.clone()).collect()
+        };
+        for one in all {
+            let mut recording = one.recording.lock().await;
+            self.hush(&one, &mut recording).await;
+        }
+        Ok(())
+    }
+
+    /// Whoever listens hears no more, also not what waits to go to them.
+    async fn hush(&self, one: &One, recording: &mut Recording) {
+        if let Some((_, listener)) = recording.listener.take() {
+            listener.abort();
+        }
+        let dictation = one.shown().dictation.take();
+        if let Some(dictation) = dictation {
+            self.discard(&dictation).await;
+        }
+    }
+
+    async fn discard(&self, dictation: &str) {
+        let discard = json!({ "discard": true, "cleanup": false });
+        if let Err(error) = stop(&self.iii, dictation, discard).await {
+            tracing::debug!(code = error.code(), "a dictation ends by itself");
+        }
+    }
+
     /// Throws away what was begun and left.
     async fn throw_away(&self) {
         for one in self.recordings.left() {
@@ -424,17 +602,9 @@ impl Chat {
     }
 
     async fn forget(&self, one: &Shared) {
-        let over = {
-            let mut recording = one.recording.lock().await;
-            recording.listener = None;
-            recording.text.replace(String::new()).is_some()
-        };
-        if let Some(dictation) = one.dictation.as_ref().filter(|_| !over) {
-            let discard = json!({ "discard": true, "cleanup": false });
-            if let Err(error) = stop(&self.iii, dictation, discard).await {
-                tracing::debug!(code = error.code(), "a dictation ends by itself");
-            }
-        }
+        let mut recording = one.recording.lock().await;
+        recording.text = Some(String::new());
+        self.hush(one, &mut recording).await;
     }
 
     pub async fn voice_audio(&self, id: &str, seq: u64, part: Vec<u8>) -> Res<()> {
@@ -469,7 +639,7 @@ impl Chat {
             all.map(|(id, (_, one))| (id.clone(), one.clone()))
                 .collect()
         };
-        let of = |(_, one): &(String, Shared)| one.dictation.as_deref() == Some(of);
+        let of = |(_, one): &(String, Shared)| one.shown().dictation.as_deref() == Some(of);
         for (id, one) in all.into_iter().filter(of) {
             one.shown().words.hear(event);
             self.emit(one.event(&id)).await;
@@ -482,6 +652,14 @@ impl Chat {
         if what == As::Drop {
             if let Some(one) = self.recordings.remove(id) {
                 self.forget(&one).await;
+                let ended = one.recording.lock().await.ended.take();
+                // Its sound is a file already.
+                if let Some(voice) = ended.and_then(|(_, ended)| ended.voice) {
+                    let session = self.session()?;
+                    if let Err(error) = session.drop_file(&voice.file).await {
+                        tracing::debug!(%error, "it was sent, or goes later");
+                    }
+                }
             }
             return Ok(Ended::default());
         }
@@ -497,12 +675,21 @@ impl Chat {
         if recording.sound.is_empty() {
             return Err(ChatError::invalid("Nothing was recorded."));
         }
-        if recording.text.is_none() {
-            let listener = recording.listener.take();
-            let text = self.last_words(&one, listener, what).await?;
-            recording.text = Some(text);
+        let words = match recording.text.take() {
+            Some(words) => words,
+            None => {
+                let listener = recording.listener.take();
+                self.last_words(&one, listener, what).await?
+            }
+        };
+        // The sound is still there, for a voice message.
+        if what == As::Words && words.is_empty() {
+            return Err(ChatError::new(
+                "NO_WORDS",
+                "No words were heard. Send it as a voice message, or say it again.",
+            ));
         }
-        let words = recording.text.clone().unwrap_or_default();
+        recording.text = Some(words.clone());
         let ended = match what {
             As::Words => Ended {
                 text: Some(words),
@@ -538,20 +725,28 @@ impl Chat {
 
     /// What was said, once all of it was heard. When the last answer does not come, what came until then stays.
     async fn last_words(&self, one: &One, listener: Option<Listener>, what: As) -> Res<String> {
-        let Some(dictation) = &one.dictation else {
-            return Ok(String::new());
+        let dictation = one.shown().dictation.clone();
+        let Some(dictation) = dictation else {
+            // What was heard until nobody listened any more.
+            return Ok(as_words(&one.shown().words.text()));
         };
         if let Some((send, listener)) = listener {
             drop(send);
             let _ = tokio::time::timeout(Duration::from_millis(STOP_MS), listener).await;
         }
-        // Words for the field are tidied as the person set it in Voice. What stands beside a sound is what was said.
-        let how = match what {
-            As::Voice => json!({ "cleanup": false }),
-            _ => json!({}),
+        // Words for the field are tidied as the person set it in Voice, by whom they said yes to: else they stay as they
+        // were said. What stands beside a sound is what was said.
+        let agreed = self.session().and_then(|session| yeses(&session));
+        let mut how = json!({ "agreed": agreed.unwrap_or_default() });
+        if what == As::Voice {
+            how["cleanup"] = json!(false);
+        }
+        let answer = stop(&self.iii, &dictation, how).await;
+        let heard = {
+            let mut shown = one.shown();
+            shown.dictation = None;
+            as_words(&shown.words.text())
         };
-        let answer = stop(&self.iii, dictation, how).await;
-        let heard = as_words(&one.shown().words.text());
         match answer {
             Ok(answer) => {
                 let text = as_words(answer["text"].as_str().unwrap_or_default());
@@ -663,6 +858,31 @@ mod tests {
         assert_eq!(words.text(), "We are on time. See you.");
         assert_eq!(as_words(" a\r\nb\u{202e}\u{7} "), "a\nb");
         assert_eq!(as_words(&"x".repeat(20_000)).len(), MOST_WORDS);
+    }
+
+    #[test]
+    fn whom_the_person_has_to_say_yes_to_is_read_from_the_refusal() {
+        let refusal = |told: Value| Error::Remote {
+            code: "invocation_failed".into(),
+            message: told.to_string(),
+            stacktrace: None,
+        };
+        let told = json!({ "code": "not_agreed", "message": "ElevenLabs listens now.", "for": "listening",
+            "service": { "id": "elevenlabs", "name": "ElevenLabs" }, "ways_out": ["agree", "choose"] });
+        let asked = needs_yes(&refusal(told.clone())).unwrap();
+        assert_eq!(
+            (asked.service.as_str(), asked.name.as_str()),
+            ("elevenlabs", "ElevenLabs")
+        );
+        let mut nameless = told.clone();
+        nameless["service"] = json!({ "id": "address:10.0.0.7" });
+        let asked = needs_yes(&refusal(nameless)).unwrap();
+        assert_eq!(asked.name, "address:10.0.0.7");
+        // A key that is missing is no question of a yes.
+        let mut other = told;
+        other["code"] = json!("key_missing");
+        assert_eq!(needs_yes(&refusal(other)), None);
+        assert_eq!(needs_yes(&refusal(json!("not_agreed"))), None);
     }
 
     #[test]

@@ -60,8 +60,13 @@ fn listed(answer: &Value) -> impl Iterator<Item = String> + '_ {
     rows.filter_map(|row| row["function_id"].as_str().map(str::to_owned))
 }
 
-/// What another worker said went wrong. Some write a JSON object with a `code` and a `message` as their message.
-fn problem(worker: &str, error: Error) -> ChatError {
+/// Some workers write a JSON object with a `code` and a `message` as the message of an error.
+pub(crate) fn inside(message: &str) -> Value {
+    serde_json::from_str(message).unwrap_or(Value::Null)
+}
+
+/// What another worker said went wrong.
+pub(crate) fn problem(worker: &str, error: Error) -> ChatError {
     let Error::Remote { code, message, .. } = error else {
         return ChatError::new("NO_ANSWER", format!("{worker} did not answer."));
     };
@@ -75,7 +80,7 @@ fn problem(worker: &str, error: Error) -> ChatError {
     if is("timeout") || is("invocation_stopped") {
         return ChatError::new("NO_ANSWER", format!("{worker} did not answer in time."));
     }
-    let inside: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+    let inside = inside(&message);
     let text = |field: &str| inside[field].as_str().map(str::to_owned);
     let said = text("message").or_else(|| text("error")).unwrap_or(message);
     ChatError::new(
