@@ -7,6 +7,7 @@ import {
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
 import { chatMentionViews } from '@/lib/mentions/live-views'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MetaUpdatedEvent,
   SessionMeta,
@@ -47,9 +48,9 @@ import {
   mergeSessionListSnapshot,
   metadataFor,
   metadataForWrite,
+  metasInTree,
   missingGenerationForDirectoryRefresh,
   nextRevalidationBatch,
-  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,
@@ -1366,25 +1367,6 @@ describe('mergeSessionListSnapshot', () => {
       'draft',
       'created-live',
       'listed',
-    ])
-  })
-
-  it('keeps rows older than the page behind it, newer ones in front', () => {
-    const next = mergeSessionListSnapshot(
-      [
-        conversation({ id: 'created-live', updatedAt: 90 }),
-        conversation({ id: 'read-before', updatedAt: 5 }),
-      ],
-      [
-        sessionMeta({ session_id: 'newest', updated_at: 80 }),
-        sessionMeta({ session_id: 'last-listed', updated_at: 40 }),
-      ],
-    )
-    expect(next.map((item) => item.id)).toEqual([
-      'created-live',
-      'newest',
-      'last-listed',
-      'read-before',
     ])
   })
 })
@@ -2855,8 +2837,8 @@ describe('blankDraft', () => {
 
   it('hands back one that only says its message was not sent', () => {
     const told = conversation({
-      ...older,
       id: 'told',
+      draft: true,
       messages: [
         { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
       ] as Conversation['messages'],
@@ -3377,6 +3359,54 @@ describe('what a client knows of archived conversations (chat-archive review E-H
     // Nothing read: the link seen stands.
     rememberParentLink(k, 'side', undefined)
     expect(inArchivedTree(k, 'side')).toBe(true)
+  })
+
+  // PR review (CodeRabbit 4924475664): a grandchild whose parent the page
+  // left out is still in its tree, by root_session_id or by a known link.
+  it('picks a tree out of a partial page with the links already known', () => {
+    const page = [
+      sessionMeta({
+        session_id: 'by-root-id',
+        metadata: { parent_session_id: 'gone-sub', root_session_id: 'root' },
+      }),
+      sessionMeta({
+        session_id: 'by-known-link',
+        metadata: { side_chat_of: 'held-sub' },
+      }),
+      sessionMeta({
+        session_id: 'elsewhere',
+        metadata: { parent_session_id: 'other' },
+      }),
+    ]
+    expect(metasInTree(page, 'root').map((m) => m.session_id)).toEqual([
+      'by-root-id',
+    ])
+    expect(
+      metasInTree(page, 'root', new Map([['held-sub', 'root']])).map(
+        (m) => m.session_id,
+      ),
+    ).toEqual(['by-root-id', 'by-known-link'])
+  })
+
+  it('picks a tree out of a list: the root, its sub-agents and side chats', () => {
+    const metas = [
+      sessionMeta({ session_id: 'root' }),
+      sessionMeta({
+        session_id: 'sub',
+        metadata: { parent_session_id: 'root' },
+      }),
+      sessionMeta({ session_id: 'side', metadata: { side_chat_of: 'sub' } }),
+      sessionMeta({ session_id: 'other' }),
+      sessionMeta({
+        session_id: 'loop',
+        metadata: { parent_session_id: 'loop' },
+      }),
+    ]
+    expect(metasInTree(metas, 'root').map((m) => m.session_id)).toEqual([
+      'root',
+      'sub',
+      'side',
+    ])
   })
 
   it('reads up the chain to an archived root, and stops at a listed parent', async () => {

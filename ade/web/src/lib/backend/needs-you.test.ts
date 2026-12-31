@@ -13,6 +13,7 @@ describe('listNeedsYou', () => {
         { session_id: 'letter', kind: 'message' },
         { session_id: 'asked', kind: 'question' },
         { session_id: 'shell', kind: 'terminal' },
+        { session_id: 'mac', kind: 'action', summary: 'Wake the Mac' },
         // Stays until a retry, however far the chat has gone on.
         { session_id: 'relay', kind: 'relay_failed' },
         { session_id: 'newer', kind: 'something-new' },
@@ -30,6 +31,7 @@ describe('listNeedsYou', () => {
       letter: 'approval',
       asked: 'input',
       shell: 'input',
+      mac: 'action',
     })
   })
 
@@ -74,28 +76,37 @@ describe('listNeedsYou', () => {
 
   it('marks the root chat for a sub-agent’s held call, not for its card', async () => {
     const items = [
+      { session_id: 'sub-0', root_session_id: 'root-0', kind: 'action' },
       { session_id: 'sub-1', root_session_id: 'root-1', kind: 'approval' },
       { session_id: 'sub-2', root_session_id: 'root-2', kind: 'question' },
     ]
     const call = async () => ({ items })
     const needs = await listNeedsYou({ call } as unknown as ListClient)
     expect(Object.fromEntries(needs)).toEqual({
+      'sub-0': 'action',
+      'root-0': 'action',
       'sub-1': 'approval',
       'root-1': 'approval',
       'sub-2': 'input',
     })
   })
 
-  it('puts an approval before a question, in either order', async () => {
+  it('puts an approval before a question, and a question before what the person can do', async () => {
     const items = [
       { session_id: 'a', kind: 'question' },
       { session_id: 'a', kind: 'approval' },
       { session_id: 'b', kind: 'approval' },
       { session_id: 'b', kind: 'question' },
+      { session_id: 'c', kind: 'question', harness: 'iii' },
+      { session_id: 'c-1', root_session_id: 'c', kind: 'action' },
     ]
     const call = async () => ({ items })
     const needs = await listNeedsYou({ call } as unknown as ListClient)
-    expect([...needs.values()]).toEqual(['approval', 'approval'])
+    expect(Object.fromEntries(needs)).toMatchObject({
+      a: 'approval',
+      b: 'approval',
+      c: 'question',
+    })
   })
 })
 

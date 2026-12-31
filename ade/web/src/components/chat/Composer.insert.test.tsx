@@ -134,24 +134,6 @@ it('a waiting answer goes out as it was given', async () => {
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
 })
 
-it('leaves files for its chat to a composer somebody sees', async () => {
-  const tab = document.body.firstElementChild as HTMLElement
-  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
-  tab.setAttribute('inert', '')
-  await render({ sessionId: 'chat-1', externalInput: true })
-  expect(drop('behind.txt')).toBe(false)
-  await act(later)
-  expect(onAttachmentsChange).not.toHaveBeenCalled()
-  expect(claimHeldFiles('chat-1')).toHaveLength(1)
-  tab.removeAttribute('inert')
-  await act(async () => {
-    expect(drop('seen.txt')).toBe(true)
-    await later()
-  })
-  expect(editor()).toContain('seen.txt')
-  expect(editor()).not.toContain('behind.txt')
-})
-
 it.each([
   ['text', 'a trace', () => insertIntoComposer('a trace', { focus: false })],
   [
@@ -185,6 +167,7 @@ it.each([
     ).toBe(false)
   },
 )
+
 it('tells two files of one name apart, and takes the name they are kept under', async () => {
   await render()
   const shot = () => new File(['x'], 'image.png', { type: 'image/png' })
@@ -203,4 +186,22 @@ it('tells two files of one name apart, and takes the name they are kept under', 
   const synced = { ...chips[1], attachmentId: 'a_2', name: 'image-3.png' }
   await render({ syncedAttachments: [chips[0], synced] })
   expect(editor()).toMatch(/image\.png.*image-3\.png/)
+})
+
+it('leaves files for its chat to a composer somebody sees', async () => {
+  const tab = document.body.firstElementChild as HTMLElement
+  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
+  tab.setAttribute('inert', '')
+  await render({ sessionId: 'chat-1', externalInput: true })
+  expect(drop('behind.txt')).toBe(false)
+  await act(later)
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(claimHeldFiles('chat-1')).toHaveLength(1)
+  tab.removeAttribute('inert')
+  await act(async () => {
+    expect(drop('seen.txt')).toBe(true)
+    await later()
+  })
+  expect(editor()).toContain('seen.txt')
+  expect(editor()).not.toContain('behind.txt')
 })

@@ -93,7 +93,7 @@ it('knows somebody new from somebody who has used iii', async () => {
   // The first steps.
   expect(facts()).toBeUndefined()
   // Two hundred newer runs of automations fill the page of the list.
-  store([fresh], { olderConversations: { hasMore: true } })
+  store([fresh], { conversationsHasMore: true })
   await draw(panel())
   expect(facts()).toMatchObject({ needs: [] })
   store([fresh, chat('old')])

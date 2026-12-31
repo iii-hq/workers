@@ -142,13 +142,15 @@ export const isNameOnly = (attachment: Attachment): boolean =>
 
 /**
  * The attachments with their bytes, for a send that comes before they were
- * read back. The names of those that have none are in `lost`.
+ * read back. The names of those that have none are in `lost`; `unread` when
+ * that is only because the store could not be read.
  */
 export async function withBytes(
   chat: string,
   attachments: Attachment[],
-): Promise<{ attachments: Attachment[]; lost: string[] }> {
-  if (!attachments.some(isNameOnly)) return { attachments, lost: [] }
+): Promise<{ attachments: Attachment[]; lost: string[]; unread: boolean }> {
+  if (!attachments.some(isNameOnly))
+    return { attachments, lost: [], unread: false }
   const found = await loadUnsentFiles(chat)
   const filled = attachments.map((a) =>
     isNameOnly(a) ? { ...a, ...found?.get(a.id) } : a,
@@ -156,6 +158,7 @@ export async function withBytes(
   return {
     attachments: filled,
     lost: filled.filter(isNameOnly).map((a) => a.name),
+    unread: found === null,
   }
 }
 

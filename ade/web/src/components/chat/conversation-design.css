@@ -955,9 +955,11 @@
    own, 20px less than the composer's 760 at most; with every control there
    the name keeps some 70px at each of them. Order: the judge and memory
    (from the start: unfolded they leave the name nothing at 760), the
-   permissions and the ACP agent's mode, the agent, then the effort. The
-   judge worker's own rule folds its picker at 36rem, too late for a row that
-   holds the harness as well. */
+   ACP agent's mode, the agent, then the effort. The judge worker's own rule
+   folds its picker at 36rem, too late for a row that holds the harness as
+   well. The permission mode gives its chevron, its shield and Auto's gear (the
+   allowlist stays in Settings), never its word: Manual, Auto or Full decides
+   whether the agent asks, so it reads at a glance at any width. */
 @container (max-width: 48rem) {
   .composer-fold[data-fold="controls"]
     :is(
@@ -973,7 +975,11 @@
 
 @container (max-width: 44rem) {
   .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    :is(
+      [data-slot="select-leading"],
+      [data-slot="select-chevron"],
+      .composer-fold-extra
+    ) {
     display: none;
   }
 

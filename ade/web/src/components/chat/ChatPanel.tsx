@@ -192,7 +192,9 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
-    olderConversations,
+    conversationsHasMore,
+    loadMoreConversations,
+    singleConversations,
     missingConversationIds,
     restoreDraft,
     shellAvailable,
@@ -866,7 +868,7 @@ export function ChatPanel({
   if (!listRead && !conversationsLoading && !conversationsError) {
     setListRead(true)
   }
-  const hasMoreChats = olderConversations?.hasMore === true
+  const hasMoreChats = conversationsHasMore
   const newChatFacts = useMemo(() => {
     // Until the list was read once nobody is taken for somebody new.
     if (!newChat || !listRead) return null
@@ -1009,7 +1011,6 @@ export function ChatPanel({
             <ConversationSidebar
               conversations={listedConversations}
               modelOptions={modelOptions}
-              older={olderConversations}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               activeId={displayedId ?? null}
@@ -1033,6 +1034,10 @@ export function ChatPanel({
                 // here would not.
                 if (!attachToChat(id, files)) handleSelect(id)
               }}
+              onLoadMore={
+                conversationsHasMore ? loadMoreConversations : undefined
+              }
+              single={singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
               onDiscardDraft={handleDiscardDraft}

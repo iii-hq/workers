@@ -73,9 +73,13 @@ export function SidebarStatusSlot({
   children: ReactNode
 }) {
   const { controls, controlsHeld = false, touch = false } = row
-  // On one line it would stand where a careless click lands: the menu has it.
+  // On one line, and beside buttons of a finger's size, it would stand where a
+  // tap that opens the chat lands: the menu has it there.
   const discard =
-    row.variant === 'card' && row.unsentDraft && row.onDiscardDraft ? (
+    row.variant === 'card' &&
+    !touch &&
+    row.unsentDraft &&
+    row.onDiscardDraft ? (
       <RowButton
         name={`discard the draft of ${row.thread.title}`}
         label="Discard draft"

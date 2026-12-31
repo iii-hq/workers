@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Download,
   FolderPlus,
+  Loader2,
   Search,
   Sidebar,
   SquarePen,
@@ -31,7 +32,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import type { OlderConversations } from '@/hooks/use-older-conversations'
+import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { recentFolderPaths } from '@/lib/backend/folders'
@@ -44,12 +45,10 @@ import {
   ARCHIVED_GROUP_KEY,
   type ConversationGrouping,
   capProjectRoots,
-  countConversations,
   groupConversationRoots,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
   PINNED_GROUP_KEY,
-  PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
 import { listItemSlotPx } from '@/lib/conversation-list-heights'
 import {
@@ -95,10 +94,11 @@ import {
   ListedConversationRow,
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
-import { OlderChats } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
+import { UnreadPinned } from './UnreadPinned'
+import { useHeldOrder, useIsPicking } from './use-steady-order'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
@@ -108,8 +108,6 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
-  /** The chats past the end of `conversations`, read as the list is scrolled. */
-  older?: OlderConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -137,6 +135,10 @@ interface ConversationSidebarProps {
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
+  /** Add the next page of older chats; absent once every chat is listed. */
+  onLoadMore?: () => Promise<void>
+  /** Reads the pinned chats that older pages would bring. */
+  single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
   /** Discard what a chat holds unsent; one that was never sent goes with it. */
@@ -175,6 +177,9 @@ const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
 const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
 const LIST_VIEW_KEY = 'iii-chat-list-view'
+const rootKey = ({ conversation }: ConvNode) => conversation.id
+const groupKey = ({ key }: { key: string }) => key
+const always = () => true
 /** The drag payload of a pinned chat being rearranged. */
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
@@ -271,7 +276,6 @@ function loadListView(): ConversationListView {
 
 export function ConversationSidebar({
   conversations,
-  older,
   activeId,
   narrow = false,
   toggleGutter,
@@ -282,6 +286,8 @@ export function ConversationSidebar({
   onImport,
   onCreateInProject,
   onSelect,
+  onLoadMore,
+  single,
   onRename,
   onRemove,
   onDiscardDraft,
@@ -616,20 +622,34 @@ export function ConversationSidebar({
   )
   /* Pinned chats show however old they are, so the ones past the end of the
      list are read by themselves. */
+  const hasOlder = onLoadMore !== undefined
   useEffect(() => {
-    if (older?.hasMore)
-      older.read([...savedPinned].filter((id) => !byId.has(id)))
-  }, [older, savedPinned, byId])
+    if (hasOlder)
+      single?.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [hasOlder, single, savedPinned, byId])
+  const unreadPinned = (single?.unread ?? []).filter(
+    (id) => savedPinned.has(id) && !byId.has(id),
+  ).length
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
 
   /* Finding a chat by name is the palette's job (the Search row opens it);
  the list itself always shows the whole tree. */
-  const roots = useMemo<ConvNode[]>(
+  const sortedRoots = useMemo<ConvNode[]>(
     () => sortConversationRoots(buildConversationTree(visible), view.sort),
     [visible, view.sort],
   )
+  /* While somebody is about to pick a row, neither the chats nor the sections
+ move: sorted by activity, the row would go from under the pointer. */
+  const { picking, pickProps } = useIsPicking()
+  const roots = useHeldOrder(sortedRoots, {
+    held: picking,
+    by: useMemo(() => [view.sort], [view.sort]),
+    keyOf: rootKey,
+    // The open chat that is new is one the person just made.
+    placed: useCallback((id: string) => id === activeId, [activeId]),
+  })
 
   /* What the Archived header counts: its chats and its projects. */
   const archivedCount = useMemo(() => {
@@ -652,7 +672,7 @@ export function ConversationSidebar({
  falls into is only ever read beside its own relative timestamp, which the
  row computes the same way, and both refresh on the next conversation
  update. */
-  const sections = useMemo(
+  const sortedGroups = useMemo(
     () =>
       groupConversationRoots(
         roots,
@@ -661,7 +681,24 @@ export function ConversationSidebar({
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
-      )
+      ),
+    [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement],
+  )
+  const { groupOrder, archivedGroups: filedGroups } = shownArrangement
+  const groups = useHeldOrder(sortedGroups, {
+    held: picking,
+    // Not all of the arrangement: filing one chat away is no wish for another
+    // order of the projects.
+    by: useMemo(
+      () => [grouping, groupOrder, filedGroups],
+      [grouping, groupOrder, filedGroups],
+    ),
+    keyOf: groupKey,
+    placed: always,
+  })
+  const sections = useMemo(
+    () =>
+      groups
         // An archived project shows only inside an opened Archived section.
         .filter(
           (group) =>
@@ -685,9 +722,7 @@ export function ConversationSidebar({
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.chatProject
-                  ? group.roots.length
-                  : countConversations(group.roots),
+                : group.roots.length,
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? []
@@ -700,18 +735,13 @@ export function ConversationSidebar({
           }
         }),
     [
-      roots,
-      grouping,
-      projectsMode,
-      chatProjects,
+      groups,
       projectsExpanded,
       isFolded,
-      shownArrangement,
       archivedCount,
       collapsedNodes,
       inactiveShown,
       activeId,
-      pinned,
     ],
   )
   /* The flat list has one section and no header to collapse it by — unless
@@ -835,7 +865,9 @@ export function ConversationSidebar({
           ...(group.chatProject &&
           !folded &&
           !group.archived &&
-          (hidden > 0 || (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
+          (hidden > 0 ||
+            (expanded &&
+              capProjectRoots(group.roots, false, activeId).hidden > 0))
             ? [
                 {
                   kind: 'more' as const,
@@ -856,6 +888,7 @@ export function ConversationSidebar({
       headers,
       isFolded,
       projectsExpanded,
+      activeId,
       rowContext,
       rowViewOf,
       runningSubagents,
@@ -1252,11 +1285,7 @@ export function ConversationSidebar({
         </div>
       ) : item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
-          <span className={uiClasses.treeItemLabel}>
-            {older?.hasMore
-              ? 'No recent conversations'
-              : 'No conversations yet'}
-          </span>
+          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
         </div>
       ) : item.kind === 'more' ? (
         <Pressable
@@ -1382,9 +1411,17 @@ export function ConversationSidebar({
       <div role="status" className="sr-only">
         {moveAnnouncement}
       </div>
+      {single ? (
+        <UnreadPinned
+          count={unreadPinned}
+          reading={single.readingUnread}
+          onRetry={single.readUnread}
+        />
+      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
+        {...pickProps}
         // Taken on the way in too: the rows part under a pointer that rests, and
         // a release right then would be refused.
         onDragEnter={onListDragOver}
@@ -1417,26 +1454,22 @@ export function ConversationSidebar({
           </div>
         ) : null}
         {sections.length === 0 &&
-        (started.length > 0 || unsent.length === 0 || older?.hasMore) ? (
+        (started.length > 0 || unsent.length === 0) ? (
           <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
-              older?.hasMore ? (
-                'No recent chats.'
-              ) : (
-                <>
-                  No chats yet.
-                  {onCreate ? (
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      className="-ml-2.5"
-                      onClick={onCreate}
-                    >
-                      Start a chat
-                    </Button>
-                  ) : null}
-                </>
-              )
+              <>
+                No chats yet.
+                {onCreate ? (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={onCreate}
+                  >
+                    Start a chat
+                  </Button>
+                ) : null}
+              </>
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
@@ -1454,21 +1487,55 @@ export function ConversationSidebar({
             )}
           </div>
         ) : null}
-        {older ? (
-          <OlderChats
-            older={older}
-            // Less the pinned ones: they come by themselves, to the top.
-            shown={
-              roots.filter((n) => !savedPinned.has(n.conversation.id)).length
-            }
-            scrollRef={listRef}
-          />
-        ) : null}
+        {/* Below the empty state too: the chats a filter keeps may all be
+            older than the listed ones. */}
+        {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
       <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
+    </div>
+  )
+}
+
+/** The end of the list while older chats are left: adds the next page. */
+function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const load = async () => {
+    setState('loading')
+    try {
+      await onLoadMore()
+      setState('idle')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <div className="pt-1 pb-2">
+      {state === 'failed' ? (
+        <p
+          role="alert"
+          className="px-2.5 py-1 text-center font-inter text-sm text-ink-faint"
+        >
+          Unable to load more chats. Try again.
+        </p>
+      ) : null}
+      <Button
+        variant="quiet"
+        className="w-full"
+        disabled={state === 'loading'}
+        focusableWhenDisabled
+        onClick={() => void load()}
+      >
+        {state === 'loading' ? (
+          <Loader2
+            className="animate-spin motion-reduce:animate-none"
+            aria-hidden
+          />
+        ) : null}
+        Load more
+      </Button>
     </div>
   )
 }

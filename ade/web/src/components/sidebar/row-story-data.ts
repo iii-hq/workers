@@ -64,6 +64,13 @@ export const EVERY_STATUS: readonly {
     }),
   },
   {
+    conversation: storyChat('action', 'Fix the sign-in on the phone', {
+      status: 'done',
+      waitingOn: { observers: 1, labels: ['the phone answers'] },
+      needsYou: 'action',
+    }),
+  },
+  {
     conversation: storyChat('input', 'Pick a date format', {
       status: 'done',
       statusReason: 'awaiting answer',

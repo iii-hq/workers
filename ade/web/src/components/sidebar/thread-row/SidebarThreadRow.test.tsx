@@ -132,8 +132,24 @@ describe('a status and a title', () => {
     expect(icon('usage_limit')).not.toBe(icon(null))
   })
 
-  it('leaves the title of a one-line row the room, with the sign alone', () => {
+  it('tells a question from an approval by its colour too', () => {
+    const colour = (thread: Partial<SidebarThreadSummary>) => {
+      draw({ thread: sample(thread) })
+      return host
+        .querySelector('[data-status]')
+        ?.className.match(/text-(?:person|warn-strong)/)?.[0]
+    }
+    expect(colour({ hasPendingUserInput: true })).toBe('text-person')
+    expect(colour({ hasPendingApprovals: true })).toBe('text-warn-strong')
+  })
+
+  it('says it on one line too, but for a sub-agent’s, which has the sign alone', () => {
     draw({ variant: 'folder', thread: failed })
+    expect(host.querySelector('[data-status="failed"]')?.textContent).toBe(
+      'Failed',
+    )
+    expect(host.querySelector('[data-status] .sr-only')).toBeNull()
+    draw({ variant: 'folder', signOnly: true, thread: failed })
     const status = host.querySelector('[data-status="failed"]')
     expect(status?.querySelector('.sr-only')?.textContent).toBe('Failed')
     expect(status?.childNodes).toHaveLength(2)
@@ -143,6 +159,19 @@ describe('a status and a title', () => {
 })
 
 describe('a title that may wrap', () => {
+  it('has one weight, so opening the chat never needs another line', () => {
+    const weight = (props: Partial<SidebarThreadRowProps>) => {
+      draw(props)
+      return host
+        .querySelector('[data-row-title]')
+        ?.className.match(/font-(?:normal|medium)/)?.[0]
+    }
+    expect(weight({ isActive: true })).toBe('font-medium')
+    for (const isActive of [false, true]) {
+      expect(weight({ layout: wrap(), isActive })).toBe('font-normal')
+    }
+  })
+
   const wrap = (keepLines: ('middle' | 'bottom')[] = []) => ({
     ...resolveSidebarRowLayout({
       top: ['projectIcon', 'projectName', 'spacer', 'time'],
@@ -247,6 +276,10 @@ describe('the status', () => {
       says({ runtime: runtime('running'), hasPendingApprovals: true }),
     ).toBe('Approval')
     expect(says({ hasPendingUserInput: true })).toBe('Input')
+    const action = { hasPendingUserAction: true }
+    expect(says({ ...action, runtime: runtime('running') })).toBe('Needs you')
+    expect(says({ ...action, hasPendingUserInput: true })).toBe('Input')
+    expect(says({ ...action, hasPendingApprovals: true })).toBe('Approval')
     expect(says({ runtime: runtime('failed') })).toBe('Failed')
     expect(
       says({

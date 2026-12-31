@@ -23,6 +23,7 @@ import {
   CodeView,
   Column,
   Compare,
+  Countdown,
   createList,
   Divider,
   defineApp,
@@ -55,6 +56,7 @@ import {
   Segmented,
   Sentence,
   Sheet,
+  Slider,
   Spacer,
   Spine,
   Spinner,
@@ -971,6 +973,22 @@ const SentenceThumb = () => (
   </Thumb>
 )
 
+const SliderThumb = () => (
+  <Thumb name="Slider" gap={18}>
+    <Slider value={21} min={16} max={28} step={0.5} hue="amber" marks={[18, 24]} label="21°" a11yLabel="Temperature" />
+    <Slider value={0.3} min={0} max={1} step={0.1} hue="purple" label="30%" a11yLabel="Volume" />
+  </Thumb>
+)
+
+const CountdownThumb = () => (
+  <Thumb name="Countdown" align="center" gap={2}>
+    <Countdown until={CLOCK + 9 * 60 * MIN + 23 * MIN} size={52} />
+    <Text role="small" tone="muted">
+      until the doors open
+    </Text>
+  </Thumb>
+)
+
 // ── What the web port doesn't draw ──────────────────────────────────────────
 
 /** A static card (its icon, what it does, and who draws it) in place of a scene, made of pieces the web port draws. */
@@ -987,10 +1005,8 @@ function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: s
 }
 
 const NATIVE_ONLY: [number, string, KnownIcon, Hue, string][] = [
-  [5, 'Slider', 'sliders-horizontal', 'blue', 'A number on a track, with steps and marks'],
   [5, 'TimePicker', 'calendar-clock', 'teal', "The platform's time and date picker, in place"],
   [5, 'DataGrid', 'table-2', 'blue', 'A table of many rows that sorts and filters'],
-  [5, 'Countdown', 'timer', 'amber', "The time left, counted by the host's clock"],
   [5, 'Dial', 'clock', 'purple', 'A day on a 24-hour face, with a hand to turn'],
   [5, 'ValueView', 'braces', 'blue', 'Any JSON value as a form, edited in place'],
   [5, 'Diff', 'file-diff', 'rose', 'What changed between two values'],
@@ -1049,6 +1065,8 @@ const INLINE = {
   Timeline: TimelineThumb,
   HeatGrid: HeatGridThumb,
   Sentence: SentenceThumb,
+  Slider: SliderThumb,
+  Countdown: CountdownThumb,
   HtmlView: HtmlViewThumb,
   ...Object.fromEntries(
     NATIVE_ONLY.map(([catalog, name, icon, hue, caption]) => [

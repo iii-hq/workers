@@ -104,10 +104,12 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
-        shouldRecede ? 'font-normal' : 'font-medium',
+        // One weight where it may wrap: a heavier one could need a second line,
+        // and a click on a chat would move every row below it.
+        shouldRecede || titleWraps ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
-        isSettled && !isActive && status !== 'input'
+        isSettled && !isActive && status !== 'input' && status !== 'action'
           ? 'text-ink-faint'
           : shouldRecede
             ? 'text-ink/75'
@@ -124,8 +126,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       topStatus={topStatus}
       status={status}
       thread={thread}
-      // On one line the title has the room.
-      iconOnly={variant !== 'card'}
+      iconOnly={props.signOnly}
     />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
