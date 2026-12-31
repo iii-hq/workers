@@ -299,6 +299,7 @@ export function ProjectView({
             className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
+            data-iii-must-show="stop"
           >
             <Square data-icon="inline-start" />
             Stop all

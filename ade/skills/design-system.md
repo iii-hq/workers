@@ -149,13 +149,15 @@ The chosen one is marked by more than its fill:
 The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
 The values a style may set, each with what it takes, are in `src/lib/style/values.ts`; the styles are
 in `styles.ts` beside it. A page follows a style by using the shared parts or these tokens.
-Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
+Not everything follows: the filled tabs and the joined segmented control keep their raised fill,
+and the tabs' own grey for the others. Read an unset one with a fallback:
+`font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.
 
 ### Names of parts
 
-Every shared part writes what it is as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
+The shared parts write what they are as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
 `status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
 uses them, never a class, a tag or where something is nested; `chosenSelector` beside the list
 finds the chosen one of any part. `data-iii-must-show` (`approval`,

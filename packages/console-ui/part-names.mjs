@@ -1,5 +1,5 @@
 /**
- * The names a style can hold on to: every shared part writes its own as
+ * The names a style can hold on to: each of these parts writes its own as
  * `data-iii-part`, whatever library draws it and whatever its classes are.
  *
  * - The bare name is the thing itself (`menu` is the open menu, `select` the
@@ -15,7 +15,8 @@
  * `data-disabled` are written by the menus, dialogs and fields themselves.
  * What two parts would call differently is ARIA: `aria-expanded`,
  * `aria-invalid`, `aria-busy`, and for the chosen one `chosenSelector` below.
- * `data-tone` (`success`, `warning`, `danger`, `info`, `accent`), and
+ * `data-tone` (`success`, `warning`, `danger`, `info`, `accent`;
+ * a status dot also has colours without a meaning), and
  * `data-variant` and `data-size` on a button say which kind it is.
  */
 export const partNamesVersion = 1
@@ -174,10 +175,12 @@ export const partNames = Object.freeze(Object.keys(partVersions))
 
 /**
  * The chosen row, tab, segment or entry, whichever part it is:
- * `[data-iii-part="menu.radio-item"]${chosenSelector}`.
+ * `[data-iii-part="menu.radio-item"]${chosenSelector}`. In a navigation being
+ * searched `aria-selected` is the row under the arrow keys, so there only
+ * `aria-current` counts. A pressed button counts as chosen.
  */
 export const chosenSelector =
-  ':is([aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-selected]:not([data-selected="false"]))'
+  ':is([aria-selected="true"]:not([data-iii-part="nav.item"]), [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-selected]:not([data-selected="false"]))'
 
 /**
  * What a person has to see to decide or to stop something, written as
