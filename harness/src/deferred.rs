@@ -62,6 +62,15 @@ pub async fn resolve(
         return Ok(not_resolved());
     }
 
+    // What settles something else about the call (its access to a folder)
+    // brings no note: the call's own decision stays with it, unless this
+    // refuses the call. "Allowed" would be wrong then.
+    let refused = req.is_error == Some(true);
+    let kept = checkpoint.approval.clone().filter(|_| !refused);
+    let approval = req.approval.clone().or(kept);
+    if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
+        cp.approval.clone_from(&approval);
+    }
     let action = req.action.as_deref().unwrap_or("deliver");
     match action {
         "deliver" => {
@@ -84,6 +93,7 @@ pub async fn resolve(
             // arguments (MOT-4847): record and note the repair.
             let mut origin = serde_json::Map::new();
             origin.insert("turn_id".into(), json!(record.turn_id));
+            note_approval(&mut origin, approval.as_ref());
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
@@ -333,6 +343,7 @@ pub async fn resolve(
                 let mut origin = serde_json::Map::new();
                 origin.insert("turn_id".into(), json!(record.turn_id));
                 origin.extend(pre_annotations);
+                note_approval(&mut origin, approval.as_ref());
                 crate::reconcile::settle_result(
                     deps,
                     &cfg,
@@ -512,6 +523,7 @@ pub async fn resolve(
             for (k, v) in annotations {
                 origin.insert(k, v);
             }
+            note_approval(&mut origin, approval.as_ref());
             // Repairs applied before the hold (MOT-4847) ride on the
             // checkpoint: settle exactly as the turn loop would have. The
             // diagnosis reads the arguments without the harness's own stamp.
@@ -611,6 +623,21 @@ async fn persist_and_maybe_resume(
     crate::turn_loop::advance(deps, record).await?;
     Ok(true)
 }
+
+/// Keep how the call was decided on its result entry. Last, and in place of
+/// whatever a hook annotated under that name: only the resolver says it.
+fn note_approval(
+    origin: &mut serde_json::Map<String, Value>,
+    approval: Option<&crate::functions::function_resolve::ApprovalNote>,
+) {
+    origin.remove(APPROVAL);
+    if let Some(approval) = approval {
+        origin.insert(APPROVAL.into(), json!(approval));
+    }
+}
+
+/// The key of [`note_approval`] in an entry's origin.
+pub(crate) const APPROVAL: &str = "approval";
 
 /// Recover a held call's (unwrapped) arguments from the transcript — the
 /// model's ORIGINAL arguments, without any hook-chain mutations. Fallback for
@@ -720,6 +747,7 @@ pub async fn resolve_parent(
         session_id: parent.session_id.clone(),
         turn_id: parent.turn_id.clone(),
         function_call_id: parent.function_call_id.clone(),
+        approval: None,
         action: Some("deliver".to_string()),
         fs_scope: None,
         content: Some(content),
@@ -793,6 +821,7 @@ pub async fn sweep_expired(
             session_id,
             turn_id,
             function_call_id: call_id,
+            approval: None,
             action: Some("deliver".to_string()),
             fs_scope: None,
             content: Some(vec![ContentBlock::text(
@@ -1010,6 +1039,7 @@ mod tests {
             held_by: held_by.map(str::to_string),
             held_arguments: None,
             reconciled: None,
+            approval: None,
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,

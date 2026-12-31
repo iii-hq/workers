@@ -302,6 +302,11 @@ pub struct PendingResolvedEvent {
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The name of the connection the decision came in by (`iii-cli:call`,
+    /// `browser:…`). Absent when nobody decided (the floor refused the call, or
+    /// it was cleaned up) or another answer had settled the call first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// Tenancy routing, from the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_metadata: Option<JsonMap>,
@@ -389,11 +394,25 @@ pub struct HookInput {
     pub result: Option<HookResult>,
 }
 
+/// Kept in the `origin` of the call's result entry.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AllowedBy {
+    /// The function of `ask_first` that let the call run without the person.
+    pub allowed_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "lowercase")]
 pub enum HookOutput {
     Continue,
-    Deny { reason: String },
+    /// `continue`, with what the harness keeps beside the call's result.
+    #[serde(rename = "continue")]
+    Allowed {
+        annotations: AllowedBy,
+    },
+    Deny {
+        reason: String,
+    },
     Hold,
 }
 

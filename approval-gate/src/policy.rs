@@ -375,10 +375,10 @@ pub enum PolicyVerdict {
 /// policy's budget; `Unread` on any failure.
 async fn read_contract(
     client: &dyn PolicyClient,
-    policy: &PolicyConfig,
+    budget_ms: u64,
     subject: &Subject<'_>,
 ) -> Contract {
-    let lookup_ms = (policy.timeout_ms / 2).clamp(1, CONTRACT_LOOKUP_BUDGET_MS);
+    let lookup_ms = (budget_ms / 2).clamp(1, CONTRACT_LOOKUP_BUDGET_MS);
     // The contract of the function that will run: in the call's namespace,
     // else the one a call without a namespace runs in.
     let lookup = detached(client.request_format(
@@ -399,6 +399,51 @@ async fn read_contract(
     }
 }
 
+/// What keeps the credentials of `subject` out of a request: the called
+/// function's contract, read within its part of `budget_ms`. Nothing in the
+/// call could be withheld (only switches and nulls): none is read.
+pub(crate) async fn contract_for(
+    client: &dyn PolicyClient,
+    budget_ms: u64,
+    subject: &Subject<'_>,
+) -> Contract {
+    if credentials::holds_values(subject.args) {
+        read_contract(client, budget_ms, subject).await
+    } else {
+        Contract::Read(None)
+    }
+}
+
+/// Whether the gate can ask `function_id`, and for this long.
+pub(crate) fn check_target(function_id: &str, timeout_ms: u64) -> Result<(), String> {
+    if function_id.trim().is_empty() {
+        return Err("function_id must be a non-empty function id".into());
+    }
+    // The id is called as written: one with surrounding whitespace would name
+    // no function.
+    if function_id.trim() != function_id {
+        return Err(format!(
+            "function_id must not start or end with whitespace, got {function_id:?}"
+        ));
+    }
+    // Asking the gate's own surface would recurse (`approval::evaluate` runs
+    // the ladder that asks) or reach a human-only RPC.
+    if crate::decision::is_human_only(function_id) {
+        return Err(format!(
+            "function_id must not be an approval::* function, got {function_id:?}"
+        ));
+    }
+    if timeout_ms == 0 {
+        return Err("timeout_ms must be at least 1".into());
+    }
+    if timeout_ms >= POLICY_TIMEOUT_LIMIT_MS {
+        return Err(format!(
+            "timeout_ms must be below {POLICY_TIMEOUT_LIMIT_MS}: the gate hook itself has 5000 ms, and a hold needs time to write its record"
+        ));
+    }
+    Ok(())
+}
+
 /// Ask the policy about one call. First the called function's contract is
 /// read, so its credentials stay out of the request; a lookup that fails or
 /// takes more than [`CONTRACT_LOOKUP_BUDGET_MS`] (at most half the budget)
@@ -413,13 +458,7 @@ pub async fn consult(
     subject: &Subject<'_>,
 ) -> PolicyVerdict {
     let started = tokio::time::Instant::now();
-    // Nothing in the call could be withheld (only switches and nulls):
-    // no contract is needed, so none is read.
-    let contract = if credentials::holds_values(subject.args) {
-        read_contract(client, policy, subject).await
-    } else {
-        Contract::Read(None)
-    };
+    let contract = contract_for(client, policy.timeout_ms, subject).await;
     let (request, withheld) = PolicyRequest::new(subject, &contract);
     let payload = serde_json::to_value(&request).expect("PolicyRequest serializes");
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

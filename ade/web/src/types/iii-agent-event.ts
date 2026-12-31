@@ -133,6 +133,8 @@ export interface PendingResolvedEvent {
   outcome: ResolvedOutcome
   /** Operator-supplied on deny. */
   reason?: string | null
+  /** The name of the connection the decision came in by. */
+  decided_by?: string | null
   session_metadata?: Record<string, unknown> | null
   resolved_at: number
 }

@@ -12,6 +12,7 @@ For maintainers changing this worker. The integration contract lives in
 | `state.rs` / `harness.rs` / `session.rs` | Thin per-target `iii.call` wrappers (state kv, `harness::function::resolve`, `session::get`). No transport abstraction; tests run against a real engine via `testkit/engine.rs`. |
 | `decision.rs` | **Pure** evaluation order (no I/O): human-only prefix check, mode/allow-list short-circuits, `*`-glob matching. |
 | `ladder.rs` | The decision ladder over one config + settings snapshot (`decide`), shared by `approval::gate` and `approval::evaluate` so the probe cannot drift from the hook. Returns allow / deny / hold with the cause; writes nothing. |
+| `ask_first.rs` | The functions of `ask_first`, asked at once right before a hold (`ladder::decide_since`): the strictest answer counts, and an allow only for a call no rule matched, which then still meets the own-entry check and the mark. |
 | `policy.rs` | The optional policy function: the contract lookup and request shape (args whole but for credentials, see `credentials.rs`), reply parsing (only `decision` is strict) and the clipping of its text, a constraint value dropped when its field names a credential, the `PolicyClient` seam (the engine client in production, a fake in `ladder`'s unit tests). |
 | `describe.rs` | What a held call would do, in its worker's words: which function may be asked (`approval_describe`), without which values, and the two-second question |
 | `credentials.rs` | Which argument values the policy may see: values under credential-named keys and values the called function's request schema marks `writeOnly` (through `$ref`, `allOf` / `anyOf` / `oneOf`, nesting and arrays) are replaced, every value when the schema could not be read. |
@@ -49,7 +50,7 @@ adapt to).
 3. **One** config + settings snapshot: `deps.config().await` for the live
    `WorkerConfig`, then `state::get approval_settings/<sid>` (tolerant — an
    outage degrades to configuration defaults, which never widen beyond what the
-   operator configured). Between the two, only with a `policy` that may be asked about the call: a
+   operator configured). Between the two, only with `ask_first` configured or a `policy` that may be asked about the call: a
    pending record for this `function_call_id` already exists (a redelivered
    at-least-once step) → **hold** again, before anything below runs, so a
    redelivered step does not ask the policy twice and a second answer cannot

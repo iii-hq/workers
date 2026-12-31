@@ -238,6 +238,47 @@ fn needs_no_human_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemar
     )
 }
 
+/// JSON Schema for `ask_first`, inline (no `$ref`) like `policy`.
+fn ask_first_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    serde_json::from_value(json!({
+        "type": "array",
+        "maxItems": crate::ask_first::MOST,
+        "description": "Functions the gate asks right before it would ask a person, all at the same time, so a rule of your own can answer first. Each may refuse the call; one with `may_allow` may also let it run. The strictest answer counts: deny, then needs_approval, then allow. No answer in time, or one the gate cannot read, leaves it to the person.\n\nThe gate calls each with the policy's request plus `mode` and `why` ({ function_id, namespace?, session_id, args, mode, why }, args whole, credentials replaced) and expects { decision: \"deny\" | \"needs_approval\" | \"allow\", reason?, rule_id? }, or null when it has nothing to say. An allow only answers for a call that no rule matched: it lifts neither `always_ask`, a worker's own mark, a sub-agent in another harness nor a write to this entry. It also doesn't count when a credential was replaced in what the function saw, or while any entry of this list can't be read.",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["function_id"],
+            "properties": {
+                "function_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Function id, called in the gate's own namespace. Not an `approval::*` function."
+                },
+                "may_allow": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether its allow lets a call run without you: only one of `functions`, which must then list exact function ids. It speaks for you: name only a function you trust with that."
+                },
+                "functions": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "default": [],
+                    "description": "The called functions it is asked about, patterns as in `always_ask`. Empty: every call the gate would ask about."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::policy::POLICY_TIMEOUT_LIMIT_MS - 1,
+                    "default": crate::policy::DEFAULT_POLICY_TIMEOUT_MS,
+                    "description": "How long the gate waits for it, in milliseconds."
+                }
+            }
+        },
+        "default": [],
+    }))
+    .expect("ask_first JSON Schema is valid")
+}
+
 /// The worker's single configuration entry — deployment approval defaults.
 /// Every field hot-reloads via [`crate::configuration`]; handlers read the
 /// live snapshot per call through [`Deps::config`](crate::functions::Deps::config).
@@ -295,6 +336,12 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_judge_schema")]
     pub always_judge: Vec<String>,
+    /// Functions the gate asks right before it would ask a person
+    /// ([`crate::ask_first::AskFirst`]). Each may refuse the call; one with
+    /// `may_allow` may let it run. While an entry cannot be read, no allow counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "ask_first_schema")]
+    pub ask_first: Vec<Value>,
 }
 
 impl WorkerConfig {
@@ -340,34 +387,8 @@ impl WorkerConfig {
         self.always_judge_patterns()
             .map_err(|e| format!("always_judge: {e}"))?;
         if let Some(policy) = &self.policy {
-            if policy.function_id.trim().is_empty() {
-                return Err("policy.function_id must be a non-empty function id".into());
-            }
-            // The id is called as written: one with surrounding whitespace
-            // would name no function, and every call would be denied.
-            if policy.function_id.trim() != policy.function_id {
-                return Err(format!(
-                    "policy.function_id must not start or end with whitespace, got {:?}",
-                    policy.function_id
-                ));
-            }
-            // Asking the gate's own surface would recurse (`approval::evaluate`
-            // runs the ladder that asks the policy) or reach a human-only RPC.
-            if crate::decision::is_human_only(&policy.function_id) {
-                return Err(format!(
-                    "policy.function_id must not be an approval::* function, got {:?}",
-                    policy.function_id
-                ));
-            }
-            if policy.timeout_ms == 0 {
-                return Err("policy.timeout_ms must be at least 1".into());
-            }
-            if policy.timeout_ms >= crate::policy::POLICY_TIMEOUT_LIMIT_MS {
-                return Err(format!(
-                    "policy.timeout_ms must be below {}: the gate hook itself has 5000 ms, and a hold needs time to write its record",
-                    crate::policy::POLICY_TIMEOUT_LIMIT_MS
-                ));
-            }
+            crate::policy::check_target(&policy.function_id, policy.timeout_ms)
+                .map_err(|why| format!("policy.{why}"))?;
         }
         Ok(self)
     }
@@ -537,6 +558,7 @@ impl Default for WorkerConfig {
             needs_no_human: Vec::new(),
             ask_unmarked_in_full: false,
             always_judge: Vec::new(),
+            ask_first: Vec::new(),
         }
     }
 }
@@ -674,6 +696,7 @@ mod tests {
             "needs_no_human",
             "ask_unmarked_in_full",
             "always_judge",
+            "ask_first",
         ] {
             assert!(
                 props.get(field).is_some(),

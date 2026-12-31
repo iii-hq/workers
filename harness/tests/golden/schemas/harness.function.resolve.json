@@ -3,6 +3,26 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ApprovalNote": {
+        "description": "How a held call was decided.",
+        "properties": {
+          "by": {
+            "description": "The name of the connection the decision came in by (`iii-cli:call`, `browser:…`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision": {
+            "description": "`allow` or `deny`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
       "ContentBlock": {
         "oneOf": [
           {
@@ -205,6 +225,17 @@
           "string",
           "null"
         ]
+      },
+      "approval": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ApprovalNote"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How the held call was decided, for the reader of the transcript: kept as `approval` in the `origin` of the call's result entry. The model does not see it. Left out when this settles something else about the call, such as its access to a folder: the call's own decision stays."
       },
       "content": {
         "items": {
