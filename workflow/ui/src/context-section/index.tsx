@@ -198,6 +198,7 @@ function WorkflowRunItem({
       {open ? (
         <WorkflowSteps
           run={run}
+          active={active}
           expanded={expanded}
           onSetOpen={onSetOpen}
           onOpenNode={onOpenNode}

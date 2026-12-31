@@ -33,15 +33,15 @@ const PHASE_NODE_ROW = { '--iii-ui-tree-depth': 2 } as CSSProperties
 /** Times and "idle" move on by themselves this often while a run goes on. */
 const CLOCK_MS = 5_000
 
-function useClock(live: boolean): number {
+function useClock(running: boolean): number {
   const [, tick] = useState(0)
   useEffect(() => {
-    if (!live) return
+    if (!running) return
     const timer = window.setInterval(() => {
       if (!document.hidden) tick((n) => n + 1)
     }, CLOCK_MS)
     return () => window.clearInterval(timer)
-  }, [live])
+  }, [running])
   return Date.now()
 }
 
@@ -69,18 +69,21 @@ type SkipControl = {
 
 export function WorkflowSteps({
   run,
+  active,
   expanded,
   onSetOpen,
   onOpenNode,
   runControl,
 }: {
   run: WorkflowRunView
+  /** The steps are in sight: only then do their times move on. */
+  active: boolean
   expanded: Record<string, boolean>
   onSetOpen: (key: string, open: boolean) => void
   onOpenNode?: (sessionId: string) => void
   runControl?: SkipControl
 }) {
-  const now = useClock(run.live)
+  const now = useClock(run.live && active)
   const grouped = groupsByPhase(run)
   // A run, or each phase of it, caps its rows on its own.
   const list = (nodes: WorkflowNodeView[], phase: string, style: CSSProperties) => {

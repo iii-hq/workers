@@ -367,6 +367,9 @@ it('moves the times of an unfolded run on without reading', async () => {
   await advance(65_000)
   expect(text()).toContain('idle')
   expect(status).toHaveBeenCalledOnce()
+  const stop = vi.spyOn(window, 'clearInterval')
+  await render(false)
+  expect(stop).toHaveBeenCalledOnce()
 })
 
 it('reads an ended run once more when its figures were not all there', async () => {

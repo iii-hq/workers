@@ -96,6 +96,7 @@ function Steps({ host, active, run, revision }: RowProps) {
     <div className={uiClasses.tree}>
       <WorkflowSteps
         run={view}
+        active={active}
         expanded={expanded}
         onSetOpen={(key, open) => setExpanded((prior) => ({ ...prior, [key]: open }))}
         onOpenNode={host.chat?.openConversation ?? host.chat?.selectConversation}
