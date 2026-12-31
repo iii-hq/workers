@@ -11,6 +11,7 @@ import type { LimitWait } from '@/lib/limit-waits'
 import {
   readLimitWaitsAgain,
   resetLimitWaitsForTests,
+  seedLimitWaitsForTests,
   useLimitWait,
   useLimitWaits,
   useWordsNow,
@@ -187,6 +188,21 @@ describe('useLimitWait', () => {
     expect([due('a'), done.mock.calls.length]).toEqual([7, 1])
   })
 
+  it.each([
+    ['a later list answers', () => connection('connected')],
+    ['nobody looks any more', () => resetLimitWaitsForTests()],
+  ])('lets go of who waits for a list when %s', async (_, meanwhile) => {
+    await open()
+    // Never answered: the connection went.
+    answer = () => new Promise(() => {})
+    const done = vi.fn()
+    await act(async () => void readLimitWaitsAgain().then(done))
+    expect(done).not.toHaveBeenCalled()
+    answer = async () => ({ waits: [] })
+    await act(async () => meanwhile())
+    expect(done).toHaveBeenCalledOnce()
+  })
+
   it('keeps a record that says the same as it is', async () => {
     await open()
     const before = shown.get('a')
@@ -262,5 +278,9 @@ describe('useWordsNow', () => {
     vi.setSystemTime(start + 10 * 3_600_000)
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(times.at(-1)).toBe(10 * 3_600_000)
+    // Again, in front of an open page: only the list is read anew.
+    vi.setSystemTime(start + 20 * 3_600_000)
+    await act(async () => seedLimitWaitsForTests([]))
+    expect(times.at(-1)).toBe(20 * 3_600_000)
   })
 })

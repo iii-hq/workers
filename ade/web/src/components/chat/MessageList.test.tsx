@@ -338,9 +338,6 @@ describe('liveAppendedKeys', () => {
   })
 })
 
-/* The loaded window's top edge: the row above the first message says where
-   the history stands, and placeholders from a paged read still count in
-   the group's disclosure and render as skeletons rather than empty panes. */
 describe('MessageList now', () => {
   it('says what the chat does where no message is loaded', () => {
     const empty = renderToStaticMarkup(<MessageList messages={[]} />)
@@ -352,6 +349,9 @@ describe('MessageList now', () => {
   })
 })
 
+/* The loaded window's top edge: the row above the first message says where
+   the history stands, and placeholders from a paged read still count in
+   the group's disclosure and render as skeletons rather than empty panes. */
 describe('MessageList paged history', () => {
   function unloadedCall(id: string, resultEntryId?: string) {
     return {

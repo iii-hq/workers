@@ -62,7 +62,9 @@ function LimitActions({ limit }: { limit: LimitWaitEntry }) {
           onFocus={(event) => {
             focusedRef.current = event.currentTarget
           }}
-          onBlur={() => {
+          onBlur={(event) => {
+            // Another window took it: this button gets it back.
+            if (document.activeElement === event.currentTarget) return
             focusedRef.current = null
           }}
           onClick={() => void limit.press(action)}

@@ -215,18 +215,25 @@ export function useWordsNow(wait: LimitWait | null): number {
   useEffect(() => {
     if (!wait) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let next = 0
     const tick = () => {
       clearTimeout(timer)
       const at = Date.now()
       setNow(at)
-      timer = setTimeout(tick, nextWordsChange(wait, at) - at)
+      next = nextWordsChange(wait, at)
+      timer = setTimeout(tick, next - at)
     }
     tick()
-    // A timer stands still while the computer sleeps.
+    // A timer stands still while the computer sleeps. The list that is read
+    // after it brings the same record, and nothing else may tell.
+    const unsubscribe = subscribe(() => {
+      if (Date.now() >= next) tick()
+    })
     window.addEventListener('focus', tick)
     document.addEventListener('visibilitychange', tick)
     return () => {
       clearTimeout(timer)
+      unsubscribe()
       window.removeEventListener('focus', tick)
       document.removeEventListener('visibilitychange', tick)
     }
