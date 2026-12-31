@@ -8,7 +8,7 @@ import {
 } from '@iii-workers/icons'
 import type { CheckCounts, ItemRow } from '../types'
 import { conflictOf, type Look, reviewLook, stateLook } from './presentation'
-import { checksState, isReady } from './rows'
+import { checksState, isReady, waitsFor } from './rows'
 
 export interface RowStatus extends Look {
   /** The numbers behind the word. */
@@ -28,7 +28,8 @@ function countsOf({ total, passed, failed, running, waiting }: CheckCounts) {
 /**
  * The one thing an open pull request waits for, in words: failed checks, a
  * conflict, requested changes, a draft, my review, running checks, a missing
- * review, and last that it is ready. `null` when there is nothing to say.
+ * review, its turn in a merge queue, and last that it is ready. `null` when
+ * there is nothing to say.
  */
 export function rowStatus(row: ItemRow): RowStatus | null {
   const { category } = row.state
@@ -51,6 +52,8 @@ export function rowStatus(row: ItemRow): RowStatus | null {
     const { left } = row.review
     return review && left ? { ...review, more: `${left} more needed` } : review
   }
+  const waits = waitsFor(row)
+  if (waits) return { label: waits, tone: 'text-ink-faint', Icon: CircleDot }
   if (isReady(row))
     return { label: 'Ready to merge', tone: 'text-ok', Icon: CircleCheck, more }
   if (review) return review

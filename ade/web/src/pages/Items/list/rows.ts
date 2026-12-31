@@ -3,6 +3,7 @@ import { type Place, samePlace } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type {
   CheckCounts,
+  Item,
   ItemFilters,
   ItemKind,
   ItemRow,
@@ -88,10 +89,33 @@ export function checksState(
   return checks.running > 0 ? 'running' : 'passed'
 }
 
-export const isReady = ({ checks, review, merge }: ItemRow) =>
-  checksState(checks) === 'passed' &&
-  review?.state === 'approved' &&
-  merge?.state !== 'blocked'
+/** In a merge queue: nobody has to do anything any more. */
+export const isQueued = ({ merge }: Pick<Item, 'merge'>) =>
+  merge?.name === 'queued' || !!merge?.queue
+
+/** What a merge waits for by itself, in the list and in the detail. */
+export const waitsFor = (
+  item: Pick<Item, 'merge'>,
+  queued = isQueued(item),
+): string | null =>
+  item.merge?.state !== 'waiting'
+    ? null
+    : queued
+      ? 'Waits its turn'
+      : 'Waits for its checks'
+
+/**
+ * The service says whether something can go in; it does so also where a check
+ * that isn't required has failed or still runs. Of a service that says nothing
+ * about it, checks and reviews are all there is to go by.
+ */
+export function isReady({ checks, review, merge }: ItemRow): boolean {
+  const state = checksState(checks)
+  if (state === 'failed' || state === 'running') return false
+  return merge
+    ? merge.state === 'ready'
+    : state === 'passed' && review?.state === 'approved'
+}
 
 const isOpen = ({ state }: ItemRow) =>
   state.category === 'open' || state.category === 'draft'
@@ -111,7 +135,7 @@ function authorsTurn(row: ItemRow): number {
   if (row.review?.state === 'changes_requested') return 1
   if (checksState(row.checks) === 'failed') return 2
   if (row.state.category === 'draft') return 3
-  return isReady(row) ? 5 : 4
+  return isReady(row) || isQueued(row) ? 5 : 4
 }
 
 const sizeOf = ({ size }: ItemRow) =>
