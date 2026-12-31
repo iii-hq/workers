@@ -344,6 +344,17 @@ describe('a question and cards in a draft', () => {
     expect(getDraft('d')).toMatchObject({ text: 'x', ask: null, things: [] })
   })
 
+  it('are taken in once each, five at the most, and a file of Storage is a file', async () => {
+    const { addAdded, addThing, getDraft } = await load()
+    const card = (id: string, title = 'x') => ({ kind: 'ticket', id, title }) as never
+    for (const id of ['1', '2', '3', '4', '5', '6']) addThing('c', card(id))
+    addThing('c', card('2', 'newer'))
+    expect(getDraft('c').things.map((t) => `${t.id} ${t.title}`)).toEqual(['1 x', '2 newer', '3 x', '4 x', '5 x'])
+    addAdded('c', info('plan') as never)
+    addAdded('c', info('plan') as never)
+    expect(getDraft('c').files).toMatchObject([{ name: 'plan.pdf', progress: 1, error: null, added: { id: 'plan' } }])
+  })
+
   it('leave a message that is changed meanwhile as it is', async () => {
     const { getDraft, sendDraft, setDraft } = await load()
     const editing = { message: { id: 'm', said: 'a' } as never, text: 'b' }

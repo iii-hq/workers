@@ -103,6 +103,8 @@ export interface State {
   scheduled: readonly Scheduled[]
   /** Where somebody took this person out, as it was before. */
   out: readonly Conversation[]
+  /** What can be added to a message from the other workers on this engine. */
+  kinds: readonly ThingKind[]
   /** The emoji that the team added. */
   emoji: readonly TeamEmoji[]
   /** Who writes, by conversation or thread. */
@@ -161,6 +163,7 @@ export class ChatModel {
     begun: [],
     scheduled: [],
     out: [],
+    kinds: [],
     emoji: [],
     typing: {},
     recovery: null,
@@ -338,6 +341,7 @@ export class ChatModel {
     void this.#readDrafts().then(saveDrafts)
     void this.#readScheduled()
     void this.#readEmoji()
+    void this.readKinds()
     await this.#readLists()
     const { talks, threads } = this.#state
     await Promise.all([
@@ -365,6 +369,7 @@ export class ChatModel {
       case 'status': {
         const before = this.#state.status
         if (!this.#stand(event.status)) break
+        if (before?.can.things !== event.status.can.things) void this.readKinds()
         const team = (status: Status | null) =>
           `${status?.team?.id} ${status?.team?.name} ${status?.stage} ${status?.locked}`
         if (team(before) === team(event.status)) break
@@ -484,6 +489,7 @@ export class ChatModel {
       begun: [],
       scheduled: [],
       out: [],
+      kinds: [],
       emoji: [],
       typing: {},
       recovery: null,
@@ -538,6 +544,15 @@ export class ChatModel {
     this.#beside(async () => {
       const { emoji } = await this.call<{ emoji: TeamEmoji[] }>('emoji::list')
       return () => ({ emoji })
+    }),
+  )
+
+  /** The page asks when it knows of another worker, and when the person looks at what there is. */
+  readKinds = oneAtATime(() =>
+    this.#beside(async () => {
+      if (!this.#state.status?.can.things) return () => ({ kinds: [] })
+      const { kinds } = await this.call<{ kinds: ThingKind[] }>('thing::kinds')
+      return () => ({ kinds })
     }),
   )
 

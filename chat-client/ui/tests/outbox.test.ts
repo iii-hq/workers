@@ -27,6 +27,7 @@ const status = {
   machine: 'mac',
   max_file_bytes: 1_000,
   code_not_kept: false,
+  can: { things: false, voice: false, agents: false },
 }
 const message = (id: string, more: Partial<Message> = {}): Message => ({
   id,
@@ -303,6 +304,25 @@ describe('what was sent and is not there yet', () => {
     } finally {
       status.me = { name: 'ana', display_name: 'Ana' }
     }
+  })
+})
+
+describe('what the other workers have', () => {
+  it('is asked for once there are such workers, and gone with them', async () => {
+    const { model, answers, called, hear } = await started(() => new Promise(() => {}))
+    expect(called).not.toContain('thing::kinds')
+    const kinds = [{ kind: 'ticket', name: 'Ticket', worker: 'Kanban', ready: true, why: '' }]
+    answers['thing::kinds'] = { kinds }
+    const can = { ...status.can, things: true }
+    hear({ type: 'status', status: { ...status, can } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.kinds).toEqual(kinds)
+    hear({ type: 'status', status: { ...status, can, online: false } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(called.filter((name) => name === 'thing::kinds')).toHaveLength(1)
+    hear({ type: 'status', status })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.kinds).toEqual([])
   })
 })
 

@@ -266,6 +266,32 @@ export function addFile(
   )
 }
 
+/** A file that is with the worker already, as one of its Storage is. */
+export function addAdded(key: string, file: FileInfo): void {
+  const { name, mime, size } = file
+  const there: Pending = {
+    key: `added-${file.id}`,
+    name,
+    mime,
+    size,
+    progress: 1,
+    added: file,
+    error: null,
+    preview: null,
+  }
+  setDraft(key, (d) => (d.files.some((f) => f.added?.id === file.id) ? d : { ...d, files: [...d.files, there] }))
+}
+
+/** A card, once. The newest look of one that goes along already takes its place. */
+export function addThing(key: string, thing: Thing): void {
+  const same = (t: Thing) => t.kind === thing.kind && t.id === thing.id
+  setDraft(key, (d) =>
+    d.things.some(same)
+      ? { ...d, things: d.things.map((t) => (same(t) ? thing : t)) }
+      : { ...d, things: [...d.things, thing].slice(0, MOST_THINGS) },
+  )
+}
+
 /** A message has up to so many letters; the worker refuses more. */
 export const MAX_TEXT = 12_000
 /** As the worker counts them: an emoji is one, not two. */

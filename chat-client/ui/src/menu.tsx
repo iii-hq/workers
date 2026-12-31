@@ -4,7 +4,8 @@ import { DropdownMenuContent, DropdownMenuSubContent } from '@iii-dev/console-ui
 import type { ComponentProps } from 'react'
 import { useScreen } from './screen'
 
-const useSheet = () => {
+/** The class of what comes up from the lower edge, on a phone. */
+export const useSheet = () => {
   const { narrow } = useScreen()
   return narrow && matchMedia('(pointer: coarse)').matches ? 'tc-menu--sheet' : null
 }

@@ -1,9 +1,10 @@
 import { Button, useConfirm } from '@iii-dev/console-ui'
-import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert, Plus } from '@iii-workers/icons'
+import { ArrowUp, AtSign, CaseSensitive, Check, CircleAlert } from '@iii-workers/icons'
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AddMenu } from './add'
 import { AlsoToChannel } from './also'
-import type { Conversation, Message, Ran } from './api'
-import { type Asking, ready as askable, choicesIn, leftOver } from './ask'
+import type { Conversation, FileInfo, Message, Ran, Thing, ThingItem, ThingKind } from './api'
+import { type Asking, ready as askable, asked, choicesIn, leftOver } from './ask'
 import { AskingCard, Making, Offer } from './asking'
 import { useGoes } from './bits'
 import { beginsCommand, commandLine, readCommand, saidIn } from './commands'
@@ -12,7 +13,9 @@ import { Choices, Tray, Uploads, Words } from './composer-parts'
 import { leave } from './conversation-actions'
 import { useTeamEmoji } from './custom'
 import {
+  addAdded,
   addFile,
+  addThing,
   type Draft,
   getDraft,
   goesAlong,
@@ -39,6 +42,7 @@ import { useScreen } from './screen'
 import { GoesOut, SendLater } from './send-later'
 import { shortNames } from './short'
 import { sizeOf } from './size'
+import { FieldThings } from './things'
 import { useCommands } from './use-commands'
 import { uuid } from './uuid'
 
@@ -94,7 +98,6 @@ export function Composer({
   const [refused, setRefused] = useState<string | null>(null)
   const [making, setMaking] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
-  const picker = useRef<HTMLInputElement>(null)
   const words = useRef<HTMLDivElement>(null)
   const names = useNames()
   const look = useMemo(() => lookOf(text, names), [text, names])
@@ -317,6 +320,21 @@ export function Composer({
     const timer = setTimeout(() => setMaking(false), MAKING)
     return () => clearTimeout(timer)
   }, [making])
+  /** Of what was written in the menu, else of what is in the field. */
+  const askFor = (words: string) => {
+    if (!words.trim() && text.trim()) return make(asked(text, called))
+    const asking = asked(words, called)
+    update((d) => ({ ...d, ask: asking, askOf: null }))
+    if (asking.question && !matchMedia('(prefers-reduced-motion: reduce)').matches) setMaking(true)
+  }
+  /** Something of another worker: a file of it is a file like any other, all else a card. */
+  const takeAlong = async (kind: ThingKind['kind'], { id }: ThingItem) => {
+    if (kind === 'file') {
+      addAdded(key, await model.call<FileInfo>('thing::file', { conversation: conversation.id, id }))
+      return
+    }
+    addThing(key, await model.call<Thing>('thing::get', { kind, id }))
+  }
   const changeAsk = (change: (asking: Asking) => Asking) => update((d) => (d.ask ? { ...d, ask: change(d.ask) } : d))
   /** The words it was made of come back, unless others were written since. */
   const dropAsk = () => {
@@ -550,6 +568,16 @@ export function Composer({
               value={text}
             />
           </div>
+          {editing ? null : (
+            <FieldThings
+              onOut={(gone) => {
+                update((d) => ({ ...d, things: d.things.filter((t) => t !== gone) }))
+                field.current?.focus()
+              }}
+              small={!!ask || !!thread}
+              things={draft.things}
+            />
+          )}
           {!editing && draft.files.length > 0 ? (
             <Uploads
               files={draft.files}
@@ -574,27 +602,13 @@ export function Composer({
           ) : null}
           <div className="tc-composer__bar">
             {editing ? null : (
-              <>
-                <input
-                  hidden
-                  multiple
-                  onChange={(e) => {
-                    addFiles([...(e.target.files ?? [])])
-                    e.target.value = ''
-                  }}
-                  ref={picker}
-                  type="file"
-                />
-                <button
-                  aria-label="Attach files"
-                  className="tc-tool tc-tool--add"
-                  onClick={() => picker.current?.click()}
-                  title={`Attach files, up to ${sizeOf(status.max_file_bytes)} each`}
-                  type="button"
-                >
-                  <Plus size={18} />
-                </button>
-              </>
+              <AddMenu
+                back={field}
+                onAsk={ask ? null : askFor}
+                onFiles={addFiles}
+                onThing={takeAlong}
+                taken={draft.things.length}
+              />
             )}
             <button
               aria-label="Formatting"

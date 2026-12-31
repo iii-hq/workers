@@ -31,6 +31,7 @@ import { Line, Text } from './rich'
 import { useScreen } from './screen'
 import { shortNames } from './short'
 import { firstName } from './telling'
+import { ThingCards } from './things'
 
 /** What a message is answered with most, one press away. All others are in its menu. */
 const FIRST = ['👍', '🎉', '👀']
@@ -184,6 +185,7 @@ export const MessageRow = memo(function MessageRow({
               <Text text={m.forward?.note ?? m.said} />
             ) : null}
             <QuestionCard canWrite={canWrite} message={m} />
+            <ThingCards things={m.things} />
             <Files message={m} />
             <Previews canWrite={canWrite} message={m} />
           </>
