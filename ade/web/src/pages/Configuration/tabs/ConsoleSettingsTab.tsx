@@ -74,11 +74,12 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AppearanceRows } from './AppearanceRows'
-import { ChatPictureRow } from './ChatPictureRow'
 import { ChatListRow } from './ChatListRow'
+import { ChatPictureRow } from './ChatPictureRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { StyleRow } from './StyleRow'
 import { ThemeRows } from './ThemeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -316,9 +317,10 @@ export function ConsoleSettingsTab({
       <SettingsSection
         id={GENERAL_ANCHOR.appearance}
         title="Appearance"
-        description="Kept on this device. Date and time formats count for everyone."
+        description="The style, the themes and the date formats count in every browser. The rest is kept on this device."
       >
         <SettingsList>
+          <StyleRow />
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
             label="Interface theme"

@@ -29,6 +29,11 @@
   person has to see to approve, to answer or to stop carries a mark of its own. New tokens for the
   height of rows, the space between groups, the line between rows and how the chosen one is marked.
   Nothing looks different: their defaults are today's values.
+- **One style for the whole console**, in Settings under Appearance. "iii" is how it looks today and
+  stays the default. "Calm" has fewer frames and lines: space makes the groups, and the chosen one is
+  bold. "T3 Code" has that app's lower rows and soft fill. A style counts in every page, a worker's
+  too, and your colours stay as you chose them. Whoever asks for more contrast keeps every line and
+  every mark. Ctrl+Cmd+S (Alt+Shift+S) goes to iii's own look and back.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.

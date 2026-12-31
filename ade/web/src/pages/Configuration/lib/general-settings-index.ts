@@ -8,6 +8,7 @@ import type { SettingsSearchField } from './settings-search'
  */
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
+  style: 'settings-general-style',
   theme: 'settings-general-theme',
   lightTheme: 'settings-general-light-theme',
   darkTheme: 'settings-general-dark-theme',
@@ -54,6 +55,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     label: 'Appearance',
     trail: [],
     anchor: A.appearance,
+  },
+  {
+    key: 'style',
+    label: 'Style',
+    trail: ['Appearance'],
+    description: 'How everything is drawn: rows, lines, marks.',
+    keywords: ['look', 'design', 'calm', 't3 code', 'layout', 'density'],
+    anchor: A.style,
   },
   {
     key: 'theme',

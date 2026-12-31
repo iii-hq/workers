@@ -144,9 +144,11 @@ The chosen one is marked by more than its fill:
 | `--selected-ink` | unset, every part keeps its own | the same |
 | `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
 | `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
-| `--selected-tick` (`hidden` takes it away) | unset | menus, selects |
+| `--selected-tick` (`hidden` takes it away) | unset | menus, selects; never an entry that is on or off by itself |
 
 The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
+The values a style may set, each with what it takes, are in `src/lib/style/values.ts`; the styles are
+in `styles.ts` beside it. A page follows a style by using the shared parts or these tokens.
 Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
 points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
 there too.

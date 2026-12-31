@@ -28,7 +28,7 @@ function PartChoice({ kind }: { kind: PartKind }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: every answer counts, the same one too.
   useEffect(() => {
     if (data === undefined) return
-    const save = async (value: string) => {
+    const save = async (value: string | null) => {
       await storePartChoice(entry, value)
       await qc.cancelQueries({ queryKey: [entry] })
       qc.setQueryData([entry], value)

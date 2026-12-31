@@ -64,6 +64,7 @@ import {
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePanelsAtOnce } from '@/hooks/use-panels-at-once'
+import { useStyleSwitch } from '@/hooks/use-style-switch'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -600,6 +601,7 @@ export function App({
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
   useChatListSwitch()
+  useStyleSwitch()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')

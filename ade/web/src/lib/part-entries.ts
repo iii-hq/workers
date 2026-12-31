@@ -6,6 +6,7 @@ import {
 
 /** The entries that say which look of a part is drawn (parts.rs). */
 export const partEntries = {
+  style: 'console-style',
   chatList: 'console-chat-list',
   colorsLight: 'console-colors-light',
   colorsDark: 'console-colors-dark',
@@ -44,7 +45,7 @@ export async function loadPartChoice(id: string): Promise<string | null> {
 
 export async function storePartChoice(
   id: string,
-  value: string,
+  value: string | null,
 ): Promise<void> {
   await checkEntry(id)
   await setConfiguration({ id, value })

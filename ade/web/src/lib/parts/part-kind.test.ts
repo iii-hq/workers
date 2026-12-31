@@ -201,7 +201,7 @@ describe('a part with more than one look', () => {
     const one = kind()
     let done = () => {}
     const save = vi.fn(
-      (_: string) =>
+      (_: string | null) =>
         new Promise<void>((resolve) => {
           done = resolve
         }),
@@ -263,11 +263,61 @@ describe('a part with more than one look', () => {
     expect(hasPartRow(one.view())).toBe(true)
   })
 
+  it('follows the style until the person chooses here, and again after', async () => {
+    const part = kind()
+    const save = vi.fn(async (_: string | null) => undefined)
+    part.receive(null)
+    part.storeWith(save)
+    part.followStyle('ade:old')
+    expect(part.view()).toMatchObject({
+      choice: null,
+      fromStyle: 'ade:old',
+      wanted: 'ade:old',
+    })
+    // The style's word is the style's: it isn't stored as a choice.
+    expect(save).not.toHaveBeenCalled()
+    part.choose('ade:new')
+    expect(part.view().wanted).toBe('ade:new')
+    part.choose(null)
+    expect(part.view()).toMatchObject({ choice: null, wanted: 'ade:old' })
+    await vi.waitFor(() =>
+      expect(save.mock.calls).toEqual([['ade:new'], [null]]),
+    )
+    part.followStyle(null)
+    expect(part.view().wanted).toBe('ade:new')
+  })
+
+  it('takes a choice back that was made while the engine was away', () => {
+    const part = kind()
+    part.receive('ade:old')
+    part.choose(null)
+    const save = vi.fn(async (_: string | null) => undefined)
+    part.storeWith(save)
+    part.receive('ade:old')
+    expect(part.view()).toMatchObject({ choice: null, wanted: 'ade:new' })
+    expect(save.mock.calls).toEqual([[null]])
+  })
+
+  it("says so when it can't draw what the style wants", () => {
+    const part = kind()
+    part.followStyle('ade:gone')
+    expect(part.view()).toMatchObject({ asked: 'ade:gone', wanted: 'ade:old' })
+    expect(standsIn(part.view())).toBe(true)
+    expect(hasPartRow(part.view())).toBe(true)
+    // A worker's look has code: that a style names it is no yes to it.
+    part.offer(theirs())
+    part.followStyle('worker/mine')
+    expect(standsIn(part.view())).toBe(true)
+    expect(part.view().question?.key).toBe('worker/mine')
+    part.answer(true)
+    expect(part.view()).toMatchObject({ choice: null, wanted: 'worker/mine' })
+  })
+
   it('stores one choice at a time, the last one last', async () => {
     const part = kind()
     const done: (() => void)[] = []
     const save = vi.fn(
-      (_: string) => new Promise<void>((resolve) => done.push(resolve)),
+      (_: string | null) => new Promise<void>((resolve) => done.push(resolve)),
     )
     part.storeWith(save)
     part.choose('ade:old')
@@ -287,7 +337,7 @@ describe('a part with more than one look', () => {
   it('tries again with the next answer when it could not store', async () => {
     const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const part = kind()
-    const save = vi.fn(async (_: string) => undefined)
+    const save = vi.fn(async (_: string | null) => undefined)
     save.mockRejectedValueOnce(new Error('away'))
     part.receive(null)
     part.storeWith(save)

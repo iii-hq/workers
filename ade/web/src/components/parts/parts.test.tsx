@@ -90,6 +90,22 @@ it('offers every look in Settings while the chosen one is not drawn', () => {
   expect(host.textContent).toContain('It (w/page.js)')
 })
 
+it('says in Settings that a part follows the style, or that it is not here', () => {
+  const kind = looks()
+  act(() =>
+    root.render(
+      <PartRow kind={kind} id="row" label="List" description="How" />,
+    ),
+  )
+  act(() => kind.followStyle('ade:old'))
+  expect(host.textContent).toContain('As the style has it: ade:old')
+  act(() => kind.choose('ade:new'))
+  expect(host.textContent).not.toContain('As the style has it')
+  act(() => kind.choose(null))
+  act(() => kind.followStyle('w/away'))
+  expect(host.textContent).toContain('w/away, not running')
+})
+
 it('asks one question at a time, and names where the look comes from', () => {
   const kinds = ['one', 'two'].map((entry) => {
     const kind = createPartKind<PartOffer>({

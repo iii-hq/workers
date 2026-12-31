@@ -36,6 +36,7 @@ export type KeybindingActionId =
   | 'palette.toggle'
   | 'app.settings'
   | 'app.shortcuts'
+  | 'app.ownStyle'
   | 'chat.new'
   | 'chat.ownList'
   | 'project.add'
@@ -277,6 +278,16 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // The way back from any style, so it works from a field too.
+  {
+    id: 'app.ownStyle',
+    title: "iii's own style, and back",
+    group: 'ADE',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+S'], other: ['Alt+Shift+S'] },
+    firesWhileTyping: true,
+    keywords: ['style', 'look', 'appearance', 'reset', 'default'],
   },
   // The way back from a chat list a worker draws, so it works from a field
   // too. The panel keys' tier: free on both platforms.

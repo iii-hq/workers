@@ -6,7 +6,8 @@ use super::{
 const MARK: &str = "part";
 
 /// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 3] = [
+const PARTS: [(&str, &str); 4] = [
+    ("console-style", "Style"),
     ("console-chat-list", "Chat list"),
     ("console-colors-light", "Light theme"),
     ("console-colors-dark", "Dark theme"),

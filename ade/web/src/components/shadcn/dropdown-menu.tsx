@@ -211,8 +211,10 @@ function DropdownMenuCheckboxItem({
       checked={checked}
       {...props}
     >
+      {/* `--selected-tick` doesn't count here: an entry that is on or off by
+          itself has no other one to compare it with. */}
       <span
-        className="pointer-events-none absolute right-2 flex items-center justify-center [visibility:var(--selected-tick,inherit)]"
+        className="pointer-events-none absolute right-2 flex items-center justify-center"
         data-slot="dropdown-menu-checkbox-item-indicator"
         {...part('menu.tick')}
       >

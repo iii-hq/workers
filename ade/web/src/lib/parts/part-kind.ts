@@ -17,19 +17,23 @@ export interface PartOffer {
 
 export interface PartView<T extends PartOffer> {
   offers: readonly T[]
-  /** What was chosen, on this engine; `null` while nothing was. */
+  /** What the person chose for this part alone, on this engine; `null` while
+   *  they chose nothing: then the style's counts, else the standard one. */
   choice: string | null
+  /** What the chosen style wants here, if it says anything. */
+  fromStyle: string | null
   /** What should be drawn, offered right now or not. */
   wanted: string
-  /** What was asked for, also where another one stands in for it. */
+  /** What was asked for, by the person or their style, also where another one
+   *  stands in for it. */
   asked: string
   /** Chosen elsewhere: drawn here once the person says so. */
   question?: T
 }
 
-/** What was chosen isn't what is drawn: not agreed to here, or not there. */
-export const standsIn = ({ choice, wanted }: PartView<PartOffer>): boolean =>
-  choice !== null && choice !== wanted
+/** What was asked for isn't what is drawn: not agreed to here, or not there. */
+export const standsIn = ({ asked, wanted }: PartView<PartOffer>): boolean =>
+  asked !== wanted
 
 /** Whether Settings has something to choose, or to take back. */
 export const hasPartRow = (view: PartView<PartOffer>): boolean =>
@@ -47,13 +51,16 @@ export interface PartKind<T extends PartOffer = PartOffer> {
   offer(part: T): () => void
   /** Rewrites the offers in place: new code of a worker's modules. */
   update(change: (part: T) => T): void
-  /** The person's own choice, on this screen. */
-  choose(key: string): void
+  /** The person's own choice, on this screen; `null` takes it back, and the
+   *  part follows the style again. */
+  choose(key: string | null): void
+  /** What the chosen style wants here; `null` for nothing. */
+  followStyle(key: string | null): void
   answer(yes: boolean): void
   /** What the engine has. A choice made here that it hasn't got goes up. */
   receive(value: unknown): void
   /** Where a choice is stored besides this browser. */
-  storeWith(save: ((value: string) => Promise<void>) | undefined): void
+  storeWith(save: ((value: string | null) => Promise<void>) | undefined): void
 }
 
 /** What this browser keeps: a copy of the choice for the first paint, and
@@ -134,10 +141,11 @@ export function createPartKind<T extends PartOffer>({
   let registrations: readonly { token: object; part: T }[] = []
   /** Kept for this visit alone, where the browser stores nothing. */
   let unsaved: Kept | undefined
-  let save: ((value: string) => Promise<void>) | undefined
+  let save: ((value: string | null) => Promise<void>) | undefined
   let saving = false
   /** Chosen on this visit and not stored yet: no older word replaces it. */
   let chosenNow = false
+  let fromStyle: string | null = null
   let current: PartView<T>
 
   const kept = (): Kept => {
@@ -168,7 +176,7 @@ export function createPartKind<T extends PartOffer>({
       ...new Map(registrations.map(({ part }) => [part.key, part])).values(),
     ]
     const before = kept()
-    const wanted = before.choice ?? standard
+    const wanted = before.choice ?? fromStyle ?? standard
     // In use only as long as it is the one wanted. Coming back to it later
     // looks at its code again.
     let now: Kept = {
@@ -179,6 +187,7 @@ export function createPartKind<T extends PartOffer>({
     let view: PartView<T> = {
       offers,
       choice: now.choice,
+      fromStyle,
       wanted,
       asked: wanted,
     }
@@ -231,7 +240,7 @@ export function createPartKind<T extends PartOffer>({
   /** One at a time, so the engine ends up with the choice made last. */
   const store = () => {
     const { choice, sent } = kept()
-    if (!save || saving || sent || choice === null) return
+    if (!save || saving || sent) return
     saving = true
     save(choice)
       .then(
@@ -249,7 +258,7 @@ export function createPartKind<T extends PartOffer>({
         // Another one was chosen meanwhile, here or in another tab, whose save
         // may have come first: it goes up after this one.
         const now = kept()
-        if (now.choice === choice || now.choice === null) return
+        if (now.choice === choice || (now.choice === null && now.sent)) return
         keep({ ...now, sent: false })
         store()
       })
@@ -286,11 +295,21 @@ export function createPartKind<T extends PartOffer>({
       settle()
     },
     choose(key) {
-      onChoose?.(key, current.wanted)
+      if (key !== null) onChoose?.(key, current.wanted)
+      const now = kept()
       chosenNow = true
-      keep({ ...agree(kept(), key), choice: key, sent: false })
+      keep({
+        ...(key === null ? now : agree(now, key)),
+        choice: key,
+        sent: false,
+      })
       settle()
       store()
+    },
+    followStyle(key) {
+      if (key === fromStyle) return
+      fromStyle = key
+      settle()
     },
     answer(yes) {
       const key = current.question?.key

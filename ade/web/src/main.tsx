@@ -31,6 +31,7 @@ import { partKinds } from '@/lib/parts/kinds'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
+import { repaintStyle, styleKind } from '@/lib/style/style-kind'
 import { initTelemetry } from '@/lib/telemetry'
 import { keepCopies, subscribeColors } from '@/lib/theme/colors'
 import { subscribeThemes } from '@/lib/theme/library'
@@ -49,12 +50,16 @@ installRandomUUIDPolyfill()
 
 // This device's theme, contrast, chat width and panel speed, before anything
 // renders.
-startAppearance(repaintTheme)
+startAppearance(() => {
+  repaintTheme()
+  repaintStyle()
+})
 subscribeThemes(repaintTheme)
 subscribeColors(() => {
   keepCopies()
   repaintTheme()
 })
+styleKind.subscribe(repaintStyle)
 startChatPicture()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.

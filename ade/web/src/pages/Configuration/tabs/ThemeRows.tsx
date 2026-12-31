@@ -1,13 +1,5 @@
-import {
-  type CSSProperties,
-  type KeyboardEvent,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import { AgentLook } from '@/components/AgentLookNotice'
-import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { showTheme, useTheme } from '@/hooks/use-theme'
 import {
@@ -33,10 +25,10 @@ import {
 import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
 import { OWN_LOOK, type Theme } from '@/lib/theme/themes'
 import { WHY } from '@/lib/theme/why'
-import { cn } from '@/lib/utils'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AddedThemesRow } from './AddedThemesRow'
+import { LookCards } from './LookCards'
 
 const OWN: Record<Mode, AddedTheme> = {
   light: { id: OWN_LOOK, name: 'iii' },
@@ -130,78 +122,37 @@ function ThemeChoice({
     showTheme(null)
   }
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown'
-    const back = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-    // Alt and an arrow is the browser's way back.
-    if (event.altKey || event.ctrlKey || event.metaKey) return
-    if (!forward && !back) return
-    event.preventDefault()
-    const cards = [
-      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
-    ]
-    // From the card with the focus: an agent's that couldn't be chosen has it
-    // all the same.
-    const from = Math.max(
-      0,
-      cards.findIndex((card) => card === event.target),
-    )
-    const next = (from + (forward ? 1 : -1) + themes.length) % themes.length
-    void choose(themes[next])
-    cards[next]?.focus()
-  }
-
   return (
-    <div
-      role="radiogroup"
-      aria-label={label}
-      onKeyDown={onKeyDown}
-      onPointerLeave={points ? () => showTheme(null) : undefined}
-      className="grid w-full grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-3"
+    <LookCards
+      label={label}
+      looks={themes.map((theme) => ({
+        key: theme.id,
+        title: theme.name,
+        // A name can look like one of iii's; this can't.
+        note: isBuiltIn(theme.id)
+          ? undefined
+          : theme.from
+            ? `from ${theme.from.split('/')[0]}${theme.away ? ', away' : ''}`
+            : theme.by_agent
+              ? 'by an agent'
+              : 'yours',
+        preview: <Preview theme={theme} mode={mode} />,
+      }))}
+      at={at}
+      onChoose={(index) => void choose(themes[index])}
+      onPoint={
+        points
+          ? (index) =>
+              showTheme(index === null ? null : { theme: themes[index], mode })
+          : undefined
+      }
     >
-      {themes.map((theme, index) => (
-        <Pressable
-          key={theme.id}
-          role="radio"
-          aria-checked={index === at}
-          tabIndex={index === Math.max(0, at) ? 0 : -1}
-          onClick={() => void choose(theme)}
-          onPointerEnter={(event) => {
-            if (points && event.pointerType === 'mouse') {
-              showTheme({ theme, mode })
-            }
-          }}
-          className={cn(
-            'flex min-w-0 flex-col gap-2 rounded-xl border p-1.5 text-left text-sm hover:bg-surface-hover',
-            index === at
-              ? 'border-ink bg-surface-selected text-ink'
-              : 'border-border text-ink-faint',
-          )}
-        >
-          <Preview theme={theme} mode={mode} />
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 px-1 pb-0.5">
-            <span className="max-w-full truncate">
-              <bdi>{theme.name}</bdi>
-            </span>
-            {/* A name can look like one of iii's; this can't. */}
-            {isBuiltIn(theme.id) ? null : (
-              <span className="shrink-0 text-xs text-ink-ghost">
-                {theme.from
-                  ? `from ${theme.from.split('/')[0]}${theme.away ? ', away' : ''}`
-                  : theme.by_agent
-                    ? 'by an agent'
-                    : 'yours'}
-              </span>
-            )}
-          </span>
-        </Pressable>
-      ))}
       {failed ? (
         <p role="alert" className="col-span-full text-sm text-alert">
           It wasn’t chosen. {WHY[failed]}
         </p>
       ) : null}
-    </div>
+    </LookCards>
   )
 }
 
