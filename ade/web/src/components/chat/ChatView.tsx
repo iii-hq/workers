@@ -5520,6 +5520,8 @@ export function ChatView({
       !harnessBlocked &&
       !isStreaming &&
       !serverWorking &&
+      // A message on its way isn't in the transcript yet.
+      preparing === 0 &&
       !isWaitingOnAnswer(conversation, false) &&
       queuedStrip.length === 0,
   )
