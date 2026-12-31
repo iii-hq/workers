@@ -68,6 +68,15 @@ pub struct RestApiConfig {
     #[schemars(range(min = 1))]
     pub concurrency_request_limit: usize,
 
+    /// Whether a `500` body carries the failed handler's own error code and
+    /// message. When off, the body is a generic `INTERNAL_ERROR` with an
+    /// `error_id`, and the detail (which can hold paths, stack text or
+    /// secrets) stays in the worker's log line with the same `error_id`.
+    /// When omitted: on, unless the process runs on iii cloud
+    /// (`III_CLOUD=1`). An explicit value always wins.
+    #[serde(default)]
+    pub expose_error_detail: Option<bool>,
+
     /// Global middleware run on every route before the handler, in ascending
     /// `priority` order. A route adds its own in its observer args
     /// (`middleware_function_ids`).
@@ -123,6 +132,16 @@ impl RestApiConfig {
         self
     }
 
+    /// Whether a `500` body carries the handler's error text
+    /// ([`Self::expose_error_detail`]).
+    pub fn exposes_error_detail(&self) -> bool {
+        self.exposes_error_detail_on(std::env::var("III_CLOUD").is_ok_and(|v| v == "1"))
+    }
+
+    fn exposes_error_detail_on(&self, cloud: bool) -> bool {
+        self.expose_error_detail.unwrap_or(!cloud)
+    }
+
     pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
         serde_json::from_value(value.clone())
             .map(Self::normalized)
@@ -165,6 +184,7 @@ impl Default for RestApiConfig {
             default_timeout: default_timeout(),
             cors: None,
             concurrency_request_limit: default_concurrency_request_limit(),
+            expose_error_detail: None,
             middleware: Vec::new(),
         }
     }
@@ -311,6 +331,7 @@ mod tests {
                 allowed_methods: vec!["GET".to_string()],
             }),
             concurrency_request_limit: 256,
+            expose_error_detail: None,
             middleware: Vec::new(),
         };
         let json_str = serde_json::to_string(&config).unwrap();
@@ -589,5 +610,20 @@ middleware:
         assert_eq!(config.port_up_to, 3200);
         let schema = serde_json::to_value(schemars::schema_for!(RestApiConfig)).unwrap();
         assert_eq!(schema["properties"]["port_up_to"]["default"], 3999);
+    }
+
+    #[test]
+    fn error_detail_defaults_to_shown_except_on_iii_cloud_and_an_explicit_value_wins() {
+        let with = |set: Option<bool>, cloud: bool| {
+            RestApiConfig {
+                expose_error_detail: set,
+                ..Default::default()
+            }
+            .exposes_error_detail_on(cloud)
+        };
+        assert!(with(None, false));
+        assert!(!with(None, true));
+        assert!(with(Some(true), true));
+        assert!(!with(Some(false), false));
     }
 }
