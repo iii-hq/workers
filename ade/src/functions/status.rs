@@ -20,7 +20,8 @@ pub struct StatusOutput {
     /// Base URL to open the UI from this machine (e.g.
     /// `http://127.0.0.1:3113`), from the bound host and the live port.
     pub url: String,
-    /// iii engine WebSocket URL the worker is proxying to.
+    /// iii engine WebSocket URL the worker is proxying to, without its
+    /// credentials, query and fragment.
     pub engine_url: String,
     /// Worker version (matches `Cargo.toml`).
     pub version: String,

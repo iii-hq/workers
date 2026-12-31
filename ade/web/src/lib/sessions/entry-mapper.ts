@@ -1533,6 +1533,7 @@ export function applyEntryUpsert(
       eachTime: existing.eachTime,
       described: existing.described,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+      pendingAt: existing.pendingAt,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
       ...(existing.failed ? { failed: true } : {}),
