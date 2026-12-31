@@ -9,6 +9,10 @@
   justify-content: flex-end;
   gap: 8px;
 }
+/* A question that came after a press: its yes is not where that press was. */
+[data-iii-ui="chat-client"] .tc-form__foot[data-asks] {
+  justify-content: flex-start;
+}
 [data-iii-ui="chat-client"] .tc-form__error {
   margin: 0;
   color: var(--color-alert);

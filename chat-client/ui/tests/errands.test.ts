@@ -15,12 +15,30 @@ const setup = () => {
       return turns[session_id]
     },
   }
-  const errands = new Errands({ iii } as never)
-  const add = (session: string, thread: string | null = null) =>
-    errands.add({ session, name: 'Your agent', conversation: 'c', thread })
-  return { errands, turns, asked, add, states: () => errands.all().map((e) => `${e.session} ${e.state}`) }
+  /** What waits for the person, by its place. */
+  const waits: { id: string; by: string; conversation: string; thread: string | null }[] = []
+  const call = async (_: string, { conversation, thread = null }: { conversation: string; thread?: string }) => ({
+    held: waits.filter((h) => h.conversation === conversation && h.thread === thread),
+  })
+  const errands = new Errands({ iii, call } as never)
+  const add = (session: string, thread: string | null = null, name = 'Your agent') =>
+    errands.add({ session, name, conversation: 'c', thread, before: waits.map((h) => h.id) })
+  /** The event says only where something changed. */
+  const told = (thread: string | null = null) => errands.hear({ conversation: 'c', thread })
+  const writes = (id: string, thread: string | null = null, by = 'Your agent') => {
+    waits.push({ id, by, conversation: 'c', thread })
+    return told(thread)
+  }
+  const goes = (id: string) => {
+    const [{ thread }] = waits.splice(
+      waits.findIndex((h) => h.id === id),
+      1,
+    )
+    return told(thread)
+  }
+  const states = () => errands.all().map((e) => `${e.session} ${e.state}`)
+  return { errands, turns, asked, add, writes, goes, told, states }
 }
-const held = (thread: string | null = null) => ({ type: 'held', conversation: 'c', thread }) as const
 
 describe('what an agent was given', () => {
   it('is answered where the message stands: in its thread, when it has one', () => {
@@ -29,19 +47,44 @@ describe('what an agent was given', () => {
     expect(answersIn({ id: 'm', thread: 'r', replies: null })).toBe('r')
   })
 
-  it('is done once words wait in its place, the first one first', () => {
-    const { errands, add, states } = setup()
+  it('is done once words wait in its place, the first one first', async () => {
+    const { errands, add, writes, states } = setup()
     add('a')
     add('b')
     add('t', 'r')
-    errands.hear(held('other'))
+    await writes('1', 'other')
     expect(states()).toEqual(['a works', 'b works', 't works'])
-    errands.hear(held())
+    await writes('2')
     expect(states()).toEqual(['a wrote', 'b works', 't works'])
-    errands.hear(held('r'))
+    await writes('3', 'r')
     expect(states()).toEqual(['a wrote', 'b works', 't wrote'])
     errands.forget('a')
     expect(states()).toEqual(['b works', 't wrote'])
+  })
+
+  it('goes on while the text of another is sent or dropped, and its failure is still told', async () => {
+    const { turns, add, writes, goes, told, states } = setup()
+    await writes('old')
+    add('a')
+    await told()
+    expect(states()).toEqual(['a works'])
+    add('b')
+    await writes('1')
+    expect(states()).toEqual(['a wrote', 'b works'])
+    await goes('1')
+    await goes('old')
+    expect(states()).toEqual(['a wrote', 'b works'])
+    turns.b = { status: 'failed' }
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(states()).toEqual(['a wrote', 'b failed'])
+  })
+
+  it('is the one whose name is on the words, whichever was asked first', async () => {
+    const { add, writes, states } = setup()
+    add('a')
+    add('n', null, 'Release notes')
+    await writes('1', null, 'Release notes')
+    expect(states()).toEqual(['a works', 'n wrote'])
   })
 
   it('says when the agent ended without an answer, and never while it may go on', async () => {
@@ -65,11 +108,11 @@ describe('what an agent was given', () => {
   })
 
   it('counts words that came while it was looked at', async () => {
-    const { errands, turns, add, states } = setup()
+    const { turns, add, writes, states } = setup()
     add('a')
     turns.a = { status: 'completed' }
     await vi.advanceTimersByTimeAsync(5_100)
-    errands.hear(held())
+    void writes('1')
     await vi.advanceTimersByTimeAsync(3_000)
     expect(states()).toEqual(['a wrote'])
   })

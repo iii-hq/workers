@@ -421,7 +421,7 @@ export class ChatModel {
         this.recorder.hear(event)
         break
       case 'held':
-        this.errands.hear(event)
+        void this.errands.hear(event)
         break
       case 'typing':
         this.#typing(event.thread ?? event.conversation, event.person)

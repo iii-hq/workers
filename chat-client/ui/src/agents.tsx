@@ -3,7 +3,7 @@
 import { Button, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { errorCode } from '@iii-dev/console-ui/format'
 import { ChevronLeft, ChevronRight, ShieldAlert, X } from '@iii-workers/icons'
-import { useCallback, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import type { Agents, Conversation, Held, MadeTicket, Message } from './api'
 import { LEAVES_PRIVATE } from './api'
 import { AgentFace } from './bits'
@@ -20,13 +20,61 @@ import { ThingCard } from './things'
 
 const YOURS = 'Your agent'
 
-/** The words of a private conversation leave it only after this was read. */
-const Leaves = ({ words }: { words: string | null }) =>
-  words ? (
-    <StatusPanel className="tc-told" headline={words} icon={<ShieldAlert size={16} />} role="alert" variant="warn" />
-  ) : null
+/**
+ * The words of a private conversation leave it only after this was read. Whoever presses twice, or holds Enter, has not
+ * read it: the yes is another button, where the one before was there is none, and the words themselves have the focus.
+ */
+function Leaves({
+  words,
+  yes,
+  busy,
+  error,
+  onYes,
+  onCancel,
+}: {
+  words: string
+  yes: string
+  busy: boolean
+  error: string | null
+  onYes: (e: FormEvent) => void
+  onCancel: () => void
+}) {
+  const question = useRef<HTMLDivElement>(null)
+  useEffect(() => question.current?.focus(), [])
+  return (
+    <>
+      <div className="tc-leaves" ref={question} tabIndex={-1}>
+        <StatusPanel
+          className="tc-told"
+          headline={words}
+          icon={<ShieldAlert size={16} />}
+          role="alert"
+          variant="warn"
+        />
+      </div>
+      {error ? (
+        <p className="tc-form__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="tc-form__foot" data-asks="">
+        <Button disabled={busy} onClick={onYes} type="button" variant="primary">
+          {yes}
+        </Button>
+        <Button onClick={onCancel} type="button" variant="secondary">
+          Cancel
+        </Button>
+      </div>
+    </>
+  )
+}
+/** While it asks, Enter in a field above it is no answer. */
+const noAnswer = (e: FormEvent) => {
+  e.preventDefault()
+  e.stopPropagation()
+}
 
-/** Asks the worker first: it knows what is private, and says who would read it. The second press is the yes. */
+/** Asks the worker first: it knows what is private, and says who would read it. */
 function useSure() {
   const [leaves, setLeaves] = useState<string | null>(null)
   const ask = async <T,>(call: (sure: { sure?: true }) => Promise<T>): Promise<T | null> => {
@@ -70,6 +118,8 @@ export function GiveDialog({ message: m, onClose }: { message: Message; onClose:
   const choices =
     known && !known.why ? [{ id: '', name: YOURS, about: 'With the model of your chats' }, ...known.agents] : []
   const give = async () => {
+    const place = { conversation: m.conversation, thread: answersIn(m) }
+    const before = (await model.errands.held(place).catch(() => [])).map((h) => h.id)
     const given = await ask((sure) =>
       model.call<{ session: string }>('agent::give', {
         message: m.id,
@@ -80,14 +130,14 @@ export function GiveDialog({ message: m, onClose }: { message: Message; onClose:
     )
     if (!given) return
     const { name = YOURS } = choices.find((a) => a.id === agent) ?? {}
-    model.errands.add({ session: given.session, name, conversation: m.conversation, thread: answersIn(m) })
+    model.errands.add({ session: given.session, name, before, ...place })
     onClose()
   }
   return (
     <FormDialog
       about="It reads this message and those around it, and writes an answer for you. You send it, change it or drop it."
       onClose={onClose}
-      onSubmit={submit(give)}
+      onSubmit={leaves ? noAnswer : submit(give)}
       title="Give it to an agent"
     >
       <About message={m} />
@@ -125,15 +175,25 @@ export function GiveDialog({ message: m, onClose }: { message: Message; onClose:
           />
         )}
       </Field>
-      <Leaves words={leaves} />
-      <Foot
-        busy={busy}
-        busyLabel="Giving it…"
-        disabled={!known || !!known.why}
-        error={error}
-        label={leaves ? 'Give it anyway' : 'Give it'}
-        onCancel={onClose}
-      />
+      {leaves ? (
+        <Leaves
+          busy={busy}
+          error={error}
+          onCancel={onClose}
+          onYes={submit(give)}
+          words={leaves}
+          yes={busy ? 'Giving it…' : 'Give it anyway'}
+        />
+      ) : (
+        <Foot
+          busy={busy}
+          busyLabel="Giving it…"
+          disabled={!known || !!known.why}
+          error={error}
+          label="Give it"
+          onCancel={onClose}
+        />
+      )}
     </FormDialog>
   )
 }
@@ -164,15 +224,18 @@ export function TicketDialog({
       <FormDialog
         about="The words of the message are in it, and a link to it."
         onClose={onClose}
-        onSubmit={(e) => {
-          e.preventDefault()
-          e.stopPropagation()
+        onSubmit={submit(async () => {
           addThing(place, made.thing)
           onClose()
-        }}
+        })}
         title={`${made.key} is made`}
       >
         <ThingCard thing={made.thing} />
+        {error ? (
+          <p className="tc-form__error" role="alert">
+            {error}
+          </p>
+        ) : null}
         <div className="tc-form__foot">
           <Button autoFocus onClick={onClose} type="button" variant="secondary">
             Done
@@ -187,21 +250,31 @@ export function TicketDialog({
     <FormDialog
       about="A ticket in Kanban, with the words of this message and a link to it."
       onClose={onClose}
-      onSubmit={submit(make)}
+      onSubmit={leaves ? noAnswer : submit(make)}
       title="Make a ticket of it"
     >
       <Field label="Title">
         {(id) => <Input autoFocus id={id} maxLength={200} onChange={setTitle} value={title} />}
       </Field>
-      <Leaves words={leaves} />
-      <Foot
-        busy={busy}
-        busyLabel="Making it…"
-        disabled={!title.trim()}
-        error={error}
-        label={leaves ? 'Make it anyway' : 'Make it'}
-        onCancel={onClose}
-      />
+      {leaves ? (
+        <Leaves
+          busy={busy || !title.trim()}
+          error={error}
+          onCancel={onClose}
+          onYes={submit(make)}
+          words={leaves}
+          yes={busy ? 'Making it…' : 'Make it anyway'}
+        />
+      ) : (
+        <Foot
+          busy={busy}
+          busyLabel="Making it…"
+          disabled={!title.trim()}
+          error={error}
+          label="Make it"
+          onCancel={onClose}
+        />
+      )}
     </FormDialog>
   )
 }
@@ -211,20 +284,13 @@ function useHeld(conversation: string, thread: string | undefined) {
   const { model } = useScreen()
   const connected = useChat(model, (s) => s.connected)
   const [held, setHeld] = useState<readonly Held[]>([])
-  const read = useCallback(async () => {
-    const { held } = await model.call<{ held: Held[] }>('held::list', {
-      conversation,
-      ...(thread ? { thread } : {}),
-    })
-    return held
-  }, [model, conversation, thread])
   useEffect(() => {
     if (!connected) return
     let turn = 0
     // The last one asked for is the newest, whatever order they come in.
     const look = () => {
       const mine = ++turn
-      read().then(
+      model.errands.held({ conversation, thread: thread ?? null }).then(
         (held) => mine === turn && setHeld(held),
         () => {},
       )
@@ -237,7 +303,7 @@ function useHeld(conversation: string, thread: string | undefined) {
       turn = -1
       off()
     }
-  }, [model, connected, conversation, thread, read])
+  }, [model, connected, conversation, thread])
   return [held, setHeld] as const
 }
 
