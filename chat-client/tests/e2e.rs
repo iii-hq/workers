@@ -1154,11 +1154,14 @@ async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
     let data = base64.decode(part["data"].as_str().unwrap()).unwrap();
     assert_eq!(data, b"mes;total\njan;12");
 
-    // Bia quotes it, with a link that opens for Ana.
-    let quote = json!({ "message": passed[0]["id"] });
-    let quote = bia.get("chat-client::message::quote", quote).await;
-    let text = quote["text"].as_str().unwrap();
-    assert!(text.starts_with("> Os números de janeiro\nhttp"), "{text}");
+    // Bia quotes what Ana wrote with it, with a link that opens for Ana.
+    let id = passed[0]["id"].as_str().unwrap();
+    let quote = bia.get("chat-client::message::quote", json!({ "message": id }));
+    let quote = quote.await;
+    assert_eq!(quote["text"], format!("> Para todos\niii://chat/{id}\n\n"));
+    let link = json!({ "message": id });
+    let to = ana.get("chat-client::message::link", link).await;
+    assert_eq!(to["title"], "#general");
 }
 
 /// Without a computer of its own, the team's chat can be on the machine of one of them.
