@@ -966,15 +966,20 @@ async fn in_good_hands(
 ) -> Result<bool, HarnessError> {
     let own = key(&record.turn_id, call_id);
     let root = root_of(deps, &record.session_id).await?;
-    let asking = change(deps, &root, |count, _| {
+    let (asking, answered) = change(deps, &root, |count, _| {
         let waits = count.waiting.iter().any(|call| call.key() == own);
-        count
+        let asking = count
             .asking
             .clone()
-            .filter(|asking| waits || asking.key() == own)
+            .filter(|asking| waits || asking.key() == own);
+        let refused = count.refused.iter().any(|no| no.key() == own);
+        (asking, refused || count.has_place(&own))
     })
     .await?;
     let Some(asking) = asking else {
+        if answered {
+            return Ok(false);
+        }
         // One asked about while the count could not be read is not in there.
         let own = question_id(&record.turn_id, call_id);
         return has_card(deps, &record.session_id, &own).await;
