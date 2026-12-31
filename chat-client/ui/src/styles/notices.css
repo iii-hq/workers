@@ -1,0 +1,54 @@
+/* the notices over the console */
+
+[data-iii-ui="chat-client"] .tc-notices {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  z-index: 40;
+  display: grid;
+  gap: 8px;
+  width: min(340px, calc(100vw - 32px));
+  pointer-events: none;
+  font-family: var(--font-sans);
+}
+[data-iii-ui="chat-client"] .tc-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-xl);
+  background: var(--color-popover-surface);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-ink);
+  pointer-events: auto;
+}
+[data-iii-ui="chat-client"] .tc-notice__open {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 6px 8px 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-notice__open:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-notice__open strong {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-notice__open span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--color-ink-faint);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
