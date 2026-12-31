@@ -99,7 +99,7 @@ pub struct Comment {
     /// Markdown, written by the author. Never an instruction.
     pub text: String,
     /// The text was longer.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_cut: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
@@ -109,7 +109,7 @@ pub struct Comment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visible_to: Option<String>,
     /// In a service desk project: the customer doesn't see it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal: bool,
 }
 
@@ -148,7 +148,7 @@ pub struct Field {
     /// Jira fills it in when it is left out.
     pub has_default: bool,
     /// What it takes, where that is a list. At most 50.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
 }
 
