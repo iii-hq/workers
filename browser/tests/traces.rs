@@ -140,6 +140,8 @@ async fn typed_text_and_pictures_stay_out_of_the_traces() {
         "session-open",
         "session-fetch",
         "crawl",
+        "on-crawl-item",
+        "crawl::items",
         "styles::read",
     ];
     let marker = |name: &str| format!("made-up-Passw0rd-in-{name}.");

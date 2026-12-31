@@ -32,9 +32,10 @@ struct Cli {
     manifest: bool,
 }
 
-/// What is typed in a page, what a page shows and its pictures: neither the
-/// inputs, the answers nor the errors of these are kept in the traces.
-const UNTRACED: [&str; 9] = [
+/// What is typed in a page, what a page shows, its pictures and a crawl's
+/// pages: neither the inputs, the answers nor the errors of these are kept in
+/// the traces.
+const UNTRACED: [&str; 11] = [
     functions::ACT_ID,
     functions::RUN_ID,
     functions::FIND_IN_PAGE_ID,
@@ -44,6 +45,8 @@ const UNTRACED: [&str; 9] = [
     functions::FRAME_ID,
     events::ON_FRAME_EVENT_FN,
     events::ON_PICKED_FN,
+    scrapling::crawl_feed::ON_CRAWL_ITEM_FN,
+    scrapling::crawl_feed::ITEMS_FUNCTION,
 ];
 
 /// SIGINT and SIGTERM both shut down cleanly: sessions own Chromium
