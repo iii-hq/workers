@@ -204,6 +204,7 @@ impl PtyManager {
             None => req.program.clone().filter(|program| !program.is_empty()),
         };
         let args = req.args.clone().unwrap_or_default();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut env = req.env.clone().unwrap_or_default();
         reject_dangerous_env(&env)?;
         // A person's own shell in a chat. A page's program asks for what it needs.

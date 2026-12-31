@@ -396,7 +396,7 @@ outside any chat.
 On a Linux machine without a screen, `gh auth login --web` or a development
 server's `--open` has no browser to start. So a shell that you open from a chat
 has a `BROWSER` there: a small script that opens the address as a tab of this
-chat's browser, as yours, not an agent's. It takes http and https addresses, at
+chat's browser, as yours, not an agent's, and prints it. It takes http and https addresses, at
 most five in a minute.
 
 A `BROWSER` that is set already stays, whether in the worker's environment, by

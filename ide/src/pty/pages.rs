@@ -21,7 +21,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::unix::pipe;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
@@ -152,7 +152,9 @@ impl Folder {
     }
 }
 
-/// `1<>` waits for no reader, so a command that outlives the worker goes on.
+/// It says the address too: whether the page came up is known only later, and a
+/// command that is told of no failure doesn't print it itself. `1<>` waits for no
+/// reader, so a command that outlives the worker goes on.
 fn text(pipe: &Path) -> String {
     let pipe = shell_words::quote(&pipe.display().to_string()).into_owned();
     format!(
@@ -165,17 +167,18 @@ fn text(pipe: &Path) -> String {
          if [ \"${{#1}}\" -ge 1000 ] && [ \"$(printf '%s' \"$1\" | wc -c)\" -ge {MAX_BYTES} ]; then\n  \
            echo 'This address is too long to open.' >&2\n  exit 1\n\
          fi\n\
+         printf 'Opening in the browser of this chat: %s\\n' \"$1\" >&2\n\
          printf '%s\\n' \"$1\" 1<>{pipe}\n"
     )
 }
 
-async fn each<Opening>(
-    mut addresses: impl AsyncBufRead + Unpin,
-    open: impl Fn(Url) -> Opening,
-) where
-    Opening: Future<Output = ()>,
+async fn each<Opening>(mut addresses: impl AsyncBufRead + Unpin, open: impl Fn(Url) -> Opening)
+where
+    Opening: Future<Output = ()> + Send + 'static,
 {
     let mut opened = VecDeque::new();
+    // One that loads for long holds up no other. They end with the terminal.
+    let mut opening = JoinSet::new();
     while let Ok(line) = next(&mut addresses).await {
         let Some(page) = line.as_deref().and_then(page) else {
             continue;
@@ -187,7 +190,8 @@ async fn each<Opening>(
             continue;
         }
         opened.push_back(now);
-        open(page).await;
+        while opening.try_join_next().is_some() {}
+        opening.spawn(open(page));
     }
 }
 
@@ -221,14 +225,19 @@ mod tests {
     use super::*;
 
     fn run(pages: &Pages, address: &str) -> std::process::Output {
-        Command::new(pages.browser().1).arg(address).output().unwrap()
+        Command::new(pages.browser().1)
+            .arg(address)
+            .output()
+            .unwrap()
     }
 
     #[tokio::test]
     async fn the_script_hands_over_the_address_as_it_is() {
         let mut pages = Pages::new().unwrap();
         let address = "https://example.com/a?b=c&d='$(id)'%20\"e\"#f";
-        assert!(run(&pages, address).status.success());
+        let handed_over = run(&pages, address);
+        assert!(handed_over.status.success() && handed_over.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&handed_over.stderr).contains(address));
         // Nobody has to listen, and the next one waits behind it.
         assert!(run(&pages, "http://localhost:5173").status.success());
         let mut addresses = BufReader::new(&mut pages.addresses);
@@ -241,7 +250,13 @@ mod tests {
     async fn the_script_refuses_what_is_no_page() {
         let pages = Pages::new().unwrap();
         let long = format!("https://example.com/{}", "a".repeat(MAX_BYTES));
-        for address in ["file:///etc/passwd", "javascript:alert(1)", "", "--help", &long] {
+        for address in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "",
+            "--help",
+            &long,
+        ] {
             let refused = run(&pages, address);
             assert_eq!(refused.status.code(), Some(1), "{address}");
             assert!(!refused.stderr.is_empty(), "{address}");
@@ -266,7 +281,11 @@ mod tests {
     async fn what_is_written_past_the_script_is_looked_at_again_and_has_an_end() {
         let opened = Mutex::new(Vec::new());
         let mut written = b"file:///etc/passwd\nhttps:\n\nnot one\n\xff\xfe\n".to_vec();
-        written.extend(b"https://example.com/".iter().chain([b'a'; 3 * MAX_BYTES].iter()));
+        written.extend(
+            b"https://example.com/"
+                .iter()
+                .chain([b'a'; 3 * MAX_BYTES].iter()),
+        );
         written.push(b'\n');
         for at in 0..20 {
             written.extend(format!("https://example.com/{at}\n").bytes());
