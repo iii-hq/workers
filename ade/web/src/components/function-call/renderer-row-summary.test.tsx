@@ -352,11 +352,15 @@ describe('a credential in a collapsed row', () => {
   it('is whole in the opened call', () => {
     const html = renderToStaticMarkup(
       <FunctionCallCard
-        message={message({ input: { command: 'API_KEY=hunter2 make' } })}
+        message={message({
+          input: { command: 'API_KEY=hunter2 make' },
+          description: 'Running TOKEN=hunter3 make',
+        })}
         defaultOpen
       />,
     )
     expect(html).toContain('chat-tool-row__body')
     expect(html).toContain('API_KEY=hunter2 make')
+    expect(html).toContain('Running TOKEN=hunter3 make')
   })
 })

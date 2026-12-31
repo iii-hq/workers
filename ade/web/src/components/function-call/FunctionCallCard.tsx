@@ -928,7 +928,8 @@ export function FunctionCallCard({
   const preview = pending || running || summary ? null : argsPreview(rawInput)
   // A row is on screen without anyone opening it, so it leaves credentials
   // out. What waits for approval stays whole, as the opened call does.
-  const shown = (text: string) => (pending ? text : withoutSecrets(text))
+  const shown = (text: string) =>
+    pending || open ? text : withoutSecrets(text)
   const description = shown(message.description?.trim() ?? '') || undefined
   // `message.input`, not `rawInput`: the observed function id is the title's
   // meaning, not a payload exit (and a redactor would not hide a function id).
