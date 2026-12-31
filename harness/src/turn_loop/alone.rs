@@ -82,7 +82,6 @@ pub(super) fn go_on<'a>(
                 record.continues = true;
                 record.owes_completion = false;
                 record.exchange_finished = false;
-                record.asked_now = false;
                 record.options.carry_on = row.carry_on;
                 if let Some(picks) = &row.picks {
                     picks.apply(&mut record.options);
@@ -160,9 +159,14 @@ async fn over(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) -> Result<(
     Ok(())
 }
 
-/// The queue of an idle session goes on, with whatever is next. The caller holds the
-/// session lock. Nothing happens when a turn runs or nothing is due.
-pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+/// The queue of an idle session goes on, with whatever is next. `asked_now`: a person asked
+/// for that, so whose message ever is next, somebody is there for its answer. The caller
+/// holds the session lock. Nothing happens when a turn runs or nothing is due.
+pub(crate) async fn start_waiting(
+    deps: &Deps,
+    session_id: &str,
+    asked_now: bool,
+) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
         return Ok(());
@@ -182,6 +186,7 @@ pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), H
     }
     last.continues = true;
     last.queue_next = true;
+    last.asked_now = asked_now;
     last.updated_at = AgentMessage::now_ms();
     crate::state::put_turn(&deps.iii, &last, timeout).await?;
     crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
