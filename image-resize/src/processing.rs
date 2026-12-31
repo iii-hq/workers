@@ -1,5 +1,4 @@
 use iii_sdk::Error;
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops;
 use image::metadata::Orientation;
 use image::{
@@ -247,11 +246,11 @@ fn decode(
         } else {
             fit(w, h)
         };
-        let shrunk = match (format, target) {
-            (ImageFormat::Jpeg, Some(target)) => shrunk_jpeg(bytes, (w, h), target),
+        let turbo = match (format, target) {
+            (ImageFormat::Jpeg, Some(target)) => turbo_jpeg(bytes, (w, h), target),
             _ => None,
         };
-        let img = match shrunk {
+        let img = match turbo {
             Some(img) => img,
             None => DynamicImage::from_decoder(decoder).map_err(undecodable)?,
         };
@@ -292,40 +291,76 @@ fn adobe_transform(bytes: &[u8]) -> Option<u8> {
     }
 }
 
-/// A baseline 3-component JPEG of `size` decoded at a half or a quarter of it, the smallest
-/// that stays `JPEG_SHRINK_MARGIN` times `target` on both sides; None when none does, or on
-/// any error, which the full decode then reports.
-fn shrunk_jpeg(bytes: &[u8], (w, h): (u32, u32), (tw, th): (u32, u32)) -> Option<DynamicImage> {
-    use jpeg_decoder::{CodingProcess, ColorTransform, Decoder, PixelFormat};
+/// Where the identifier of the first JFIF APP0 segment before the first scan starts.
+fn jfif_identifier(bytes: &[u8]) -> Option<usize> {
+    let mut at = 2; // past SOI
+    loop {
+        match *bytes.get(at..)? {
+            [0xFF, 0xFF, ..] => at += 1, // fill byte
+            [0xFF, 0xDA, ..] => return None,
+            [0xFF, marker, hi, lo, ..] => {
+                let end = at + 2 + usize::from(u16::from_be_bytes([hi, lo]));
+                if marker == 0xE0 && bytes.get(at + 4..end)?.starts_with(b"JFIF\0") {
+                    return Some(at + 4);
+                }
+                at = end;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// A baseline 3-component JPEG of `size` decoded by libjpeg-turbo: at a half or a quarter of
+/// it, the smallest that stays `JPEG_SHRINK_MARGIN` times `target` on both sides, or at full
+/// size when neither does. None for any other JPEG and on any error, which zune-jpeg's decode
+/// then reports.
+fn turbo_jpeg(bytes: &[u8], (w, h): (u32, u32), (tw, th): (u32, u32)) -> Option<DynamicImage> {
+    use turbojpeg::{Colorspace, Decompressor, Image, PixelFormat, ScalingFactor};
     let m = JPEG_SHRINK_MARGIN;
     // Not an eighth: it keeps only each block's average, a box that blurs the thumbnail.
     // Whole blocks only, so the shrunk image covers the source exactly.
     let d = [4, 2]
         .into_iter()
-        .find(|&d| w % d == 0 && h % d == 0 && w / d >= tw * m && h / d >= th * m)?;
-    let mut decoder = Decoder::new(bytes);
-    decoder.read_info().ok()?;
-    let info = decoder.info()?;
-    // Progressive scans cost jpeg-decoder as much scaled as zune-jpeg's full decode.
-    // shortcut: grey and CMYK JPEGs decode at full size; shrink them too if they become common.
-    if info.coding_process != CodingProcess::DctSequential
-        || info.pixel_format != PixelFormat::RGB24
+        .find(|&d| w % d == 0 && h % d == 0 && w / d >= tw * m && h / d >= th * m)
+        .unwrap_or(1);
+    // zune-jpeg, the full decode, takes Adobe transform 0 as RGB whatever the component ids
+    // or a JFIF segment say; libjpeg-turbo lets a JFIF segment win, so it is hidden from it.
+    let unmarked;
+    let bytes = match (adobe_transform(bytes), jfif_identifier(bytes)) {
+        (Some(0), Some(at)) => {
+            unmarked = [&bytes[..at], b"X", &bytes[at + 1..]].concat();
+            &unmarked[..]
+        }
+        _ => bytes,
+    };
+    let mut decoder = Decompressor::new().ok()?;
+    let header = decoder.read_header(bytes).ok()?;
+    // shortcut: progressive, grey and CMYK JPEGs stay with zune-jpeg, at full size; move them
+    // over if they become common. Arithmetic coding stays with zune-jpeg, which refuses it.
+    if (header.width, header.height) != (w as usize, h as usize)
+        || header.is_progressive
+        || header.is_lossless
+        || header.is_arithmetic
+        || !matches!(header.colorspace, Colorspace::YCbCr | Colorspace::RGB)
     {
         return None;
     }
-    // JPEG sides fit in 16 bits.
-    let size = decoder.scale((w / d) as u16, (h / d) as u16).ok()?;
-    if size != ((w / d) as u16, (h / d) as u16) {
+    if adobe_transform(bytes) == Some(0) && header.colorspace != Colorspace::RGB {
         return None;
     }
-    // zune-jpeg, the full decode, takes Adobe transform 0 as RGB whatever the component ids
-    // or a JFIF segment say; jpeg-decoder would convert it from YCbCr.
-    if adobe_transform(bytes) == Some(0) {
-        decoder.set_color_transform(ColorTransform::RGB);
-    }
-    // shortcut: decode() runs 3 more threads, one per component, that the per-core permit does not
-    // count (up to 15% less throughput at saturation); go single-threaded once jpeg-decoder can.
-    let px = decoder.decode().ok()?;
+    decoder
+        .set_scaling_factor(ScalingFactor::new(1, d as usize))
+        .ok()?;
+    let (sw, sh) = ((w / d) as usize, (h / d) as usize);
+    let mut px = vec![0; sw * sh * 3];
+    let out = Image {
+        pixels: &mut px[..],
+        width: sw,
+        pitch: sw * 3,
+        height: sh,
+        format: PixelFormat::RGB,
+    };
+    decoder.decompress(bytes, out).ok()?;
     RgbImage::from_raw(w / d, h / d, px).map(DynamicImage::ImageRgb8)
 }
 
@@ -759,7 +794,8 @@ pub fn process_image(
 
     let (width, height) = (thumbnail.width(), thumbnail.height());
     let max_side = match params.output_format {
-        Format::Jpeg => 65_535,
+        // libjpeg-turbo's JPEG_MAX_DIMENSION, a little under the format's 65535.
+        Format::Jpeg => 65_500,
         Format::Webp => 16_383,
         Format::Png => u32::MAX,
     };
@@ -841,12 +877,52 @@ fn encode_within(
 fn encode(img: &DynamicImage, format: Format, quality: u8) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
     let encoded = match format {
-        Format::Jpeg => img.write_with_encoder(JpegEncoder::new_with_quality(&mut buf, quality)),
+        Format::Jpeg => return encode_jpeg(img, quality),
         Format::Png => img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Png),
         Format::Webp => return encode_webp(img, quality),
     };
     encoded.map_err(|e| Error::Handler(format!("could not encode the output: {e}")))?;
     Ok(buf)
+}
+
+/// Baseline 4:4:4 JPEG, or grey for a grey image, through libjpeg-turbo.
+fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, Error> {
+    use image::ColorType::{L8, L16, La8, La16};
+    use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
+    let failed = |e: turbojpeg::Error| Error::Handler(format!("could not encode the output: {e}"));
+    // The pixel types image's encoder wrote: grey stays grey, the rest is 8-bit RGB.
+    let (px, format, subsamp) = match (img, img.color()) {
+        (DynamicImage::ImageLuma8(grey), _) => (
+            Cow::Borrowed(grey.as_raw()),
+            PixelFormat::GRAY,
+            Subsamp::Gray,
+        ),
+        (DynamicImage::ImageRgb8(rgb), _) => {
+            (Cow::Borrowed(rgb.as_raw()), PixelFormat::RGB, Subsamp::None)
+        }
+        (_, L8 | La8 | L16 | La16) => (
+            Cow::Owned(img.to_luma8().into_raw()),
+            PixelFormat::GRAY,
+            Subsamp::Gray,
+        ),
+        (_, _) => (
+            Cow::Owned(img.to_rgb8().into_raw()),
+            PixelFormat::RGB,
+            Subsamp::None,
+        ),
+    };
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    let mut encoder = Compressor::new().map_err(failed)?;
+    encoder.set_quality(i32::from(quality)).map_err(failed)?;
+    encoder.set_subsamp(subsamp).map_err(failed)?;
+    let image = Image {
+        pixels: &px[..],
+        width,
+        pitch: width * format.size(),
+        height,
+        format,
+    };
+    encoder.compress_to_vec(image).map_err(failed)
 }
 
 fn encode_webp(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, Error> {
@@ -878,6 +954,7 @@ fn encode_webp(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
     use image::ImageEncoder;
+    use image::codecs::jpeg::JpegEncoder;
 
     fn make_rgb_image(w: u32, h: u32, r: u8, g: u8, b: u8) -> DynamicImage {
         let mut img = RgbImage::new(w, h);
@@ -1331,9 +1408,11 @@ mod tests {
             output_format: Format::Jpeg,
             ..webp
         };
-        let err = process_image(&strip(65_536), &jpeg).unwrap_err();
+        let err = process_image(&strip(65_501), &jpeg).unwrap_err();
         assert!(is_invalid_args(&err), "{err}");
-        assert!(err.to_string().contains("65535"), "{err}");
+        assert!(err.to_string().contains("65500"), "{err}");
+        let (_, meta) = process_image(&strip(65_500), &jpeg).unwrap();
+        assert_eq!(meta.width, 65_500);
     }
 
     #[test]
@@ -1583,6 +1662,24 @@ mod tests {
             .write_with_encoder(JpegEncoder::new_with_quality(&mut grey, 85))
             .unwrap();
         assert_eq!(shrunk(&grey, 50), (800, 600));
+    }
+
+    #[test]
+    fn jpeg_no_fraction_fits_decodes_whole_by_libjpeg_turbo_like_zune_jpeg() {
+        // 801 wide: neither a half nor a quarter of it is whole blocks.
+        let jpeg = rotated_gradient_jpeg(801);
+        let turbo = turbo_jpeg(&jpeg, (801, 600), (100, 75)).unwrap().to_rgb8();
+        let zune = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(turbo.dimensions(), (801, 600));
+        let diff = turbo
+            .as_raw()
+            .iter()
+            .zip(zune.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(diff <= Some(2), "max diff {diff:?}");
     }
 
     #[test]

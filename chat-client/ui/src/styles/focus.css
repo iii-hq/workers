@@ -1,0 +1,33 @@
+/* focus */
+
+/* The ring of the console's own buttons is a pale one, about 1.5:1 on white. This one is over 3:1 on all that is under it here. */
+[data-iii-ui="chat-client"] {
+  --tc-focus: color-mix(in oklab, var(--color-ink) 60%, transparent);
+}
+[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"]):focus-visible {
+  outline: 2px solid var(--tc-focus);
+  outline-offset: -1px;
+}
+/* Among words there is no edge to stand on. */
+[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-forward__head) :where(a, button):focus-visible {
+  border-radius: var(--radius-sm);
+  outline-offset: 1px;
+}
+
+[data-iii-ui="chat-client"] .tc-tool:focus-visible,
+[data-iii-ui="chat-client"] .tc-replies:focus-visible,
+[data-iii-ui="chat-client"] .tc-mention:focus-visible,
+[data-iii-ui="chat-client"] .tc-picture:focus-visible,
+[data-iii-ui="chat-client"] .tc-link:focus-visible,
+[data-iii-ui="chat-client"] .tc-mark:focus-visible,
+[data-iii-ui="chat-client"] .tc-section__fold:focus-visible,
+[data-iii-ui="chat-client"] .tc-choice:focus-visible,
+[data-iii-ui="chat-client"] .tc-emoji__one:focus-visible,
+[data-iii-ui="chat-client"] .tc-bar__title:focus-visible,
+[data-iii-ui="chat-client"] .tc-bar__people:focus-visible,
+[data-iii-ui="chat-client"] .tc-message__name:focus-visible,
+[data-iii-ui="chat-client"] .tc-message__left button:focus-visible,
+[data-iii-ui="chat-client"] .tc-notice__open:focus-visible {
+  outline: 2px solid var(--tc-focus);
+  outline-offset: -1px;
+}

@@ -1496,6 +1496,9 @@ fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     unique.dedup();
     assert_eq!(unique.len(), ids.len());
     assert!(ids.iter().all(|id| id.starts_with("kanban::")));
+    assert!(functions::SAYING.iter().all(|id| ids.contains(id)));
+    let anybodys = |id: &&str| id.starts_with("kanban::sessions::");
+    assert!(!functions::SAYING.iter().any(anybodys));
 
     let request = serde_json::to_value(schemars::schema_for!(TicketCreateInput)).unwrap();
     assert_eq!(request["type"], "object");
