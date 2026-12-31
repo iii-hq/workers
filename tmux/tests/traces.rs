@@ -117,7 +117,7 @@ impl Drop for Worker {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_payload_goes_to_the_traces() {
+async fn no_payload_goes_to_the_traces_or_the_log() {
     const CODE: &str = "made-up-code-7431#state";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -134,6 +134,8 @@ async fn no_payload_goes_to_the_traces() {
     // A home and a tmux server of its own: nothing here is this computer's.
     let home = std::env::temp_dir().join(format!("tmux-traces-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir(&home).unwrap();
+    let log = home.join("log");
+    let out = std::fs::File::create(&log).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tmux"));
     for (name, _) in std::env::vars_os() {
         let known = name.to_str().unwrap_or_default();
@@ -148,10 +150,11 @@ async fn no_payload_goes_to_the_traces() {
         .args(["--url", &url])
         .env("HOME", &home)
         .env("TMUX_TMPDIR", &home)
-        // Asked to keep payloads.
+        // Asked to keep payloads and to log everything.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("RUST_LOG", "trace")
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out))
         .spawn()
         .unwrap();
     let worker = Worker(worker, home.clone());
@@ -227,6 +230,7 @@ async fn no_payload_goes_to_the_traces() {
             "`{span}` never came: nothing was checked"
         );
     }
+    let logged = std::fs::read(&log).unwrap();
     drop(worker);
 
     for told in [CODE, "7431"] {
@@ -258,5 +262,9 @@ async fn no_payload_goes_to_the_traces() {
         "engine-stamped caller identity",
     ] {
         assert!(!traced(kept), "{kept} is in the traces");
+    }
+    assert!(holds(&logged, "DEBUG"), "the log has no debug lines");
+    for kept in [CODE, "74317431", "made-up-key"] {
+        assert!(!holds(&logged, kept), "{kept} is in the log");
     }
 }

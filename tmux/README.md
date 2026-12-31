@@ -1161,7 +1161,9 @@ other call carries it, `write` carries what is typed into the terminal and
 `login_code` and `credential`, whose calls hold a sign-in's link, its code or
 an account's token. No call of this worker leaves its input or its answer in
 the traces: a span says which function ran, how long it took and how it failed,
-without the error text for `write`, `upload` and those three.
+without the error text for `write`, `upload` and those three. The log never
+holds the websocket library's own lines, which are whole messages, whatever
+`RUST_LOG` asks for.
 
 `tmux::terminal::upload` is how a file is pasted into a terminal. It only
 writes a file: `data` (base64, any type, at most 12 MiB decoded) goes to a new
