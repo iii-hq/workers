@@ -255,7 +255,9 @@ does in iii cloud is refused too:
 `iii-cloud::project::{create,create_environment,forget}`,
 `iii-cloud::{problem::skip,config::import,override::choose,check::cancel}`,
 `iii-cloud::{logs,stream}::{follow,unfollow}` and
-`iii-cloud::{alerts::dismiss,state::reset::dismiss}`.
+`iii-cloud::{alerts::dismiss,state::reset::dismiss}`. And
+`storage::readForMessage`, by which the iii app draws a file in the Chat, is the
+app's alone: a guest has `storage::getObject`.
 
 Nor does a guest reach into other conversations by their id:
 `harness::{observe,unobserve}` and `harness::observers::*` (a guest has
