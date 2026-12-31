@@ -97,12 +97,11 @@ pub(super) async fn hold(
     to: &Chat,
     message: Message,
     why: Ask,
-    seen: Pair,
 ) -> Result<(State, Option<String>), HarnessError> {
     let key = key(&from.chat.session_id, &to.session_id);
     let guard = deps.locks.guard(&lock(&key)).await;
     let mut pair = read(deps, &key).await?;
-    if pair.allowed && !seen.allowed {
+    if pair.allowed {
         // Answered just now.
         drop(guard);
         let state = super::deliver(deps, &to.session_id, &message, "rule", None).await?;
@@ -256,14 +255,14 @@ async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessEr
         pair.declined.clear();
         let waiting = pair.waiting.clone();
         let mut delivered = false;
-        let mut failed = None;
+        let mut failed = Vec::new();
         for w in &waiting {
             let question = Some(w.question_id.as_str());
             match super::deliver(deps, &w.to, &w.message, "person", question).await {
-                Ok(_) => delivered = true,
+                Ok(_) => delivered |= w.question_id == entry.question_id,
                 Err(error) => {
                     tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
-                    failed = Some(w.message.sender.clone());
+                    failed.push(w);
                 }
             }
         }
@@ -274,10 +273,10 @@ async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessEr
         if let Some(other) = other {
             withdraw(deps, &other.to, &other.question_id).await;
         }
-        if let Some(sender) = failed {
+        for w in failed {
             let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
                         Send it again if it still matters.";
-            notify(deps, sender.session_id(), text, &entry.question_id).await;
+            notify(deps, &w.message, text).await;
         }
         return Ok(delivered);
     }
@@ -288,8 +287,11 @@ async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessEr
     let Some(first) = declined.first() else {
         return Ok(false);
     };
-    let title = deps.session().await.summary(&entry.session_id).await?;
-    let title = title.map(|summary| Chat::of(&summary).name().to_string());
+    let title = deps.session().await.summary(&entry.session_id).await;
+    let title = title
+        .ok()
+        .flatten()
+        .map(|summary| Chat::of(&summary).name().to_string());
     let text = format!(
         "The person declined your message to \"{}\": it was not delivered. Go on without it and do not send it \
          another way.",
@@ -298,14 +300,7 @@ async fn settle(deps: &Deps, entry: &Entry, yes: bool) -> Result<bool, HarnessEr
     pair.declined.retain(|no| no.from != from);
     write(deps, &key, &pair).await?;
     // Told first: the turn that hears it is the one that may not insist.
-    if let Some(turn_id) = notify(
-        deps,
-        first.message.sender.session_id(),
-        &text,
-        &entry.question_id,
-    )
-    .await
-    {
+    if let Some(turn_id) = notify(deps, &first.message, &text).await {
         pair.declined.push(Declined {
             from: from.to_string(),
             turn_id,
@@ -320,12 +315,13 @@ fn sender_of(entry: &Entry) -> Option<&str> {
 }
 
 /// Tell the chat that wrote what became of it; the turn that reads it.
-async fn notify(deps: &Deps, to: Option<&str>, text: &str, question_id: &str) -> Option<String> {
+async fn notify(deps: &Deps, message: &Message, text: &str) -> Option<String> {
+    let to = message.sender.session_id()?;
     let sent = Box::pin(crate::functions::send::inject_from(
         deps,
-        to?,
+        to,
         AgentMessage::user_text(format!("[notification] {text}")),
-        Some(&format!("e_{question_id}_told")),
+        Some(&format!("e_{}_told", message.id)),
         Marks {
             origin: Some(&json!({ "notification": true })),
             at_once: true,

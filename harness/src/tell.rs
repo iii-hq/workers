@@ -313,7 +313,7 @@ async fn route(
         let state = deliver(deps, &to.session_id, &message, "direct", None).await?;
         return Ok((state, None));
     };
-    held::hold(deps, from, to, message, why, pair).await
+    held::hold(deps, from, to, message, why).await
 }
 
 /// Give `message` to the chat `to`. The same message twice arrives once.

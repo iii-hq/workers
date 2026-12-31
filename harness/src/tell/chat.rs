@@ -102,7 +102,7 @@ impl Ask {
     pub fn text(self) -> &'static str {
         match self {
             Ask::OtherProject => {
-                "It comes from another project. If you deliver it, these two conversations can write to each other from now on."
+                "It comes from another project or folder. If you deliver it, these two conversations can write to each other from now on."
             }
             Ask::RunsWithoutAsking => {
                 "This conversation runs without asking you, and the one that wrote asks. If you deliver it, these two can write to each other from now on."
