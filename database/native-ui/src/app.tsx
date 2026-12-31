@@ -116,7 +116,8 @@ function One(props: { answer: Answer; wide: boolean; children?: JSX.Element }) {
   )
   return (
     <Column gap={0}>
-      <Head title={a().title} testTag="head">
+      {/* With no title of its own the head says who answers, Database: what the rows are called is the agent's word. */}
+      <Head testTag="head">
         <Button small icon="copy" testTag="copy" onPress={copy}>
           {done() ? 'Copied' : 'Copy'}
         </Button>
@@ -207,7 +208,14 @@ const rows = defineMessage({
       <Show when={shown()} keyed>
         {(answer: Answer) => (
           <One answer={answer} wide={m.width() >= WIDE}>
-            <Show when={answers().length > 1}>
+            <Show
+              when={answers().length > 1}
+              fallback={
+                <Text role="strong" maxLines={2} padding={[0, 0, 10, 0]} testTag="title">
+                  {answer.title}
+                </Text>
+              }
+            >
               <Row wrap gap={6} padding={[0, 0, 12, 0]} testTag="titles">
                 <For each={answers()}>
                   {(a) => <Chip text={a.title} selected={a === answer} onPress={() => setPicked(a.title)} />}

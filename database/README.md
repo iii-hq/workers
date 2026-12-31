@@ -392,7 +392,8 @@ sqlite returns what each value is stored as (its affinity): `NUMERIC` columns ma
 
 An agent that reads the rows a person asked for says so, with `show: { title }`
 in `database::query`, and the Chat of the iii app shows them in place of the
-call, under that title:
+call. The message says that it is of `Database`; the title is the agent's own
+word, and stands over the rows:
 
 - bars, for one name and one number a row, 8 rows at most and nothing under
   zero;
