@@ -5,6 +5,6 @@
 export const READY = {
   /** `saved::set {message, on}` */
   saved: false,
-  /** `reminder::add {message, at}` and `reminder::done {message}` */
+  /** `reminder::add {message, at}` and `reminder::done {id, remove}` */
   reminders: false,
 }
