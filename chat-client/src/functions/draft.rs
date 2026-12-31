@@ -34,7 +34,12 @@ pub(super) fn register(chat: &Arc<Chat>) {
         "Keep a text in the field of a conversation or a thread, on every machine of this person, without sending it. It takes the place of the draft there; an empty text takes it away. Sending a message there does, too.",
         async |chat: Arc<Chat>, input: SetInput| {
             let session = chat.session()?;
-            let id = conversation(&session, &input.conversation, true).await?;
+            // What one began in a conversation one is out of now can be taken away, too.
+            let known = session.core().store.talk(&input.conversation)?;
+            let id = match known {
+                Some(_) => input.conversation,
+                None => conversation(&session, &input.conversation, true).await?,
+            };
             session.set_draft(&id, input.thread.as_deref(), &input.text)?;
             Ok(DONE)
         },

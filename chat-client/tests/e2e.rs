@@ -1603,6 +1603,19 @@ async fn what_is_written_on_one_machine_goes_on_on_the_other() {
     desktop.say("#general", "Pessoal, amanhã às 9").await;
     until("the draft is gone", async || draft(&ana).await.is_null()).await;
 
+    // What was begun in a channel stays when the person is out of it, and goes when they say so.
+    let contas = json!({ "name": "contas", "private": true });
+    let contas = ana.get("chat-client::conversation::create", contas).await["id"].take();
+    let begun = |text: &str| json!({ "conversation": contas, "text": text });
+    ana.get("chat-client::draft::set", begun("Faltam dois recibos"))
+        .await;
+    let out = json!({ "conversation": contas });
+    ana.get("chat-client::conversation::leave", out).await;
+    let list = ana.get("chat-client::draft::list", json!({})).await;
+    assert_eq!(list["drafts"][0]["gone"], true, "{list:#}");
+    ana.get("chat-client::draft::set", begun("")).await;
+    assert_eq!(draft(&ana).await, Value::Null);
+
     let zone = "America/Sao_Paulo";
     let waits = async |machine: &Machine| {
         let list = machine.get("chat-client::schedule::list", json!({ "zone": zone }));
