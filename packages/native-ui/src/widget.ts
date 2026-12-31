@@ -9,7 +9,7 @@
  */
 
 import { type Accessor, type Component, createContext, useContext } from 'solid-js'
-import { mountContext } from './context'
+import { contextDeclaration } from './context'
 import { ICONS } from './generated/catalog'
 import * as LIMITS from './generated/limits'
 import { widgetSupport } from './runtime/widget-support'
@@ -27,11 +27,6 @@ export const WIDGET_CATALOG = 4
 
 /** Where a widget can stand: on the Dashboard, and beside a conversation, in its Context (catalogue 10). */
 export type WidgetPlace = 'dashboard' | 'context'
-
-export const WIDGET_PLACES: readonly WidgetPlace[] = ['dashboard', 'context']
-
-/** The catalogue a widget of the Context needs at least. */
-export const CONTEXT_CATALOG = 10
 
 /** What a widget of the Context has to do with a conversation. */
 export interface ContextOptions {
@@ -216,7 +211,6 @@ export function defineWidget<
     resolveParams,
     maxOf,
     readSurface,
-    mountContext,
     context: WidgetContext,
   }
   return { ...widget, __widget: true }
@@ -263,7 +257,7 @@ const ID = /^[a-z][a-z0-9-]{0,31}$/
 const ICON = /^[a-z0-9]+(-[a-z0-9]+)*$/
 let knownIcons: Set<string> | undefined
 
-function fail(where: string, message: string): never {
+export function fail(where: string, message: string): never {
   throw new Error(`defineApp: widget ${where}: ${message}`)
 }
 
@@ -403,9 +397,8 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
     )
   // </icon names>
   const blurb = w.blurb === undefined ? '' : text(`"${id}" blurb`, w.blurb, 120, 0)
-  const beside = contextDeclaration(id, w)
-  const cell = beside?.places.includes('dashboard') === false ? noCell(id, w) : cellOf(id, w)
-  const sizes = cell.sizes ?? []
+  const beside = contextDeclaration(id, w, appCatalog)
+  const { sizes, size } = beside?.cell ?? cellOf(id, w)
   const entries = Object.entries(w.params ?? {})
   if (entries.length > LIMITS.maxWidgetParams) fail(`"${id}" params`, `at most ${LIMITS.maxWidgetParams}`)
   const params = entries.map(([key, p]) => paramDeclaration(id, key, p))
@@ -417,12 +410,22 @@ export function widgetDeclaration(id: string, w: WidgetDefinition, appCatalog: n
       if (!['string', 'number', 'boolean'].includes(typeof value))
         fail(`"${id}" param "${p.key}" when`, 'values are strings, numbers or booleans')
     }
-    if (p.sizes) p.sizes = paramSizes(`"${id}" param "${p.key}" sizes`, p.sizes, sizes)
+    // One without sizes has no parameters (context.ts).
+    if (p.sizes) p.sizes = paramSizes(`"${id}" param "${p.key}" sizes`, p.sizes, sizes as WidgetSize[])
   }
   const looped = params.find((p) => whenLoops(params, p.key))
   if (looped) fail(`"${id}" param "${looped.key}" when`, 'leads back to this parameter (a loop)')
-  const catalog = Math.max(appCatalog, beside ? CONTEXT_CATALOG : WIDGET_CATALOG)
-  return { id, title, icon: w.icon, blurb, ...cell, catalog, params, ...beside }
+  return {
+    id,
+    title,
+    icon: w.icon,
+    blurb,
+    sizes,
+    size,
+    catalog: Math.max(appCatalog, WIDGET_CATALOG),
+    params,
+    ...beside?.said,
+  }
 }
 
 /** The sizes of a widget of the Dashboard, and the one it is added at. */
@@ -435,56 +438,6 @@ function cellOf(id: string, w: WidgetDefinition): { sizes: WidgetSize[]; size: W
   const size = w.size ?? (sizes.includes('M') ? 'M' : sizes[0])
   if (!sizes.includes(size)) fail(`"${id}" size`, `"${size}" is not one of its sizes`)
   return { sizes, size }
-}
-
-/** A widget that has no place on the Dashboard says nothing that only a cell or its form has. */
-function noCell(id: string, w: WidgetDefinition): { sizes?: undefined; size?: undefined } {
-  for (const key of ['sizes', 'size', 'params'] as const) {
-    if (w[key] !== undefined) fail(`"${id}" ${key}`, "is for the Dashboard, which isn't one of its places")
-  }
-  return {}
-}
-
-/** Where it stands and what it asks about a conversation; nothing for one of the Dashboard alone. */
-function contextDeclaration(
-  id: string,
-  w: WidgetDefinition,
-): Required<Pick<WidgetDeclaration, 'places' | 'context'>> | undefined {
-  const where = `"${id}"`
-  const given: readonly WidgetPlace[] = w.places ?? ['dashboard']
-  if (!Array.isArray(given) || given.length === 0) fail(`${where} places`, 'need dashboard, context or both')
-  for (const p of given) if (!WIDGET_PLACES.includes(p)) fail(`${where} places`, `unknown place "${p}"`)
-  const places = WIDGET_PLACES.filter((p) => given.includes(p))
-  if (places.length !== given.length) fail(`${where} places`, 'repeat a place')
-  if (!places.includes('context')) {
-    for (const key of ['context', 'text'] as const) {
-      if (w[key] !== undefined) fail(`${where} ${key}`, "is for the Context, which isn't one of its places")
-    }
-    return undefined
-  }
-  const c = w.context
-  if (!c || typeof c !== 'object') fail(`${where} context`, 'must say of: the function that knows a conversation')
-  if (typeof w.text !== 'function') fail(where, 'has no text, which one of the Context needs')
-  const own = (key: string, fn: unknown): string => {
-    if (typeof fn !== 'string' || !/^[^:\s]+::\S+$/.test(fn))
-      fail(`${where} context.${key}`, `${JSON.stringify(fn)} is not a function id (<ns>::…)`)
-    const ns = typeof __IIIUI_NS__ === 'string' ? __IIIUI_NS__ : ''
-    if (ns && !fn.startsWith(`${ns}::`)) fail(`${where} context.${key}`, `must be of ${ns} (${ns}::…), not ${fn}`)
-    return fn
-  }
-  if (c.pip !== undefined && typeof c.pip !== 'boolean') fail(`${where} context.pip`, 'must be true or false')
-  const reads = c.reads ?? []
-  if (!Array.isArray(reads) || reads.length > LIMITS.maxMessageFunctions)
-    fail(`${where} context.reads`, `at most ${LIMITS.maxMessageFunctions} functions`)
-  return {
-    places,
-    context: {
-      of: own('of', c.of),
-      ...(c.on === undefined ? {} : { on: own('on', c.on) }),
-      ...(c.pip ? { pip: true as const } : {}),
-      ...(reads.length ? { reads: reads.map((fn) => own('reads', fn)) } : {}),
-    },
-  }
 }
 
 /** A parameter's `sizes`: some of the widget's sizes, in S M L XL order, each once. */
@@ -627,8 +580,7 @@ export const WidgetContext = /* @__PURE__ */ createContext<WidgetHandle>()
 export function useWidgetSurface(): { place: WidgetPlace; width: Accessor<number>; session?: string } | undefined {
   const handle = useContext(WidgetContext)
   if (!handle) return undefined
-  const { place, session } = handle
-  return { place, width: () => handle.box().w, ...(session === undefined ? {} : { session }) }
+  return { place: handle.place, session: handle.session, width: () => handle.box().w }
 }
 
 /** The widget being rendered: its size, box and parameters, as signals. */

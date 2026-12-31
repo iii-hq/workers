@@ -7,7 +7,6 @@
  */
 
 import type { Context } from 'solid-js'
-import type { Instance } from '../app'
 import type { JsonObject } from '../types'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle, WidgetSize, WidgetSurface } from '../widget'
 
@@ -16,13 +15,6 @@ export interface WidgetSupport {
   resolveParams(decl: WidgetDeclaration, given: unknown): JsonObject
   maxOf(decl: WidgetDeclaration, key: string, size: WidgetSize): number
   readSurface(value: unknown, fallback: WidgetSize): WidgetSurface
-  /** Mounts one in the Context of a conversation, as instance `inst`. */
-  mountContext(
-    inst: number,
-    widget: { def: WidgetDefinition<any, any>; decl: WidgetDeclaration },
-    given: unknown,
-    surface: unknown,
-  ): Instance
   context: Context<WidgetHandle<any, any> | undefined>
 }
 

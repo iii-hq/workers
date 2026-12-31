@@ -266,17 +266,23 @@ function withoutIconNames(source) {
 /**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
- * bundle always holds one renderer and one solid-js.
+ * bundle always holds one renderer and one solid-js. `context`: whether the
+ * bundle has what a widget of the Context needs, asked at each build.
  */
 export function nativeUiPlugin({
   dropTestTags = false,
   shortChildren = false,
   dropUnusedTypes = false,
   checkIcons = false,
+  context = () => true,
 } = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
+      build.onResolve({ filter: /^\.\/context$/ }, (args) => {
+        if (args.resolveDir !== join(pkgRoot, 'src') || context()) return null
+        return { path: join(pkgRoot, 'src', 'no-context.ts') }
+      })
       build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer|\/getters)?$/ }, (args) => ({
         path: join(pkgRoot, 'src', `${/\/(renderer|getters)$/.exec(args.path)?.[1] ?? 'index'}.ts`),
       }))
@@ -469,6 +475,8 @@ export async function buildNativeUi({
   const target = resolve(outfile)
   // Only the smoke run can tell: without it the bundle keeps the names, and looks by itself.
   const checkIcons = smoke && (dropTestTags || shortChildren)
+  // What a widget of the Context needs is 3 KiB, so it comes in once the smoke run finds one.
+  let context = !smoke
   const options = esbuildOptions({
     entry: resolve(entry),
     ns,
@@ -477,7 +485,14 @@ export async function buildNativeUi({
     dropTestTags,
     shortChildren,
     dropUnusedTypes,
+    context: () => context,
   })
+  /** Whether that is why it failed: what is built from then on has it. */
+  const wantsContext = (err) => {
+    if (context || !String(err?.message).includes('no-context')) return false
+    context = true
+    return true
+  }
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
@@ -505,7 +520,13 @@ export async function buildNativeUi({
     return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile, messages, messagesFile }
   }
 
-  if (!watch) return finish(await esbuild.build(options))
+  if (!watch) {
+    const first = await esbuild.build(options)
+    return finish(first).catch(async (err) => {
+      if (!wantsContext(err)) throw err
+      return finish(await esbuild.build(options))
+    })
+  }
 
   const ctx = await esbuild.context({
     ...options,
@@ -519,6 +540,8 @@ export async function buildNativeUi({
               const out = await finish(result)
               log.info(`native-ui: built ${out.outfile} (${kib(out.bytes)}, sha256 ${out.sha256.slice(0, 12)})`)
             } catch (err) {
+              // Not from in here: this build has to end first.
+              if (wantsContext(err)) return void setTimeout(() => ctx.rebuild().catch(() => {}))
               log.error(`native-ui: build failed, ${target} unchanged: ${err.message}`)
             }
           })

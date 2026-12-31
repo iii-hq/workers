@@ -446,6 +446,59 @@ describe('buildNativeUi', () => {
     })
   })
 
+  describe("a widget's place", () => {
+    const widget = (rest: string) =>
+      `import { defineApp, defineWidget, Text, Widget } from '@iii-dev/native-ui'
+const w = defineWidget({ title: 'One', icon: 'box', view: () => <Widget><Text>one</Text></Widget>, ${rest} })
+defineApp({ pages: { root: () => <Text>root</Text> }, widgets: { w } })
+`
+    const home = widget("sizes: ['M']")
+    const both = widget(
+      "sizes: ['M'], places: ['dashboard', 'context'], context: { of: 'demo::one' }, text: () => 'One'",
+    )
+    const CONTEXT = 'which one of the Context needs'
+
+    it("brings in what the Context needs only where a widget stands there, whatever else it can't do", async () => {
+      const built = async (name: string, source: string, smoke = true) => {
+        const outfile = join(dir, `${name}.js`)
+        const r = await buildNativeUi({ entry: write(`${name}.tsx`, source), outfile, ns: 'demo', smoke })
+        return { r, source: readFileSync(outfile, 'utf8') }
+      }
+      const [one, two, blind] = [
+        await built('at-home', home),
+        await built('at-both', both),
+        await built('at-home-blind', home, false),
+      ]
+      expect(one.source).not.toContain(CONTEXT)
+      expect(two.source).toContain(CONTEXT)
+      expect(two.r.widgets).toMatchObject([{ id: 'w', sizes: ['M'], places: ['dashboard', 'context'], catalog: 10 }])
+      // Without the smoke run nobody knows, so it is there.
+      expect(blind.source).toContain(CONTEXT)
+      expect(two.r.bytes - one.r.bytes).toBeGreaterThan(2000)
+    })
+
+    it('finds it in watch mode too', async () => {
+      const entry = write('at-watched.tsx', home)
+      const outfile = join(dir, 'at-watched.js')
+      const lines: string[] = []
+      const log = { info() {}, warn() {}, error: (m: string) => lines.push(m) }
+      const watcher = await buildNativeUi({ entry, outfile, ns: 'demo', watch: true, log })
+      const until = async (check: () => boolean) => {
+        for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50))
+        return check()
+      }
+      try {
+        expect(await until(() => existsSync(outfile))).toBe(true)
+        expect(readFileSync(outfile, 'utf8')).not.toContain(CONTEXT)
+        writeFileSync(entry, both)
+        expect(await until(() => readFileSync(outfile, 'utf8').includes(CONTEXT))).toBe(true)
+        expect(lines).toEqual([])
+      } finally {
+        await watcher.stop()
+      }
+    })
+  })
+
   it('rebuilds in watch mode and leaves the last good bundle on a broken change', async () => {
     const entry = write(
       'watched.tsx',

@@ -20,7 +20,7 @@ import { CATALOG_VERSION, COMMON_PROPS, FEATURES, IN, OP, ROOT_PAGE } from './ge
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
 import type { MessageDefinition } from './message'
-import { messageSupport } from './runtime/message-support'
+import { messageSupport, mounts } from './runtime/message-support'
 import {
   appCatalog,
   clearPage,
@@ -171,7 +171,6 @@ function rootNode(value: unknown): ElementNode | null {
 }
 
 function mount(inst: number, name: string, params: JsonObject): void {
-  if (instances.has(inst)) unmount(inst)
   const def = declaredPages.get(name)
   if (!def) {
     reportError(new Error(`the host mounted page "${name}", which defineApp did not declare`))
@@ -208,7 +207,6 @@ function checkWidgetRoot(node: ElementNode | null): ElementNode | null {
 }
 
 function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: unknown): void {
-  if (instances.has(inst)) unmount(inst)
   const widget = declaredWidgets.get(id)
   if (!widget) {
     reportError(new Error(`the host mounted widget "${id}", which defineApp did not declare`))
@@ -267,18 +265,6 @@ function mountWidget(inst: number, id: string, given: JsonObject, surfaceValue: 
   })
 }
 
-/** A widget beside a conversation (catalogue 10): `context.ts` draws it. */
-function mountContext(inst: number, id: string, given: JsonObject, surface: unknown): void {
-  unmount(inst)
-  const widget = declaredWidgets.get(id)
-  if (!widget?.decl.context) {
-    reportError(new Error(`the host mounted widget "${id}" in the Context, where defineApp didn't put it`))
-    return
-  }
-  const mounted = widgetSupport.current?.mountContext(inst, widget, given, surface)
-  if (mounted) instances.set(inst, mounted)
-}
-
 function unmount(inst: number): void {
   const instance = instances.get(inst)
   if (!instance) return
@@ -290,13 +276,13 @@ function unmount(inst: number): void {
 onEntry(IN.mount, ([, page, name, params, surface]) => {
   const given = (params && typeof params === 'object' ? params : {}) as JsonObject
   const kind = surface && typeof surface === 'object' ? (surface as JsonObject).kind : undefined
-  if (kind === 'widget') mountWidget(page as number, String(name), given, surface)
-  else if (kind === 'context') mountContext(page as number, String(name), given, surface)
-  else if (kind === 'message') {
-    unmount(page as number)
-    const mounted = messageSupport.current?.mount(page as number, String(name), given, surface)
+  const id = String(name)
+  unmount(page as number)
+  if (kind === 'widget') mountWidget(page as number, id, given, surface)
+  else if (kind === 'message' || kind === 'context') {
+    const mounted = mounts[kind]?.(page as number, id, given, surface, declaredWidgets.get(id))
     if (mounted) instances.set(page as number, mounted)
-  } else mount(page as number, String(name), given)
+  } else mount(page as number, id, given)
 })
 
 onEntry(IN.surface, ([, page, surface]) => instances.get(page as number)?.widget?.surface(surface))

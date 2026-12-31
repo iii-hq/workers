@@ -23,7 +23,7 @@ import {
 import type { Instance } from './app'
 import { Message } from './components'
 import * as LIMITS from './generated/limits'
-import { messageSupport } from './runtime/message-support'
+import { messageSupport, mounts } from './runtime/message-support'
 import { type ElementNode, setPageRoot } from './runtime/tree'
 import { isVmStop, reportError } from './runtime/wire'
 import type { JsonObject, JsonValue } from './types'
@@ -76,7 +76,8 @@ export interface MessageDefinition<P extends JsonObject = JsonObject> extends Me
 
 /** Declares a message; give it to `defineApp({ messages: [ … ] })`. */
 export function defineMessage<P extends JsonObject>(message: MessageOptions<P>): MessageDefinition<P> {
-  messageSupport.current ??= { declare, mount }
+  messageSupport.current ??= { declare }
+  mounts.message = mount
   return { ...message, __message: true }
 }
 
