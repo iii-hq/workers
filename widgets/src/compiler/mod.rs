@@ -28,6 +28,8 @@ use oxc_transformer::{TransformOptions, Transformer};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::sdk::{Since, TABLE};
+
 pub const SDK: &str = "@iii-dev/native-ui";
 pub const RENDERER: &str = "@iii-dev/native-ui/renderer";
 /// What a widget may import. The renderer is for the compiled JSX alone.
@@ -130,11 +132,17 @@ pub struct Options {
 pub struct Built {
     /// It takes the SDK from `$sdk`, which `sdk::SCRIPT` leaves there.
     pub code: String,
+    /// The catalogue that an app needs for what it uses.
+    pub catalog: u32,
     pub warnings: Vec<Diag>,
 }
 
 /// Compiles on this thread, which needs a stack as deep as the source nests.
 pub fn compile(source: &str, options: &Options) -> Result<Built, Vec<Diag>> {
+    compile_by(&TABLE.since, source, options)
+}
+
+fn compile_by(since: &Since, source: &str, options: &Options) -> Result<Built, Vec<Diag>> {
     let arena = Allocator::default();
     let read = Parser::new(&arena, source, SourceType::tsx()).parse();
     if !read.diagnostics.is_empty() {
@@ -153,12 +161,14 @@ pub fn compile(source: &str, options: &Options) -> Result<Built, Vec<Diag>> {
     let mut wrong = Vec::new();
     let mut warnings = Vec::new();
     let mut linked = Linked::default();
+    let mut catalog = since.least;
     if !options.modules {
-        check::check(
+        catalog = check::check(
             source,
             &program,
             &scoping,
             options,
+            since,
             &mut wrong,
             &mut warnings,
         );
@@ -216,13 +226,17 @@ pub fn compile(source: &str, options: &Options) -> Result<Built, Vec<Diag>> {
     let code = match &linked.main {
         None => code,
         Some(main) => {
-            let about = json!({ "title": options.title, "text": options.text });
+            let about = json!({ "title": options.title, "text": options.text, "catalog": catalog });
             format!(
                 "(function($sdk){{\"use strict\";{code}\n$sdk.show({main}, {about});}})($sdk);\n"
             )
         }
     };
-    Ok(Built { code, warnings })
+    Ok(Built {
+        code,
+        catalog,
+        warnings,
+    })
 }
 
 /// The types off, and printed.

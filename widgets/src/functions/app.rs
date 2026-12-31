@@ -13,7 +13,6 @@ use crate::bundles::Bundle;
 use crate::caller::Caller;
 use crate::error::{Res, bad};
 use crate::others::Called;
-use crate::sdk::TABLE;
 use crate::worker::{Can, Worker};
 
 /// The one function that a widget's own script reaches by itself.
@@ -76,7 +75,8 @@ pub struct OpenResponse {
     pub widget: Row,
     pub pass: String,
     pub bundle: Bundle,
-    /// The catalogue of the SDK it was written against.
+    /// The catalogue that the app needs to draw it: that of the newest of the
+    /// SDK's pieces that it uses.
     pub catalog: u32,
     pub can: Vec<Can>,
 }
@@ -86,7 +86,7 @@ async fn open(worker: Arc<Worker>, _: Caller, req: OpenRequest) -> Res<OpenRespo
     Ok(OpenResponse {
         pass: opened.pass,
         bundle: Bundle::of(opened.widget.now()),
-        catalog: TABLE.catalog,
+        catalog: opened.widget.now().catalog,
         can: opened.can,
         widget: opened.widget.into(),
     })

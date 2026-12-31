@@ -71,6 +71,8 @@ pub struct Version {
     on_disk: usize,
     /// sha256 of that SDK.
     sdk: String,
+    /// The catalogue that it needs, as the compiler saw when it was written.
+    pub catalog: u32,
     pub written_ms: i64,
 }
 
@@ -145,6 +147,8 @@ pub struct Draft {
     pub source: String,
     /// What `source` compiled to.
     pub code: String,
+    /// The catalogue that it needs.
+    pub catalog: u32,
     pub calls: Vec<String>,
     pub observes: Vec<String>,
     pub places: Vec<Place>,
@@ -321,6 +325,7 @@ impl Shelf {
             size,
             on_disk,
             sdk: self.sdk.clone(),
+            catalog: draft.catalog,
             written_ms: now,
         });
         let old = widget.versions.len().saturating_sub(VERSIONS);

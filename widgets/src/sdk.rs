@@ -12,8 +12,7 @@ pub const SCRIPT: &str = include_str!("../native-ui/dist/sdk.js");
 
 #[derive(Deserialize)]
 pub struct Table {
-    /// The version of what the apps draw (`CATALOG_VERSION`).
-    pub catalog: u32,
+    pub since: Since,
     /// What the SDK exports that is there when it runs.
     pub values: Vec<String>,
     /// Its types.
@@ -24,6 +23,42 @@ pub struct Table {
     /// Its own types, as its source writes them.
     pub shapes: HashMap<String, String>,
     pub icons: HashSet<String>,
+}
+
+/// Since which catalogue, the version of what the apps draw, there is what a
+/// widget uses (`native-ui/src/since.mjs`).
+#[derive(Deserialize)]
+pub struct Since {
+    /// What any widget needs.
+    pub least: u32,
+    /// What is of a later one, of all that a widget may use: a name that the SDK
+    /// exports, or `Component.prop`.
+    pub later: BTreeMap<String, u32>,
+}
+
+impl Since {
+    pub fn of(&self, name: &str) -> u32 {
+        self.later.get(name).copied().unwrap_or(self.least)
+    }
+
+    pub fn prop(&self, component: &str, prop: &str) -> u32 {
+        self.of(&format!("{component}.{prop}"))
+    }
+
+    /// The newest prop of `component`: one of its props isn't seen.
+    pub fn any_prop(&self, component: &str) -> u32 {
+        let its = |name: &str| {
+            let prop = name.strip_prefix(component);
+            prop.is_some_and(|prop| prop.starts_with('.'))
+        };
+        let later = self.later.iter().filter(|(name, _)| its(name));
+        later.map(|(_, since)| *since).fold(self.least, u32::max)
+    }
+
+    /// The newest there is: a name isn't seen.
+    pub fn any(&self) -> u32 {
+        self.later.values().copied().fold(self.least, u32::max)
+    }
 }
 
 #[derive(Deserialize)]

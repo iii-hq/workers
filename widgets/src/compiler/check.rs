@@ -17,7 +17,7 @@ use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
 
 use super::{Diag, Options, SDK, jsx};
-use crate::sdk::{Component, TABLE};
+use crate::sdk::{Component, Since, TABLE};
 
 /// What the VM has besides ECMAScript, and what of it a widget has a use for.
 const GLOBALS: &str = "console setTimeout clearTimeout setInterval clearInterval queueMicrotask performance \
@@ -127,6 +127,9 @@ struct Check<'s> {
     source: &'s str,
     scoping: &'s Scoping,
     options: &'s Options,
+    since: &'s Since,
+    /// The catalogue that what was seen so far needs.
+    catalog: u32,
     /// The file's own name of what the SDK exports.
     sdk: HashMap<SymbolId, String>,
     /// Signals and memos, which are read by a call.
@@ -142,18 +145,22 @@ struct Check<'s> {
     warnings: Vec<Diag>,
 }
 
+/// Says what there is to say, and gives back the catalogue that the file needs.
 pub fn check(
     source: &str,
     program: &Program,
     scoping: &Scoping,
     options: &Options,
+    since: &Since,
     wrong: &mut Vec<Diag>,
     warnings: &mut Vec<Diag>,
-) {
+) -> u32 {
     let mut check = Check {
         source,
         scoping,
         options,
+        since,
+        catalog: since.least,
         sdk: HashMap::new(),
         read: HashSet::new(),
         named: Default::default(),
@@ -169,6 +176,7 @@ pub fn check(
     check.blocks();
     wrong.append(&mut check.wrong);
     warnings.append(&mut check.warnings);
+    check.catalog
 }
 
 /// What the file does with a function it names.
@@ -212,10 +220,13 @@ impl Check<'_> {
             }
             for specifier in import.specifiers.iter().flatten() {
                 let ImportDeclarationSpecifier::ImportSpecifier(one) = specifier else {
+                    // What it takes of the whole isn't followed.
+                    self.needs(self.since.any());
                     continue;
                 };
                 let name = one.imported.name().to_string();
                 if TABLE.values.contains(&name) {
+                    self.needs(self.since.of(&name));
                     if let Some(id) = one.local.symbol_id.get() {
                         self.sdk.insert(id, name);
                     }
@@ -231,6 +242,10 @@ impl Check<'_> {
                 }
             }
         }
+    }
+
+    fn needs(&mut self, catalog: u32) {
+        self.catalog = self.catalog.max(catalog);
     }
 
     fn wrong(&mut self, span: Span, message: impl Into<String>, help: Option<String>) {
@@ -361,9 +376,11 @@ impl Check<'_> {
         for attribute in &element.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 spread = true;
+                self.needs(self.since.any_prop(&name));
                 continue;
             };
             let prop = jsx::attr_name(attribute);
+            self.needs(self.since.prop(&name, &prop));
             let Some(known) = component.props.get(&prop) else {
                 let help = Self::takes(&name, component, &prop);
                 let what = format!("{name} has no {prop}.");
@@ -628,6 +645,11 @@ impl<'a> Visit<'a> for Check<'_> {
             return;
         };
         let reference = self.scoping.get_reference(reference);
+        // A component by another name than a tag's: nobody follows what it is given there.
+        let component = reference.symbol_id().and_then(|id| self.sdk.get(&id));
+        if let Some(component) = component.filter(|_| reference.is_value()) {
+            self.needs(self.since.any_prop(component));
+        }
         let name = it.name.as_str();
         let known = || GLOBALS.split_whitespace().any(|global| global == name);
         if reference.symbol_id().is_some() || !reference.is_value() || known() {
@@ -642,6 +664,16 @@ impl<'a> Visit<'a> for Check<'_> {
             absent(name).map(str::to_string).or_else(near)
         };
         self.wrong(it.span, format!("{name} is not defined."), help);
+    }
+
+    fn visit_jsx_element_name(&mut self, it: &JSXElementName<'a>) {
+        // `props` has seen what a component of the SDK is given.
+        if let JSXElementName::IdentifierReference(id) = it
+            && self.symbol(id).is_some_and(|id| self.sdk.contains_key(&id))
+        {
+            return;
+        }
+        walk::walk_jsx_element_name(self, it);
     }
 
     fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
