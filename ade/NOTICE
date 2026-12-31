@@ -15,8 +15,9 @@ OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 
 The files in web/src that name T3 Tools Inc. in their first lines, web/src/lib/
 logos/t3.ts aside, come from T3 Code too, at commit
-9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer. They
-were split into smaller modules and use ADE's own tokens and types. Three later
+9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer, and
+typing into the chat from anywhere. They were split into smaller modules and
+use ADE's own tokens and types. Three later
 fixes were taken from T3 Code since:
 7fcacd73787cdb5b0c73ae187ce7c0d2bb325031 (Select All and a typed bracket),
 842acfac7080744d4dc452e8c60e9a3c7de80a79 (text pasted into inline code) and
