@@ -8,6 +8,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { part } from '@/lib/parts'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -16,7 +17,13 @@ function Dialog({ ...props }: DialogPrimitive.Root.Props) {
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
-  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
+  return (
+    <DialogPrimitive.Trigger
+      data-slot="dialog-trigger"
+      {...part('dialog.trigger', props.render)}
+      {...props}
+    />
+  )
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
@@ -24,7 +31,13 @@ function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
 }
 
 function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
+  return (
+    <DialogPrimitive.Close
+      data-slot="dialog-close"
+      {...part('dialog.close', props.render)}
+      {...props}
+    />
+  )
 }
 
 function DialogOverlay({
@@ -34,6 +47,7 @@ function DialogOverlay({
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      {...part('dialog.backdrop')}
       className={cn(
         'fixed inset-0 isolate z-50 bg-scrim duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
         className,
@@ -86,6 +100,7 @@ function DialogContent({
         <DialogOverlay />
         <DialogPrimitive.Popup
           data-slot="dialog-content"
+          {...part('dialog')}
           className={cn(
             NEUTRAL_SURFACE,
             'fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge shadow-floating duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
@@ -127,6 +142,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="dialog-header"
+      {...part('dialog.header')}
       className={cn('flex flex-col gap-2', className)}
       {...props}
     />
@@ -144,6 +160,7 @@ function DialogFooter({
   return (
     <div
       data-slot="dialog-footer"
+      {...part('dialog.footer')}
       className={cn(
         '-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t p-4 sm:flex-row sm:justify-end',
         className,
@@ -164,6 +181,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
+      {...part('dialog.title')}
       className={cn('text-base leading-none font-medium', className)}
       {...props}
     />
@@ -177,6 +195,7 @@ function DialogDescription({
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"
+      {...part('dialog.description')}
       className={cn(
         'text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
         className,

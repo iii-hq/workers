@@ -24,6 +24,11 @@
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **Shared parts have names a style can use.** A button, a menu's row, a dialog or a card says what it
+  is (`data-iii-part="menu.item"`), so a style changes it without knowing how it is built. What a
+  person has to see to approve, to answer or to stop carries a mark of its own. New tokens for the
+  height of rows, the space between groups, the line between rows and how the chosen one is marked.
+  Nothing looks different: their defaults are today's values.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.

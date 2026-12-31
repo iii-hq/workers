@@ -8,6 +8,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/shadcn/empty'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export interface EmptyStateAction {
@@ -66,6 +67,7 @@ export function EmptyState({
   if (compact) {
     return (
       <div
+        {...part('empty')}
         className={cn(
           // No fill: an empty state is a note in its place, not one more
           // surface beside the cards around it.
@@ -80,8 +82,18 @@ export function EmptyState({
           />
         ) : null}
         <div className="min-w-0 flex-1">
-          <p className="text-body font-medium text-foreground">{title}</p>
-          <p className="text-xs text-muted-foreground">{description}</p>
+          <p
+            {...part('empty.title')}
+            className="text-body font-medium text-foreground"
+          >
+            {title}
+          </p>
+          <p
+            {...part('empty.description')}
+            className="text-xs text-muted-foreground"
+          >
+            {description}
+          </p>
           {buttons}
         </div>
       </div>

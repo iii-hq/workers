@@ -18,6 +18,10 @@ const merge = createCn({
         'control-md',
         'control-lg',
         'control-touch',
+        'row-sm',
+        'row-md',
+        'row-lg',
+        'row-xl',
         'gutter',
         'section-x',
         'section-y',
@@ -25,7 +29,15 @@ const merge = createCn({
       radius: ['field', 'composer'],
       text: ['meta', 'body'],
     },
-    classGroups: { 'font-size': [{ text: ['meta', 'body'] }] },
+    classGroups: {
+      'font-size': [{ text: ['meta', 'body'] }],
+      'text-color': [
+        {
+          'ink-row': ['', 'muted-foreground'],
+          'ink-selected': ['', 'foreground', 'sidebar-accent-foreground'],
+        },
+      ],
+    },
   },
 })
 

@@ -1135,10 +1135,11 @@ export function ConversationSidebar({
               <Pressable
                 onClick={onCreate}
                 title={hoverTitle('New chat', 'chat.new')}
+                data-iii-part="nav.item"
                 className={cn(
                   NAV_ROW,
                   'min-w-0 flex-1',
-                  narrow ? 'h-12 text-base' : 'h-8 text-sm',
+                  narrow ? 'h-12 text-base' : 'h-row-md text-sm',
                   toggleGutter && 'mr-8 w-auto',
                 )}
               >
@@ -1166,7 +1167,11 @@ export function ConversationSidebar({
         {onNewProject && projectsMode ? (
           <Pressable
             onClick={onNewProject}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
+            data-iii-part="nav.item"
+            className={cn(
+              NAV_ROW,
+              narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+            )}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">New project</span>
@@ -1178,7 +1183,11 @@ export function ConversationSidebar({
           <Pressable
             onClick={onAddProject}
             title={hoverTitle('Add folder', 'project.add')}
-            className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
+            data-iii-part="nav.item"
+            className={cn(
+              NAV_ROW,
+              narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+            )}
           >
             <Plus className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">Add folder</span>
@@ -1191,7 +1200,11 @@ export function ConversationSidebar({
           onClick={() => requestPaletteOpen()}
           aria-label="Search and commands"
           title={hoverTitle('Search and commands', 'palette.toggle')}
-          className={cn(NAV_ROW, narrow ? 'h-12 text-base' : 'h-8 text-sm')}
+          data-iii-part="nav.item"
+          className={cn(
+            NAV_ROW,
+            narrow ? 'h-12 text-base' : 'h-row-md text-sm',
+          )}
         >
           <Search className="size-4 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1 truncate">Search</span>

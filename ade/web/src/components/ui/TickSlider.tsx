@@ -1,5 +1,6 @@
 import { Slider as SliderPrimitive } from '@base-ui/react/slider'
 import type { CSSProperties } from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 export interface SliderTick {
@@ -51,6 +52,7 @@ export function TickSlider({
   return (
     <SliderPrimitive.Root
       data-slot="tick-slider"
+      {...part('slider')}
       value={value}
       min={min}
       max={max}
@@ -62,7 +64,10 @@ export function TickSlider({
       className={cn('w-full', className)}
     >
       <SliderPrimitive.Control className="relative flex h-6 w-full touch-none items-center select-none data-disabled:opacity-50">
-        <SliderPrimitive.Track className="relative h-1 w-full grow rounded-full bg-muted select-none">
+        <SliderPrimitive.Track
+          {...part('slider.track')}
+          className="relative h-1 w-full grow rounded-full bg-muted select-none"
+        >
           <SliderPrimitive.Indicator className="rounded-full bg-primary select-none data-horizontal:h-full" />
           {shown.map((tick) => (
             <span
@@ -80,6 +85,7 @@ export function TickSlider({
           ))}
         </SliderPrimitive.Track>
         <SliderPrimitive.Thumb
+          {...part('slider.thumb')}
           getAriaLabel={() => label}
           getAriaValueText={
             valueText ? (_formatted, v) => valueText(v) : undefined

@@ -180,6 +180,7 @@ export function MonitorCard({
               ? `Stopping the monitor ${title}`
               : `Stop the monitor ${title}`
           }
+          data-iii-must-show="stop"
           aria-disabled={stopping || undefined}
           aria-busy={stopping || undefined}
           onClick={stopping ? undefined : () => onStop(item.id)}

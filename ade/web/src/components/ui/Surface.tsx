@@ -37,6 +37,7 @@ export const CardHeader = React.forwardRef<
   <div
     ref={ref}
     data-slot="card-header"
+    data-iii-part="card.header"
     className={cn(uiClasses.cardHeader, className)}
     {...props}
   />
@@ -50,6 +51,7 @@ export const CardBody = React.forwardRef<
   <div
     ref={ref}
     data-slot="card-content"
+    data-iii-part="card.body"
     className={cn(uiClasses.cardBody, className)}
     {...props}
   />
@@ -63,6 +65,7 @@ export const CardHighlight = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
+    data-iii-part="card.highlight"
     className={cn(uiClasses.cardHighlight, className)}
     {...props}
   />
@@ -76,6 +79,7 @@ export const Panel = React.forwardRef<
   <div
     ref={ref}
     data-slot="card"
+    data-iii-part="panel"
     className={cn(uiClasses.panel, className)}
     {...props}
   />
@@ -86,7 +90,12 @@ export const PanelHeader = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelHeader, className)} {...props} />
+  <div
+    ref={ref}
+    data-iii-part="panel.header"
+    className={cn(uiClasses.panelHeader, className)}
+    {...props}
+  />
 ))
 PanelHeader.displayName = 'PanelHeader'
 
@@ -94,6 +103,11 @@ export const PanelBody = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.panelBody, className)} {...props} />
+  <div
+    ref={ref}
+    data-iii-part="panel.body"
+    className={cn(uiClasses.panelBody, className)}
+    {...props}
+  />
 ))
 PanelBody.displayName = 'PanelBody'

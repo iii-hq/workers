@@ -1055,6 +1055,8 @@ export function FunctionCallCard({
       data-message-role="function-call"
       data-function-id={message.functionId}
       data-expanded={expandedSurface}
+      // What is asked for, not only the buttons.
+      data-iii-must-show={pending ? 'approval' : undefined}
       {...(unloaded ? { 'data-unloaded': '' } : {})}
       aria-label={
         pending
@@ -1232,7 +1234,10 @@ export function FunctionCallCard({
         />
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
-          <p className="font-inter text-body text-ink-faint">
+          <p
+            data-iii-must-show="approval"
+            className="font-inter text-body text-ink-faint"
+          >
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
@@ -1254,6 +1259,7 @@ export function FunctionCallCard({
             data-approval-actions=""
           >
             <Button
+              data-iii-must-show="approval"
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
               disabled={!onApprove || !!submitting}
@@ -1262,6 +1268,7 @@ export function FunctionCallCard({
             </Button>
             <Button
               variant="secondary"
+              data-iii-must-show="approval"
               data-message-action="deny"
               onClick={() => void runResolve('deny')}
               disabled={!onDeny || !!submitting}

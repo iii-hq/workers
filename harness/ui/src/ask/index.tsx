@@ -339,7 +339,7 @@ function QuestionFields({
           </Button>
         ) : null}
       </div>
-      <div className="harness-ui-ask-options">
+      <div className="harness-ui-ask-options" data-iii-must-show="question">
         {question.options.map((option, index) => {
           const checked = selection.picked.includes(option.label)
           const descriptionId = option.description ? `${baseId}-d${index}` : undefined
@@ -636,6 +636,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   return (
     <form
       className="harness-ui-ask"
+      data-iii-must-show="question"
       aria-label="Questions from the agent"
       aria-busy={sending || undefined}
       noValidate
@@ -702,6 +703,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               </Button>
             ) : null}
             <Button
+              data-iii-must-show="question"
               type="submit"
               variant="primary"
               size="sm"

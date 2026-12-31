@@ -1,4 +1,5 @@
 import { Slider as SliderPrimitive } from '@base-ui/react/slider'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 function Slider({
@@ -22,6 +23,7 @@ function Slider({
     <SliderPrimitive.Root
       className={cn('data-horizontal:w-full data-vertical:h-full', className)}
       data-slot="slider"
+      {...part('slider')}
       defaultValue={defaultValue}
       value={value}
       min={min}
@@ -32,6 +34,7 @@ function Slider({
       <SliderPrimitive.Control className="relative flex w-full touch-none items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:min-h-40 data-vertical:w-auto data-vertical:flex-col">
         <SliderPrimitive.Track
           data-slot="slider-track"
+          {...part('slider.track')}
           className="relative grow overflow-hidden rounded-full bg-muted select-none data-horizontal:h-1 data-horizontal:w-full data-vertical:h-full data-vertical:w-1"
         >
           <SliderPrimitive.Indicator
@@ -42,6 +45,7 @@ function Slider({
         {Array.from({ length: _values.length }, (_, index) => (
           <SliderPrimitive.Thumb
             data-slot="slider-thumb"
+            {...part('slider.thumb')}
             key={index}
             // The name belongs on what takes the focus, not on the group.
             aria-label={label}
