@@ -165,6 +165,37 @@ describe('files', () => {
     expect(did('message::send').at(-1)).toMatchObject({ files: ['f-good.txt'] })
   })
 
+  test('one that is taken out goes from the worker, too, and none that went or may have gone', async () => {
+    const { calls } = worker()
+    const gone = { 'file::drop': () => ({ ok: true }) }
+    const { host, w, did } = await general({ ...calls, ...gone })
+    const out = async () => {
+      const [card] = host.findAll({ type: 'Card' }).filter((c) => /^attached-\d+$/.test(String(c.props?.testTag)))
+      await tap(host, String(card.props?.testTag).replace('attached', 'take-out'))
+    }
+    const add = async (...names: string[]) => {
+      host.files.next(names.map((name) => ({ name, bytes: name })))
+      await choose(host)
+      await host.tick(50)
+    }
+    await add('a.txt', 'b.txt')
+    await out()
+    expect(did('file::drop')).toEqual([{ id: 'f-a.txt' }])
+    await tap(host, 'send')
+    expect(did('message::send')).toMatchObject([{ files: ['f-b.txt'] }])
+    // The worker did not answer: it may have the message, and this file in it.
+    await add('c.txt')
+    w.failing['message::send'] = 'Nobody answered.'
+    await tap(host, 'send')
+    await out()
+    expect([waiting(host), did('file::drop').length]).toEqual([[], 1])
+    // What the worker says to it is nothing to the person.
+    w.failing = { 'file::drop': 'NOT_FOUND' }
+    await add('d.txt')
+    await out()
+    expect([did('file::drop').at(-1), host.toasts.length]).toEqual([{ id: 'f-d.txt' }, 1])
+  })
+
   test('that can not be taken are named, and at most ten go', async () => {
     const { calls } = worker()
     const { host } = await general(calls, 1024)
