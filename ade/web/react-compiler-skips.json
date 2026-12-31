@@ -70,7 +70,7 @@
   "components/workspace/PaneTabStrip.tsx": 2,
   "components/workspace/TabStrip.tsx": 1,
   "components/workspace/pane-controls.tsx": 1,
-  "hooks/use-conversations.ts": 9,
+  "hooks/use-conversations.ts": 10,
   "hooks/use-filesystem-grants.ts": 1,
   "hooks/use-harness-status.ts": 4,
   "hooks/use-hash-route.ts": 2,
