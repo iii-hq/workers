@@ -1,9 +1,9 @@
 # Agent permissions for the web worker. First match wins.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
-# iii-permissions.yaml, which carries the rule for web::fetch; those for
-# watches follow. This per-worker copy documents the worker's intended posture
-# for other deployments.
+# iii-permissions.yaml, which has the rules for web::fetch and for watches, all
+# but web::page::unwatch. This per-worker copy documents the worker's intended
+# posture for other deployments.
 version: 1
 
 rules:

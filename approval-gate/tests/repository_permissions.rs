@@ -97,6 +97,31 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     }
 }
 
+// Prevents: a chat that watches a page and stops at a question when the page
+// changes, because nobody is there to answer it.
+#[test]
+fn a_watch_of_a_page_goes_on_without_a_question() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../web/iii-permissions.yaml")),
+    ] {
+        for id in ["web::page::watch", "web::page::watch-status"] {
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                assert!(
+                    matches!(
+                        permissions.check(id, &json!({}), mode),
+                        Decision::Allow { .. }
+                    ),
+                    "{id} should be allowed"
+                );
+            }
+        }
+    }
+    let stops =
+        repository_permissions().check("web::page::unwatch", &json!({}), PermissionMode::Manual);
+    assert!(!matches!(stops, Decision::Allow { .. }));
+}
+
 // Prevents: the rule for web's own records missing in one of the two files.
 #[test]
 fn webs_own_records_are_denied_in_root_and_worker_permissions() {
