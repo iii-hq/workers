@@ -563,6 +563,41 @@ eachApp('the mobile user agent (design §9.3)', () => {
     expect(callsOf(host, 'browser::navigate')).toHaveLength(2)
   })
 
+  it('nor one that an agent had as it slept, and left before the first picture', async () => {
+    const conversation = { id: 'c1', name: 'Checkout redesign' }
+    const holder = { kind: 'agent', conversation, since: 1 }
+    const TAB: FakeTab = { session_id: 's1', url: 'https://shop.acme.example/checkout', conversation }
+    const ways: [string, FakeTab, (host: TestHost, fake: FakeBrowser) => Promise<unknown>][] = [
+      ['as it is opened', { ...TAB, active: false, holder }, async () => {}],
+      ['as it falls asleep', { ...TAB, holder }, (host) => tell(host, { active: false })],
+      [
+        'as a list says',
+        { ...TAB, active: false },
+        async (host, fake) => {
+          fake.tabs[0].holder = holder
+          await host.emitObserved('browser::on-session-stopped', { session_id: 's9', reason: 'closed', timestamp: 1 })
+          await host.tick(150)
+        },
+      ],
+      // A conversation alone has nothing there.
+      ['by nobody', { ...TAB, active: false }, async () => {}],
+    ]
+    const tell = (host: TestHost, now: object) =>
+      host.emitObserved('browser::on-session-updated', { session_id: 's1', timestamp: 1, ...now })
+    for (const [way, tab, sleeps] of ways) {
+      const fake = new FakeBrowser([tab])
+      const { host } = await start({ fake })
+      // What the app knew as it opened the tab: no list tells it of the agent again.
+      if (way !== 'as a list says') fake.hold('browser::sessions::list')
+      await openTab(host, 's1')
+      if (tab.active !== false) await host.emit('screen', 'frame', [412, 780, false])
+      await sleeps(host, fake)
+      await tell(host, { active: true, holder: null })
+      await host.emit('screen', 'frame', [412, 780, true])
+      expect([way, callsOf(host, 'browser::history').length]).toEqual([way, way === 'by nobody' ? 1 : 0])
+    }
+  })
+
   it('never reloads a blank tab, nor one already the size of the view', async () => {
     const { host } = await start({ tabs: [...TABS, { session_id: 'b', url: 'about:blank' }] })
     await openTab(host, 'b')
