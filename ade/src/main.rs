@@ -61,12 +61,14 @@ struct Cli {
 
 /// Logs what `filter` asks for, without the SDK's lines that print the whole
 /// engine address on every connect: one has it as a field, the telemetry
-/// connection's debug line has it in the message.
+/// connection's debug line has it in the message, and the WebSocket handshake's
+/// trace line has the request with its query.
 fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
     let no_sdk_address = filter_fn(|meta| {
         !(meta.target().starts_with("iii_sdk") && meta.fields().field("address").is_some())
             && !(meta.target() == "iii_helpers::observability::telemetry::connection"
                 && *meta.level() >= tracing::Level::DEBUG)
+            && !meta.target().starts_with("tungstenite::handshake")
     });
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -355,6 +357,7 @@ mod tests {
                 assert!(
                     tracing::enabled!(target: "iii_helpers::observability::telemetry::connection", Level::INFO)
                 );
+                assert!(!tracing::enabled!(target: "tungstenite::handshake::client", Level::TRACE));
                 assert!(tracing::enabled!(target: "ade", Level::INFO));
             });
         }
