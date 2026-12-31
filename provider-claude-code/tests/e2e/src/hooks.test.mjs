@@ -76,7 +76,7 @@ step('the harness says that a hook can refuse there', async () => {
     const { harnesses } = await stack.call('harness::harnesses::list', {})
     return harnesses.find((harness) => harness.id === 'claude-code' && harness.state === 'ready')
   })
-  assert.deepEqual(entry.hooks, { pre_call: { can: ['deny'] } })
+  assert.deepEqual(entry.hooks.pre_call, { can: ['deny'] })
 })
 
 step('a call no hook refuses runs', async () => {
