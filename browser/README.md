@@ -2014,10 +2014,11 @@ in a tab. Nobody passes them: they are made from the act itself.
   "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
   whoever shows it changes the line that is there. After 50 fields the next write
   is a step of its own.
-- **To follow them**, observe first, then read, and go by `rev`: it rises with
-  each change of a step, and events may overtake one another on their way. Of two
-  with one `id` the higher `rev` is so, whether an event brought it or
-  `browser::steps::read`. That holds for a step that has ended too: a lower one is
+- **To follow them**, observe first, wait until the observer is active (`await
+  steps.ready()`), then read: a step that begins in between is in neither
+  otherwise. Go by `rev`: it rises with each change of a step, and events may
+  overtake one another on their way. Of two with one `id` the higher `rev` is so,
+  whether an event brought it or `browser::steps::read`. That holds for a step that has ended too: a lower one is
   late, and a higher one goes on with it (`ended` is null again) or has a better
   name for it. An `id` that isn't there yet is a step of its own, and it goes
   where its `id` puts it: they rise from step to step.
