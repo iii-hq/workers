@@ -39,6 +39,42 @@ describe('parseBinding', () => {
     expect(parseBinding('ArrowDown')?.key).toBe('ArrowDown')
   })
 
+  it.each([
+    ['Mod+Up', 'ArrowUp', '↑'],
+    ['Mod+down', 'ArrowDown', '↓'],
+    ['Mod+Left', 'ArrowLeft', '←'],
+    ['Mod+Right', 'ArrowRight', '→'],
+    ['Mod+Return', 'Enter', '↵'],
+    ['Mod+Del', 'Delete', 'del'],
+    ['Mod+Esc', 'Escape', 'esc'],
+    ['Mod+pagedown', 'PageDown', 'PageDown'],
+    ['Mod+home', 'Home', 'Home'],
+    ['Mod+f5', 'F5', 'F5'],
+  ])('%s, as people write it, is the key %s', (written, key, printed) => {
+    const event = press(key, { ctrlKey: true })
+    expect(bindingMatchesEvent(written, event, 'other')).toBe(true)
+    expect(formatBinding(written, 'other')).toEqual(['ctrl', printed])
+    expect(conflictIdentity(written, 'other')).toBe(
+      conflictIdentity(`Ctrl+${key}`, 'other'),
+    )
+  })
+
+  it('matches the space bar under each of its spellings', () => {
+    const event = press(' ', { ctrlKey: true })
+    expect(bindingMatchesEvent('Mod+space', event, 'other')).toBe(true)
+  })
+
+  it('refuses a word that is no key, which no press would ever match', () => {
+    for (const binding of ['Mod+Upp', 'Mod+F25', 'Mod+Plus', 'constructor'])
+      expect([binding, parseBinding(binding)]).toEqual([binding, null])
+  })
+
+  it('tells an F key with Shift from the same one without', () => {
+    const shifted = press('F2', { shiftKey: true })
+    expect(bindingMatchesEvent('F2', shifted, 'other')).toBe(false)
+    expect(bindingMatchesEvent('Shift+F2', shifted, 'other')).toBe(true)
+  })
+
   it('refuses an unknown modifier', () => {
     expect(parseBinding('Hyper+K')).toBeNull()
   })

@@ -34,6 +34,43 @@ const NAMED_KEYS: Record<string, string> = {
   ArrowDown: 'ArrowDown',
   ArrowLeft: 'ArrowLeft',
   ArrowRight: 'ArrowRight',
+  ...Object.fromEntries(
+    [
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+      'Insert',
+      'Clear',
+      'Pause',
+      'PrintScreen',
+      'ScrollLock',
+      'ContextMenu',
+      'Help',
+      ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
+    ].map((key) => [key, key]),
+  ),
+}
+
+/** What people write by hand for a named key, in lower case. The short names
+ *  are T3 Code's `KEY_TOKEN_ALIASES`. */
+const KEY_NAMES: ReadonlyMap<string, string> = new Map([
+  ...Object.keys(NAMED_KEYS).map((key) => [key.toLowerCase(), key] as const),
+  ['esc', 'Escape'],
+  ['up', 'ArrowUp'],
+  ['down', 'ArrowDown'],
+  ['left', 'ArrowLeft'],
+  ['right', 'ArrowRight'],
+  ['return', 'Enter'],
+  ['del', 'Delete'],
+])
+
+/** The key as this file knows it; null for a word that is none (`Mod+Upp`),
+ *  which no press would ever match. */
+function keyToken(written: string): string | null {
+  if (isAlphanumericToken(written)) return written.toUpperCase()
+  if ([...written].length === 1) return written
+  return KEY_NAMES.get(written.toLowerCase()) ?? null
 }
 
 /** How each token prints. Modifiers differ per platform; keys do not. */
@@ -62,7 +99,7 @@ function isAlphanumericToken(key: string): boolean {
 }
 
 function isNamedToken(key: string): boolean {
-  return key in NAMED_KEYS
+  return Object.hasOwn(NAMED_KEYS, key)
 }
 
 /**
@@ -111,15 +148,17 @@ export function parseSequence(binding: string): ParsedBinding[] | null {
 export function parseBinding(binding: string): ParsedBinding | null {
   if (isSequence(binding)) return null
   const tokens = binding.split('+').filter((token) => token !== '')
-  const key = tokens.pop()
-  if (!key) return null
+  const last = tokens.pop()
+  // Also null for a modifier in the key's place (`Mod+Shift`).
+  const key = last === undefined ? null : keyToken(last)
+  if (key === null) return null
   const parsed: ParsedBinding = {
     mod: false,
     meta: false,
     ctrl: false,
     alt: false,
     shift: false,
-    key: isAlphanumericToken(key) ? key.toUpperCase() : key,
+    key,
   }
   for (const token of tokens) {
     if (!(MODIFIERS as readonly string[]).includes(token)) return null
@@ -129,9 +168,6 @@ export function parseBinding(binding: string): ParsedBinding | null {
     if (token === 'Alt') parsed.alt = true
     if (token === 'Shift') parsed.shift = true
   }
-  // A modifier token in the key position (`Mod+Shift`) parses as a key named
-  // `Shift`, which no event will ever carry. Refuse it outright.
-  if ((MODIFIERS as readonly string[]).includes(key)) return null
   return parsed
 }
 

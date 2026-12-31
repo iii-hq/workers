@@ -58,6 +58,15 @@ it('keeps what it can’t read, as it is written', () => {
   })
 })
 
+it('takes a short name for a key, and says it when a word is none', () => {
+  setOwnKeys(readOwnKeys({ up: 'Mod+Up', typo: 'Mod+Upp' }))
+  expect(ownKeysFor('up', 'other')).toEqual(['Mod+Up'])
+  expect(ownKeysFor('typo', 'other')).toBeUndefined()
+  expect(readOwnKeys({ typo: 'Mod+Upp' }).typo.unread?.other).toEqual([
+    'Mod+Upp',
+  ])
+})
+
 it('writes one platform and keeps the rest of the section', () => {
   const section = { a: 'Alt+J', b: { mac: 'Cmd+J' }, unknown: 'Alt+U' }
   expect(withKeys(section, 'a', 'mac', ['Ctrl+J'])).toEqual({
