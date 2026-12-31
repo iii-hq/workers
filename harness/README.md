@@ -1894,10 +1894,16 @@ filters? }`, and gets `{ event }` for each event of `function_id`:
   another conversation was answered isn't passed on, by the rule that holds for what
   agents observe: only the calls of this conversation and of its sub-agents are, and those
   that aren't the harness's.
-- An event that comes more than 3 seconds after the rules were asked asks them again.
-  When they say no now, or the conversation is gone, the observer ends in `error` with the
-  code. While the gate doesn't answer nothing is passed on, and the observer stays.
-- An event over 64 KiB is dropped, and so is one more than 64 that wait. A source that
+- What the rules said holds for the next event until the harness hears of a change, and for
+  3 seconds at most: then they are asked again, right before the event goes out. It hears of
+  what it writes itself (the rules of the conversation, its turns), and of approval-gate's
+  mode, its "always" and its settings, once each is in force. A change it isn't told of (a
+  record written into `state` by another program, a policy hook that decides otherwise now)
+  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
+  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
+  the observer stays.
+- An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
+  iii that this harness can't read: whose call it was isn't known. A source that
   waits for its observers' answer gets a yes at once, whatever comes of the event.
 
 ## Side chats

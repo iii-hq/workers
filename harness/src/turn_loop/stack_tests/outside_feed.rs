@@ -26,7 +26,11 @@ async fn engine_sends(deps: &Deps, frames: Value) {
 
 /// The worker observes [`SOURCE`] for the conversation `s`.
 async fn observes(deps: &Deps, args: Value) {
-    register_judging_every(&Arc::new(deps.clone()), JUDGED_FOR);
+    observes_judging_every(deps, args, JUDGED_FOR).await;
+}
+
+async fn observes_judging_every(deps: &Deps, args: Value, judged_for: Duration) {
+    register_judging_every(&Arc::new(deps.clone()), judged_for);
     let mut given = json!({ "session_id": "s", "by": "widget:w1@1", "function_id": SOURCE });
     given
         .as_object_mut()
@@ -211,6 +215,111 @@ async fn rules_made_tighter_end_what_is_observed() {
     assert!(ended.iter().any(|one| one["id"] == OURS), "{ended:?}");
 }
 
+/// What the harness writes itself it doesn't wait to find out: not one of the events
+/// that come right after goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_harness_changes_counts_at_once() {
+    let (_, calls) = on(engine(), |deps| async move {
+        observes_judging_every(&deps, json!({}), Duration::from_secs(600)).await;
+        engine_sends(&deps, json!([call_of("photos", None, json!("before"))])).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut turn = crate::state::get_turn(&deps.iii, "s", 2_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let functions = turn.options.functions.as_mut().unwrap();
+        functions.deny.push("photos::*".into());
+        crate::state::put_turn(&deps.iii, &turn, 2_000)
+            .await
+            .unwrap();
+        let burst: Vec<_> = (0..60).map(|n| call_of("photos", None, json!(n))).collect();
+        engine_sends(&deps, json!(burst)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!deps.iii.is_observed(FEED_ID));
+    })
+    .await;
+    assert_eq!(passed_on(&calls), [json!("before")]);
+    assert_eq!(answered(&calls), [Value::Null, json!("not_allowed")]);
+}
+
+/// The gate says what it goes by changed, by its functions having run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gate_is_asked_again_when_its_rules_change() {
+    static AWAY: AtomicBool = AtomicBool::new(false);
+    let mut engine = engine();
+    engine[PRE_CALL] = json!({ "decision": "continue", "targets": [GATE] });
+    engine[EVALUATE] = json!({ "verdict": "allow" });
+    let (_, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        engine,
+        |function, _| function == EVALUATE && AWAY.load(Ordering::SeqCst),
+        |deps| async move {
+            observes_judging_every(&deps, json!({}), Duration::from_secs(600)).await;
+            for function in ["approval::set-mode", "approval::on-config-change"] {
+                for (away, told, event) in [(true, true, "refused"), (false, false, function)] {
+                    AWAY.store(away, Ordering::SeqCst);
+                    let mut changed = delivery(json!({ "function_id": function }));
+                    changed["activation"]["observer_id"] =
+                        json!(format!("outside-rules-{function}"));
+                    let event = call_of("photos", None, json!(event));
+                    let sent = if told {
+                        vec![changed, event]
+                    } else {
+                        vec![event]
+                    };
+                    engine_sends(&deps, json!(sent)).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+            assert!(deps.iii.is_observed(FEED_ID));
+        },
+    )
+    .await;
+    let passed = passed_on(&calls);
+    assert_eq!(
+        passed,
+        [
+            json!("approval::set-mode"),
+            json!("approval::on-config-change")
+        ]
+    );
+    let observed = told(&calls, "observe");
+    for function in ["approval::set-mode", "approval::on-config-change"] {
+        let ours = format!("outside-rules-{function}");
+        let ours = observed
+            .iter()
+            .find(|one| one["id"] == json!(ours))
+            .unwrap();
+        assert_eq!(ours["source"]["function_id"], function);
+        // The harness hears that it ran, and nothing of what was said.
+        assert_eq!(ours["source"]["capture"], json!([]));
+    }
+}
+
+/// It would be taken for what the source itself sent, and whose it was not asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_of_iii_that_cannot_be_read_is_dropped() {
+    let harness = crate::engine_worker_name();
+    let (_, calls) = on(engine(), |deps| async move {
+        observes(&deps, json!({})).await;
+        for (field, value) in [
+            ("status", json!("replayed")),
+            ("started_at_ms", json!(1.5)),
+            ("invocation_id", Value::Null),
+        ] {
+            let mut theirs = call_of(&harness, Some("s_b"), json!("another's"));
+            theirs["data"][field] = value;
+            engine_sends(&deps, json!([theirs])).await;
+        }
+        engine_sends(&deps, json!([delivery(json!({ "album": "Lisbon" }))])).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    })
+    .await;
+    assert_eq!(passed_on(&calls), [json!({ "album": "Lisbon" })]);
+}
+
 /// A source that isn't there is waited for, and holds back no other: the engine is
 /// answered soon. What the source says later ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -231,10 +340,50 @@ async fn a_source_that_comes_late_may_still_refuse() {
     assert_eq!(answered(&calls), [Value::Null, json!("invalid_args")]);
 }
 
+/// Two branches joined without a conflict: what cuts private values out of what agents
+/// observe is here, and the feed of widgets goes on without it. Nothing else fails then,
+/// so this does, until both functions use it and the test below runs.
+#[test]
+fn what_is_cut_for_agents_is_cut_for_widgets() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut left, mut cuts, mut read) = (vec![src], false, 0);
+    while let Some(dir) = left.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else if !path.ends_with("stack_tests/outside_feed.rs") {
+                read += 1;
+                let source = std::fs::read_to_string(&path).unwrap_or_default();
+                cuts |= source.contains("secrets::form::scrub");
+            }
+        }
+    }
+    assert!(read > 100, "{read} files");
+    if !cuts {
+        return;
+    }
+    let feed = include_str!("../../functions/outside/feed.rs");
+    for (function, uses) in [("heard_here", "readable("), ("told_here", "clean_text(")] {
+        let body = feed.split(&format!("async fn {function}(")).nth(1).unwrap();
+        let body = body.split("\n}\n").next().unwrap();
+        assert!(
+            body.contains(uses),
+            "{function} doesn't cut private values out"
+        );
+    }
+    let ignored = concat!("#[ig", "nore");
+    let tests = include_str!("outside_feed.rs");
+    assert!(
+        !tests.contains(ignored),
+        "a test waits for what is here now"
+    );
+}
+
 /// What a person typed in a private form, repeated by a worker: in an event, by which
 /// of its filters an event matches, and in the reason a source gives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "for the branch that brings `secrets::form::scrub`, called in `heard_here` and `told_here`"]
+#[ignore = "for the branch that brings `secrets::form::scrub`: the test above fails until this one runs"]
 async fn no_private_value_reaches_the_code_of_a_widget() {
     const KEY: &str = "qy_live_canary_7f3a91c2";
     let sale = json!({ "key": KEY, "total": 700, "why": format!("{KEY} was refused") });
@@ -294,5 +443,7 @@ async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
     )
     .await;
     assert_eq!(passed_on(&calls), [json!("before"), json!("after")]);
-    assert_eq!(runs(&calls, EVALUATE), 4);
+    // Once as it was observed, and for each event. A test beside this one writes the
+    // record of an `s` of its own, which counts as a change of this one.
+    assert!(runs(&calls, EVALUATE) >= 4);
 }

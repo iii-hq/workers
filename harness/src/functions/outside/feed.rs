@@ -11,17 +11,20 @@
 //! source that delivers by itself sends its event bare, which [`delivered`] reads.
 //!
 //! It is judged as the agent's own `harness::observe` is in a turn, and again while
-//! it goes on: rules made tighter, or a conversation deleted, end it.
+//! it goes on: rules made tighter, or a conversation deleted, end it. What was said is
+//! good for [`JUDGED_FOR`], and for no event once the harness heard of a change
+//! ([`Changes`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::observe_codes;
 use iii_sdk::{
     AddedHook, CallAction, CallRequest, Match, ObserveRejection, Observer, ObserverHandle,
-    ObserverOptions, ObserverState, RegisterFunction, RemovedHook,
+    ObserverOptions, ObserverState, RegisterFunction, RemovedHook, Source,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,6 +50,18 @@ Only the engine's own deliveries are taken.";
 
 /// In front of the id of the worker's observer, the id of ours.
 const OURS: &str = "outside-feed-";
+/// The same, of our observers of what changes the rules.
+const RULES: &str = "outside-rules-";
+/// The functions of approval-gate that change what it says, the one its settings in
+/// `configuration` come in by among them. Each is told of once it ran.
+const CHANGES_RULES: [&str; 6] = [
+    "approval::on-config-change",
+    "approval::set-mode",
+    "approval::add-always-allow",
+    "approval::remove-always-allow",
+    "approval::approve-always",
+    "approval::clear-settings",
+];
 /// Observers at once, of every conversation.
 const ALL: usize = 1_000;
 /// Events of one observer that wait. One more is dropped.
@@ -57,7 +72,8 @@ const LARGEST: usize = 64 << 10;
 /// other one asked for meanwhile: the hooks of a function run one at a time. What it
 /// says later is said by `on_state_change`.
 const SOON: Duration = Duration::from_millis(500);
-/// How long what the rules said is good for.
+/// How long what the rules said is good for: they may change where nobody tells the
+/// harness.
 const JUDGED_FOR: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -104,6 +120,30 @@ pub(crate) struct Feeds {
     deps: Arc<Deps>,
     open: Arc<Mutex<HashMap<String, Feed>>>,
     judged_for: Duration,
+    /// Counts the changes of the gate's rules, once something was observed.
+    rules: Arc<AtomicU64>,
+    looks: Arc<Once>,
+}
+
+/// What a yes depends on, as far as the harness is told: the gate's rules, and the
+/// record of the conversation, with its own.
+struct Changes {
+    rules: Arc<AtomicU64>,
+    record: Arc<AtomicU64>,
+}
+
+impl Changes {
+    fn now(&self) -> (u64, u64) {
+        let [rules, record] = [&self.rules, &self.record].map(|n| n.load(Ordering::SeqCst));
+        (rules, record)
+    }
+}
+
+/// When the rules were asked last, and what they depend on right before.
+#[derive(Clone, Copy)]
+struct Judged {
+    asked: Instant,
+    seen: (u64, u64),
 }
 
 /// Registers the two functions, the hooks first: they see every observer.
@@ -116,6 +156,8 @@ pub(crate) fn register_judging_every(deps: &Arc<Deps>, judged_for: Duration) {
         deps: deps.clone(),
         open: Arc::default(),
         judged_for,
+        rules: Arc::default(),
+        looks: Arc::new(Once::new()),
     };
     let iii = &deps.iii;
     let hearing = feeds.clone();
@@ -128,7 +170,9 @@ pub(crate) fn register_judging_every(deps: &Arc<Deps>, judged_for: Duration) {
             Ok::<_, Error>(Value::Null)
         })
         .description(ON_EVENT_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(json!({ "internal": true }))
+        // What comes in is of any conversation, and not cut yet.
+        .observable(false),
     );
     iii.on_observer_added_for(FEED_ID, feeds.clone());
     iii.on_observer_removed_for(FEED_ID, feeds);
@@ -181,9 +225,11 @@ fn coded(error: Error) -> ObserveRejection {
 /// An event as the code of a widget reads it, or `None` when it hears nothing of it.
 /// Each one passes here, once, and leaves no other way.
 ///
-/// So this is where a private value is cut out of it (`secrets::form::scrub`), by the
-/// rule of what agents observe in the conversation `args.session_id`. A filter is an
-/// answer as well: a call that `args.filters` match only by what is cut is no event.
+/// So this is where a private value is cut out of it (`observer_deliver::readable`, as
+/// `Reader::widgets` of the conversation), and where nothing is heard while nobody can
+/// check. A filter is an answer as well: a call that `args.filters` match only by what
+/// is cut is no event. `outside_feed.rs` fails while the harness has the one and this
+/// doesn't use it.
 async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
     let Heard { event, origin } = heard;
     if let Some(origin) = &origin
@@ -195,7 +241,7 @@ async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value>
 }
 
 /// What a source said when it refused, or stopped, in the words a widget reads: as
-/// [`heard_here`], for a worker quotes what it likes.
+/// [`heard_here`], for a worker quotes what it likes (`private_form::clean_text`).
 async fn told_here(_deps: &Deps, _args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
     reason
 }
@@ -209,7 +255,15 @@ impl Feeds {
         let args: FeedArgs = observer.args()?;
         check(&args.session_id, Some(&args.by), &args.function_id)
             .map_err(|e| ObserveRejection::new(observe_codes::INVALID_ARGS, e.to_string()))?;
-        let asked = Instant::now();
+        self.looks_at_the_rules();
+        let changes = Changes {
+            rules: self.rules.clone(),
+            record: crate::state::turn_changes(&args.session_id),
+        };
+        let judged = Judged {
+            asked: Instant::now(),
+            seen: changes.now(),
+        };
         let (record, source) = allowed(&self.deps, &args).await.map_err(refused)?;
         let said = observation(&args.function_id, &args.args, &args.filters);
         let namespace = crate::clients::engine::resolve_namespace(OBSERVE_ID, None);
@@ -231,10 +285,13 @@ impl Feeds {
             let iii = &self.deps.iii;
             let handle = iii.observe_with(source.to_source(), ON_EVENT_ID, options);
             let (heard, waiting) = mpsc::channel(WAITING);
-            tokio::spawn(
-                self.clone()
-                    .passes_on(observer.clone(), args.clone(), asked, waiting),
-            );
+            tokio::spawn(self.clone().passes_on(
+                observer.clone(),
+                args.clone(),
+                changes,
+                judged,
+                waiting,
+            ));
             let source = handle.clone();
             open.insert(observer.id().to_string(), Feed { source, heard });
             handle
@@ -276,10 +333,23 @@ impl Feeds {
         let Some(ours) = activation.map(|activation| activation.observer_id) else {
             return;
         };
+        if ours.starts_with(RULES) {
+            self.rules.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
         let Some(observer) = ours.strip_prefix(OURS) else {
             return;
         };
+        let enveloped = input["observer_id"] == ours.as_str();
         let (_, event, origin) = delivered(input, Some(&json!({ "__binding": ours })));
+        if enveloped && origin.is_none() {
+            // Whose call it was can't be told, and it may be another conversation's.
+            tracing::warn!(
+                observer,
+                "a delivery of iii that this harness can't read was dropped"
+            );
+            return;
+        }
         if event.to_string().len() > LARGEST {
             tracing::warn!(observer, "an event too large to pass on was dropped");
             return;
@@ -289,25 +359,46 @@ impl Feeds {
         }
     }
 
-    /// The events of one observer, in their order. `judged`: when the rules were
-    /// asked last.
+    /// The harness is told of what changes the gate's rules from the first thing that
+    /// is observed on: an engine without widgets has none of these observers. They
+    /// wait by themselves for a gate that isn't there.
+    fn looks_at_the_rules(&self) {
+        self.looks.call_once(|| {
+            for function_id in CHANGES_RULES {
+                let options = ObserverOptions::default().id(format!("{RULES}{function_id}"));
+                let source = Source::function(function_id).capture([]);
+                self.deps.iii.observe_with(source, ON_EVENT_ID, options);
+            }
+        });
+    }
+
+    /// The events of one observer, in their order. Nothing is waited for between the
+    /// rules' yes and the event going out.
     async fn passes_on(
         self,
         observer: Observer,
         args: FeedArgs,
-        mut judged: Instant,
+        changes: Changes,
+        mut judged: Judged,
         mut heard: mpsc::Receiver<Heard>,
     ) {
         let deps = &self.deps;
-        while let Some(heard) = heard.recv().await {
-            if judged.elapsed() >= self.judged_for {
-                let asked = Instant::now();
+        'events: while let Some(heard) = heard.recv().await {
+            let Some(event) = heard_here(deps, &args, heard).await else {
+                continue;
+            };
+            let mut old = judged.asked.elapsed() >= self.judged_for;
+            while old || judged.seen != changes.now() {
+                let asks = Judged {
+                    asked: Instant::now(),
+                    seen: changes.now(),
+                };
                 match allowed(deps, &args).await {
-                    Ok(_) => judged = asked,
+                    Ok(_) => (judged, old) = (asks, false),
                     // Nobody says yes now. Whoever does may be back for the next one.
                     Err(No("gate_away", why)) => {
                         tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {why}");
-                        continue;
+                        continue 'events;
                     }
                     Err(No(code, why)) => {
                         observer.reject(code, why);
@@ -315,9 +406,6 @@ impl Feeds {
                     }
                 }
             }
-            let Some(event) = heard_here(deps, &args, heard).await else {
-                continue;
-            };
             let feeding = Feeding {
                 observer: observer.id().to_string(),
                 event,
