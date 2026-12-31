@@ -113,8 +113,8 @@ fn only_a_large_compressed_recording_waits_for_its_turn() {
 
 /// The guard against a file that hands out more sound than it holds — an index
 /// that names the same bytes again and again, a small file that never ends.
-/// Symphonia's own readers stay inside the file, so the counting is proved by
-/// capping the growth below the real sound: a normal file then trips it.
+/// The counting is proved by capping the growth below the real sound: a normal
+/// file then trips it.
 #[test]
 fn a_file_that_lists_more_than_it_holds_is_refused() {
     for name in ["opus.ogg", "speech.mp3"] {
