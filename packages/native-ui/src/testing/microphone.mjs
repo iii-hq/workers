@@ -6,7 +6,7 @@
  */
 
 import { Buffer } from 'node:buffer'
-import { fill } from './person-files.mjs'
+import { fill } from '../files.mjs'
 import { catalog } from './protocol.mjs'
 
 /** 16-bit mono PCM at 16,000 Hz. */

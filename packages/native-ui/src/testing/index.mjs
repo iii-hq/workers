@@ -8,13 +8,14 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { badAccept } from '../files.mjs'
 import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
 import { FieldActs } from './message-field.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
-import { badAccept, PersonFiles } from './person-files.mjs'
+import { PersonFiles } from './person-files.mjs'
 import { PRELUDE } from './prelude.mjs'
 import {
   catalog,

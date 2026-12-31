@@ -7,7 +7,7 @@
  * implementations here (region's and surface's are in src/surface.mjs, those
  * of parts in src/parts.mjs and its cases in parts-vectors.mjs, those of a
  * screen in screen-vectors.mjs, those of the person's files in
- * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of
+ * src/files.mjs and its cases in files-vectors.mjs, those of
  * a message field in src/field.mjs and its cases in field-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files

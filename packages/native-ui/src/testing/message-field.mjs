@@ -5,7 +5,7 @@
  */
 
 import { clipIs, KEYS, keyDoes, LOOKS, sizeOf } from '../field.mjs'
-import { badAccept } from './person-files.mjs'
+import { badAccept } from '../files.mjs'
 import { catalog, eventsByName, propByName, typesByName } from './protocol.mjs'
 
 const TYPE = typesByName.get('MessageField').tag
