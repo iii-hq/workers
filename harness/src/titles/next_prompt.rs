@@ -2,10 +2,10 @@
 //! composer of a chat somebody has open.
 //!
 //! Adapted from T3 Code (`promptSuggestion.ts`), Copyright (c) 2026 T3 Tools
-//! Inc., MIT License; see NOTICE. The small model of the `writing` worker
+//! Inc., MIT License; see NOTICE. The small model of `llm-router`
 //! predicts it, whichever harness runs the chat. A client asks only for the
 //! chat on screen, after a reply; every client gets the one answer kept for
-//! that reply. Without an idea, a model or the `writing` worker there is no
+//! that reply. Without an idea, a model or a router that writes there is no
 //! suggestion, and never an error: nobody asked for one by hand.
 
 use std::collections::HashMap;
@@ -31,12 +31,12 @@ suggestion }: the reply it follows, and the text or null. Asked once per reply; 
 the same answer. Null while a turn runs, after a failed or stopped one, an hour after the reply, \
 and when chat-settings turn it off. Can take up to 100 seconds.";
 
-const DRAFT_ID: &str = "writing::draft";
-/// `writing` answers within 105 seconds.
+const DRAFT_ID: &str = "router::draft";
+/// The router answers within 105 seconds.
 const DRAFT_TIMEOUT_MS: u64 = 120_000;
 const KIND: &str = "next-prompt";
 const LABEL: &str = "Suggested next prompt";
-/// `writing` tells its model to write about the material and never to answer
+/// The router tells its model to write about the material and never to answer
 /// it. Here the text is the person's own next message, so say so.
 const INSTRUCTIONS: &str = "The material is the end of a conversation between a person (USER) and \
 an AI agent (ASSISTANT). Write the person's next message to the agent, in their own words and \
@@ -99,7 +99,7 @@ impl NextPrompts {
     }
 }
 
-/// The metadata of the function: `writing` finds the kind of text in it, so
+/// The metadata of the function: the router finds the kind of text in it, so
 /// the person can give it a model and instructions of its own.
 pub fn metadata() -> Value {
     json!({
@@ -212,17 +212,17 @@ async fn ask(deps: &Deps, summary: &SessionSummary, text: &str) -> Result<String
     let answer = match answer {
         Ok(answer) => answer,
         // A model answered, twice, with nothing: it has no idea.
-        Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "writing/bad_answer" => {
+        Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "router/bad_answer" => {
             return Ok(String::new());
         }
         // Never its message, which may quote the conversation.
         Err(iii_sdk::errors::Error::Remote { code, .. }) => {
-            // Without the worker, or before it knows this kind of text, no
+            // Without the router, or before it knows this kind of text, no
             // model failed, and it can be ready any moment.
-            // `writing/no_model` is also what a slow model ends in.
+            // `router/no_model` is also what a slow model ends in.
             if !matches!(
                 code.as_str(),
-                "function_not_found" | "invocation_stopped" | "writing/unknown_kind"
+                "function_not_found" | "invocation_stopped" | "router/unknown_kind"
             ) {
                 deps.next_prompts.rest();
             }

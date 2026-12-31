@@ -138,7 +138,7 @@ async fn one_reply_is_asked_about_once_for_every_client() {
     assert_eq!(first.suggestion.as_deref(), Some("Commit it"));
     assert_eq!(first.entry_id.as_deref(), Some("e_reply"));
     assert_eq!(first, second);
-    let asked = fake.calls_to("writing::draft");
+    let asked = fake.calls_to("router::draft");
     assert_eq!(
         asked,
         [json!({ "kind": "next-prompt",
@@ -149,35 +149,35 @@ async fn one_reply_is_asked_about_once_for_every_client() {
         fake.data.lock().unwrap().meta["status"] = json!(status);
         assert_eq!(next(&fake).await.suggestion.as_deref(), shown, "{status}");
     }
-    assert_eq!(fake.calls_to("writing::draft").len(), 1);
+    assert_eq!(fake.calls_to("router::draft").len(), 1);
     // The next reply is another question.
     fake.data.lock().unwrap().messages[1]["entry_id"] = json!("e_later");
     assert_eq!(next(&fake).await.entry_id.as_deref(), Some("e_later"));
-    assert_eq!(fake.calls_to("writing::draft").len(), 2);
+    assert_eq!(fake.calls_to("router::draft").len(), 2);
 }
 
-/// "No idea" is an answer and is kept; a missing worker is none.
+/// "No idea" is an answer and is kept; a missing router is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_idea_is_kept_and_a_missing_worker_is_asked_again() {
+async fn no_idea_is_kept_and_a_missing_router_is_asked_again() {
     for (answer, asked) in [
         (Ok(draft("-")), 1),
-        (Err("writing/bad_answer".to_string()), 1),
+        (Err("router/bad_answer".to_string()), 1),
         (Err("function_not_found".to_string()), 2),
         (Err("invocation_stopped".to_string()), 2),
-        (Err("writing/unknown_kind".to_string()), 2),
+        (Err("router/unknown_kind".to_string()), 2),
     ] {
         let fake = fake(answer.clone()).await;
         for _ in 0..2 {
             assert_eq!(next(&fake).await.suggestion, None, "{answer:?}");
         }
-        assert_eq!(fake.calls_to("writing::draft").len(), asked, "{answer:?}");
+        assert_eq!(fake.calls_to("router::draft").len(), asked, "{answer:?}");
     }
 }
 
 /// A model that fails or hangs is left alone for a while, by every chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_model_rests_before_any_chat_asks_it_again() {
-    let fake = fake(Err("writing/no_model".to_string())).await;
+    let fake = fake(Err("router/no_model".to_string())).await;
     for _ in 0..3 {
         assert_eq!(next(&fake).await, NextPromptResponse::default());
     }
@@ -185,12 +185,12 @@ async fn a_failed_model_rests_before_any_chat_asks_it_again() {
     let session_id = "s_other".into();
     let other = handle(&fake.deps, NextPromptRequest { session_id }).await;
     assert_eq!(other.unwrap(), NextPromptResponse::default());
-    assert_eq!(fake.calls_to("writing::draft").len(), 1);
+    assert_eq!(fake.calls_to("router::draft").len(), 1);
     // The rest is over, and the model well again.
     *fake.deps.next_prompts.resting_until.lock().unwrap() = Some(Instant::now());
     fake.data.lock().unwrap().written = Some(Ok(draft("Commit it")));
     assert_eq!(next(&fake).await.suggestion.as_deref(), Some("Commit it"));
-    assert_eq!(fake.calls_to("writing::draft").len(), 2);
+    assert_eq!(fake.calls_to("router::draft").len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -200,6 +200,6 @@ async fn turned_off_it_reads_and_sends_nothing() {
     cfg.next_prompt.enabled = false;
     *fake.deps.config.write().await = Arc::new(cfg);
     assert_eq!(next(&fake).await, NextPromptResponse::default());
-    assert!(fake.calls_to("writing::draft").is_empty());
+    assert!(fake.calls_to("router::draft").is_empty());
     assert!(fake.calls_to("session::messages-tail").is_empty());
 }
