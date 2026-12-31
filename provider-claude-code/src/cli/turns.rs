@@ -532,7 +532,7 @@ impl Worker {
         };
         // A session that began outside the Chat, started by the worker for the
         // first time (`adopt.rs`).
-        let adopted = claude.is_some() && launch.is_none();
+        let adopted = self.with(id, |s| s.outside) == Some(true);
         let limited = self.with(id, |s| s.limited) == Some(true);
         // Neither runs without permission questions, whatever the turn says.
         let asks = delegated || limited;
@@ -803,6 +803,10 @@ impl Worker {
                 crate::cli::limited::BEGAN_BEFORE.into(),
             ));
         }
+        if step == Start::Keep && adopted {
+            tracing::info!(session = %id, "Claude Code is at work in a session that began outside the Chat: the message does not go to it");
+            return Err(EnsureError::Failed(crate::cli::adopt::AT_WORK.into()));
+        }
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
@@ -945,6 +949,9 @@ impl Worker {
                         return Err(EnsureError::Failed(
                             crate::cli::limited::BEGAN_BEFORE.into(),
                         ));
+                    }
+                    if adopted {
+                        return Err(EnsureError::Failed(crate::cli::adopt::AT_WORK.into()));
                     }
                     let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                     self.wait_ready(id, &pane, expect, asking.as_deref())
@@ -1204,6 +1211,10 @@ impl Worker {
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
+            // Handed over by `/bg` since this start looked at the session.
+            let alone = s.bg.take().filter(|bg| Some(bg) != bg_id.as_ref());
+            s.moved_to = None;
+            s.outside = false;
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
@@ -1223,10 +1234,10 @@ impl Worker {
             });
             s.restart_held_told = false;
             s.move_held_told = None;
-            s.moved_to = None;
             if copy {
                 s.read_from_the_start();
             }
+            alone
         });
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
@@ -1344,6 +1355,9 @@ impl Worker {
                 self.notice(id, &format!("{words}{ended}")).await
             }
             None => self.notice(id, &line).await,
+        }
+        if let Some(Some(alone)) = kept {
+            self.goes_on_alone(id, &alone).await;
         }
         let pane = self
             .attach(id, &new_bg)
@@ -3589,7 +3603,7 @@ impl Worker {
                 }
                 let config = self.config.on(s.config_dir.as_deref());
                 // One the person started, and the Chat only followed, stays.
-                let running = s.bg.as_ref().filter(|_| s.is_ours()).map(|bg| Left {
+                let running = s.bg.as_ref().filter(|_| !s.outside).map(|bg| Left {
                     folder: config.config_dir.clone(),
                     bg: bg.clone(),
                 });

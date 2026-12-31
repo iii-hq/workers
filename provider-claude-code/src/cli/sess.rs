@@ -643,6 +643,9 @@ pub struct Sess {
     /// while nothing was said there: [`Self::claude_session_id`] has the
     /// conversation until then, and [`Self::bg`] is this one's (`adopt.rs`).
     pub moved_to: Option<String>,
+    /// Its session began outside the Chat, and the worker has not started it
+    /// yet: the conversation only follows it (`adopt.rs`).
+    pub outside: bool,
 }
 
 impl Sess {
@@ -737,6 +740,7 @@ impl Sess {
             named: Default::default(),
             copies: Vec::new(),
             moved_to: None,
+            outside: false,
             term_card: None,
             held: None,
             held_look: None,
@@ -905,6 +909,9 @@ pub struct SavedSession {
     /// [`Sess::moved_to`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to: Option<String>,
+    /// [`Sess::outside`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

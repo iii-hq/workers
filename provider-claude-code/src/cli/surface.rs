@@ -640,7 +640,7 @@ pub enum AdoptResponse {
         /// Only when `history` was asked for.
         #[serde(skip_serializing_if = "Option::is_none")]
         history: Option<AdoptHistory>,
-        /// The person's and Claude's messages written.
+        /// The person's and Claude's messages written, those with words.
         messages: usize,
         /// The results of commands and other calls written.
         commands: usize,

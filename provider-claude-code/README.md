@@ -400,11 +400,17 @@ Chat. Where the session is until then decides how it goes on:
 | sent to the background with `/bg`, before the import or after | as above | resumes it, the same conversation |
 
 The Chat says so when it opens a session that a terminal has, and when it goes
-on in a copy. One session continues in one conversation: another import of it is
-refused (`in_use`), also when the Chat began it. The other reasons are
+on in a copy. While Claude Code is at work in a background session that the Chat
+has not started yet, no message goes into it: it would run with that process's
+permission mode and without the Chat's cards. One sent while the Chat follows a
+turn there waits for the turn's end; any other fails and says to send it again
+once the work is done. One session continues in one conversation: another import
+of it is refused (`in_use`), also when the Chat began it. The other reasons are
 `invalid_id`, `no_folder` (its folder is gone), `cannot_resume` (no messages of
-it here) and `started` (the conversation ran already). Deleting a conversation
-that sent nothing yet leaves the session as it is.
+it here) and `started` (the conversation ran already). When Claude Code cannot
+say whether the session runs in the background, the import fails and asks to try
+again. Deleting a conversation that sent nothing yet leaves the session as it
+is.
 
 ### iii functions in a session
 

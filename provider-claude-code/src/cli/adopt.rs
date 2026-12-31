@@ -22,12 +22,13 @@
 //! - In a background session the person started: as after `/bg`.
 //!
 //! A conversation deleted before its first message leaves the session alone
-//! ([`Sess::is_ours`]).
+//! ([`Sess::outside`]).
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use anyhow::Context;
 use serde_json::{Value, json};
 
 use crate::cli::bg;
@@ -58,6 +59,12 @@ const OPEN: &str = "This session is open in a terminal, and what happens there s
 pub(crate) const STOP_THERE: &str =
     "Claude Code runs in your terminal, not here: press Escape there to stop it.";
 
+/// What a message is told while Claude Code works in a session the Chat has
+/// not started yet: it would go in with that process's permissions.
+pub(crate) const AT_WORK: &str = "Claude Code is still at work in this session, which began outside the Chat. Wait for that to finish, or stop it there, then send the message again.";
+/// What the Chat says when `/bg` moved its session to one another chat has.
+const MOVED_TO_ANOTHER_CHAT: &str = "The session runs in the background now, and another chat already continues it there. A message from here goes on from what this chat shows.";
+
 /// A session found on this computer.
 struct Found {
     /// The one that has the conversation now.
@@ -68,6 +75,9 @@ struct Found {
     ids: Vec<String>,
     history: History,
 }
+
+/// `/bg` moved a session to one that another chat has.
+struct InAnotherChat;
 
 fn refused(reason: AdoptRefusal, message: impl Into<String>) -> AdoptResponse {
     AdoptResponse::Refused {
@@ -182,12 +192,6 @@ fn writes(id: &str, rows: Vec<Row>) -> Vec<(&'static str, Value)> {
 }
 
 impl Sess {
-    /// Whether the worker started the Claude Code it runs in: one the
-    /// conversation only follows is the person's to end.
-    pub fn is_ours(&self) -> bool {
-        self.launch.is_some()
-    }
-
     /// Whether another conversation may not follow the session `claude`.
     fn holds(&self, claude: &str) -> bool {
         self.parent.is_none()
@@ -232,7 +236,10 @@ impl Worker {
                 ),
             ));
         };
-        let bg = self.background_of(&found).await;
+        let row = self.background_of(&found).await.context(
+            "Claude Code did not say whether this session runs in the background. Try again",
+        )?;
+        let in_background = row.as_ref().is_some_and(bg::AgentRow::running);
         let refusal = {
             let mut w = self.world();
             if w.sessions.contains_key(&id) {
@@ -250,8 +257,9 @@ impl Worker {
                 // Not followed until its history is in (`started`).
                 let mut s = Sess::new(&id, &cwd);
                 s.claude_session_id = Some(found.claude.clone());
-                s.moved_to = found.moved_to.clone().filter(|_| bg.is_some());
-                s.bg = bg;
+                s.moved_to = found.moved_to.clone();
+                s.outside = true;
+                s.bg = row.map(|row| row.id);
                 w.sessions.insert(id.clone(), s);
                 None
             }
@@ -287,7 +295,7 @@ impl Worker {
             tracing::warn!(session = %id, %error, "the session taken over is not on disk yet");
         }
         let open = open_in_terminal(&folder, &claude).is_some();
-        let runs = open || self.with(&id, |s| s.bg.is_some()) == Some(true);
+        let runs = open || in_background;
         tracing::info!(session = %id, %claude, open, runs, "a Claude Code session goes on in the Chat");
         if open {
             self.notice(&id, OPEN).await;
@@ -309,22 +317,16 @@ impl Worker {
         })
     }
 
-    /// The background session the daemon runs `found` in, or keeps of it.
-    async fn background_of(&self, found: &Found) -> Option<String> {
-        let rows = bg::agents(&self.config, true)
-            .await
-            .inspect_err(|error| {
-                tracing::debug!(%error, "Claude Code's daemon could not say whether it runs the session")
-            })
-            .ok()?;
+    /// The background session the daemon runs `found` in, or keeps of it
+    /// once it ended. An error: it could not say.
+    async fn background_of(&self, found: &Found) -> anyhow::Result<Option<bg::AgentRow>> {
+        let rows = bg::agents(&self.config, true).await?;
         let now = found.moved_to.as_ref().unwrap_or(&found.claude);
         // One moved and not used yet may be listed by its own id alone.
         let own = found.moved_to.as_deref().map(background_id);
-        rows.into_iter()
-            .find(|row| {
-                row.session_id.as_ref() == Some(now) || own.as_ref().is_some_and(|b| *b == row.id)
-            })
-            .map(|row| row.id)
+        Ok(rows.into_iter().find(|row| {
+            row.session_id.as_ref() == Some(now) || own.as_ref().is_some_and(|b| *b == row.id)
+        }))
     }
 
     /// Writes `rows` into the conversation `id`, if it has no message yet,
@@ -423,31 +425,92 @@ impl Worker {
     /// `/bg` in the terminal: `entry` ends its transcript, and names the
     /// session the daemon runs from now on.
     pub(crate) async fn on_continued_in(self: &Arc<Self>, id: &str, entry: &Value) {
-        let Some(next) = entry["continuedInSessionId"]
-            .as_str()
-            .filter(|next| is_uuid(next))
-        else {
-            return;
+        let bg = match self.hand_over(id, entry) {
+            Some(Ok(bg)) => bg,
+            Some(Err(InAnotherChat)) => return self.notice(id, MOVED_TO_ANOTHER_CHAT).await,
+            None => return,
         };
-        let bg = background_id(next);
-        let moved = self.with(id, |s| {
-            if s.bg.is_some() || s.holds(next) {
-                return false;
-            }
-            s.bg = Some(bg.clone());
-            s.moved_to = Some(next.to_string());
-            true
-        });
-        if moved != Some(true) {
+        self.save_state();
+        // The first message starts Claude Code now: it says what becomes of
+        // the session (`goes_on_alone`).
+        if self.with(id, |s| s.launching.try_lock().is_err()) == Some(true) {
             return;
         }
-        tracing::info!(session = %id, %bg, claude = %next, "the terminal handed the session to the background");
-        self.save_state();
-        let config = self.claude_config(id);
-        let attach = crate::cli::folder::attach_command(config.config_dir_env.as_deref(), &bg);
+        let attach = self.attach_line(id, &bg);
         self.notice(
             id,
             &format!("The session runs in the background now, and messages from here go on in it. To open the same terminal: {attach}"),
+        )
+        .await;
+    }
+
+    fn attach_line(&self, id: &str, bg: &str) -> String {
+        let config = self.claude_config(id);
+        crate::cli::folder::attach_command(config.config_dir_env.as_deref(), bg)
+    }
+
+    /// Records that `entry`, a line of the transcript of `id`, moved its
+    /// session to the background, and answers which background session has it
+    /// now. None: it says no such thing, or the conversation has one already.
+    fn hand_over(&self, id: &str, entry: &Value) -> Option<Result<String, InAnotherChat>> {
+        let next = entry["continuedInSessionId"]
+            .as_str()
+            .filter(|next| entry["type"] == "continued-in" && is_uuid(next))?;
+        let mut w = self.world();
+        let taken = (w.sessions.iter()).any(|(other, s)| other != id && s.holds(next));
+        let s = w.sessions.get_mut(id)?;
+        if s.bg.is_some() || s.holds(next) {
+            return None;
+        }
+        if taken {
+            tracing::info!(session = %id, claude = %next, "the terminal handed the session to the background, where another chat has it");
+            return Some(Err(InAnotherChat));
+        }
+        let bg = background_id(next);
+        s.bg = Some(bg.clone());
+        s.moved_to = Some(next.to_string());
+        tracing::info!(session = %id, %bg, claude = %next, "the terminal handed the session to the background");
+        Some(Ok(bg))
+    }
+
+    /// At the start, before the transcript of `id` is skipped to `end`: a
+    /// `/bg` typed in the terminal while the worker was away.
+    pub(crate) fn moved_while_away(&self, id: &str, end: u64) {
+        use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+        let from = self.with(id, |s| {
+            (s.outside && s.bg.is_none() && end > s.offset).then_some(s.offset)
+        });
+        let Some((from, file)) = from.flatten().zip(self.jsonl_path(id)) else {
+            return;
+        };
+        let Ok(mut file) = std::fs::File::open(&file) else {
+            return;
+        };
+        if file.seek(SeekFrom::Start(from)).is_err() {
+            return;
+        }
+        // Line by line, however much there is.
+        for line in BufReader::new(file.take(end - from)).split(b'\n') {
+            let Ok(line) = line else {
+                return;
+            };
+            let line = String::from_utf8_lossy(&line);
+            if line.contains("\"continued-in\"")
+                && let Ok(entry) = serde_json::from_str(&line)
+            {
+                self.hand_over(id, &entry);
+            }
+        }
+    }
+
+    /// Says where the session is that `/bg` handed over, as the background
+    /// session `bg`, while the first message started Claude Code: that one
+    /// goes on without the Chat.
+    pub(crate) async fn goes_on_alone(self: &Arc<Self>, id: &str, bg: &str) {
+        let attach = self.attach_line(id, bg);
+        self.notice(
+            id,
+            &format!("The session that /bg started in the terminal goes on by itself, and what happens there does not show here. To open it: {attach}"),
         )
         .await;
     }
@@ -497,7 +560,8 @@ mod tests {
     const NEXT: &str = "22222222-0000-4000-8000-000000000000";
 
     /// A `claude` whose daemon knows the background sessions in `jobs/`
-    /// (ended ones in `ended/`), and like 2.1.358's starts a copy when it
+    /// (ended ones in `ended/`, ones at work in `busy/`; none can be listed
+    /// while there is a file `deaf`), and like 2.1.358's starts a copy when it
     /// resumes one it knows, or one `open` in a terminal, with flags. A copy
     /// is `33333333-…`, with the conversation so far.
     const CLAUDE: &str = r#"#!/bin/bash
@@ -508,6 +572,7 @@ REST=-0000-4000-8000-000000000000
 echo "$*" >> "$OUT/calls"
 case "$1" in
   --bg)
+    while [ -e "$OUT/slow" ]; do sleep 0.05; done
     uuid=$3; bg=${uuid%%-*}; projects=$(dirname "$FOLDER"/projects/*/"$uuid.jsonl")
     if [ -e "$OUT/jobs/$bg" ] || [ -e "$OUT/open" ]; then
       cp "$projects/$uuid.jsonl" "$projects/33333333$REST.jsonl"; bg=33333333
@@ -516,10 +581,12 @@ case "$1" in
     printf '{"cwd":"%s"}' "$PWD" > "$FOLDER/jobs/$bg/state.json"
     echo "backgrounded · $bg" ;;
   agents)
+    if [ -e "$OUT/deaf" ]; then echo 'no daemon' >&2; exit 1; fi
     rows=
     for f in "$OUT"/jobs/*; do
       [ -e "$f" ] || continue
       bg=${f##*/}; state='"pid":7,"status":"idle"'
+      if [ -e "$OUT/busy/$bg" ]; then state='"pid":7,"status":"busy"'; fi
       if [ -e "$OUT/ended/$bg" ]; then [ "$3" = --all ] || continue; state='"state":"stopped"'; fi
       rows="$rows,{\"id\":\"$bg\",\"cwd\":\"@ROOT@/app\",\"kind\":\"background\",\"sessionId\":\"$bg$REST\",$state}"
     done
@@ -543,7 +610,13 @@ esac
             let dir = tempfile::tempdir().unwrap();
             // As `pwd` says it in the fake (macOS links `/var`).
             let root = std::fs::canonicalize(dir.path()).unwrap();
-            for folder in ["app", "out/jobs", "out/ended", "claude-config/sessions"] {
+            for folder in [
+                "app",
+                "out/jobs",
+                "out/ended",
+                "out/busy",
+                "claude-config/sessions",
+            ] {
                 std::fs::create_dir_all(root.join(folder)).unwrap();
             }
             let bin = root.join("claude");
@@ -716,7 +789,9 @@ esac
             answer,
             AdoptResponse::Adopted {
                 history: Some(AdoptHistory::Loaded),
-                messages: 3,
+                // The prompt and Claude's words, not the message that only
+                // runs the command.
+                messages: 2,
                 commands: 1,
                 first_message: Some("List the files".into()),
             }
@@ -762,7 +837,7 @@ esac
                 && notices[0].ends_with("claude attach 11111111"),
             "{notices:?}"
         );
-        assert_eq!(f.w.with("c1", |s| s.is_ours()), Some(true));
+        assert_eq!(f.w.with("c1", |s| s.outside), Some(false));
         f.w.stop();
     }
 
@@ -934,6 +1009,27 @@ esac
         assert_eq!(f.claude_calls(), Vec::<String>::new());
     }
 
+    // Prevents: a session that the Chat itself started left running when its
+    // conversation is deleted, for want of a record of how it started.
+    #[tokio::test]
+    async fn one_the_chat_started_ends_with_its_conversation() {
+        let f = Fixture::new();
+        f.daemon_runs("22222222");
+        let mut s = Sess::new("c1", &f.cwd());
+        s.bg = Some("22222222".into());
+        s.claude_session_id = Some(NEXT.into());
+        s.started = true;
+        f.w.world().sessions.insert("c1".into(), s);
+        f.w.forget("c1").await;
+        for _ in 0..100 {
+            if f.claude_calls().iter().any(|call| call == "stop 22222222") {
+                return;
+            }
+            sleep_ms(20).await;
+        }
+        panic!("left running: {:?}", f.claude_calls());
+    }
+
     // Prevents: a chat bound to a session it cannot continue, or two chats
     // on one.
     #[tokio::test]
@@ -988,6 +1084,170 @@ esac
                 .iter()
                 .any(|(function, _)| function == "session::append-many")
         );
+    }
+
+    // Prevents: an import that takes "cannot say" for "runs nowhere", and
+    // loses where `/bg` took the session.
+    #[tokio::test]
+    async fn an_import_waits_for_a_daemon_that_can_say() {
+        let f = Fixture::new();
+        f.say(FIRST, &moved_to(NEXT));
+        f.daemon_runs("22222222");
+        let deaf = f.root().join("out/deaf");
+        std::fs::write(&deaf, "").unwrap();
+        let error = format!("{:#}", f.adopt("c1", FIRST).await.unwrap_err());
+        assert!(error.contains("Try again"), "{error}");
+        assert!(f.w.with("c1", |_| ()).is_none());
+        std::fs::remove_file(deaf).unwrap();
+        f.adopt("c1", FIRST).await.unwrap();
+        let moved = f.w.with("c1", |s| s.moved_to.clone()).flatten();
+        assert_eq!(moved.as_deref(), Some(NEXT));
+    }
+
+    // Prevents: a sub-agent that never ends in the Chat, of a session the
+    // daemon still lists though its process is gone.
+    #[tokio::test]
+    async fn a_sub_agent_of_a_stopped_background_session_ends() {
+        let f = Fixture::new();
+        f.daemon_runs("11111111");
+        std::fs::write(f.root().join("out/ended/11111111"), "").unwrap();
+        f.adopt("c1", FIRST).await.unwrap();
+        // Kept, so that the first message finds it.
+        let bg = f.w.with("c1", |s| s.bg.clone()).flatten();
+        assert_eq!(bg.as_deref(), Some("11111111"));
+        let child = f.w.new_child("c1", "a1", "child").unwrap();
+        let file = f.transcript(FIRST).with_extension("");
+        std::fs::create_dir_all(file.join("subagents")).unwrap();
+        std::fs::write(file.join("subagents/agent-a1.jsonl"), "").unwrap();
+        std::fs::write(file.join("subagents/agent-a1.meta.json"), "{}").unwrap();
+        let written = SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(file.join("subagents/agent-a1.jsonl"))
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        f.w.with(&child, |c| c.ready = true);
+        for _ in 0..100 {
+            if f.w.with(&child, |c| c.done) == Some(true) {
+                return;
+            }
+            sleep_ms(20).await;
+        }
+        panic!("the sub-agent still reads as working");
+    }
+
+    // Prevents: two chats in one session, when `/bg` moves the one a chat
+    // follows to a session another chat was given meanwhile.
+    #[tokio::test]
+    async fn a_session_another_chat_has_is_not_followed() {
+        let f = Fixture::new();
+        f.open(FIRST, "idle");
+        f.adopt("c1", FIRST).await.unwrap();
+        f.say(NEXT, &user("u1", 1, "List the files"));
+        f.daemon_runs("22222222");
+        f.adopt("c2", NEXT).await.unwrap();
+        f.say(FIRST, &moved_to(NEXT));
+        f.w.poll_session("c1").await;
+        f.w.poll_session("c1").await;
+        let (bg, claude, moved) =
+            f.w.with("c1", |s| {
+                (
+                    s.bg.clone(),
+                    s.claude_session_id.clone(),
+                    s.moved_to.clone(),
+                )
+            })
+            .unwrap();
+        assert_eq!((bg, claude.as_deref(), moved), (None, Some(FIRST), None));
+        assert_eq!(notices(&f.w).last().unwrap(), MOVED_TO_ANOTHER_CHAT);
+    }
+
+    // Prevents: a `/bg` typed while the worker was away that the Chat never
+    // learns of.
+    #[tokio::test]
+    async fn a_move_while_the_worker_was_away_is_followed() {
+        let f = Fixture::new();
+        f.open(FIRST, "idle");
+        f.adopt("c1", FIRST).await.unwrap();
+        f.say(FIRST, &assistant("a3", "a2", 5, "Meanwhile."));
+        f.say(FIRST, &moved_to(NEXT));
+        let again = worker(&f.root());
+        again.load_state().await;
+        let (bg, moved) = again
+            .with("c1", |s| (s.bg.clone(), s.moved_to.clone()))
+            .unwrap();
+        assert_eq!(
+            (bg.as_deref(), moved.as_deref()),
+            (Some("22222222"), Some(NEXT))
+        );
+    }
+
+    // Prevents: a message from the Chat typed into a Claude Code that began
+    // elsewhere, in its permission mode (it may ask nothing) and with none of
+    // the Chat's cards.
+    #[tokio::test]
+    async fn nothing_is_typed_into_a_session_at_work_elsewhere() {
+        let f = Fixture::new();
+        f.daemon_runs("11111111");
+        std::fs::write(f.root().join("out/busy/11111111"), "").unwrap();
+        f.adopt("c1", FIRST).await.unwrap();
+        match f.w.ensure_claude("c1", &Default::default()).await {
+            Err(crate::cli::turns::EnsureError::Failed(why)) => assert_eq!(why, AT_WORK),
+            other => panic!("{:?}", other.map_err(|e| format!("{e:?}"))),
+        }
+        // What it does goes on.
+        assert_eq!(f.claude_calls(), Vec::<String>::new());
+        // Nor into the turn the Chat follows there.
+        let refused = f.w.with("c1", |s| {
+            let mut turn = Turn::new("t1", now_ms());
+            turn.prompt_seen = true;
+            s.turn = Some(turn);
+            crate::cli::steer::refusal(s, "t1")
+        });
+        assert!(refused.unwrap().is_some());
+        // Idle, it starts again as one of the Chat's.
+        f.w.with("c1", |s| s.turn = None);
+        std::fs::remove_file(f.root().join("out/busy/11111111")).unwrap();
+        f.start().await;
+        assert!(
+            f.claude_calls()
+                .iter()
+                .any(|call| call.contains("--permission-mode auto"))
+        );
+        f.w.stop();
+    }
+
+    // Prevents: a session handed over with `/bg` while the first message
+    // starts Claude Code, that goes on unseen: the Chat says where it is.
+    #[tokio::test]
+    async fn a_move_during_the_first_start_is_said() {
+        let f = Fixture::new();
+        f.open(FIRST, "idle");
+        f.adopt("c1", FIRST).await.unwrap();
+        std::fs::write(f.root().join("out/slow"), "").unwrap();
+        let start = f.start();
+        let hand_over = async {
+            while f.claude_calls().is_empty() {
+                sleep_ms(20).await;
+            }
+            f.say(FIRST, &moved_to(NEXT));
+            f.w.poll_session("c1").await;
+            std::fs::remove_file(f.root().join("out/slow")).unwrap();
+        };
+        tokio::join!(start, hand_over);
+        let (bg, moved) =
+            f.w.with("c1", |s| (s.bg.clone(), s.moved_to.clone()))
+                .unwrap();
+        assert_eq!((bg.as_deref(), moved), (Some("33333333"), None));
+        let said = notices(&f.w);
+        assert!(
+            said.iter()
+                .any(|n| n.starts_with("The session that /bg")
+                    && n.ends_with("claude attach 22222222")),
+            "{said:?}"
+        );
+        f.w.stop();
     }
 
     // Prevents: a conversation of the Chat's own whose record says nothing of

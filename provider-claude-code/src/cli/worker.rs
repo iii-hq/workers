@@ -224,6 +224,7 @@ impl Worker {
             s.away = saved.away;
             s.copies = saved.copies;
             s.moved_to = saved.moved_to;
+            s.outside = saved.outside;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -239,6 +240,7 @@ impl Worker {
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
+                self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
                 }
@@ -440,6 +442,7 @@ impl Worker {
                 away: s.away.clone(),
                 copies: s.copies.clone(),
                 moved_to: s.moved_to.clone(),
+                outside: s.outside,
             });
         }
         SavedState {

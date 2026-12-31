@@ -325,7 +325,8 @@ fn draws_history(source: Source, harness: &str) -> bool {
     source == Source::ClaudeCode && harness == Source::ClaudeCode.as_str()
 }
 
-/// What an import says of the messages adopt wrote.
+/// What an import says of the messages adopt wrote: those with words, and the results of calls. The
+/// messages that only call something are not in its answer.
 fn adopted_result(session_id: String, answer: &Value) -> ImportResult {
     let count = |key: &str| answer[key].as_u64().unwrap_or(0) as usize;
     let (messages, commands) = (count("messages"), count("commands"));

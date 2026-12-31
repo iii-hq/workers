@@ -49,7 +49,8 @@ pub struct History {
     pub calls: Vec<(String, String)>,
     /// Where the last whole line read ends.
     pub end: u64,
-    /// The person's and Claude's messages in `rows`.
+    /// The person's and Claude's messages in `rows` that have words: one that
+    /// only calls functions is not counted.
     pub messages: usize,
     /// The person's first message, on one line.
     pub first_message: Option<String>,
@@ -316,7 +317,6 @@ fn draw(entries: Vec<Entry>, out: &mut History) {
                     Some(row) => *row,
                     None => {
                         messages.insert(message, out.rows.len());
-                        out.messages += 1;
                         out.rows.push(Row::Message(json!({
                             "role": "assistant", "content": [], "stop_reason": "end",
                             "agent": NS, "provider": PROVIDER, "model": model,
@@ -364,7 +364,6 @@ fn draw(entries: Vec<Entry>, out: &mut History) {
                     out.first_message =
                         Some(words.join(" ").chars().take(FIRST_MESSAGE_CHARS).collect());
                 }
-                out.messages += 1;
                 out.rows.push(Row::Message(json!({
                     "role": "user",
                     "content": [{ "type": "text", "text": text }],
@@ -392,6 +391,14 @@ fn draw(entries: Vec<Entry>, out: &mut History) {
             _ => {}
         }
     }
+    out.messages = (out.rows.iter())
+        .filter(|row| match row {
+            Row::Message(message) if message["role"] != "function_result" => message["content"]
+                .as_array()
+                .is_some_and(|content| content.iter().any(|block| block["type"] == "text")),
+            _ => false,
+        })
+        .count();
 }
 
 #[cfg(test)]
@@ -515,6 +522,24 @@ mod tests {
         assert_eq!(h.calls, [("t1".into(), "claude-code::Bash".into())]);
         assert_eq!(h.messages, 3);
         assert_eq!(h.first_message.as_deref(), Some("List the files"));
+    }
+
+    // Prevents: an import that says more messages than its list did: one of
+    // Claude's that only calls functions is no message to read.
+    #[test]
+    fn a_message_with_calls_alone_is_not_counted() {
+        let h = read_lines(&[
+            user("u1", None, "List the files"),
+            assistant("a1", "u1", "m1", json!([bash("t1")])),
+            result("r1", "a1", "t1", "README.md"),
+            assistant(
+                "a2",
+                "r1",
+                "m2",
+                json!([{ "type": "text", "text": "One file." }]),
+            ),
+        ]);
+        assert_eq!((h.rows.len(), h.messages), (4, 2));
     }
 
     // Prevents: a call of a parallel batch shown with no result, since the
