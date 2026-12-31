@@ -7,7 +7,7 @@ import { Glyph } from '../custom'
 import { Field, Foot, FormDialog, useSubmit } from '../form'
 import { Group } from '../invites'
 import { useAbout } from '../own'
-import { inCommon } from '../people'
+import { inCommon, untilWords } from '../people'
 import { PresentFace } from '../presence'
 import { useScreen } from '../screen'
 import { Panel } from './panel'
@@ -97,7 +97,7 @@ export function PersonPanel({ name, onClose }: { name: string; onClose: () => vo
               <Glyph emoji={p.status.emoji} />
             </span>
           ),
-          words: p.status.text,
+          words: untilWords(p.status.text, about?.status_until),
         }
       : null,
     about?.there && !p.me
