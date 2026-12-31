@@ -58,15 +58,20 @@ const ENDINGS = { 'image/jpeg': 'jpg', 'video/quicktime': 'mov', [UNKNOWN]: null
 
 /**
  * The name the script is told. `given`: as the system says it; `at`: when it was chosen, `2026-12-30T14:05:09` in the
- * device's time; `ending`: what the system has for the type, for a file without a name.
+ * device's time; `ending`: what the system has for the type, for a file without a name; `before`: the names of those
+ * chosen before it.
  */
-export function nameOf(given, mime, at, ending = null) {
+export function nameOf(given, mime, at, ending = null, before = []) {
   const name = (given ?? '').replace(/\p{Cc}/gu, '').replace(/^.*[/\\]/s, '')
   if (/^\p{White_Space}*$/u.test(name) || name === '.' || name === '..') {
     const kind = { image: 'Photo', video: 'Video' }[mime.split('/')[0]] ?? 'File'
     const [day, time] = at.split('T')
     const last = Object.hasOwn(ENDINGS, mime) ? ENDINGS[mime] : ending
-    return `${kind} ${day} at ${time.replaceAll(':', '.')}${last ? `.${last}` : ''}`
+    const called = (n) =>
+      `${kind} ${day} at ${time.replaceAll(':', '.')}${n > 1 ? ` (${n})` : ''}${last ? `.${last}` : ''}`
+    let n = 1
+    while (before.includes(called(n))) n++
+    return called(n)
   }
   const letters = [...name]
   if (letters.length <= MAX_NAME) return name
@@ -110,6 +115,13 @@ export function fill(template, values) {
   if (!isObject(template)) return template
   const there = Object.entries(template).filter(([, v]) => !marked(v) || values[v] !== undefined)
   return Object.fromEntries(there.map(([k, v]) => [k, fill(v, values)]))
+}
+
+/** How often `$data` stands in the args of a file: more than once is invalid. */
+export function piecesIn(args) {
+  if (args === '$data') return 1
+  if (args === null || typeof args !== 'object') return 0
+  return Object.values(args).reduce((sum, v) => sum + piecesIn(v), 0)
 }
 
 /** Whether a piece can begin at `offset`. */
@@ -240,9 +252,12 @@ export class PersonFiles {
   #chosen(reqId, args, files) {
     const host = this.#host
     const at = moment(host.clock, host.envState.timeZone)
+    const names = []
     const seen = files.map((file) => {
       const mime = mimeOf(file.mime, TYPES[/\.(\w+)$/.exec(small(file.name ?? ''))?.[1]])
-      return { ...file, mime, name: nameOf(file.name, mime, at, endingOf(mime)) }
+      const name = nameOf(file.name, mime, at, endingOf(mime), names)
+      names.push(name)
+      return { ...file, mime, name }
     })
     const all = [...this.#kept.values()]
     const kept = { files: all.length, bytes: all.reduce((sum, { told }) => sum + told.size, 0) }
@@ -264,6 +279,7 @@ export class PersonFiles {
     if (!isObject(to) || typeof to.fn !== 'string' || !isObject(to.args ?? {})) {
       return wrong('invalid', 'to is {fn, args}')
     }
+    if (piecesIn(to.args) > 1) return wrong('invalid', '$data stands once in args')
     if (!host._allowed(to.fn)) return wrong('forbidden', `${host.ns} may only call ${host.ns}::… functions`)
     const file = this.#kept.get(id)
     if (!file) return wrong('invalid', `there is no file ${id}: it was sent, or dropped`)

@@ -249,6 +249,49 @@
       "told": "File 2026-12-30 at 14.05.09.pdf"
     },
     {
+      "name": "no name, after another",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.jpg"],
+      "told": "Photo 2026-12-30 at 14.05.09 (2).jpg"
+    },
+    {
+      "name": "no name, after two others",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.jpg", "Photo 2026-12-30 at 14.05.09 (2).jpg"],
+      "told": "Photo 2026-12-30 at 14.05.09 (3).jpg"
+    },
+    {
+      "name": "no name, after one of another type",
+      "given": null,
+      "mime": "image/jpeg",
+      "at": "2026-12-30T14:05:09",
+      "ending": "jpg",
+      "before": ["Photo 2026-12-30 at 14.05.09.png"],
+      "told": "Photo 2026-12-30 at 14.05.09.jpg"
+    },
+    {
+      "name": "no name and no ending, after another",
+      "given": null,
+      "mime": "application/octet-stream",
+      "at": "2026-12-30T14:05:09",
+      "ending": null,
+      "before": ["File 2026-12-30 at 14.05.09"],
+      "told": "File 2026-12-30 at 14.05.09 (2)"
+    },
+    {
+      "name": "a name that another has stays",
+      "given": "a.jpg",
+      "mime": "image/jpeg",
+      "before": ["a.jpg"],
+      "told": "a.jpg"
+    },
+    {
       "name": "255 characters",
       "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpeg",
       "mime": "image/jpeg",
@@ -1906,6 +1949,45 @@
       "data": "aGVsbG8=",
       "args": {},
       "gets": {}
+    },
+    {
+      "name": "the piece twice",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "data": "$data",
+        "again": "$data"
+      },
+      "invalid": true
+    },
+    {
+      "name": "the piece twice, deep in lists",
+      "file": {
+        "name": "notes.txt",
+        "mime": "text/plain",
+        "size": 5
+      },
+      "offset": 0,
+      "data": "aGVsbG8=",
+      "args": {
+        "a": [
+          [
+            {
+              "b": "$data"
+            }
+          ],
+          1
+        ],
+        "c": {
+          "d": ["$data"]
+        }
+      },
+      "invalid": true
     }
   ],
   "pieces": [

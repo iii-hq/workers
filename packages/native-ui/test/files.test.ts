@@ -15,7 +15,14 @@ interface Chosen extends Named {
 type Piece = [begins: number, long: number]
 
 const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/files.json'), 'utf8')) as {
-  names: (Named & { given: string | null; mime: string; at?: string; ending?: string | null; told: string })[]
+  names: (Named & {
+    given: string | null
+    mime: string
+    at?: string
+    ending?: string | null
+    before?: string[]
+    told: string
+  })[]
   types: (Named & { said: string | null; ending: string | null; mime: string })[]
   accepts: (Named & {
     accept: unknown
@@ -38,7 +45,8 @@ const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/files.json'), 'utf8')
     offset: number
     data: string
     args: Record<string, unknown>
-    gets: Record<string, unknown>
+    gets?: Record<string, unknown>
+    invalid?: true
   })[]
   pieces: (Named & { size: number; offset: number; valid: boolean; count?: number; first?: Piece; last?: Piece })[]
   turns: (Named & {
@@ -87,6 +95,12 @@ describe('files.json: names', () => {
     }
   })
 
+  it('gives no name that it makes to two files of a pick', () => {
+    const after = vectors.names.filter((n) => n.before)
+    expect(after.length).toBeGreaterThan(3)
+    for (const { name, at, before, told } of after) expect(before?.includes(told), name).toBe(at === undefined)
+  })
+
   it('names what has no name by what it is and when it was chosen', () => {
     const nameless = vectors.names.filter((n) => n.at !== undefined)
     expect(nameless.length).toBeGreaterThan(10)
@@ -94,7 +108,7 @@ describe('files.json: names', () => {
       const kind = mime.startsWith('image/') ? 'Photo' : mime.startsWith('video/') ? 'Video' : 'File'
       const when = `${kind} ${at?.slice(0, 10)} at ${at?.slice(11).split(':').join('.')}`
       expect(told.startsWith(when), name).toBe(true)
-      expect(told.slice(when.length), name).toMatch(/^(\.[a-z0-9]{2,4})?$/)
+      expect(told.slice(when.length), name).toMatch(/^( \(\d\))?(\.[a-z0-9]{2,4})?$/)
     }
   })
 })
@@ -188,8 +202,17 @@ describe('files.json: fills', () => {
   const strings = (v: unknown): string[] =>
     typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []
 
+  it('puts a piece in once, and refuses args that ask for more', () => {
+    for (const { name, args, gets, invalid } of vectors.fills) {
+      expect(strings(args).filter((s) => s === '$data').length > 1, name).toBe(invalid === true)
+      expect(gets === undefined, name).toBe(invalid === true)
+    }
+    expect(vectors.fills.filter((f) => f.invalid).length).toBeGreaterThan(1)
+  })
+
   it('leaves no placeholder but in what was put in', () => {
-    for (const { name, file, args, gets } of vectors.fills) {
+    for (const { name, file, args, gets, invalid } of vectors.fills) {
+      if (invalid) continue
       const left = strings(gets).filter((s) => MARKS.includes(s))
       expect(
         left.every((s) => s === file.name),
