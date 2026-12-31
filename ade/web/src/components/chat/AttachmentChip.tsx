@@ -159,23 +159,22 @@ export function AttachmentChip({
       : attachment.name
     const small = image ? (thumbnail ?? drawn) : undefined
     // The same tile either way: nothing moves when the picture comes.
-    const glyph =
-      notInDraft ? (
-        <TriangleAlert size={16} aria-hidden className="text-warn" />
-      ) : small && small !== broken ? (
-        <img
-          src={small}
-          alt=""
-          draggable={false}
-          onError={() => setBroken(small)}
-          // Its own edge, since it lies over the chip's.
-          className="size-full rounded-l-md object-cover outline -outline-offset-1 outline-foreground/15"
-        />
-      ) : image ? (
-        <ImageIcon size={16} aria-hidden className="text-ok" />
-      ) : (
-        <Icon size={16} aria-hidden className="text-ink-faint" />
-      )
+    const glyph = notInDraft ? (
+      <TriangleAlert size={16} aria-hidden className="text-warn" />
+    ) : small && small !== broken ? (
+      <img
+        src={small}
+        alt=""
+        draggable={false}
+        onError={() => setBroken(small)}
+        // Its own edge, since it lies over the chip's.
+        className="size-full rounded-l-md object-cover outline -outline-offset-1 outline-foreground/15"
+      />
+    ) : image ? (
+      <ImageIcon size={16} aria-hidden className="text-ok" />
+    ) : (
+      <Icon size={16} aria-hidden className="text-ink-faint" />
+    )
     return (
       <span
         ref={lazy ? stored.ref : undefined}

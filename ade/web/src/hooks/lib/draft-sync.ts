@@ -121,6 +121,10 @@ export interface DraftBooks {
   /** Where the files stood in each draft when it was last read or shown: the
    *  chips a composer reports don't tell. */
   places: Map<string, string>
+  /** The draft here is only what the session holds, nothing written here. */
+  onlyRead: (id: string) => void
+  /** Words of a window that closed are this one's to keep. */
+  tookWords: (id: string) => void
   /** Drop the save that waits for the person to stop typing. */
   cancel: (id: string) => void
   /** Save what the store has for `id`, as if it had just been written. */
@@ -160,6 +164,11 @@ export function createDraftSync(books: DraftBooks) {
   >()
   /** News heard per chat: a read that began before them is out of date. */
   const turns = new Map<string, number>()
+  const nextTurn = (id: string) => void turns.set(id, (turns.get(id) ?? 0) + 1)
+  /** Saves from here that ended, likewise: `read` could answer with an older
+      draft of our own. */
+  const ended = new Map<string, number>()
+  const saveEnded = (id: string) => void ended.set(id, (ended.get(id) ?? 0) + 1)
 
   const draftOf = (id: string) => {
     const conv = books.conversation(id)
@@ -259,6 +268,7 @@ export function createDraftSync(books: DraftBooks) {
     sent.set(id, [...others, next].slice(-MAX_SENT))
     try {
       const { refused } = await saveDraftWithFiles(id, text, attachmentIds)
+      saveEnded(id)
       const got = refused === undefined ? next : { ...over, text }
       failed.delete(id)
       doubt.delete(id)
@@ -281,6 +291,7 @@ export function createDraftSync(books: DraftBooks) {
       mine.set(id, announce(id, what, heard))
       return refused
     } catch (error) {
+      saveEnded(id)
       if (errText(error).includes('session/not_found')) {
         // A deleted chat has no draft to save.
         failed.delete(id)
@@ -330,6 +341,7 @@ export function createDraftSync(books: DraftBooks) {
 
   /** `there` is what the session holds now; what is unsaved here is joined. */
   const takeOver = (id: string, there: Draft, first = false) => {
+    const isOther = !sameVersion(versionOf(there), versionOf(wordsOf(id)))
     const next = isUnsaved(id) ? joinDrafts(there, written(id), first) : there
     // As shown: before what is known changes, which an untouched draft shows.
     put(id, next)
@@ -341,13 +353,14 @@ export function createDraftSync(books: DraftBooks) {
     }
     changed.delete(id)
     failed.delete(id)
+    if (isOther) books.onlyRead(id)
     books.cancel(id)
   }
 
   const heardDraft = (news: DraftNews) => {
     const { id } = news
     heardOf.set(news.page, news.n)
-    turns.set(id, (turns.get(id) ?? 0) + 1)
+    nextTurn(id)
     // Both sides put the same one ahead, and end up with the same words.
     const first = page < news.page
     if (news.savedAt === undefined) {
@@ -370,6 +383,7 @@ export function createDraftSync(books: DraftBooks) {
       const maybe = [...(sent.get(id) ?? []), ...(news.maybe ?? [])]
       if (maybe.length > 0) sent.set(id, maybe.slice(-MAX_SENT))
       changed.add(id)
+      books.tookWords(id)
       if (!isUnsaved(id)) changed.delete(id)
       goOn(id)
       return
@@ -406,20 +420,21 @@ export function createDraftSync(books: DraftBooks) {
   const reading = new Map<string, Promise<void>>()
   const read = async (id: string): Promise<void> => {
     unread.add(id)
+    const now = () => `${turns.get(id)} ${ended.get(id)}`
     for (;;) {
-      const turn = turns.get(id)
+      const turn = now()
       try {
         if (!books.shared()) throw new Error('The sessions are away.')
         // One lost answer is no reason to give up: asked twice.
         const meta = await getSession(id).catch(() => getSession(id))
-        if (turns.get(id) === turn && meta) {
+        if (now() === turn && meta) {
           const draft = draftFromMeta(meta)
           takeOver(id, {
             text: draft.draftText ?? '',
             files: storedFiles(draft.draftAttachments ?? []),
           })
         }
-        if (turns.get(id) === turn) break
+        if (now() === turn) break
       } catch (error) {
         // Unless somebody told meanwhile what it holds.
         if (!unread.has(id)) return
@@ -433,7 +448,7 @@ export function createDraftSync(books: DraftBooks) {
   const readDraft = (id: string): Promise<void> => {
     const under = reading.get(id)
     if (under) return under
-    turns.set(id, (turns.get(id) ?? 0) + 1)
+    nextTurn(id)
     const run = read(id).finally(() => reading.delete(id))
     reading.set(id, run)
     return run
@@ -446,7 +461,7 @@ export function createDraftSync(books: DraftBooks) {
     /** A background session read must not overtake a window handoff or news. */
     revision: (id: string) => turns.get(id) ?? 0,
     caughtUp: (id: string, more: boolean) => {
-      turns.set(id, (turns.get(id) ?? 0) + 1)
+      nextTurn(id)
       // The session was read after our last news: those words are no longer
       // a competing save when the next window speaks.
       mine.delete(id)

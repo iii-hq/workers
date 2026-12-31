@@ -473,7 +473,10 @@ describe('a chat that moves', () => {
     expect(here.words).toBe('make  it  red')
     expect(here.files).toEqual(['f1'])
     const places = () =>
-      main.api().getDraftAttachments(A)?.map((a) => a.offset)
+      main
+        .api()
+        .getDraftAttachments(A)
+        ?.map((a) => a.offset)
     expect(places()).toEqual(['make  it '.length])
     // Moved back and forth: each return shows where it is now.
     for (const [draft, at] of [

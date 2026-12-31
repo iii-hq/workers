@@ -9,8 +9,10 @@
 //! policy — the `fp::pipe` call itself is the policy/approval surface
 //! (an approver sees the full step list). `forbidden_step` statically refuses
 //! every call the root iii-permissions.yaml denies, less a short table of
-//! written exceptions, plus fp's own extra refusals. Database writes are
-//! refused only when the approval gate is present.
+//! written exceptions, plus fp's own extra refusals. State writes are among the
+//! exceptions, but not in the scopes that the harness, the approval gate and
+//! workflow keep (`kept_state_write`). Database writes are refused only when the
+//! approval gate is present.
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use schemars::JsonSchema;
@@ -23,7 +25,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -118,7 +120,8 @@ const HOME_READS: &[&str] = &["home::get", "home::look"];
 
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
 /// with its reason. The pipe or batch call is the approval surface a person
-/// reviews. A test fails when an entry is no longer denied.
+/// reviews. A test fails when an entry is no longer denied. The state writes are
+/// allowed but for the scopes of [`kept_state_write`].
 const ALLOWED_ON_PURPOSE: &[(&str, &str)] = &[
     (
         "state::set",
@@ -358,6 +361,7 @@ fn forbidden_unprefixed_step(
     // turn an agent's request into a privileged read or namespace claim.
     if function_id == "state::claim-namespace"
         || function_id.starts_with("provider-openai-codex::state::")
+        || function_id.starts_with("security-scan::state::")
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
@@ -698,8 +702,11 @@ fn forbidden_unprefixed_step(
                 | "mesh::ui-content"
                 | "mesh::configuration-id"
                 // It calls any function_id later with the queue worker's
-                // authority, so a step could reach what this list refuses.
+                // authority, so a step could reach what this list refuses. A
+                // bridge calls any at once, on the engine it is connected to.
                 | "engine::queue::enqueue"
+                | "bridge.invoke"
+                | "bridge.invoke_async"
                 // The queue worker's own names for the `iii::` calls: publish,
                 // put back, throw away. `replace` runs a stored call again
                 // with what the step gives it, and `waiting` reads messages no
@@ -765,6 +772,13 @@ fn forbidden_unprefixed_step(
                 | "browser::stream::answer"
                 | "browser::stream::renew"
                 | "browser::stream::stop"
+                // The hands of the person who watches.
+                | "browser::sessions::take"
+                | "browser::sessions::give_back"
+                | "browser::field::get"
+                | "browser::field::edit"
+                | "browser::field::step"
+                | "browser::ask::file"
                 | "computer::screencast::start"
                 | "computer::screencast::stop"
                 | "computer::frame"
@@ -826,6 +840,56 @@ fn forbidden_unprefixed_step(
     None
 }
 
+/// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
+/// whole names: a scope that only begins alike is anybody's.
+const WORKFLOW_SCOPES: [&str; 5] = [
+    "workflow_run",
+    "workflow_def",
+    "workflow_node_result",
+    "workflow_session_index",
+    "workflow_idem",
+];
+
+/// Why no step makes this state write, whoever sends the pipe or batch: the
+/// scope is one the harness, the approval gate or workflow keeps its records
+/// in, or can't be read here. A payload that names none is for the state worker
+/// to answer. `into`: where the step before lands. The harness refuses its
+/// agents the same scopes (`own_records` in `harness/src/limits/mod.rs`): keep
+/// both alike.
+pub(crate) fn kept_state_write(
+    function: &str,
+    payload: Option<&Value>,
+    into: Option<&str>,
+) -> Option<&'static str> {
+    let (machine, write) = function.rsplit_once("state::")?;
+    if !(machine.is_empty() || machine.ends_with("::"))
+        || !matches!(write, "set" | "update" | "delete" | "compare-and-set")
+    {
+        return None;
+    }
+    if payload.is_some_and(Value::is_array) || into_field(into).as_deref() == Some("scope") {
+        return Some(
+            "the scope a state write goes to must be written in its own payload, an object with \
+             its fields by name — not in a list, and not by an earlier step",
+        );
+    }
+    let scope = payload?["scope"].as_str()?;
+    (scope.starts_with("harness_")
+        || scope.starts_with("approval_")
+        || WORKFLOW_SCOPES.contains(&scope))
+    .then_some(
+        "the harness, the approval gate and workflow keep records of their own in that scope \
+         (harness_*, approval_*, workflow_run and the like), so no step writes it — use another \
+         scope",
+    )
+}
+
+/// The field of a step's payload that `into` points at or inside.
+fn into_field(into: Option<&str>) -> Option<String> {
+    let field = into?.strip_prefix('/')?.split('/').next()?;
+    Some(field.replace("~1", "/").replace("~0", "~"))
+}
+
 /// What a running gate refuses in a call that its absence admits: a database
 /// write, or a call in another namespace (the approver sees `via` in this
 /// worker's namespace only, so a call elsewhere would run unapproved there).
@@ -874,9 +938,13 @@ fn validate_with_approval_gate(
         } else {
             Vec::new()
         };
+        // The first step gets no other's result, whatever its `into` says.
+        let into = step.into.as_deref().filter(|_| i > 0);
+        let kept = kept_state_write(&step.function, step.payload.as_ref(), into);
         for reason in forbidden_step(&step.function, false)
-            .map(str::to_string)
             .into_iter()
+            .chain(kept)
+            .map(str::to_string)
             .chain(gated)
         {
             problems.push(format!("step {} ({}): {reason}", i + 1, step.function));
@@ -893,13 +961,7 @@ fn validate_with_approval_gate(
             } else {
                 // Loud static refusal beats a silent overwrite by the stamp in
                 // `bus_step_args` — the pointer can only be a mistake or an attack.
-                let first_token = step
-                    .into
-                    .as_deref()
-                    .and_then(|p| p.strip_prefix('/'))
-                    .and_then(|p| p.split('/').next())
-                    .map(|t| t.replace("~1", "/").replace("~0", "~"));
-                if first_token.as_deref() == Some("fs_scope") {
+                if into_field(step.into.as_deref()).as_deref() == Some("fs_scope") {
                     problems.push(format!(
                         "step {} ({}): `into` must not target `fs_scope` — that field is \
                          harness-stamped, never threaded",
@@ -1391,7 +1453,7 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn parse(v: Value) -> Result<PipeRequest, String> {
@@ -1544,6 +1606,10 @@ mod tests {
             ("stream::set", "bus-internal"),
             ("iii::durable::publish", "bus-internal"),
             ("engine::queue::enqueue", "bus-internal"),
+            ("bridge.invoke", "bus-internal"),
+            ("bridge.invoke_async", "bus-internal"),
+            ("laptop::bridge.invoke", "bus-internal"),
+            ("security-scan::state::get", "operator-only state"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
             ("database::transaction", "read-only"),
@@ -1892,6 +1958,9 @@ mod tests {
             "mesh::configuration-id",
             "state::claim-namespace",
             "provider-openai-codex::state::get",
+            "security-scan::state::compare-and-set",
+            "bridge.invoke",
+            "bridge.invoke_async",
             "fp::pipe",
             "fp::batch",
             "engine::observers::dispose",
@@ -1926,6 +1995,8 @@ mod tests {
             "router::complete",
             "router::route",
             "router::count_tokens",
+            "router::draft",
+            "router::title",
             "router::provider::resolve",
             "router::models::reconcile",
             "router::models::list::x",
@@ -2200,6 +2271,9 @@ mod tests {
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
+            ("browser::sessions::give_back", "console UI"),
+            ("browser::field::edit", "console UI"),
+            ("browser::ask::file", "console UI"),
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
@@ -2246,6 +2320,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// State writes that no step makes, whoever sends the pipe, as (function,
+    /// payload) and what the refusal says. The batch's test has them too.
+    pub(crate) fn kept_writes() -> Vec<(String, Value, &'static str)> {
+        let mut writes = Vec::new();
+        for write in ["set", "update", "delete", "compare-and-set"] {
+            for machine in ["", "laptop::"] {
+                let id = format!("{machine}state::{write}");
+                for scope in [
+                    "approval_settings",
+                    "approval_pending",
+                    "harness_turn",
+                    "workflow_run",
+                    "workflow_def",
+                    "workflow_node_result",
+                    "workflow_session_index",
+                    "workflow_idem",
+                ] {
+                    let payload = json!({ "scope": scope, "key": "k", "value": {} });
+                    writes.push((id.clone(), payload, "records of their own"));
+                }
+                writes.push((id, json!(["notes", "k", {}]), "in its own payload"));
+            }
+        }
+        writes
+    }
+
+    /// State calls a step makes as before.
+    pub(crate) fn ordinary_state_calls() -> Vec<(&'static str, Value)> {
+        let of = |scope: &str| json!({ "scope": scope, "key": "approval_settings", "value": {} });
+        vec![
+            ("state::set", of("notes")),
+            ("state::set", of("wf-r1")),
+            ("state::update", of("workflow_notes")),
+            ("state::compare-and-set", of("dw-r1")),
+            ("laptop::state::delete", of("my_harness_notes")),
+            ("state::get", of("approval_settings")),
+            ("state::list", of("harness_turn")),
+            // Nothing to write to: the state worker says so.
+            ("state::set", Value::Null),
+            ("state::set", json!({})),
+            // Another function of a name that ends alike.
+            ("notes::my-state::set", of("harness_turn")),
+        ]
+    }
+
+    #[test]
+    fn a_step_writes_no_scope_the_engine_keeps() {
+        let refused = |through: Value| -> Vec<String> {
+            // As a call of no harness: it carries no folder.
+            let req = parse(json!({ "through": through })).unwrap();
+            [false, true]
+                .map(|gate| validate_with_approval_gate(&req, gate, "own").unwrap_err())
+                .to_vec()
+        };
+        let get = json!({ "function": "state::get", "payload": { "scope": "notes", "key": "k" } });
+        for (function, payload, needle) in kept_writes() {
+            let step = json!({ "function": function, "payload": payload });
+            for through in [json!([step]), json!([get, step])] {
+                for problem in refused(through) {
+                    assert!(problem.contains("1 problem(s)"), "{problem}");
+                    assert!(problem.contains(needle), "{function} {payload}: {problem}");
+                    assert!(!problem.ends_with("..."), "{problem}");
+                }
+            }
+        }
+        let landing = |into: &str| json!({ "function": "state::set", "into": into, "payload": { "key": "k" } });
+        for into in ["/scope", "/scope/x"] {
+            for problem in refused(json!([get, landing(into)])) {
+                assert!(problem.contains("in its own payload"), "{into}: {problem}");
+            }
+        }
+        // What the first step is told to take, nothing gives it.
+        for through in [
+            json!([landing("/scope")]),
+            json!([get, landing("/value/content")]),
+            json!([get, landing("/key")]),
+        ] {
+            let req = parse(json!({ "through": through })).unwrap();
+            assert_eq!(validate(&req), Ok(()), "{through}");
+        }
+        for (function, payload) in ordinary_state_calls() {
+            let step = json!({ "function": function, "payload": payload });
+            let req = parse(json!({ "through": [step] })).unwrap();
+            assert_eq!(validate(&req), Ok(()), "{step}");
+        }
+        // Refused already, and for its own reason.
+        let ui = json!({ "scope": "harness_turn" });
+        assert_eq!(
+            kept_state_write("shell::ui-state::set", Some(&ui), None),
+            None
+        );
     }
 
     /// The queue worker has its functions under two names. Its own open no way
