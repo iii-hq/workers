@@ -441,15 +441,17 @@ impl Steps {
                 });
                 last.step.clone()
             }
-            None => self.push(act, doing, who, now),
+            None => self.insert(act, doing, who, now),
         };
         (act, step)
     }
 
-    fn push(&mut self, act: ActId, doing: Doing, who: &Who, now: i64) -> Step {
+    /// A step of its own, which has the id of the act that begins it: one that
+    /// went on with another step until now stands before those that began after it.
+    fn insert(&mut self, act: ActId, doing: Doing, who: &Who, now: i64) -> Step {
         let mut entry = Entry {
             step: Step {
-                id: new_id(),
+                id: act,
                 rev: 0,
                 kind: doing.kind(),
                 text: String::new(),
@@ -465,7 +467,8 @@ impl Steps {
         };
         entry.does(act, doing);
         let step = entry.step.clone();
-        self.0.push_back(entry);
+        let at = self.0.partition_point(|other| other.step.id < act);
+        self.0.insert(at, entry);
         self.forget();
         step
     }
@@ -504,7 +507,7 @@ impl Steps {
         (entry.step.ended, entry.step.ok) = (Some(before.ended), Some(true));
         entry.tell();
         let mut changed = vec![entry.step.clone()];
-        self.push(act, doing, &who, before.until);
+        self.insert(act, doing, &who, before.until);
         changed.extend(self.ends(act, false, now));
         changed
     }
@@ -750,6 +753,29 @@ mod tests {
         // Nor does the next one go on with it.
         done(&mut steps, field("Full name"), 40);
         assert_eq!(steps.all().len(), 3);
+    }
+
+    // Prevents: whoever watches reads that the page has the agent press "Save", and
+    // then an older act as the newest.
+    #[test]
+    fn one_that_fails_late_stands_where_it_began() {
+        let mut steps = Steps::default();
+        let email = done(&mut steps, field("Email"), 0).remove(0);
+        let (phone, _) = steps.begins(field("Phone"), &None, 20);
+        let save = Doing::Click(Element::of("button", "Save"));
+        let (_, save) = steps.begins(save, &None, 25);
+        let changed = steps.ends(phone, false, 30);
+        assert_eq!(steps.newest_of(&None), Some(save.clone()));
+        let said = [
+            "Pressing “Save”",
+            "Couldn't write in “Phone”",
+            "Wrote in “Email”",
+        ];
+        assert_eq!(texts(&steps), said);
+        let ids: Vec<u64> = steps.all().iter().map(|step| step.id).collect();
+        assert_eq!(ids, [save.id, changed[1].id, email.id]);
+        assert!(save.id > changed[1].id && changed[1].id > email.id);
+        assert_eq!((changed[1].began, changed[1].ended), (20, Some(30)));
     }
 
     #[test]
