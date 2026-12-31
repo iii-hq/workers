@@ -1188,7 +1188,7 @@ pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
 /// behind a link: inside its working folder, outside of it, or not known where.
 const LINK_NOTES: [&str; 3] = [
     "Symlink target:",
-    "This will modify ",
+    "This will modify",
     "Could not check where this path leads",
 ];
 
@@ -2570,6 +2570,7 @@ pub(crate) mod tests {
         for note in [
             "Symlink target: /w/shared/billing.ts",
             "This will modify /srv/a-shared-folder/billing.ts\n (outside working directory) via a symlink",
+            "This will modify\n /srv/a-shared-folder/billing.ts (outside working directory) via a symlink",
             "Could not check where this path leads on disk",
         ] {
             let linked = dialog(
