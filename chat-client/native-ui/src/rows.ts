@@ -1,6 +1,6 @@
-import type { HostFile, IconName, Tone } from '@iii-dev/native-ui'
+import type { HostFile, IconName, MarkdownImages, Tone } from '@iii-dev/native-ui'
 import { follows } from '../../ui/src/order'
-import type { Message } from './api'
+import type { Message, TeamEmoji } from './api'
 
 /** A reaction, drawn as a chip: `on` is false for the places a message has no reaction for. */
 export interface Reaction {
@@ -28,6 +28,8 @@ export interface Row {
   agent: boolean
   at: number
   text: string
+  /** The team's emoji in it. */
+  images: MarkdownImages
   hasText: boolean
   picture: HostFile | null
   aspect: number
@@ -74,6 +76,9 @@ export const hostFile = (message: string, file: string): HostFile => ({
   payload: { message, file },
 })
 
+/** The picture of one of the team's emoji: a file of no message. */
+export const emojiFile = (of: TeamEmoji): HostFile => ({ fn: 'chat-client::file::part', payload: { file: of.file.id } })
+
 export function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   const kb = bytes / 1024
@@ -104,6 +109,35 @@ export function markdown(text: string): string {
     .join('\n')
 }
 
+/** Pictures in one text at most, as the app draws them; more stay as their names. */
+const MOST = 60
+/** Code and addresses, which stay as they are, or `:ship_day:`. */
+const CUSTOM = /(`+)[^\n]*?[^`\n]\1(?!`)|https?:\/\/[^\s<>]+|\]\([^)\s]*\)|(?<![\p{L}\p{N}]):([a-z0-9_-]{1,32}):/gu
+
+/** Puts the pictures of the team's emoji for their names. */
+export function withPictures(text: string, team: readonly TeamEmoji[]): { text: string; images: MarkdownImages } {
+  const images: Record<string, MarkdownImages[string]> = {}
+  if (team.length === 0 || !text.includes(':')) return { text, images }
+  let code = false
+  const lines = text.split('\n').map((line) => {
+    if (/^\s*```/.test(line)) code = !code
+    if (code) return line
+    return line.replace(CUSTOM, (written, _tick, name) => {
+      const own = name && team.find((e) => e.name === name)
+      const address = `emoji:${name}`
+      if (!own || (!images[address] && Object.keys(images).length >= MOST)) return written
+      images[address] = {
+        file: emojiFile(own),
+        w: 32,
+        h: 32,
+        alt: written,
+      }
+      return `![${written}](${address})`
+    })
+  })
+  return { text: lines.join('\n'), images }
+}
+
 function note(m: Message): [string, IconName, Tone] {
   if (m.error) return [`Not sent: ${m.error}`, 'circle-alert', 'danger']
   if (m.sending) return ['Waiting to be sent', 'clock', 'muted']
@@ -117,7 +151,13 @@ const NO_FILE: Attached = { on: false, name: '', size: '', icon: 'file' }
 const NO_REACTION: Reaction = { on: false, text: '', mine: false }
 
 /** `inside`: in its own thread, where how many answered is plain to see. */
-export function row(m: Message, before: Message | undefined, first: boolean, inside = false): Row {
+export function row(
+  m: Message,
+  before: Message | undefined,
+  first: boolean,
+  inside = false,
+  team: readonly TeamEmoji[] = [],
+): Row {
   const picture = m.deleted ? undefined : m.files.find(isPicture)
   const others = m.deleted ? [] : m.files.filter((f) => f !== picture)
   const file = (at: number): Attached => {
@@ -129,7 +169,9 @@ export function row(m: Message, before: Message | undefined, first: boolean, ins
     return r ? { on: true, text: `${r.emoji} ${r.people.length}`, mine: r.mine } : NO_REACTION
   }
   const [words, noteIcon, noteTone] = note(m)
-  const text = m.deleted ? '_This message was deleted_' : markdown(m.text)
+  const { text, images } = m.deleted
+    ? { text: '_This message was deleted_', images: {} }
+    : withPictures(markdown(m.text), team)
   const aspect = picture?.width && picture.height ? Math.min(3, Math.max(0.5, picture.width / picture.height)) : 1.5
   const answered = !inside && m.replies?.count ? m.replies : null
   return {
@@ -139,6 +181,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, ins
     agent: m.agent,
     at: m.at,
     text,
+    images,
     hasText: text !== '',
     picture: picture ? hostFile(m.id, picture.id) : null,
     aspect,
@@ -188,7 +231,12 @@ const NEW: Row = {
   kind: 3,
 }
 
-export function rows(messages: readonly Message[], newAfter: number, inside = false): Row[] {
+export function rows(
+  messages: readonly Message[],
+  newAfter: number,
+  inside = false,
+  team: readonly TeamEmoji[] = [],
+): Row[] {
   const out: Row[] = []
   let marked = newAfter === 0
   messages.forEach((m, i) => {
@@ -199,7 +247,7 @@ export function rows(messages: readonly Message[], newAfter: number, inside = fa
       if (i > 0) out.push(NEW)
       first = true
     }
-    out.push(row(m, messages[i - 1], first, inside))
+    out.push(row(m, messages[i - 1], first, inside, team))
   })
   return out
 }

@@ -12,7 +12,6 @@ import {
   createSignal,
   Divider,
   EmptyState,
-  For,
   Icon,
   IconButton,
   Image,
@@ -21,7 +20,6 @@ import {
   List,
   Markdown,
   Row,
-  Sheet,
   Show,
   Spinner,
   Text,
@@ -29,13 +27,14 @@ import {
 } from '@iii-dev/native-ui'
 import type { Message } from '../api'
 import { act, call } from '../api'
+import { EmojiSheet } from '../emoji-sheet'
 import { menuOf } from '../message-actions'
 import { LEAD } from '../parts'
 import { type Attached, isPicture, type Row as MessageRow, type Reaction, rows } from '../rows'
 import type { Talk } from '../talk'
+import { emoji } from '../writing'
 import { openFile, pickFile } from './files'
 
-const EMOJI = ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🔥', '💯', '😮', '😢', '👎']
 /** Where the words of a message begin: under the name, beside the picture of who wrote it. */
 const GAP = 10
 const INDENT = LEAD + GAP
@@ -47,7 +46,7 @@ const link = (href: string) => {
 
 export function Messages(props: { talk: Talk; thread: boolean; writable: boolean; onEdit: (m: Message) => void }) {
   const list = createList<MessageRow>({ key: 'key', kind: 'kind' })
-  createEffect(() => list.set(rows(props.talk.messages(), props.talk.newAfter(), props.thread)))
+  createEffect(() => list.set(rows(props.talk.messages(), props.talk.newAfter(), props.thread, emoji())))
   const find = (row: MessageRow) => props.talk.messages().find((m) => m.id === row.key)
 
   /** The files beside the picture that is drawn, in the places of the row. */
@@ -125,6 +124,7 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
         visible={p.row.hasText}
         selectable
         text={p.row.text}
+        images={p.row.images}
         onLink={itemHandler((_: MessageRow, href: string) => link(href))}
       />
       <Image
@@ -239,21 +239,15 @@ export function Messages(props: { talk: Talk; thread: boolean; writable: boolean
           </Show>
         }
       />
-      <Sheet testTag="reactions" open={reacting() !== null} title="React" onDismiss={() => setReacting(null)}>
-        <Row wrap gap={8} padding={[4, 0, 16, 0]}>
-          <For each={EMOJI}>
-            {(emoji) => (
-              <Button
-                testTag={`react-${emoji}`}
-                kind={mine(reacting(), emoji) ? 'primary' : 'secondary'}
-                onPress={() => react(reacting(), emoji)}
-              >
-                {emoji}
-              </Button>
-            )}
-          </For>
-        </Row>
-      </Sheet>
+      <EmojiSheet
+        testTag="reactions"
+        each="react"
+        title="React"
+        open={reacting() !== null}
+        isOn={(one) => mine(reacting(), one)}
+        onPick={(one) => react(reacting(), one)}
+        onDismiss={() => setReacting(null)}
+      />
     </Show>
   )
 }

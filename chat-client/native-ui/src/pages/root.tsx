@@ -45,6 +45,7 @@ import {
   waiting,
 } from '../state'
 import { VIEWS, type View } from '../views'
+import { textIn } from '../writing'
 import { ConversationView } from './conversation'
 import { Setup } from './setup'
 
@@ -66,6 +67,8 @@ interface Line {
   countLook: BadgeVariant
   hasCount: boolean
   muted: boolean
+  /** Something was begun in it. */
+  draft: boolean
   selected: boolean
 }
 
@@ -85,6 +88,7 @@ const EMPTY: Line = {
   countLook: 'default',
   hasCount: false,
   muted: false,
+  draft: false,
   selected: false,
 }
 
@@ -109,6 +113,7 @@ function line(c: Conversation, selected: boolean): Line {
     countLook: c.mentions > 0 ? 'accent' : 'default',
     hasCount: fresh,
     muted: c.muted,
+    draft: !selected && (c.draft || textIn(c.id).trim() !== ''),
     selected,
   }
 }
@@ -247,6 +252,7 @@ function Conversations() {
             leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={LEAD} />}
             trailing={
               <Row gap={8} align="center">
+                <Icon visible={row.draft} name="pencil" size={14} tone="faint" />
                 <Icon visible={row.muted} name="volume-x" size={14} tone="faint" />
                 <Badge visible={row.hasCount} variant={row.countLook} icon={row.countIcon} text={row.count} />
                 <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
