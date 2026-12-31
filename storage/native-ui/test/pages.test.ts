@@ -1,7 +1,8 @@
 /** A folder, a file and the bucket editor, in the VM. */
 import { describe, expect, it } from 'vitest'
-import { shownAs } from '../src/kinds'
+import { hasPages, shownAs } from '../src/kinds'
 import { copyName, wrongWith } from '../src/names'
+import { sizeOf } from '../src/words'
 import { bucket, file, NARROW, shop } from './shop'
 
 const FOLDER = { bucket: 'acme-media', prefix: 'scans/' }
@@ -27,7 +28,7 @@ describe('a folder', () => {
     await h.mount('folder', FOLDER)
     expect(names(h)).toEqual(['old', 'Page-1.jpg', 'page-2.jpg', 'page-10.md'])
     expect(h.items('entries')[1]).toMatchObject({
-      size: '48 KB',
+      size: '46 KB',
       at: Date.parse(files()[2].last_modified),
       icon: 'image',
     })
@@ -61,7 +62,7 @@ describe('a folder', () => {
     expect(h.prop('folder', 'showDetail')).toBe(true)
     expect(h.prop('beside', 'title')).toBe('page-2.jpg')
     expect(h.findAll({ type: 'Text' }, { within: h.find('details').id }).map((t) => t.props?.text)).toEqual(
-      expect.arrayContaining(['Picture (JPG)', '5 MB (5,000,000 bytes)', 'acme-media/scans/page-2.jpg']),
+      expect.arrayContaining(['Picture (JPG)', '4.8 MB (5,000,000 bytes)', 'acme-media/scans/page-2.jpg']),
     )
     await h.itemPress('entries', 'scans/page-2.jpg')
     expect(h.deck.at(-1)).toMatchObject({ name: 'file' })
@@ -186,6 +187,17 @@ describe('a file', () => {
     expect(shownAs({ key, size })).toBe(as)
   })
 
+  it('beside a list has pages when the viewer has some for it, else its face', () => {
+    const paged = ['a.pdf', 'a.md', 'a.csv', 'a.log', 'a.rs', 'a.svg', 'a.zip', 'a.fig', 'a.mp3', 'a.tar', 'a.png']
+    expect(paged.filter((key) => hasPages({ key, size: 9 })).join(' ')).toBe('a.pdf a.md a.csv a.log a.rs a.svg a.zip')
+    expect(hasPages({ key: 'plan', size: 9, content_type: 'text/plain; charset=utf-8' })).toBe(true)
+  })
+
+  it('has its size in the words of the app, which says it too', () => {
+    const said = [0, 1023, 1024, 1536, 87_534_985, 1024 ** 2 * 10.9, 2 * 1024 ** 3].map(sizeOf)
+    expect(said).toEqual(['0 B', '1023 B', '1 KB', '1.5 KB', '83 MB', '10 MB', '2 GB'])
+  })
+
   const page = (key: string, size = 40) => ({
     bucket: 'reports',
     key,
@@ -264,6 +276,12 @@ describe('a file', () => {
     await h.emit('viewer', 'step', [-1])
     expect(h.prop('file', 'title')).toBe('page-2.jpg')
     expect(h.find('picture').props?.file).toMatchObject({ payload: { key: 'scans/page-2.jpg' } })
+    // A picture has no step of its own: the arrows are the page's.
+    await h.shortcut('arrowright')
+    expect(h.prop('viewer', 'name')).toBe('page-10.md')
+    await h.shortcut('arrowright')
+    await h.shortcut('arrowleft')
+    expect(h.prop('file', 'title')).toBe('page-2.jpg')
     await h.press('after')
     expect(h.prop('viewer', 'name')).toBe('page-10.md')
   })

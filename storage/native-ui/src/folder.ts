@@ -11,8 +11,8 @@ import {
 } from '@iii-dev/native-ui'
 import { CHANGED, type Failure, failureOf, type Stored, storage } from './api'
 import { filesTo } from './bring'
-import { sizeOf } from './files'
 import { kindOf, look, nameOf } from './kinds'
+import { sizeOf } from './words'
 
 export type Order = 'name' | 'size' | 'date'
 

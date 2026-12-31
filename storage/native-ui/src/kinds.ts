@@ -95,6 +95,13 @@ export function kindWords(key: string, type?: string | null): string {
 const PICTURE = 8 * 1024 * 1024
 const PLAYS = 100 * 1024 * 1024
 
+/** Whether the app's viewer has pages for a file. Beside a list one that it has none for keeps its face, which is lower. */
+export function hasPages(f: { key: string; size: number; content_type?: string | null }): boolean {
+  const kind = kindOf(f.key, f.content_type)
+  if (kind === 'archive') return endingOf(nameOf(f.key)) === 'zip'
+  return kind !== 'audio' && kind !== 'other' && shownAs(f) === 'viewer'
+}
+
 /** Which of the catalogue's pieces shows a file; none: a picture or a film that they can't draw. */
 export function shownAs(f: {
   key: string

@@ -16,11 +16,10 @@ import {
 } from '@iii-dev/native-ui'
 import { copyLink, download, openFile } from '../actions'
 import { type Stored, whole } from '../api'
-import { sizeOf } from '../files'
-import { kindWords, nameOf, shownAs } from '../kinds'
+import { hasPages, kindWords, nameOf } from '../kinds'
 import { faceOf } from '../piece'
 import { asItIs } from '../version'
-import { grouped } from '../words'
+import { grouped, sizeOf } from '../words'
 
 /** How tall a file is beside its folder: a page of a PDF, as wide as the column, nearly whole. */
 const VIEWER = 440
@@ -41,7 +40,7 @@ export function Details(props: { of: Stored }) {
   return (
     <Column gap={10} padding={16} testTag="details">
       {line('Kind', () => kindWords(f().key, f().content_type))}
-      {line('Size', () => (f().size < 1000 ? sizeOf(f().size) : `${sizeOf(f().size)} (${grouped(f().size)} bytes)`))}
+      {line('Size', () => (f().size < 1024 ? sizeOf(f().size) : `${sizeOf(f().size)} (${grouped(f().size)} bytes)`))}
       <Row gap={12}>
         <Text role="small" tone="muted" width={96}>
           Modified
@@ -78,7 +77,7 @@ const About = (props: { file: Stored; files(): readonly Stored[] }) => {
   const open = () => openFile(f(), props.files)
   return (
     <>
-      <Show when={shownAs(f()) === 'viewer'} fallback={<Face file={f()} onPress={open} />}>
+      <Show when={hasPages(f())} fallback={<Face file={f()} onPress={open} />}>
         <FileView
           testTag="beside-file"
           rest

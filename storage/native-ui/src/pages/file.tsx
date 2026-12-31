@@ -65,6 +65,11 @@ export function FilePage(props: { page: PageRef }) {
       title={name()}
       subtitle={gone()?.bucket ?? bucket}
       testTag="file"
+      shortcuts={[
+        { id: 'before', keys: 'arrowleft', label: 'The file before' },
+        { id: 'after', keys: 'arrowright', label: 'The file after' },
+      ]}
+      onShortcut={(id: string) => step(id === 'after' ? 1 : -1)}
       actions={
         <Row gap={4}>
           <Show when={more().before || more().after}>
