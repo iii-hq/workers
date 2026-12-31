@@ -1,4 +1,4 @@
-//! Two teams and two machines of a member, each on an engine of their own, with
+//! Three teams and two machines of a member, each on an engine of their own, with
 //! the real `identity`, `secrets`, `oauth` and `http` and this worker as built.
 //! Only the provider is a stand-in.
 //!
@@ -19,7 +19,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{CallRequest, IIIClient, InitOptions, WorkerIdentityMode, register_worker};
 use reqwest::header::{COOKIE, SET_COOKIE};
 use serde_json::{Value, json};
-use support::{CLIENT, FakeProvider};
+use support::{CLIENT, FakeProvider, OTHER_CLIENT};
 
 /// `III_<NAME>_BIN` says where each is.
 const PROGRAMS: [&str; 5] = ["engine", "identity", "secrets", "oauth", "http"];
@@ -155,8 +155,13 @@ impl Machine {
         machine
     }
 
-    /// A member's machine, set up for `team` as the README says it.
-    async fn member(binaries: &Binaries, provider: &FakeProvider, team: &Machine) -> Self {
+    /// A member's machine, set up for `teams` and their clients at the provider
+    /// as the README says it.
+    async fn member(
+        binaries: &Binaries,
+        provider: &FakeProvider,
+        teams: &[(&Machine, &str)],
+    ) -> Self {
         let mut machine = Self::boot(binaries, "").await;
         let http = machine.folder.path().join("http.yaml");
         std::fs::write(http, "host: 127.0.0.1\nport: 0\n").unwrap();
@@ -169,18 +174,23 @@ impl Machine {
         machine
             .until("oauth::tokens::list", json!({}), |_| true)
             .await;
-        let changes = json!({
-            "providers": { "team": { "issuer": provider.issuer, "client_id": CLIENT } },
-            "tokens": { format!("identity-oidc::{}", team.host()): {
-                "provider": "team",
+        let (mut providers, mut tokens) = (json!({}), json!({}));
+        for (team, client) in teams {
+            providers[*client] = json!({ "issuer": provider.issuer, "client_id": client });
+            tokens[format!("identity-oidc::{}", team.host())] = json!({
+                "provider": client,
                 "scopes": ["openid", "profile", "offline_access"],
                 "readers": ["identity-oidc"],
-            } },
-        });
+            });
+        }
+        let changes = json!({ "providers": providers, "tokens": tokens });
         machine.set("oauth", changes).await;
-        let has_one = |list: &Value| list["tokens"].as_array().is_some_and(|all| all.len() == 1);
+        let has_all = |list: &Value| {
+            let tokens = list["tokens"].as_array();
+            tokens.is_some_and(|all| all.len() == teams.len())
+        };
         machine
-            .until("oauth::tokens::list", json!({}), has_one)
+            .until("oauth::tokens::list", json!({}), has_all)
             .await;
         machine
     }
@@ -260,11 +270,11 @@ impl Machine {
     }
 
     /// The machine a team is on, whose people come from `provider`.
-    async fn team(binaries: &Binaries, provider: &FakeProvider, host: &str) -> Self {
+    async fn team(binaries: &Binaries, provider: &FakeProvider, host: &str, client: &str) -> Self {
         let machine = Self::boot(binaries, "oidc").await;
         let setup = json!({ "name": host, "url": machine.url });
         machine.get("identity::team::setup", setup).await;
-        let settings = provider.settings(json!({}));
+        let settings = provider.settings(json!({ "client_id": client }));
         machine.set("identity-oidc", settings).await;
         machine
     }
@@ -317,22 +327,25 @@ fn id_tokens(shown: &Value) -> (String, Option<String>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_of_two_teams_is_nobody_else_at_either() {
+async fn a_member_of_several_teams_is_nobody_else_at_any() {
     let Some(binaries) = binaries() else { return };
     let provider = FakeProvider::start().await;
-    // `oauth` renews a token two minutes before its end.
-    provider.sign_ins.lasts.store(125, Ordering::SeqCst);
-    // The worst case: both teams have the same client at the provider. `oauth`
-    // takes a client for one token only, so the member has a machine for each.
-    let (a, b) = tokio::join!(
-        Machine::team(&binaries, &provider, "clara"),
-        Machine::team(&binaries, &provider, "mallory"),
+    // `oauth` renews a token two minutes before its end, so after 25 seconds.
+    provider.sign_ins.lasts.store(145, Ordering::SeqCst);
+    // The worst case: two teams, `a` and `b`, have the same client at the
+    // provider. `oauth` takes a client for one token only, so the member has a
+    // machine for each. The one for `a` is on a third team too.
+    let (a, b, c) = tokio::join!(
+        Machine::team(&binaries, &provider, "clara", CLIENT),
+        Machine::team(&binaries, &provider, "mallory", CLIENT),
+        Machine::team(&binaries, &provider, "grace", OTHER_CLIENT),
     );
+    let (first, second) = ([(&a, CLIENT), (&c, OTHER_CLIENT)], [(&b, CLIENT)]);
     let (for_a, for_b) = tokio::join!(
-        Machine::member(&binaries, &provider, &a),
-        Machine::member(&binaries, &provider, &b),
+        Machine::member(&binaries, &provider, &first),
+        Machine::member(&binaries, &provider, &second),
     );
-    let both = [(&for_a, &a), (&for_b, &b)];
+    let all = [(&for_a, &a), (&for_b, &b), (&for_a, &c)];
 
     // Whoever may call a function through a proxy may observe it too.
     for id in ["verify", "token", "sign_in"] {
@@ -350,7 +363,7 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
     let by_agent = call(&for_a.iii, "identity-oidc::sign_in", asked);
     assert_eq!(code(run_with_baggage(&turn, by_agent).await), "PERSON_ONLY");
 
-    for (machine, team) in both {
+    for (machine, team) in all {
         machine.sign_in(&provider, team).await;
         let joined = machine.get("identity::join", join(team)).await;
         assert_eq!(joined["name"], "ada", "{joined}");
@@ -360,8 +373,8 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
     let mut machines = Vec::new();
     for renewed in [false, true] {
         if renewed {
-            for (machine, team) in both {
-                let deadline = Instant::now() + Duration::from_secs(40);
+            for (machine, team) in all {
+                let deadline = Instant::now() + Duration::from_secs(60);
                 while id_tokens(&machine.token(team).await.unwrap()).1.is_none() {
                     assert!(Instant::now() < deadline, "no renewed ID token");
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -370,6 +383,10 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
         }
         let at_a = for_a.token(&a).await.unwrap();
         let at_b = for_b.token(&b).await.unwrap();
+        let at_c = for_a.token(&c).await.unwrap();
+        for shown in [&at_a, &at_b, &at_c] {
+            assert_eq!(id_tokens(shown).1.is_some(), renewed);
+        }
         let ada = a.get("identity::verify", at_a.clone()).await;
         assert_eq!(
             (&ada["name"], &ada["admin"]),
@@ -377,9 +394,11 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
         );
         machines.push(ada["machine"].clone());
         b.get("identity::verify", at_b.clone()).await;
-        // What one team got is worth nothing at the other.
-        for (team, token) in [(&a, at_b), (&b, at_a)] {
-            let refused = call(&team.iii, "identity::verify", token).await;
+        c.get("identity::verify", at_c.clone()).await;
+        // What one team got is worth nothing at another.
+        let elsewhere = [(&a, &at_b), (&b, &at_a), (&c, &at_a), (&a, &at_c)];
+        for (team, token) in elsewhere {
+            let refused = call(&team.iii, "identity::verify", token.clone()).await;
             assert_eq!(code(refused), "NOT_A_MEMBER");
         }
     }
@@ -398,7 +417,7 @@ async fn a_member_of_two_teams_is_nobody_else_at_either() {
     // No token is written down anywhere, in a log or a file.
     let given = provider.sign_ins.given.lock().unwrap().clone();
     assert!(given.contains(&id_tokens(&after).0));
-    for machine in [&a, &b, &for_a, &for_b] {
+    for machine in [&a, &b, &c, &for_a, &for_b] {
         let written = machine.written();
         for token in &given {
             let end = token.rsplit('.').next().unwrap();

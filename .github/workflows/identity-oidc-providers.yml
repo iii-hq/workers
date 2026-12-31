@@ -106,7 +106,11 @@ jobs:
         run: |
           set -euo pipefail
           node identity-oidc/tests/providers/try.mjs | tee said.txt
-          { echo "### ${PROVIDER}"; echo '```'; cat said.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Say it in the summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.provider }}"; echo '```'; cat said.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: What the provider said
         if: failure()

@@ -19,9 +19,13 @@ const PORTS = Number(process.env.PORTS ?? 29860) // the first of fifty
 const root = mkdtempSync(join(tmpdir(), 'identity-oidc-try-'))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let bad = 0
+/** For the log: without what a machine shows, which is a token and would leave no room for the reason. */
+const said = (value, most) => JSON.stringify(value, (key, of) => (key === 'shown' ? undefined : of))?.slice(0, most)
+/** Not on the team. Any other code means that nobody can say now. */
+const isOut = (answer) => ['NOT_A_MEMBER', 'SIGN_IN_REQUIRED'].includes(answer.code)
 const check = (what, good, shown) => {
   if (!good) bad++
-  console.log(good ? 'ok  ' : 'BAD ', what, good ? '' : JSON.stringify(shown)?.slice(0, 600))
+  console.log(good ? 'ok  ' : 'BAD ', what, good ? '' : said(shown, 600))
 }
 const claims = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
 
@@ -31,7 +35,7 @@ async function until(what, test, seconds = 30, pause = 150) {
     last = await test()
     if (last?.good) return last.value
   }
-  throw new Error(`timed out: ${what}: ${JSON.stringify(last?.value)?.slice(0, 400)}`)
+  throw new Error(`timed out: ${what}: ${said(last?.value, 400)}`)
 }
 
 const machines = []
@@ -209,7 +213,7 @@ try {
   r = await join_(people.bo)
   check('Bo is too', r.ok?.name === 'bo', r)
   r = await join_(people.gil)
-  check('Gil, of another group, stays out', !('ok' in r), r)
+  check('Gil, of another group, stays out', r.code === 'NOT_A_MEMBER', r)
   check(
     'and the log says why',
     team.files().some(([path, text]) => path.endsWith('.log') && text.includes('allowed_groups')),
@@ -290,15 +294,15 @@ try {
     listed.keys.map((key) => key.kid),
   )
   const dans = await until(
-    'Dan has a token of the new key',
+    "Dan's first sign-in is refused",
     async () => {
       const value = await join_(people.dan)
-      return { good: value.code !== 'PROVIDER_UNAVAILABLE', value }
+      return { good: value.code === 'NOT_A_MEMBER', value }
     },
     240,
     1000,
-  )
-  check('a machine the team never saw is refused', !('ok' in dans), dans)
+  ).catch((error) => ({ message: error.message }))
+  check('a machine the team never saw is refused', dans.code === 'NOT_A_MEMBER', dans)
   await signIn('dan')
   // The team's server asks for newer keys twice a minute at most.
   const dan = await until(
@@ -407,14 +411,14 @@ try {
     'Dan stays out',
     async () => {
       const value = await verify(people.dan)
-      return { good: !value.ok, value }
+      return { good: isOut(value), value }
     },
     240,
     1000,
-  ).catch((error) => ({ message: error.message, ok: true }))
+  ).catch((error) => ({ message: error.message }))
   check(
     `with the account turned off, Dan is off the team (after ${Math.round((Date.now() - offAt) / 1000)} s, ${off.code})`,
-    !off.ok,
+    isOut(off),
     off,
   )
   console.log(`     after signing out at the provider, Bo: ${await bosEnd}`)
@@ -427,14 +431,14 @@ try {
       'Bo stays out',
       async () => {
         const value = await verify(people.bo)
-        return { good: !value.ok, value }
+        return { good: isOut(value), value }
       },
       170,
       1000,
-    ).catch((error) => ({ message: error.message, ok: true }))
+    ).catch((error) => ({ message: error.message }))
     check(
       `with the access revoked, Bo is off the team (after ${Math.round((Date.now() - revokedAt) / 1000)} s, ${gone.code})`,
-      !gone.ok,
+      isOut(gone),
       gone,
     )
   }

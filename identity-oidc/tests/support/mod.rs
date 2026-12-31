@@ -18,6 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const CLIENT: &str = "iii-team";
+/// Another team's.
+pub const OTHER_CLIENT: &str = "iii-other-team";
 /// The team's server.
 pub const SERVER: &str = "team.example.com";
 
@@ -75,14 +77,13 @@ impl SignIns {
     /// What the token endpoint answers. `None`: the request is refused.
     fn answer(&self, issuer: &str, asked: &HashMap<String, String>) -> Option<Value> {
         let field = |name: &str| asked.get(name).map(String::as_str);
-        if field("client_id") != Some(CLIENT) {
-            return None;
-        }
+        let client = field("client_id")?;
         let (nonce, lasts) = match field("grant_type")? {
             "authorization_code" => {
                 let begun = self.begun.lock().unwrap().remove(field("code")?)?;
                 let challenge = b64(Sha256::digest(field("code_verifier")?));
-                if challenge != begun["code_challenge"]
+                if client != begun["client_id"]
+                    || challenge != begun["code_challenge"]
                     || field("redirect_uri") != Some(begun["redirect_uri"].as_str())
                 {
                     return None;
@@ -98,7 +99,8 @@ impl SignIns {
             _ => return None,
         };
         let changes = json!({
-            "iss": issuer, "nonce": nonce, "exp": now() + lasts, "preferred_username": "ada",
+            "iss": issuer, "aud": client, "nonce": nonce, "exp": now() + lasts,
+            "preferred_username": "ada",
         });
         let id_token = signed(claims(issuer, changes));
         let mut given = self.given.lock().unwrap();
@@ -258,7 +260,7 @@ impl FakeProvider {
         );
         let asked = fields(address.query().unwrap());
         assert_eq!(asked["response_type"], "code");
-        assert_eq!(asked["client_id"], CLIENT);
+        assert!([CLIENT, OTHER_CLIENT].contains(&asked["client_id"].as_str()));
         assert_eq!(asked["code_challenge_method"], "S256");
         let mut back = Url::parse(&asked["redirect_uri"]).unwrap();
         let mut begun = self.sign_ins.begun.lock().unwrap();
