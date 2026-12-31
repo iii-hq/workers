@@ -25,6 +25,7 @@ import type { DraftItem, Hit, Place, Scheduled } from '../api'
 import { act, call, say } from '../api'
 import { Ago, type Line, Lines, line, Tabs } from '../lines'
 import { lineOf, named } from '../names'
+import { conversation } from '../state'
 import { pickTime, place, WhenChips } from '../when'
 import { begun, keyOf, scheduled, setDraft, textIn } from '../writing'
 
@@ -43,8 +44,8 @@ const looks = (at: Pick<Place, 'title' | 'kind'> | null): Partial<Line> => {
   return at.kind === 'direct' && !at.title.includes(',') ? { who: at.title } : { icon: ICONS[at.kind] }
 }
 
-/** The person is not in the conversation any more: the words are theirs still. */
-const isGone = (d: DraftItem & { gone?: boolean }) => !!d.gone
+/** The person is not in the conversation any more: the words are theirs still. The list may know it before the draft. */
+const isGone = (d: DraftItem & { gone?: boolean }) => !!d.gone || !conversation(d.conversation)
 
 const draftLine = (d: DraftItem) =>
   line(keyOf(d), named(d.text), {

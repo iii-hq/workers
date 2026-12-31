@@ -293,6 +293,14 @@ describe('somebody took the person out', () => {
     expect(host.toasts.at(-1)?.text).toBe('You are not in #secret any more. What you wrote is in Drafts & sent.')
     expect(host.findAll('conversation')).toHaveLength(0)
     expect(did('draft::set')).toEqual([{ conversation: 'secret', text: 'nearly done' }])
+    // The drafts were read before that: the list knows better.
+    w.drafts = [{ conversation: 'secret', title: 'secret', kind: 'private', thread: null, text: 'nearly done', at: 1 }]
+    await say({ type: 'personal', keys: ['draft:secret'] })
+    await host.mount('drafts')
+    await host.tick(20)
+    await host.itemPress('written', 'secret')
+    await host.tick(20)
+    expect([host.findAll('copy').length, host.findAll('edit').length]).toEqual([1, 0])
   })
 
   test('who left themselves is not told', async () => {
