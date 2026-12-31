@@ -69,6 +69,32 @@ Long code folds, and in the ADE so does text of more than 60 lines. A text file
 of up to 64 KB shows its first lines in the ADE; in the iii app it opens from its
 card.
 
+### Questions, cards and voice
+
+- **A question** has 2 to 5 answers to press. A new answer takes the place of the
+  one before, unless several can be chosen, and an answer can say how many. It
+  shows who answered what, and who did not yet: those it names, or everybody in a
+  direct message. Passed on, a question is words only, for its answers stay where
+  it was asked.
+- **A card** shows a ticket of
+  [`kanban`](https://github.com/iii-hq/workers/tree/main/kanban), a pull request of
+  [`github`](https://github.com/iii-hq/workers/tree/main/github) or up to 12 rows
+  of a [`database`](https://github.com/iii-hq/workers/tree/main/database), as it was
+  when you sent it: who reads it needs none of these workers, and sees nothing
+  newer. An object of
+  [`storage`](https://github.com/iii-hq/workers/tree/main/storage) becomes a file of
+  the conversation. Only what runs on your machine is offered. There can be 5 in a
+  message.
+- **A ticket of a message** has its words, who wrote them and its link. From an
+  open channel it goes to your team's board, or to your own when this machine is
+  on no team's. From a private conversation it goes to your own, after a question:
+  whoever sees that board reads the words.
+- **A voice message** has up to 5 minutes, and is a WAV file of the conversation.
+  When [`voice`](https://github.com/iii-hq/workers/tree/main/voice) runs on your
+  machine, what you say is written down, too, by whom you chose in its settings,
+  and stands under the sound. What you began and left is thrown away after 5
+  minutes.
+
 ### Agents and programs
 
 Your agents can use the chat, too:
@@ -84,6 +110,18 @@ sending wait for your approval, unless its session may do everything: what an
 agent reads goes to its model. Your machines, your keys and your recovery code
 are refused to agents in any session. A program you let run commands on this
 machine, though, can do here what you can.
+
+You can also give a message to an agent of
+[`harness`](https://github.com/iii-hq/workers/tree/main/harness) on your machine
+(`agent::give`). It gets the message with its thread, or with the 10 before it, and
+what you want done. Those words go to the model it runs on, so for a private
+conversation you are asked first. Without an agent of your own choice it can do
+nothing but answer; one that you chose may do what its profile says.
+
+It sends nothing. What it writes waits where you write, on this machine only, and
+you send, change or drop it. Any agent can leave words there with `held::offer`; at
+most 5 wait in one place. They go when the message they answer is deleted. A chat
+that was given a message can leave its answer in that conversation only.
 
 A program that posts for you, such as a deploy script, gives its name and one
 emoji. They stand in place of your name and picture, with the badge **app** and
@@ -101,6 +139,26 @@ iii call chat-client::message::send --json '{
 (a UUID) makes it safe to call again. The other functions are
 `message::forward`, `message::link`, `message::quote`, `message::pin` and
 `conversation::pins`.
+
+A program can ask, too, and send cards of its own:
+
+```bash
+iii call chat-client::message::send --json '{
+  "conversation": "#general",
+  "text": "**0.9.3** is ready.",
+  "ask": { "question": "Do we ship today?", "options": ["Ship it", "Wait"] },
+  "things": [{
+    "kind": "pull", "key": "#212", "title": "Release 0.9.3", "state": "Open", "tone": "info",
+    "url": "https://github.com/acme/site/pull/212", "marks": [{ "name": "tests", "tone": "success" }]
+  }]
+}'
+```
+
+`message::answer` answers with the `option`, counted from 0. A card may have any
+`kind`; one that the page does not know shows its title, text, state and link.
+`thing::search` and `thing::get` find and make those of the workers above.
+`ticket::make` and `agent::give` refuse a private conversation with the code
+`LEAVES_PRIVATE` until they are called with `sure: true`.
 
 ### Your other machines
 
@@ -232,6 +290,9 @@ an older one:
   your conversations once more, in the background, and brings that back. So does
   the first one after 0.1 ran on this machine again for a while.
 - What the team's server does not take yet is not offered.
+- A question, a card and a voice message are in the text of the message, too, so a
+  version that can not draw them shows them as words. A reaction with 1️⃣ to 5️⃣ on a
+  question is an answer to it.
 
 After an update the data on this machine is of the new version, and an older
 chat-client may not open it.
@@ -362,6 +423,8 @@ to hear only some:
 | `emoji` | The team's own emoji changed |
 | `personal` | What you keep for yourself changed; `keys` says what, and is empty when it is much |
 | `typing` | Somebody is writing |
+| `voice` | You speak into this machine: the `words` heard until now, `seconds`, and how loud it is as `level`, 0 to 100 |
+| `held` | What agents wrote for you to send changed in this `conversation`, or in this `thread` of it |
 | `machine` | A machine of yours asks to come in (`waiting`), or came in from elsewhere |
 | `status` | The connection, or where this machine stands, changed |
 
