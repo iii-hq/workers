@@ -387,6 +387,7 @@ harness::limits::check  asks
 harness::limits::forget  asks
 harness::limits::get  asks
 harness::link-card  asks
+harness::merge-fork  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks

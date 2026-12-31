@@ -85,6 +85,10 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A fork goes back into the chat it came from.** "Merge into ‹source›" in a forked chat's menu
+  puts what was added there into the source, whose agent reads it with your next message. The
+  source shows "Merged from ‹fork›", with a link to it and the text the agent gets. Needs a harness
+  with `harness::merge-fork`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

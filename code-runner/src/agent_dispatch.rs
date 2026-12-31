@@ -308,6 +308,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Puts one chat's words into another chat's context.
+        || function_id == "harness::merge-fork"
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.

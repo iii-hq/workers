@@ -538,6 +538,17 @@ export interface ModelNote {
   mentions?: ModelNoteMention[]
   /** A memory worker note read back (`@/lib/memory-note`). */
   memory?: MemoryNote
+  /** Set when the note is a fork merged into this chat (`harness::merge-fork`). */
+  mergedFork?: MergedForkNote
+}
+
+export interface MergedForkNote {
+  sessionId: string
+  /** The fork's title when it was merged. */
+  title: string
+  messages: number
+  /** Items left out of the text for size, or cut; no later merge brings the rest. */
+  omitted: number
 }
 
 export interface ModelNoteMention {
@@ -821,6 +832,8 @@ export interface Conversation {
   /** Last authoritative lifecycle timestamp for unordered status events. */
   serverStatusUpdatedAt?: number
   messages: Message[]
+  /** The chat `session::fork` copied this one from. */
+  forkedFrom?: string
   /** Whether authoritative session metadata established root vs child. */
   hierarchyResolved?: boolean
   /**

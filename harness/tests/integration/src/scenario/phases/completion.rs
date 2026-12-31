@@ -286,7 +286,16 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::CALL_WHEN_PARKED_ACTION {
             return call_when_parked_probe_action(services, &payload, deadline).await;
         }
-        let output = if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
+        let output = if action.function_id == crate::fixtures::MERGE_FORK_ACTION {
+            super::merge_fork::fork_and_merge(
+                services.client(),
+                &self.session_id,
+                &payload,
+                deadline,
+            )
+            .await
+            .map_err(|error| RunError::runner(RunPhase::Await, "fork and merge", error))?
+        } else if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
             let (first, second) = tokio::join!(
                 services.client().call_until_deadline(
                     "harness::ask::answer",

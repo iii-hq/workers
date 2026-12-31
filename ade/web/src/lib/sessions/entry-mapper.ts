@@ -139,6 +139,8 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
+/** The `kind` of the notice `harness::merge-fork` leaves in the source chat. */
+const FORK_MERGED_KIND = 'fork-merged'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
@@ -235,6 +237,41 @@ function noteLabel(text: string, kind: unknown): string {
   return raw.replace(/[-_]+/g, ' ')
 }
 
+/** The row where a fork was merged into this chat. */
+function mergedForkNote(
+  entryId: string,
+  text: string,
+  data: unknown,
+  timestamp: number,
+): SystemMessage {
+  const d = data as {
+    fork?: { session_id?: unknown; title?: unknown } | null
+    messages?: unknown
+    omitted?: unknown
+    timestamp?: unknown
+  }
+  const title = typeof d.fork?.title === 'string' ? d.fork.title.trim() : ''
+  return {
+    id: entryId,
+    role: 'system',
+    kind: 'model-note',
+    tone: 'info',
+    content: `Merged from ${title || 'a fork'}`,
+    note: {
+      label: 'merged fork',
+      text,
+      mergedFork: {
+        sessionId:
+          typeof d.fork?.session_id === 'string' ? d.fork.session_id : '',
+        title,
+        messages: typeof d.messages === 'number' ? d.messages : 0,
+        omitted: typeof d.omitted === 'number' ? d.omitted : 0,
+      },
+    },
+    createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
+  }
+}
+
 /** One quiet activity row ("Note to the model · <label>") with the note
  * behind its disclosure; the judge's mention notes read as the mentions. */
 function modelNotice(
@@ -244,6 +281,9 @@ function modelNotice(
 ): SystemMessage[] {
   const d = (data ?? {}) as { text?: unknown; kind?: unknown }
   if (typeof d.text !== 'string' || !d.text.trim()) return []
+  // Before the text is read for anything else: it is another chat's words.
+  if (d.kind === FORK_MERGED_KIND)
+    return [mergedForkNote(entryId, d.text, data, timestamp)]
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []

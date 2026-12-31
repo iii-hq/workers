@@ -74,7 +74,8 @@ State per session (logical model, independent of backend):
   `earlier_harnesses` (the harnesses that ran it before, written only by
   `session::set-harness` in the same record, copied by `fork`), optional app
   `metadata` (the tenancy hook), optional
-  `forked_from`, optional `draft` (unsent composer input, written only by the
+  `forked_from` and `fork_point` (the entry a fork was cut at, under its id in
+  the source and in the fork), optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.
 - Entries — `SessionEntry::Message { id, parent_id, timestamp, revision, origin, message }`
@@ -112,7 +113,7 @@ one is a regression even if all types still line up):
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),
-   `forked_from` set, new active leaf = copy of the fork point. After the
+   `forked_from` and `fork_point` set, new active leaf = copy of the fork point. After the
    fork the two sessions share nothing — deleting one never affects the other.
 10. **Delete removes everything** (entries, leaf pointer, meta) and is a
     `{ deleted: false }` no-op without an event for unknown ids. A

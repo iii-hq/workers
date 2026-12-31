@@ -47,6 +47,7 @@ import type {
 } from '@/types/chat'
 import { CopyMessageButton } from './CopyMessageButton'
 import { ModelNoteMarker } from './ModelNoteMarker'
+import { MergedForkRow } from './merge-fork/MergedForkRow'
 import { formatProviderLabel } from './model-picker-presentation'
 import { splitNotice } from './system-notice-copy'
 import {
@@ -88,6 +89,10 @@ export function SystemNotice({ message }: { message: SystemMessage }) {
   }
   if (message.kind === 'turn-failure') {
     return <TurnFailureCard message={message} />
+  }
+  if (message.note?.mergedFork) {
+    const { mergedFork, text } = message.note
+    return <MergedForkRow message={message} fork={mergedFork} text={text} />
   }
   if (message.kind === 'model-note' && message.note) {
     return <ModelNoteMarker message={message} note={message.note} />

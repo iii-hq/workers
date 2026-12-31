@@ -57,6 +57,7 @@ pub mod limits;
 pub mod liveness;
 pub mod locks;
 pub mod manifest;
+pub mod merge_fork;
 pub mod needs_you;
 pub mod observed;
 pub mod observers;

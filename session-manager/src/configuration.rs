@@ -723,6 +723,7 @@ pub(crate) mod tests {
             earlier_harnesses: None,
             metadata: metadata.map(|m| m.as_object().unwrap().clone()),
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,

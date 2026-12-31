@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Ellipsis,
   FolderInput,
+  GitMerge,
   Pencil,
   Pin,
   PinOff,
@@ -11,6 +12,7 @@ import {
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { useMergeFork } from '@/components/chat/merge-fork/use-merge-fork'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -178,6 +180,7 @@ export function ConversationRow({
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const rowRef = useRef<HTMLDivElement>(null)
+  const merge = useMergeFork(conversation, conversations)
 
   // The lead says what the chat is doing (the dot matrix, chat-row-activity).
   // Who runs it is named in the lead's tooltip and shown once per section
@@ -416,6 +419,12 @@ export function ConversationRow({
                     </ChatMenuSubContent>
                   </DropdownMenuSub>
                 ) : null}
+                {merge ? (
+                  <ChatMenuItem onClick={merge.request}>
+                    <GitMerge aria-hidden />
+                    {merge.label}
+                  </ChatMenuItem>
+                ) : null}
                 <ChatMenuItem
                   disabled={!onTogglePin}
                   onClick={() => onTogglePin?.()}
@@ -461,6 +470,7 @@ export function ConversationRow({
           data-caret-placeholder=""
         />
       ) : null}
+      {merge?.dialog}
       <ConversationDetailsDialog
         open={renaming}
         conversation={conversation}

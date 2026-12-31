@@ -227,7 +227,8 @@ another harness with its own permissions:
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one), or one whose payload is no object. A guest gives no yes in the
+stored one), or one whose payload is no object. So is `harness::merge-fork`,
+which puts one chat's words into another's context. A guest gives no yes in the
 person's place either: refused are `approval::*`, its reads and events included,
 `harness::function::*` (a call that waits), `harness::ask::*`, `harness::on-ask*`, `harness::needs-you::*` and
 `harness::on-needs-you` (question cards), `control-plane::*` (the same cards, of every

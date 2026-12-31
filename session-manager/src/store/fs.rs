@@ -2873,6 +2873,7 @@ mod tests {
             earlier_harnesses: None,
             metadata: None,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,
