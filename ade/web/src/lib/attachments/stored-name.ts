@@ -8,8 +8,9 @@ const clean = (name: string) => name.trim().normalize('NFC')
  * Whether the store may keep a file picked as `name` under `stored`: a second
  * file of one name gets a number there, and names are kept trimmed and in NFC,
  * so `café.png` from a Mac's disk comes back as other characters. See
- * `session-manager/src/names.rs`. A numbered name the store had to shorten, one
- * of about 255 bytes, is not known again.
+ * `session-manager/src/names.rs`, whose tests share `stored-names.json` with the
+ * ones here. A numbered name the store had to shorten, one of about 255 bytes, is
+ * not known again.
  */
 export function nameKept(
   name: string,
