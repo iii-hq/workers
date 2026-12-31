@@ -254,6 +254,22 @@ describe('iii.files.pick', () => {
     expect(last(h)).toBe('picked {"files":[],"refused":[]}')
   })
 
+  it('goes with its page as well when the test itself opens another', async () => {
+    const { h } = await app()
+    let choose = (_: ChosenFile[]) => {}
+    h.files.next(
+      new Promise((done) => {
+        choose = done
+      }),
+    )
+    await h.press('pick')
+    await h.unmount(await h.mount('other'))
+    expect(lines(h)).toEqual(['picked {"files":[],"refused":[]}'])
+    choose([{ name: 'a.txt', bytes: 'hello' }])
+    await h.settle()
+    expect(h.files.kept).toEqual([])
+  })
+
   it('is forbidden from a widget', async () => {
     const h = await createTestHost({ bundle: await fixture('files10') })
     await h.mountWidget('ask')
@@ -348,22 +364,21 @@ describe('PickedFile.sendTo', () => {
     expect(h.errors.map((e) => e.message)).toEqual(Array(2).fill(expect.stringContaining('onProgress stumbles')))
   })
 
-  it.each([
-    'connection_lost',
-    'timeout',
-    'not_connected',
-  ])('goes on by itself after %s, a second later', async (code) => {
-    const { h, got } = await having([{ name: 'a.bin', size: 3 * PIECE }])
-    h.files.fail(code, { offset: PIECE, arrives: true })
-    await h.press('send-0')
-    expect(got.map((g) => g.offset)).toEqual([0, PIECE])
-    await h.tick(999)
-    expect(got).toHaveLength(2)
-    await h.tick(1)
-    // From the last place the app said: the pieces after it come twice.
-    expect(got.map((g) => g.offset)).toEqual([0, PIECE, 0, PIECE, 2 * PIECE])
-    expect(last(h)).toBe('1 {"have":5}')
-  })
+  it.each(['connection_lost', 'timeout', 'not_connected'])(
+    'goes on by itself after %s, a second later',
+    async (code) => {
+      const { h, got } = await having([{ name: 'a.bin', size: 3 * PIECE }])
+      h.files.fail(code, { offset: PIECE, arrives: true })
+      await h.press('send-0')
+      expect(got.map((g) => g.offset)).toEqual([0, PIECE])
+      await h.tick(999)
+      expect(got).toHaveLength(2)
+      await h.tick(1)
+      // From the last place the app said: the pieces after it come twice.
+      expect(got.map((g) => g.offset)).toEqual([0, PIECE, 0, PIECE, 2 * PIECE])
+      expect(last(h)).toBe('1 {"have":5}')
+    },
+  )
 
   it('tries three times in a row, 1, 2 and 4 s later, then says why; the next one goes on from what is there', async () => {
     const { h, got } = await having([{ name: 'a.bin', size: 5 * PIECE }])
@@ -511,6 +526,16 @@ describe('PickedFile.drop', () => {
     h.files.fail('not_connected')
     await h.press('send-0')
     await h.press('drop-0')
+    expect(last(h)).toBe('1 cancelled')
+    await h.tick(10_000)
+    expect(got).toEqual([])
+    expect(asked(h, 'filesSend')).toHaveLength(1)
+  })
+
+  it('ends it at once when it was dropped before the lost connection was heard of', async () => {
+    const { h, got } = await having([{ name: 'a.txt', bytes: 'hello' }])
+    h.files.fail('not_connected')
+    await Promise.all([h.press('send-0'), h.press('drop-0')])
     expect(last(h)).toBe('1 cancelled')
     await h.tick(10_000)
     expect(got).toEqual([])

@@ -810,12 +810,14 @@ function pickedFile(told: PickedFile): PickedFile {
             run(() => opts?.onProgress?.(size ? sent / size : 1))
             if (sent >= size) return field('answer', null)(answered) as T
           } catch (err) {
-            if (tries > 2 || !AWAY.test((err as IiiError).code)) throw err
+            if (!AWAY.test((err as IiiError).code) || (tries > 2 && !dropped)) throw err
             const ms = 1000 << tries++
-            await new Promise<void>((done) => {
-              wake = done
-              setTimeout(done, ms)
-            })
+            // Dropped before this was heard of: nothing to wait for.
+            if (!dropped)
+              await new Promise<void>((done) => {
+                wake = done
+                setTimeout(done, ms)
+              })
           }
           if (dropped) throw new IiiError('cancelled', `iii.files: file ${id} was dropped`)
         }
