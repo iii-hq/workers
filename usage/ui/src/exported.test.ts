@@ -49,10 +49,12 @@ describe('an export', () => {
   /** Prevents: a column whose sum has every token twice. */
   it('has the days instead of the weeks as CSV, not both', () => {
     const day = { day: '2026-12-22', complete: true, by_model: [used('xai', 'grok-4.7', 5000, 0.5)] }
-    const weeks = [{ ...exported.weeks[1], days: [day] }]
+    const none = { week: '2026-W51', complete: false, days_counted: 0, by_model: [], days: [] }
+    const weeks = [none, { ...exported.weeks[1], complete: false, days_counted: 1, days: [day] }]
     expect(fileText({ ...exported, weeks }, 'csv').split('\n')).toEqual([
-      'week,day,complete,provider,model,input,cached_input,cache_write,output,cost_usd',
-      '2026-W52,2026-12-22,true,xai,grok-4.7,5000,2000,0,1000,0.5',
+      'week,days_counted,day,complete,provider,model,input,cached_input,cache_write,output,cost_usd',
+      '2026-W51,0,,false,,,0,0,0,0,0',
+      '2026-W52,1,2026-12-22,true,xai,grok-4.7,5000,2000,0,1000,0.5',
       '',
     ])
   })

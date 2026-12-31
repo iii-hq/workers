@@ -44,6 +44,7 @@ import {
   type Models,
   OTHER,
   only,
+  outOf,
   percent,
   period,
   type Report,
@@ -51,6 +52,7 @@ import {
   shown,
   type Spent,
   takes,
+  toggled,
   tokens,
   type View,
 } from './usage'
@@ -316,30 +318,32 @@ function ModelsView({
   const all = report.models
   const bands = bandsOf(all)
   const agents = [...new Set(all.by_model.map((used) => agentOf(used.model)))]
+  const out = outOf(bands, agents, hidden)
   // This period may not have an agent that was left out in another one.
-  const out = new Set(bands.names.filter((name) => hidden.has(name)))
-  const models = out.size > 0 ? only(all, (model) => !out.has(bands.of(agentOf(model)))) : all
+  const gone = agents.filter((agent) => hidden.has(agent))
+  const models = gone.length > 0 ? only(all, (model) => !hidden.has(agentOf(model))) : all
   const drawn = chart({ ...report, models }, view, bands)
-  const toggle = (name: string) => {
-    const next = new Set(hidden)
-    if (!next.delete(name)) next.add(name)
-    // With the last one gone there would be nothing to see.
-    onHide(bands.names.every((other) => next.has(other)) ? new Set() : next)
-  }
+  const toggle = (name: string) => onHide(toggled(bands, agents, hidden, name))
   const by = chosen === 'day' && !drawn ? 'model' : chosen
   const table = rows(models, by, view)
   const measure = (row: { cost: number; tokens: number }) => (view === 'cost' ? row.cost : row.tokens)
   const total = table.reduce((sum, row) => sum + measure(row), 0)
   const share = (row: { cost: number; tokens: number }) => (total > 0 ? measure(row) / total : 0)
   const inIii = (name: string) => source && !source.providers.includes(agentOf(name))
-  const left = [...out].map((name) => (name === OTHER ? 'the others' : agentName(name, agents)))
+  const left = gone.filter((agent) => !out.has(OTHER) || bands.of(agent) !== OTHER)
+  const without = [...left.map((agent) => agentName(agent, agents)), ...(out.has(OTHER) ? ['the others'] : [])]
   return (
     <>
       <Totals models={models} view={view} />
       {source ? <p className="usage-ui-note">{told(source, report.from).join(' ')}</p> : null}
-      {left.length > 0 ? <p className="usage-ui-note">Without {left.join(', ')}.</p> : null}
+      {without.length > 0 ? <p className="usage-ui-note">Without {without.join(', ')}.</p> : null}
       {drawn ? (
-        <DayChart chart={drawn} view={view} hidden={out} onToggle={bands.names.length > 1 ? toggle : undefined} />
+        <DayChart
+          chart={drawn}
+          view={view}
+          hidden={out}
+          onToggle={bands.names.length > 1 || out.size > 0 ? toggle : undefined}
+        />
       ) : (
         <StatusPanel headline="Numbers by day need a newer harness worker" detail="The totals and the table work without." />
       )}
@@ -397,7 +401,11 @@ function ModelsView({
             </TableBody>
           </Table>
         </TableViewport>
-        {table.length === 0 ? <p className="usage-ui-note">No model was used in this time.</p> : null}
+        {table.length === 0 ? (
+          <p className="usage-ui-note">
+            {gone.length > 0 ? 'All that was used in this time is left out.' : 'No model was used in this time.'}
+          </p>
+        ) : null}
         {onExport ? (
           <div>
             <Button size="sm" variant="secondary" onClick={onExport}>
@@ -408,7 +416,7 @@ function ModelsView({
       </section>
       {open ? (
         <ModelDialog
-          report={report}
+          report={{ ...report, models }}
           model={open}
           name={modelName(open, agents)}
           bands={bands}

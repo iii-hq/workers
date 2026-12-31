@@ -73,7 +73,7 @@ pub struct Source {
     /// How much of it was in iii, on the days that both know all of. Null when
     /// that can't be said.
     pub in_iii: Option<InIii>,
-    /// False: iii counted more than the source, which can't be when its chats
+    /// False: on some day iii counted more than the source, which can't be when its chats
     /// are among the source's numbers.
     pub fits: bool,
     /// The first day on which iii's own chats were counted. What isn't the
@@ -375,6 +375,7 @@ fn join(
     };
     let mut all = Rows::new();
     let mut days = Vec::new();
+    let mut fits = true;
     // By provider, on the days both know all of: iii's tokens and the source's.
     let mut both: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     for date in from..=to {
@@ -444,6 +445,7 @@ fn join(
                 add(&mut rows, row.model.clone(), &row.used);
             }
         }
+        fits &= !short;
         complete &= !short && covers.iter().all(|cover| cover.whole);
         // Of a day iii knows in part nobody says what is missing. If it had
         // something that the source counts, that explains it: Codex has no cost.
@@ -463,7 +465,6 @@ fn join(
     let mut total = Rows::new();
     all.values()
         .for_each(|used| add(&mut total, String::new(), used));
-    let fits = both.values().all(|(ours, theirs)| !beyond(*ours, *theirs));
     let (inside, of) = both
         .values()
         .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));

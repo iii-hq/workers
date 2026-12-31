@@ -149,7 +149,11 @@ def test_fp_sources_run_the_workflow_suite(
 
 @pytest.mark.parametrize(
     "path",
-    ["packages/public-models/models.json", "harness/tests/golden/schemas/harness.metrics.usage.json"],
+    [
+        "iii-permissions.yaml",
+        "packages/public-models/models.json",
+        "harness/tests/golden/schemas/harness.metrics.usage.json",
+    ],
 )
 def test_what_usage_reads_of_others_runs_its_suite(
     path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

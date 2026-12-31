@@ -337,6 +337,25 @@ async fn without_the_harness_it_is_at_least() {
     }
 }
 
+/// Prevents: a day of which the source misses something, made up for by another
+/// one on which more was used outside iii.
+#[tokio::test]
+async fn one_day_that_does_not_fit_is_said() {
+    let day = |day: &str, row: Value| json!({ "day": day, "complete": true, "models": [row] });
+    let (one, two) = ("2026-12-26", "2026-12-27");
+    let row = |input: u64| theirs("claude", "opus", input, json!(1.0));
+    let source = known(json!([day(one, row(100)), day(two, row(400))]));
+    let mine = |input: u64| ours("claude-code::opus", input, 1.0);
+    let harness = harness(json!([day(one, mine(200)), day(two, mine(100))]));
+    let said = said(&world(source, Some(harness)), one, two).await;
+    assert_eq!(days(&said), ["26+ claude::opus 200", "27 claude::opus 400"]);
+    let source = &said["source"];
+    assert_eq!(
+        (&source["fits"], &source["in_iii"]),
+        (&json!(false), &Value::Null)
+    );
+}
+
 /// Prevents: a number that looks like all of a day, of which one of the two
 /// knows only a part.
 #[tokio::test]

@@ -63,14 +63,17 @@ const NUMBERS = ['input', 'cached_input', 'cache_write', 'output', 'cost_usd'] a
 
 /**
  * A line per model of a week, or of a day when the days are in it: never both,
- * a column added up would have everything twice.
+ * a column added up would have everything twice. A week of which no day was
+ * counted has a line without a day.
  */
 function csv({ weeks }: Exported): string {
   const byDay = weeks.some(({ days }) => days)
-  const head = ['week', byDay ? 'day' : 'days_counted', 'complete', 'provider', 'model', ...NUMBERS]
+  const head = ['week', 'days_counted', ...(byDay ? ['day'] : []), 'complete', 'provider', 'model', ...NUMBERS]
   const lines = weeks.flatMap(({ week, complete, days_counted, by_model, days }) =>
     byDay
-      ? (days ?? []).flatMap((day) => models(day.by_model).map((used) => [week, day.day, day.complete, ...used]))
+      ? (days?.length ? days : [{ day: '', complete, by_model: [] }]).flatMap((day) =>
+          models(day.by_model).map((used) => [week, days_counted, day.day, day.complete, ...used]),
+        )
       : models(by_model).map((used) => [week, days_counted, complete, ...used]),
   )
   return [head, ...lines].map((line) => `${line.map(cell).join(',')}\n`).join('')

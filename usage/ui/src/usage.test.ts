@@ -10,12 +10,14 @@ import {
   type ModelUsed,
   only,
   OTHER,
+  outOf,
   percent,
   period,
   type Report,
   rows,
   shown,
   takes,
+  toggled,
   tokens,
   top,
 } from './usage'
@@ -257,6 +259,32 @@ describe('some of the models', () => {
     const drawn = chart({ ...report, models: only(models, (model) => model === 'b::two') }, 'cost', bands)
     expect(drawn?.names).toEqual(['a', 'b'])
     expect(drawn?.columns.map((column) => column.total)).toEqual([2, 0])
+  })
+
+  /** Prevents: an agent that comes back by itself, or can't come back, in another period. */
+  it('leave the agents out that were chosen, whatever colour they have', () => {
+    const agents = (first: string) => [first, 'b', 'c', 'd', 'e', 'f', 'last']
+    const bandsFor = (list: string[]) => {
+      const by_model = list.map((agent, at) => used(`${agent}::m`, 1, 1000 - at))
+      return bandsOf({ ...used('', 1), complete: true, by_model })
+    }
+    const here = agents('a')
+    const hidden = toggled(bandsFor(here), here, new Set(), 'a')
+    expect([...hidden]).toEqual(['a'])
+    expect([...outOf(bandsFor(here), here, hidden)]).toEqual(['a'])
+    // In the next period it is among the others, of which one is still there.
+    const there = [...agents('x'), 'a']
+    expect(bandsFor(there).of('a')).toBe(OTHER)
+    expect([...outOf(bandsFor(there), there, hidden)]).toEqual([])
+    const both = toggled(bandsFor(there), there, hidden, OTHER)
+    expect([...both].sort()).toEqual(['a', 'last'])
+    expect([...outOf(bandsFor(there), there, both)]).toEqual([OTHER])
+    expect([...toggled(bandsFor(there), there, both, OTHER)]).toEqual([])
+    // Alone it is still out, and a click takes it in again.
+    expect([...outOf(bandsFor(['a']), ['a'], hidden)]).toEqual(['a'])
+    expect([...toggled(bandsFor(['a']), ['a'], hidden, 'a')]).toEqual([])
+    // The last one brings all of them back.
+    expect([...toggled(bandsFor(['a', 'b']), ['a', 'b'], hidden, 'b')]).toEqual([])
   })
 
   it('say how much of the input came from the cache', () => {

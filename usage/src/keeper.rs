@@ -153,7 +153,8 @@ impl Keeper {
             open.so_far = Day::default();
         }
         self.records.set_open(&stored, &open).await?;
-        Ok(days.len() + usize::from(today))
+        // After a clock that went back the open day may be a kept one too.
+        Ok(days.len() + usize::from(today && !days.contains(&open.day)))
     }
 
     /// Reads the counts into the open day and closes it when it is over. Every
@@ -182,8 +183,10 @@ impl Keeper {
             }
         };
         // Counted, not measured from today: a clock that is wrong once takes
-        // one day at most.
-        while next.closed.len() >= KEPT_DAYS {
+        // one day at most. The open day may be a kept one too, when the clock
+        // went back: its row stays, the open one is not on disk yet.
+        let there = usize::from(!next.closed.contains(&next.day));
+        while next.closed.len() + there > KEPT_DAYS {
             let oldest = next.closed.remove(0);
             self.records.set_closed(oldest, None).await?;
             next.over = next.over.filter(|(day, _)| *day != oldest);

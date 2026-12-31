@@ -120,6 +120,32 @@ export function bandsOf(models: Models): Bands {
   }
 }
 
+/** The bands of which every agent of `agents` is among the `hidden`. */
+export function outOf({ names, of }: Bands, agents: readonly string[], hidden: ReadonlySet<string>): Set<string> {
+  return new Set(names.filter((name) => agents.every((agent) => of(agent) !== name || hidden.has(agent))))
+}
+
+/**
+ * `hidden` after a click on the band `name`: its agents are left out, or taken in
+ * again when all of them were. It names agents and no bands, as an agent with a
+ * colour in one period may be among the others in the next.
+ */
+export function toggled(
+  bands: Bands,
+  agents: readonly string[],
+  hidden: ReadonlySet<string>,
+  name: string,
+): ReadonlySet<string> {
+  const next = new Set(hidden)
+  const back = outOf(bands, agents, hidden).has(name)
+  for (const agent of agents.filter((agent) => bands.of(agent) === name)) {
+    if (back) next.delete(agent)
+    else next.add(agent)
+  }
+  // With the last one gone there would be nothing to see.
+  return agents.every((agent) => next.has(agent)) ? new Set() : next
+}
+
 /** The numbers of the models that `keep` says yes to. */
 export function only(models: Models, keep: (model: string) => boolean): Models {
   const by_model = models.by_model.filter((used) => keep(used.model))

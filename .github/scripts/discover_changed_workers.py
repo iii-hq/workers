@@ -144,10 +144,10 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
-    # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
+    # approval-gate, fp, opengantry (a Node test), usage and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
-    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "workflow"),
+    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "usage", "workflow"),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
     # workflow's orchestration tests run function nodes through fp's transforms,

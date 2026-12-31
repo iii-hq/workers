@@ -19,7 +19,7 @@ const NOON: i64 = 20_815 * DAY_MS + DAY_MS / 2;
 /// The midnight after it.
 const NIGHT: i64 = NOON + DAY_MS / 2;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct World {
     calls: BTreeMap<String, u64>,
     /// When the engine did, ms since epoch.
@@ -494,6 +494,42 @@ async fn the_oldest_days_go_and_a_wrong_clock_takes_no_more() {
     assert_eq!(kept(), KEPT_DAYS);
     let said = usage.report(NOON + (days + 1) * DAY_MS).await;
     assert_eq!(said.calls.days.len(), 30);
+}
+
+/// Prevents: the oldest day going when the clock goes back to it and the write
+/// of the open one is lost.
+#[tokio::test]
+async fn a_clock_that_goes_back_to_the_oldest_day_keeps_it() {
+    let full = Usage::new();
+    full.read(NOON).await;
+    full.called("a::b", 5);
+    full.read(NOON + MIN).await;
+    for day in 1..KEPT_DAYS as i64 {
+        full.read(NOON + day * DAY_MS).await;
+    }
+    for cut in 0..=5 {
+        for after in [After::Nothing, After::Worker, After::State] {
+            let mut usage = Usage::new();
+            let world = full.world.lock().unwrap().clone();
+            usage.world(|its| *its = world);
+            usage.world(|world| world.lost_write = (cut > 0).then_some(cut));
+            usage.read_again(NOON + 2 * MIN, after).await;
+            usage.world(|world| world.lost_write = None);
+            let days = usage.days(NOON + 3 * MIN).await;
+            assert_eq!(days, ["12-28 5+"], "cut {cut}, then {after:?}");
+        }
+    }
+}
+
+/// Prevents: one day counted as two when it is thrown away.
+#[tokio::test]
+async fn a_day_the_clock_went_back_to_is_one_day() {
+    let usage = Usage::new();
+    usage.read(NIGHT - 2 * MIN).await;
+    usage.read(NIGHT + MIN).await;
+    usage.read(NIGHT - MIN).await;
+    let one = usage.forget("2026-12-28", "2026-12-28", NIGHT - MIN).await;
+    assert_eq!(one.unwrap().days, 1);
 }
 
 #[tokio::test]

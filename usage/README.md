@@ -80,8 +80,9 @@ last day in UTC, at most 366 days, and answers
 - `covers` names, for each provider, every agent of iii with even one turn that you counted too, as the harness calls it.
   `whole` is false when one of them also has turns that you didn't see. An agent you leave out is counted
   twice, unless it has the provider's name.
-- `until_ms`: up to when you know everything. A day that isn't over by then counts as known in part, whatever its
-  `complete` says; so does one you give `complete: false`. Then the higher of the two numbers is shown, as "at least".
+- `until_ms`: up to when you know everything. A day counts as known in full only when you knew it to its end or, today,
+  up to five minutes ago, and you say `complete: true`. Give `complete: false` whenever something of a day is missing.
+  Of a day known in part the higher of the two numbers is shown, as "at least".
 - `input` is without the cache. Leave `cost_usd` out when nobody knows it; `unpriced` says of how many requests.
 - Any other field is refused with the whole answer: no accounts, no hours, no texts.
 - It says what somebody used in all their tools. So register it with `observable(false)`; agents may not call it.
@@ -118,7 +119,7 @@ shows on which days you worked. It's for the person: the page has it.
 
 A report has the sums of everybody who uses this engine. If agents shouldn't see them, put `usage::report` on `never` in
 the settings of the [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) worker, or on
-`always_ask` to be asked each time:
+`always_ask` to be asked, except in a chat where somebody has already said "always" to it:
 
 ```json
 { "never": ["usage::report"] }

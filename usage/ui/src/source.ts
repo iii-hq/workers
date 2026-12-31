@@ -32,7 +32,7 @@ export function told(source: Source, from: string): string[] {
   const until = new Date(source.until_ms).toISOString().slice(0, 16).replace('T', ' ')
   const lines = [`From ${shown(source.title)} (${shown(source.worker)}), up to ${until} UTC.`]
   if (source.iii_missing) lines.push(`What only iii counted is not in it: ${source.iii_missing}`)
-  else if (!source.fits) lines.push('It has less than iii counted on the same days, so something is missing in it.')
+  else if (!source.fits) lines.push('On some days it has less than iii counted, so something is missing in it.')
   else if (source.in_iii) {
     const { providers, tokens, of } = source.in_iii
     const whose = providers.map((name) => agentName(name, providers)).join(', ')
