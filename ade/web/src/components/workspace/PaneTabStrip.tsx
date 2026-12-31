@@ -703,13 +703,16 @@ export function PaneTabStrip({
       ) : null}
     </>
   )
-  if (!end) return row
+  // The same elements with and without an end: built anew, the strip would lose
+  // its focus and its place.
   return (
     <div className="flex shrink-0">
       <div className="flex min-w-0 flex-1 flex-col">{row}</div>
-      <div className="flex shrink-0 items-center gap-1 border-b border-edge bg-sidebar px-1.5">
-        {end}
-      </div>
+      {end ? (
+        <div className="flex shrink-0 items-center gap-1 border-b border-edge bg-sidebar px-1.5">
+          {end}
+        </div>
+      ) : null}
     </div>
   )
 }

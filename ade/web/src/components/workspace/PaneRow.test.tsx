@@ -244,16 +244,17 @@ const doubleClick = (target: Element) =>
   act(async () => {
     target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
   })
-const rightClick = (target: Element) => {
+const rightClick = async (target: Element) => {
   const event = new MouseEvent('contextmenu', {
     bubbles: true,
     cancelable: true,
     clientX: 40,
     clientY: 12,
   })
-  return act(async () => {
+  await act(async () => {
     target.dispatchEvent(event)
-  }).then(() => event)
+  })
+  return event
 }
 const menuItems = () => [
   ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
