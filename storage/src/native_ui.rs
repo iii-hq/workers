@@ -52,7 +52,7 @@ const SCREENS_ENV: &str = "III_STORAGE_SCREENS";
 fn screens() -> NativeUi {
     native_ui()
         .app("Storage", "hard-drive", "Buckets and files on this engine.")
-        .catalog(10)
+        .catalog(11)
         .replaces("storage")
         .watch_env(SCREENS_ENV)
 }

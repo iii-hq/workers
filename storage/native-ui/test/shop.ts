@@ -156,18 +156,5 @@ export async function shop(given: Partial<Shop> = {}, options: Partial<TestHostO
   return { h: host, s }
 }
 
-/** What a band of the wall has at `slot`. */
-export const piece = (h: TestHost, band: number, slot: string) =>
-  (h.items('wall')[band] as unknown as Record<string, Record<string, unknown>>)[slot]
-
-/** What is pressed of a piece in the wall's template. */
-export function pressed(h: TestHost, band: number, slot: number): number {
-  const kind = (h.items('wall')[band] as { kind: number }).kind
-  const found: number[] = []
-  const visit = (n: { type: string; id: number; props?: any; slots?: Record<string, any[]> }) => {
-    if (n.type === 'Text' && n.props?.text === ' ') found.push(n.id)
-    for (const s of Object.values(n.slots ?? {})) for (const c of s) visit(c)
-  }
-  for (const n of h.find('wall').slots?.[`template${kind}`] ?? []) visit(n)
-  return found[slot]
-}
+/** The files of the wall in the order they are sent, by their keys in their buckets. */
+export const names = (h: TestHost) => (h.items('wall') as unknown as { name: string }[]).map((p) => p.name)

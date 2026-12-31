@@ -13,7 +13,7 @@ import { FolderPage } from './pages/folder'
 import { RootPage } from './pages/root'
 
 defineApp({
-  catalog: 10,
+  catalog: 11,
   pages: {
     root: RootPage,
     bucket: BucketPage,

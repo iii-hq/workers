@@ -3,13 +3,12 @@ import {
   Box,
   Button,
   Column,
-  createEffect,
   createMemo,
+  FileFace,
   For,
   Icon,
   IconButton,
   type IconName,
-  Image,
   iii,
   type JSX,
   Row,
@@ -20,14 +19,12 @@ import {
 } from '@iii-dev/native-ui'
 import { bucketMenu } from '../actions'
 import type { Bucket, Latest, LatestBucket } from '../api'
-import { labelWide } from '../bands'
-import { faceRead, wantFaces } from '../faces'
 import { buckets, readBuckets, serviceOf } from '../latest'
 import { covers, inside, type Piece } from '../layout'
 import { type Nest, nest } from '../nest'
+import { faceOf, hueOf } from '../piece'
 import { type Problem, problemOf } from '../problem'
-import { type Tile, tileOf } from '../tile'
-import { FaceView, gap, isWide, Label, tall, unit } from '../ui'
+import { gap, isWide, Label, tall, unit } from '../ui'
 import { countOf } from '../words'
 import { openBucket } from './wall'
 
@@ -80,23 +77,19 @@ function Nested(props: {
 function Files(props: { files: readonly Latest[]; cover: Piece; height: number }) {
   const pieces = createMemo(() => inside(props.files.length, props.cover, isWide()))
   const face = (i: number) => {
-    const [, y, w, h] = pieces()[i]
+    const [, y, , h] = pieces()[i]
     const height = Math.floor((props.height * h) / 1000) - (y + h < 1000 ? gap() : 0)
-    const tile = (): Tile => {
-      const f = props.files[i]
-      return tileOf(f, 1, (props.cover[2] * unit() * w) / 1000, 640, faceRead(f))
-    }
+    const f = createMemo(() => faceOf(props.files[i]))
     return (
-      // What was read of a file comes later: its face is made again then, and only its.
-      <Show when={tile()} keyed>
-        {(t: Tile) =>
-          t.drawn ? (
-            <Image src={t.back} file={t.file} fit="cover" width={-1} height={height} />
-          ) : (
-            <FaceView of={t} height={height} />
-          )
-        }
-      </Show>
+      <FileFace
+        name={f().name}
+        mime={f().mime ?? undefined}
+        size={f().size}
+        file={f().file ?? undefined}
+        pictures={f().pictures ?? undefined}
+        width={-1}
+        height={height}
+      />
     )
   }
   return <Show when={pieces().length > 0}>{<Nested of={nest(pieces())} draw={face} />}</Show>
@@ -125,30 +118,31 @@ function CoverView(props: { of: Cover; piece: Piece; onChanged(): void }) {
     // A narrow cover has no room for the whole sentence.
     return `${countOf(files(), all())}${props.piece[2] * unit() > 260 ? ', the last one' : ','}`
   }
-  const wide = () => Math.min(labelWide(c().name, below(), 17, !!at()), props.piece[2] * unit() - gap() - 12)
   return (
     <Box height={height()} width={-1}>
       <Show
         when={!failed() && c().files.length > 0}
         fallback={
           <Column height={height()} width={-1} align="center" justify="center" visible={!failed()}>
-            <Icon name={(c().bucket?.display?.icon ?? 'hard-drive') as IconName} size={28} />
+            <Icon name={(c().bucket?.display?.icon ?? 'hard-drive') as IconName} size={28} hue={hueOf(c().name)} />
           </Column>
         }
       >
         <Files files={c().files} cover={props.piece} height={height()} />
       </Show>
-      <Label height={height()} tall={62} wide={wide()}>
-        <Text role="heading" maxLines={1} overflow="middle">
-          {c().name}
-        </Text>
-        <Row gap={4}>
-          <Text role="small" maxLines={1}>
-            {below()}
+      <Column height={height()} width={-1} justify="end" align="start">
+        <Label>
+          <Text role="heading" maxLines={1} overflow="middle">
+            {c().name}
           </Text>
-          <Show when={at()}>{(when) => <Timestamp role="small" at={Date.parse(when())} style="relative" />}</Show>
-        </Row>
-      </Label>
+          <Row gap={4}>
+            <Text role="small" maxLines={1}>
+              {below()}
+            </Text>
+            <Show when={at()}>{(when) => <Timestamp role="small" at={Date.parse(when())} style="relative" />}</Show>
+          </Row>
+        </Label>
+      </Column>
       <Text
         testTag={`cover-${c().name}`}
         text=" "
@@ -221,7 +215,6 @@ const Another = (props: { height: number; onPress(): void }) => (
 export function CoversView(props: { files: readonly Latest[]; known: readonly LatestBucket[]; onAgain(): void }) {
   const list = createMemo(() => coversOf(buckets() ?? [], props.known, props.files))
   const pieces = createMemo(() => covers(list().length, isWide()))
-  createEffect(() => wantFaces(list().flatMap((c) => c.files)))
   const changed = () => {
     void readBuckets()
     props.onAgain()

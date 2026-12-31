@@ -20,15 +20,9 @@ export interface Wall {
    */
   off(): boolean
   failure(): Failure | null
-  /** How many arrived while the page was held still. */
-  waiting(): number
   /** The next files, when the end of the wall is near. */
   more(): void
   again(): Promise<void>
-  /** What arrived meanwhile is shown. */
-  show(): void
-  /** While `still` says so, what arrives waits. */
-  hold(still: boolean): void
 }
 
 /**
@@ -52,10 +46,7 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
   const [loading, setLoading] = createSignal(true)
   const [off, setOff] = createSignal(false)
   const [failure, setFailure] = createSignal<Failure | null>(null)
-  const [held, setHeld] = createSignal<readonly Latest[] | null>(null)
   let next: string | null = null
-  let nextHeld: string | null = null
-  let still = false
   let live = true
   let turn = 0
   let paging = false
@@ -117,15 +108,8 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
           void iii.storage
             .set(kept, { files: first.objects.slice(0, KEPT), buckets: first.buckets } satisfies Kept as never)
             .catch(() => iii.storage.remove(kept))
-        const known = new Set(files().map(idOf))
-        if (still && files().length && all.some((f) => !known.has(idOf(f)))) {
-          nextHeld = cursor
-          setHeld(all)
-        } else {
-          next = cursor
-          setHeld(null)
-          setFiles(all)
-        }
+        next = cursor
+        setFiles(all)
       })
     } catch (why) {
       if (!live || mine !== turn) return
@@ -179,26 +163,8 @@ export function useWall({ bucket, per }: { bucket?: string; per?: number } = {})
     loading,
     off,
     failure,
-    waiting: () => {
-      const all = held()
-      if (!all) return 0
-      const known = new Set(files().map(idOf))
-      return all.filter((f) => !known.has(idOf(f))).length
-    },
     more: () => void more(),
     again: () => read(true),
-    show: () => {
-      const all = held()
-      if (!all) return
-      next = nextHeld
-      batch(() => {
-        setHeld(null)
-        setFiles(all)
-      })
-    },
-    hold: (now) => {
-      still = now
-    },
   }
 }
 

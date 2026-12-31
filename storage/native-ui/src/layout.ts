@@ -1,13 +1,15 @@
 /**
- * Where every piece of the wall goes: the four functions of `tools/storage-wall/layout.py` in the iii app's repository,
- * tested against its answers (test/vectors/wall.json).
+ * How large every piece is: of the wall, whose pieces the app places by this rule, and of the covers, which are Rows and
+ * Columns. They are `tools/storage-wall/layout.py`'s in the iii app's repository, tested against its answers
+ * (test/vectors/wall.json).
  *
  * A column is the page's width / 12 (wide) or / 6 (narrow, under 600). A row is max(88, page height / 8) on wide and
  * 0.98 of a column on narrow. A piece is [x, y, w, h] in those units.
  */
 
+import type { MosaicRule } from '@iii-dev/native-ui'
+
 export type Piece = readonly [x: number, y: number, w: number, h: number]
-type Open = [x: number, y: number, w: number, h: number]
 
 const WIDE_FIRST: readonly Piece[] = [
   [0, 0, 6, 5],
@@ -40,30 +42,11 @@ const NARROW_ROWS = [
   [2, 4],
 ]
 
-const first = (wide: boolean) => (wide ? WIDE_FIRST : NARROW_FIRST)
-
-/** The pieces of a wall of `n` files, newest first. The last one of a row that isn't full takes the rest of it. */
-export function wall(n: number, wide: boolean): Piece[] {
-  const out: Open[] = first(wide)
-    .slice(0, n)
-    .map((p) => [...p])
-  const rows = wide ? WIDE_ROWS : NARROW_ROWS
-  const across = wide ? 12 : 6
-  for (let r = 0, y = wide ? 8 : 11; out.length < n; r++, y += 3) {
-    let x = 0
-    for (const w of rows[r % rows.length]) {
-      if (out.length === n) break
-      out.push([x, y, w, 3])
-      x += w
-    }
-    const last = out[out.length - 1]
-    last[2] = across - last[0]
-  }
-  return out
+/** The wall as the app places it (Mosaic): the numbers above, and how tall a row is. */
+export const WALL: { wide: MosaicRule; narrow: MosaicRule } = {
+  wide: { columns: 12, first: WIDE_FIRST, rows: WIDE_ROWS, high: 3, row: { of: 8, min: 88 }, gap: 4 },
+  narrow: { columns: 6, first: NARROW_FIRST, rows: NARROW_ROWS, high: 3, row: { ratio: 0.98 }, gap: 3 },
 }
-
-/** The empty frames beside the first files, while there are few: only on Latest. */
-export const frames = (n: number, wide: boolean): Piece[] => first(wide).slice(n)
 
 const WIDE_COVERS: readonly (readonly Piece[])[] = [
   [[0, 0, 12, 8]],

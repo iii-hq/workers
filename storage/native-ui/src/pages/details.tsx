@@ -2,20 +2,21 @@
 import {
   Button,
   Column,
+  createMemo,
+  FileFace,
   IconButton,
-  Image,
   type NodeRef,
   Page,
   Row,
   Scroll,
-  Show,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
 import { copyLink, download, openFile } from '../actions'
-import { picture, type Stored } from '../api'
+import type { Stored } from '../api'
 import { sizeOf } from '../files'
-import { drawable, kindWords, nameOf } from '../kinds'
+import { kindWords, nameOf } from '../kinds'
+import { faceOf } from '../piece'
 import { grouped } from '../words'
 
 /** What is known of a file, a line each. */
@@ -48,23 +49,23 @@ export function Details(props: { of: Stored }) {
   )
 }
 
-/** Its picture where it has one, what is known of it, and what to do with it. */
+/** Its face, what is known of it, and what to do with it. */
 const About = (props: { file: Stored }) => {
   const f = () => props.file
+  const face = createMemo(() => faceOf(f()))
   return (
     <>
-      {/* Another file is another picture: the old one never stands for it. */}
-      <Show when={drawable(f().key) && f().etag} keyed>
-        {(_: string) => (
-          <Image
-            testTag="beside-picture"
-            file={picture(f(), 640)}
-            height={260}
-            width={-1}
-            onPress={() => openFile(f())}
-          />
-        )}
-      </Show>
+      <FileFace
+        testTag="beside-face"
+        name={face().name}
+        mime={face().mime ?? undefined}
+        size={face().size}
+        file={face().file ?? undefined}
+        pictures={face().pictures ?? undefined}
+        height={260}
+        width={-1}
+        onPress={() => openFile(f())}
+      />
       <Details of={f()} />
       <Row gap={8} padding={16}>
         <Button kind="primary" testTag="open" onPress={() => openFile(f())}>

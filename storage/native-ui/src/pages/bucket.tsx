@@ -11,7 +11,6 @@ import {
   type NodeRef,
   Page,
   type PageRef,
-  Row,
   Scroll,
   Show,
   Spinner,
@@ -22,7 +21,6 @@ import { bucketOf, buckets, readBuckets, serviceOf, useWall } from '../latest'
 import { problemOf, type Remedy } from '../problem'
 import { Trouble } from '../ui'
 import { countOf, grouped } from '../words'
-import { Bring } from './header'
 import { WallView } from './wall'
 
 export function BucketPage(props: { page: PageRef }) {
@@ -57,16 +55,13 @@ export function BucketPage(props: { page: PageRef }) {
       subtitle={about()}
       testTag="bucket"
       actions={
-        <Row gap={8} align="center">
-          <Bring />
-          <IconButton
-            ref={more}
-            testTag="bucket-more"
-            icon="ellipsis"
-            label="More"
-            onPress={() => void bucketMenu(more ?? null, name, () => void wall.again())}
-          />
-        </Row>
+        <IconButton
+          ref={more}
+          testTag="bucket-more"
+          icon="ellipsis"
+          label="More"
+          onPress={() => void bucketMenu(more ?? null, name, () => void wall.again())}
+        />
       }
       top={
         <Show when={!problem()}>
@@ -99,7 +94,6 @@ export function BucketPage(props: { page: PageRef }) {
             <WallView
               wall={wall}
               inside
-              above={48}
               empty={
                 <EmptyState
                   testTag="no-file"
