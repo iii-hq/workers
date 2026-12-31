@@ -83,6 +83,19 @@ impl From<&FileRef> for FileView {
     }
 }
 
+/// An emoji that the team added. A message and a reaction name it as `:name:`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EmojiView {
+    pub name: String,
+    /// Its picture: read it like a file, without a message.
+    pub file: FileView,
+    /// Who added it.
+    pub person: PersonRef,
+    pub mine: bool,
+    /// This person may take it away.
+    pub can_remove: bool,
+}
+
 /// What a page behind a link says of itself.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PreviewView {

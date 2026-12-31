@@ -81,6 +81,8 @@ pub enum Note {
         thread: Option<String>,
         person: String,
     },
+    /// The team's emoji are others.
+    Emoji,
     /// What the person keeps for themselves is another under these keys.
     Personal {
         keys: Vec<String>,
@@ -847,9 +849,11 @@ impl Session {
 
     pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
         let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let (mut new, mut personal, mut lists) = (Vec::new(), Vec::new(), false);
+        let (mut new, mut personal) = (Vec::new(), Vec::new());
+        let (mut lists, mut emoji) = (false, false);
         for touched in all {
             lists |= touched.lists;
+            emoji |= touched.emoji;
             personal.extend(touched.personal);
             new.extend(touched.messages.first().filter(|_| touched.news).cloned());
             if !touched.messages.is_empty() {
@@ -860,6 +864,9 @@ impl Session {
         // Whoever is told of messages reads the lists, too.
         if lists && messages.is_empty() {
             self.note(Note::Lists);
+        }
+        if emoji {
+            self.note(Note::Emoji);
         }
         for (conversation, ids) in messages {
             self.note(Note::Messages { conversation, ids });
@@ -1551,8 +1558,11 @@ impl Session {
         Ok(file)
     }
 
-    /// A file of a message, or a picture of one of its previews.
+    /// A file of a message, or a picture of one of its previews. Without a message, that of an emoji of the team.
     pub async fn get_file(&self, message: &str, file: &str) -> Res<(FileRef, Vec<u8>)> {
+        if message.is_empty() {
+            return self.emoji_file(file).await;
+        }
         let (conversation, file) = {
             let core = self.core();
             let message = core.store.message(message)?.ok_or_else(file_gone)?;

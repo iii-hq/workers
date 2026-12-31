@@ -40,6 +40,8 @@ pub struct Touched {
     pub lists: bool,
     /// What the person keeps for themselves, by key.
     pub personal: Vec<String>,
+    /// The team's emoji are others.
+    pub emoji: bool,
 }
 
 impl Touched {
@@ -390,7 +392,10 @@ impl Core {
                 let changed = self
                     .store
                     .set_emoji(&name, file, &entry.person, stored.seq)?;
-                Ok(Touched::lists().when(changed))
+                Ok(Touched {
+                    emoji: changed,
+                    ..Touched::default()
+                })
             }
             Content::Personal { key, value } => {
                 let own = entry.machine == self.keys.id();

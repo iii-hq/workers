@@ -32,6 +32,8 @@ pub enum ChatEvent {
     Reload { conversation: String },
     /// A machine asks to read this person's chat (`waiting`), or reads it from now on, let in from elsewhere.
     Machine { name: String, waiting: bool },
+    /// The team's emoji are others: read them again.
+    Emoji,
     /// What this person keeps for themselves is another under these keys: what is starred, saved or begun. Without keys:
     /// under many of them. The lists change with `star:`, `section:`, `level:` and `draft:`; read only that of the
     /// conversations again.
@@ -55,7 +57,7 @@ pub enum ChatEvent {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 struct EventArgs {
-    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `personal`, `typing`, `arrived`. Left out: every one.
+    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `emoji`, `personal`, `typing`, `arrived`. Left out: every one.
     #[serde(default)]
     types: Option<Vec<String>>,
 }
@@ -76,7 +78,7 @@ pub fn register(iii: &IIIClient) {
     iii.register_function(
         ON_EVENT,
         RegisterFunction::new(Ok::<Value, Error>)
-            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, personal, typing, arrived. The event is in `input`.")
+            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, emoji, personal, typing, arrived. The event is in `input`.")
             .request_format(format.clone())
             .response_format(format)
             .args_format::<EventArgs>()

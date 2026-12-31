@@ -719,7 +719,7 @@ async fn tell(
         while let Ok(note) = notes.try_recv() {
             all.push(note);
         }
-        let (mut status, mut lists) = (false, false);
+        let (mut status, mut lists, mut emoji) = (false, false, false);
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut arrived = Vec::new();
         let mut machines = Vec::new();
@@ -738,6 +738,7 @@ async fn tell(
                     thread,
                     person,
                 } => typing.push((conversation, thread, person)),
+                Note::Emoji => emoji = true,
                 Note::Personal { keys } => personal.extend(keys),
                 Note::Arrived { ids } => arrived.extend(ids),
                 Note::Machine { name, waiting } => {
@@ -779,6 +780,9 @@ async fn tell(
             }
             if lists {
                 events.push(ChatEvent::Lists);
+            }
+            if emoji {
+                events.push(ChatEvent::Emoji);
             }
             if !personal.is_empty() {
                 let many = personal.len() > MANY;
