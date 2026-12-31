@@ -1,8 +1,6 @@
 import {
   Avatar,
   Button,
-  Card,
-  Checkbox,
   Column,
   createMemo,
   createSignal,
@@ -15,9 +13,7 @@ import {
   Page,
   Row,
   Scroll,
-  Sheet,
   Show,
-  StatusPanel,
   Switch,
   Text,
   TextField,
@@ -26,8 +22,9 @@ import {
 } from '@iii-dev/native-ui'
 import type { Conversation, Person } from '../api'
 import { act, call } from '../api'
+import { known } from '../own'
 import { LEAD, Section } from '../parts'
-import { conversation, invitePeople, openWith, outside, people, readLists, setOpen } from '../state'
+import { conversation, invitePeople, openWith, people, readLists, setOpen } from '../state'
 
 const why = (p: Person) => (!p.in_chat ? 'Has not opened the chat yet' : p.key_changed ? 'Security key changed' : null)
 
@@ -184,49 +181,16 @@ export function ChannelPage() {
   )
 }
 
-/** Who is in a conversation, and the number that tells that nobody is in between. */
+/** Who is in a conversation. */
 export function MembersPage(props: { params: JsonObject }) {
   const id = String(props.params.conversation)
-  const [safety, setSafety] = createSignal<{
-    name: string
-    number: string
-    verified: boolean
-    key_changed: boolean
-  } | null>(null)
   const here = createMemo(() => people().filter((p) => conversation(id)?.people.some((q) => q.name === p.name)))
-  const look = (p: Person) =>
-    act(async () => {
-      const got = await call<{ number: string; verified: boolean; key_changed: boolean }>('person::safety', {
-        person: p.name,
-      })
-      setSafety({ name: p.name, ...got })
-    })
-  const verify = (person: string, verified: boolean) =>
-    act(async () => {
-      await call('person::verify', { person, verified })
-      setSafety((s) => (s ? { ...s, verified } : s))
-    })
-  const accept = async (person: Person) => {
-    const yes = await iii.ui.confirm({
-      title: `Accept ${person.display_name}'s new key?`,
-      message: `Do it only after ${person.display_name} told you, in person or on a call, that they started over. Otherwise somebody else may be reading.`,
-      confirm: 'Accept new key',
-    })
-    if (yes)
-      await act(async () => {
-        await call('person::trust', { person: person.name })
-        await readLists()
-        await look(person)
-      })
-  }
-  /** The person whose number is on screen. */
-  const asked = () => people().find((p) => p.name === safety()?.name)
   const says = (p: Person): [string | null, Tone] => {
     if (p.key_changed) return ['Security key changed', 'warning']
     if (!p.active) return ['Left the team', 'faint']
-    if (p.me) return [null, 'faint']
+    if (p.me) return [p.title, 'faint']
     if (!p.in_chat) return ['Has not opened the chat yet', 'faint']
-    return p.verified ? ['Number compared', 'success'] : [null, 'faint']
+    return p.verified ? ['Number compared', 'success'] : [p.title, 'faint']
   }
   return (
     <Page testTag="members" title="People">
@@ -239,62 +203,14 @@ export function MembersPage(props: { params: JsonObject }) {
                 title={p.me ? `${p.display_name} (you)` : p.display_name}
                 subtitle={says(p)[0]}
                 subtitleTone={says(p)[1]}
-                chevron={!p.me && p.in_chat && !outside()}
-                onPress={() => {
-                  if (!p.me && p.in_chat && !outside()) void look(p)
-                }}
-                leading={<Avatar name={p.display_name} size={LEAD} />}
+                chevron
+                onPress={() => void iii.nav.push('person', { person: p.name })}
+                leading={<Avatar name={p.display_name} status={known() && p.active_now ? 'ok' : null} size={LEAD} />}
               />
             )}
           </For>
         </Column>
       </Scroll>
-      <Sheet
-        testTag="safety-sheet"
-        open={safety() !== null}
-        title={asked()?.display_name ?? ''}
-        onDismiss={() => setSafety(null)}
-      >
-        <Show when={asked()} keyed={false}>
-          {(p) => (
-            <Column gap={14} padding={[0, 0, 16, 0]}>
-              <Show when={p().key_changed}>
-                <StatusPanel
-                  variant="warn"
-                  icon="triangle-alert"
-                  headline="Security key changed"
-                  detail={`${p().display_name} started over, or somebody else is writing under this name.`}
-                />
-              </Show>
-              <Text role="small" tone="secondary">
-                Compare this number with {p().display_name} in person or on a call. When both of you see the same,
-                nobody is in between.
-              </Text>
-              <Card>
-                <Text testTag="safety" role="code" selectable>
-                  {safety()?.number}
-                </Text>
-              </Card>
-              <Show
-                when={!p().key_changed}
-                fallback={
-                  <Button testTag="accept-key" kind="primary" onPress={() => void accept(p())}>
-                    Accept new key
-                  </Button>
-                }
-              >
-                <Checkbox
-                  testTag="verified"
-                  checked={!!safety()?.verified}
-                  onChange={(on) => void verify(p().name, on)}
-                >
-                  We compared it, and it is the same
-                </Checkbox>
-              </Show>
-            </Column>
-          )}
-        </Show>
-      </Sheet>
     </Page>
   )
 }

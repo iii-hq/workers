@@ -2,6 +2,7 @@
 import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
 import type {
+  AboutPerson,
   Ask,
   ChatEvent,
   Conversation,
@@ -9,6 +10,7 @@ import type {
   Machine,
   Message,
   Person,
+  Prefs,
   Section,
   Status,
   ThreadItem,
@@ -93,6 +95,7 @@ export const person = (of: { name: string; display_name: string }, more: Partial
   title: null,
   zone: null,
   paused: false,
+  paused_until: null,
   ...more,
 })
 
@@ -137,6 +140,19 @@ export function world() {
     /** How often the conversations were read, and the people. */
     listed: 0,
     peopled: 0,
+    prefs: {
+      level: 'mentions',
+      keywords: [],
+      quiet: null,
+      paused_until: null,
+      away: false,
+      sound: true,
+      previews: true,
+      sort: null,
+      unread_only: false,
+    } as Prefs,
+    /** What the worker says of somebody in words. */
+    about: { there: null, status_until: null, paused_until: null } as AboutPerson,
     /** Where this person's account leads. */
     found: { teams: [], opened: 0, sign_in: false } as Found,
     /** The team's link, on a team that takes accounts. */
@@ -205,6 +221,26 @@ export async function open(w: World, ui: Record<string, unknown> = {}) {
         const all = Buffer.alloc(3000, 1)
         return { data: all.subarray(offset, offset + length).toString('base64'), size: all.length, mime: 'image/png' }
       }),
+      reads('prefs::get', () => w.prefs),
+      does('prefs::set', (p) => {
+        w.prefs = { ...w.prefs, ...p, paused_until: (p.paused_until ?? w.prefs.paused_until) || null }
+        return w.prefs
+      }),
+      reads('person::get', () => w.about),
+      does('presence::set'),
+      does('person::set-status'),
+      does('person::set-profile'),
+      reads('when::choices', ({ purpose }) => ({
+        choices: [
+          { label: '1 hour', moment: { at: 3_600, local: '2026-12-31T15:20', words: 'today at 15:20' } },
+          { label: '30 minutes', moment: { at: 1_800, local: '2026-12-31T14:50', words: 'today at 14:50' } },
+          { label: 'Today', moment: { at: 7_200, local: '2027-01-01T00:00', words: 'tomorrow at 0:00' } },
+          ...(purpose === 'status' ? [{ label: "Don't clear", moment: null }] : []),
+        ],
+        start: { at: 9_000, local: '2027-01-01T09:00', words: 'tomorrow at 9:00' },
+        soonest: { at: 1, local: '2026-12-31T14:25', words: 'today at 14:25' },
+      })),
+      reads('when::read', ({ local }) => ({ at: 9_000, local, words: 'tomorrow at 9:00', passed: false })),
       does('conversation::read'),
       does('thread::read'),
       does('machine::seen'),

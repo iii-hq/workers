@@ -2,6 +2,8 @@
 import { Button, Column, createEffect, createSignal, Icon, iii, Row, Show, Text, TextField } from '@iii-dev/native-ui'
 import type { Conversation, Message } from '../api'
 import { call, say } from '../api'
+import { used } from '../own'
+import { Paused } from '../paused'
 
 /** What was written and not sent, while the app runs. It is not kept on the device: it may be private. */
 const drafts = new Map<string, string>()
@@ -25,6 +27,7 @@ export function Composer(props: {
 
   const change = (value: string) => {
     setText(value)
+    used()
     if (props.editing) return
     drafts.set(key, value)
     if (value.trim() && Date.now() - told > 4000) {
@@ -60,6 +63,7 @@ export function Composer(props: {
   const ready = () => !busy() && text().trim() !== ''
   return (
     <Column gap={6} padding={[8, 12]}>
+      <Paused conversation={props.conversation} />
       <Show when={props.editing}>
         <Row gap={8} align="center">
           <Icon name="pencil" size={14} tone="muted" />

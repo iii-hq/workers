@@ -10,6 +10,8 @@ import { ThreadPage } from './pages/conversation'
 import { PicturePage } from './pages/files'
 import { MachinesPage } from './pages/machines'
 import { ChannelPage, DirectPage, MembersPage } from './pages/new'
+import { PersonPage } from './pages/person'
+import { PreferencesPage } from './pages/preferences'
 import { RootPage } from './pages/root'
 import { SearchPage } from './pages/search'
 import { LetInPage } from './pages/setup'
@@ -26,6 +28,8 @@ defineApp({
     picture: PicturePage,
     machines: MachinesPage,
     members: MembersPage,
+    person: PersonPage,
+    preferences: PreferencesPage,
     'let-in': LetInPage,
     direct: { component: DirectPage, modal: true },
     channel: { component: ChannelPage, modal: true },

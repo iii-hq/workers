@@ -46,6 +46,7 @@ import {
 } from '../state'
 import { VIEWS, type View } from '../views'
 import { ConversationView } from './conversation'
+import { OwnFace, OwnSheets } from './me'
 import { Setup } from './setup'
 
 interface Line {
@@ -283,6 +284,7 @@ export function RootPage() {
       testTag="team-chat"
       title="Team chat"
       subtitle={ready() ? `${me()?.display_name}, from ${status()?.machine}` : null}
+      leading={<OwnFace visible={writes()} />}
       actions={[
         <IconButton
           testTag="search"
@@ -290,13 +292,6 @@ export function RootPage() {
           label="Search"
           visible={ready()}
           onPress={() => void iii.nav.push('search')}
-        />,
-        <IconButton
-          testTag="machines"
-          icon="laptop"
-          label="Your machines"
-          visible={writes()}
-          onPress={() => void iii.nav.push('machines')}
         />,
         <IconButton
           testTag="new"
@@ -360,6 +355,7 @@ export function RootPage() {
           />
         </Show>
       </Show>
+      <OwnSheets />
     </Page>
   )
 }
