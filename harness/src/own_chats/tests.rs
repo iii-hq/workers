@@ -76,7 +76,11 @@ fn every_function_that_names_a_chat_is_held_or_known_to_do_nothing_to_it() {
             open.push(id);
         }
     }
-    assert_eq!(open, Vec::<String>::new(), "hold each, or put it on the list");
+    assert_eq!(
+        open,
+        Vec::<String>::new(),
+        "hold each, or put it on the list"
+    );
 }
 
 #[test]
@@ -109,7 +113,11 @@ fn a_call_names_the_chat_it_does_something_to() {
         "laptop::session::get",
         "devin::session::archive",
     ] {
-        assert_eq!(of(id, json!({ "session_id": "a" })), Change::Nothing, "{id}");
+        assert_eq!(
+            of(id, json!({ "session_id": "a" })),
+            Change::Nothing,
+            "{id}"
+        );
     }
 }
 
@@ -311,12 +319,18 @@ async fn a_call_inside_another_reaches_no_other_chat_either() {
     for ((id, args), refused) in [
         (("fp::batch", json!({ "calls": [step("child")] })), false),
         (
-            ("fp::batch", json!({ "calls": [step("child"), step("s_other")] })),
+            (
+                "fp::batch",
+                json!({ "calls": [step("child"), step("s_other")] }),
+            ),
             true,
         ),
         (("fp::pipe", json!({ "through": [step("child")] })), false),
         // What the step before it returns lands in what this one is given.
-        (("fp::pipe", json!({ "through": [first, step("child")] })), true),
+        (
+            ("fp::pipe", json!({ "through": [first, step("child")] })),
+            true,
+        ),
         // Or in what the call it makes is given.
         (
             (
@@ -336,7 +350,10 @@ async fn a_call_inside_another_reaches_no_other_chat_either() {
         ),
         (shell("iii call harness::stop session_id=s_other"), true),
         (shell("iii call harness::stop session_id=child"), false),
-        (shell("cd /tmp && iii call harness::stop session_id=s_other"), true),
+        (
+            shell("cd /tmp && iii call harness::stop session_id=s_other"),
+            true,
+        ),
         (shell("iii call session::get session_id=s_other"), false),
         (
             (

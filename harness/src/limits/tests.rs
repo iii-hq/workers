@@ -1430,6 +1430,7 @@ async fn always_for_a_pipe_never_covers_a_step() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_iiis_own_shell_calls_is_judged_too() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     let mut limits = policy();
     limits.ask_each.clear();
     limits.allow.push("shell::*".into());

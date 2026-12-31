@@ -71,7 +71,7 @@ it('is off until the person switches it on, and says what both mean', async () =
   await render(false)
   expect(on()).toBe('false')
   expect(host.textContent).toContain(
-    'Off, an agent changes only its own chat and the sub-agents it started.',
+    'Off, an agent sends to, stops and archives only its own chat and the sub-agents it started.',
   )
   expect(host.textContent).toContain('Agents can read other chats either way.')
   await click()

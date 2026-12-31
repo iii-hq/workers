@@ -64,12 +64,13 @@ fn change(function_id: &str, arguments: &Value) -> Change {
 /// (a pipe's steps, an `iii call` in a shell).
 fn changes(function_id: &str, arguments: &Value) -> Vec<Change> {
     let inside = calls_inside(function_id, arguments).into_iter();
-    let inside = inside.map(|(function_id, arguments, open)| {
-        match change(&function_id, &arguments) {
-            Change::Chat(_) if open => Change::Unnamed,
-            change => change,
-        }
-    });
+    let inside =
+        inside.map(
+            |(function_id, arguments, open)| match change(&function_id, &arguments) {
+                Change::Chat(_) if open => Change::Unnamed,
+                change => change,
+            },
+        );
     std::iter::once(change(function_id, arguments))
         .chain(inside)
         .filter(|change| *change != Change::Nothing)
