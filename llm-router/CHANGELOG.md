@@ -14,7 +14,8 @@
   `router/bad_answer` and `router/unknown_kind`.
 - **Titles and short texts have fields in the settings.** Settings › LLM Router
   has the model and your style for all texts, each kind of text with its own
-  model, rules, template and length, and the order small models are tried in. An
+  model, rules, template and length, what is different in a chat project, a
+  repository, a channel or an account, and the order small models are tried in. An
   empty field shows what is used instead. A `${NAME}` in a text, which stands
   for an environment variable, gets a warning and a button that keeps it as
   text.
@@ -26,7 +27,10 @@
   kinds of text without another worker: `email`, `message`, `invitation`,
   `ticket` and `release-notes`. A running worker that brings one of these ids
   replaces it. `router::draft` takes `answering`, a text by somebody else that
-  this one answers, and keeps it apart from the person's own words.
+  this one answers, and keeps it apart from the person's own words. **Write a
+  text** in the ADE's command palette writes one from a note, with Shorter, Try
+  again, Undo and Redo, and puts it into the open chat's message box or on the
+  clipboard.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in

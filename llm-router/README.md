@@ -380,6 +380,17 @@ sends nothing: the text goes back to whoever asked.
 A worker that knows better, such as one for a single mail service, brings a kind
 with the same id, and that one counts while it runs.
 
+### Write a text yourself
+
+In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write`
+and choose **Write a text**, or one of the everyday kinds such as **Write:
+Email**. Type what you want to say, and what it answers if it does. **Generate**
+writes it; **Shorter** and **Try again** write another version, and **Undo** and
+**Redo** step through all of them. After you change the note, the kind or whose
+settings count, **Generate** starts a new text. **Into the chat** puts it into
+the message box of the open chat without sending it, and **Copy** on the
+clipboard.
+
 ### Add a kind of text
 
 A worker adds a kind by putting `writing_kind` into the metadata of a function
@@ -483,9 +494,13 @@ An older router doesn't have the functions: the engine answers
 They are the block `writing` of the [router's entry](#configuration). In the
 ADE, open **Settings › LLM Router**: **Titles and short texts** has the model
 and your style for all of them, **Kinds of text** each kind with a model, rules,
-a template and a length of its own, and **Small models** the order of
+a template and a length of its own, **Different in a project** and **Different
+in another place** what counts only there, and **Small models** the order of
 `small_models`. An empty field shows what is used instead, and saves nothing.
-The page has no fields for `scopes`, and keeps those you saved.
+The part on projects needs `harness`. The page saves a repository as
+`repo:owner/name` in small letters, a channel as `channel:<name>` and an account
+as `account:<name>`; a caller that sends the same name in `scope` gets its
+settings.
 
 You can also change them with `configuration::set`, which replaces the whole
 entry, or in the entry's YAML file, `./config/llm-router.yaml`. There they go
