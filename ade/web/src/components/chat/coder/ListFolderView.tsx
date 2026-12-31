@@ -12,11 +12,15 @@ import { Chip, FooterPill } from '@/components/chat/sandbox/terminal/Terminal'
 import {
   Table,
   TableBody,
-  TableCell,
-  TableFrame,
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import {
+  ToolCodeCell,
+  ToolFigureCell,
+  ToolIconCell,
+  ToolTableFrame,
+} from '@/components/ui/ToolTableParts'
 import { iconForEntry, LockedBadge } from './entryShared'
 import {
   type EntryKind,
@@ -111,37 +115,34 @@ interface EntriesTableProps {
 function EntriesTable({ path, entries }: EntriesTableProps) {
   return (
     <TableViewport>
-      <TableFrame className="px-3">
+      <ToolTableFrame>
         <Table density="compact" aria-label="Directory entries">
           <TableBody>
             {entries.map((e) => {
               const Icon = iconForEntry(e.kind, e.name)
               return (
                 <TableRow key={e.name}>
-                  <TableCell className="w-6 pr-1.5">
+                  <ToolIconCell>
                     <Icon aria-hidden className="size-4 text-ink-faint" />
-                  </TableCell>
-                  <TableCell
-                    className="font-code text-ink"
-                    title={joinEntryPath(path, e.name)}
-                  >
+                  </ToolIconCell>
+                  <ToolCodeCell title={joinEntryPath(path, e.name)}>
                     <span className="inline-flex items-center gap-1.5">
                       <span>{e.kind === 'dir' ? `${e.name}/` : e.name}</span>
                       {e.non_accessible ? <LockedBadge /> : null}
                     </span>
-                  </TableCell>
-                  <TableCell className="text-right text-ink-faint tabular-nums">
+                  </ToolCodeCell>
+                  <ToolFigureCell className="text-right">
                     {e.kind === 'dir' ? '—' : formatBytes(e.size)}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-ink-faint tabular-nums">
+                  </ToolFigureCell>
+                  <ToolFigureCell className="whitespace-nowrap">
                     {formatMtime(e.mtime)}
-                  </TableCell>
+                  </ToolFigureCell>
                 </TableRow>
               )
             })}
           </TableBody>
         </Table>
-      </TableFrame>
+      </ToolTableFrame>
     </TableViewport>
   )
 }

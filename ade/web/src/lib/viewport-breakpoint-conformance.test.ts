@@ -72,7 +72,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
   'components/observer-activity/ObserverActivityCard.tsx': {
-    max: 17,
+    max: 15,
     reason: TOUCH,
   },
   'components/observer-activity/ObserverDetails.tsx': { max: 7, reason: TOUCH },
@@ -103,7 +103,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   // Moved here with the palette's looks, out of CommandPalette.tsx.
   'components/ui/PaletteParts.tsx': { max: 4, reason: TOUCH },
   // Moved here with its look, out of ObserverActivityCard.tsx.
-  'components/ui/ObserverParts.tsx': { max: 1, reason: TOUCH },
+  'components/ui/ObserverParts.tsx': { max: 2, reason: TOUCH },
   'components/ui/RawValueInput.tsx': {
     max: 2,
     reason: 'phone chrome: the input and its button stack as 44px rows',

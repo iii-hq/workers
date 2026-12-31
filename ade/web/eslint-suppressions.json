@@ -156,11 +156,6 @@
       "count": 7
     }
   },
-  "src/components/chat/ModelNoteMarker.tsx": {
-    "shadcn/no-restyle": {
-      "count": 10
-    }
-  },
   "src/components/chat/ModelPicker.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -189,21 +184,6 @@
       "count": 3
     }
   },
-  "src/components/chat/SystemNotice.tsx": {
-    "shadcn/no-restyle": {
-      "count": 13
-    }
-  },
-  "src/components/chat/TimelineActivityTrail.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "src/components/chat/coder/ListFolderView.tsx": {
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
   "src/components/chat/coder/ReadFileView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -217,9 +197,6 @@
   "src/components/chat/coder/UpdateFileView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 5
     }
   },
   "src/components/chat/engine/FunctionInfoView.tsx": {
@@ -311,11 +288,6 @@
     },
     "shadcn/no-restyle": {
       "count": 3
-    }
-  },
-  "src/components/observer-activity/ObserverActivityCard.tsx": {
-    "shadcn/no-restyle": {
-      "count": 6
     }
   },
   "src/components/onboarding/BrowserStep.tsx": {

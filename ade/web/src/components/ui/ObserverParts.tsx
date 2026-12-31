@@ -8,6 +8,7 @@ import {
 import { cn } from '@/lib/utils'
 import { CollapsibleCard, CollapsibleCardTrigger } from './CollapsibleCard'
 import { ObserverIcon } from './ObserverIcon'
+import { Tabs, TabsContent } from './Tabs'
 
 // viewport: phone chrome — the sm utility here is the console's
 // phone-vs-desktop presentation (touch sizes), not pane layout;
@@ -106,4 +107,17 @@ export function ObserverActivityTrigger({
       }
     />
   )
+}
+
+/** The activity's two views, under a line of their own. */
+export function ObserverActivityTabs(
+  props: Omit<ComponentProps<typeof Tabs>, 'className'>,
+) {
+  return <Tabs {...props} className="border-t border-edge" />
+}
+
+export function ObserverActivityTabsContent(
+  props: Omit<ComponentProps<typeof TabsContent>, 'className'>,
+) {
+  return <TabsContent {...props} className="p-4 sm:p-3" />
 }

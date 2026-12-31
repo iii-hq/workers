@@ -4,7 +4,7 @@ import {
   FolderOpen,
   RadioTower,
 } from '@iii-workers/icons'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
+import { ObserverStateIcon } from '@/components/ui/ObserverParts'
 
 export type TimelineActivityKind =
   | 'function'
@@ -49,7 +49,7 @@ export function TimelineActivityTrail({ kind }: TimelineActivityTrailProps) {
           className="size-4 shrink-0 text-ink-faint"
         />
       ) : (
-        <ObserverIcon className="size-4 shrink-0 fill-warn" />
+        <ObserverStateIcon className="size-4 shrink-0" />
       )}
     </div>
   )
