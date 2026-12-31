@@ -29,7 +29,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
-import type { Conversation, Hit, Person } from './api'
+import { type Conversation, type Hit, lockedWords, type Person } from './api'
 import { Avatar, useWhen } from './bits'
 import { hasDraft, useDrafts } from './drafts'
 import { unreadThreads, useChat } from './model'
@@ -141,13 +141,15 @@ export function Sidebar({
   onNewChannel: () => void
   onNewDirect: () => void
 }) {
-  const { model, status, people, conversations, openConversation, openDirect, show, act, me, narrow } = useScreen()
+  const { model, status, people, conversations, openConversation, openDirect, show, act, me, narrow, outside, letIn } =
+    useScreen()
   const loading = useChat(model, (s) => s.conversations === null)
   const waiting = useChat(model, (s) => s.waiting)
   const machines = useChat(model, (s) => s.machines)
   const mine = useChat(model, (s) => s.mine)
   useDrafts(conversations.map((c) => c.id))
-  const cameIn = machines.filter((m) => m.new)
+  // Only a machine that is in can take another one out.
+  const cameIn = outside ? [] : machines.filter((m) => m.new)
   const [query, setQuery] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const { channels, others, archived, directs } = listed(conversations, selected)
@@ -283,7 +285,7 @@ export function Sidebar({
                 />
               </div>
             ) : null}
-            <Section action={{ label: 'New channel', onClick: onNewChannel }} title="Channels">
+            <Section action={outside ? undefined : { label: 'New channel', onClick: onNewChannel }} title="Channels">
               {channels.map(row)}
               {others.length + archived.length > 0 ? (
                 <>
@@ -314,46 +316,56 @@ export function Sidebar({
                           label={c.title}
                           onOpen={() => openConversation(c.id)}
                           selected={c.id === selected}
-                          trailing={<span className={uiClasses.treeItemMeta}>{c.archived ? 'archived' : 'not joined'}</span>}
+                          trailing={
+                            <span className={uiClasses.treeItemMeta}>{c.archived ? 'archived' : 'not joined'}</span>
+                          }
                         />
                       ))
                     : null}
                 </>
               ) : null}
             </Section>
-            <Section action={{ label: 'New message', onClick: onNewDirect }} title="Direct messages">
-              {directs.map(row)}
-              {shown.map((p) => (
-                <Row
-                  dim={!p.in_chat}
-                  glyph={<Avatar person={p} size="sm" />}
-                  key={p.name}
-                  label={p.display_name}
-                  onOpen={() => (p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name }))}
-                  selected={false}
-                  trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
-                />
-              ))}
-              {directs.length + shown.length === 0 ? (
-                <Row
-                  glyph={<UserPlus size={16} />}
-                  label="Invite your team"
-                  onOpen={() => show({ is: 'team' })}
-                  selected={false}
-                />
-              ) : null}
-            </Section>
+            {!outside ? (
+              <Section action={{ label: 'New message', onClick: onNewDirect }} title="Direct messages">
+                {directs.map(row)}
+                {shown.map((p) => (
+                  <Row
+                    dim={!p.in_chat}
+                    glyph={<Avatar person={p} size="sm" />}
+                    key={p.name}
+                    label={p.display_name}
+                    onOpen={() =>
+                      p.in_chat ? void act(() => openDirect(p.name)) : show({ is: 'person', name: p.name })
+                    }
+                    selected={false}
+                    trailing={p.in_chat ? null : <span className={uiClasses.treeItemMeta}>not here yet</span>}
+                  />
+                ))}
+                {directs.length + shown.length === 0 ? (
+                  <Row
+                    glyph={<UserPlus size={16} />}
+                    label="Invite your team"
+                    onOpen={() => show({ is: 'team' })}
+                    selected={false}
+                  />
+                ) : null}
+              </Section>
+            ) : status.locked ? (
+              <Section title="Not open here yet">
+                <Row glyph={<Lock size={16} />} label={lockedWords(status)} onOpen={letIn} selected={false} />
+              </Section>
+            ) : null}
           </>
         )}
       </div>
-      <NotifyHint />
+      {outside ? null : <NotifyHint />}
       <footer className="tc-nav__foot">
         <ListItem
           description={status.machine}
           label={me?.display_name ?? status.me?.display_name}
           leading={me ? <Avatar person={me} /> : null}
-          onClick={() => show({ is: 'machines' })}
-          title="Your machines and recovery code"
+          onClick={() => (outside ? letIn() : show({ is: 'machines' }))}
+          title={outside ? 'Let this machine in' : 'Your machines and recovery code'}
         />
       </footer>
     </PageSidebar>
@@ -379,7 +391,7 @@ function NotifyHint() {
 }
 
 function Results({ query, onDone }: { query: string; onDone: () => void }) {
-  const { model, conversations, people, openConversation, openThread, openDirect, act } = useScreen()
+  const { model, conversations, people, openConversation, openThread, openDirect, act, outside } = useScreen()
   const when = useWhen()
   const wanted = useDebounce(query, 180)
   const [found, setFound] = useState<{ query: string; hits: Hit[]; error: string | null } | null>(null)
@@ -399,10 +411,11 @@ function Results({ query, onDone }: { query: string; onDone: () => void }) {
     const talks = conversations.filter((c) => fits(c.title)).slice(0, 6)
     const direct = new Set(talks.filter((c) => c.kind === 'direct').flatMap((c) => c.people.map((p) => p.name)))
     const others = people
-      .filter((p) => p.active && p.in_chat && !p.me && !direct.has(p.name) && (fits(p.name) || fits(p.display_name)))
+      .filter((p) => !outside && p.active && p.in_chat && !p.me && !direct.has(p.name))
+      .filter((p) => fits(p.name) || fits(p.display_name))
       .slice(0, 6)
     return { talks, others }
-  }, [conversations, people, query])
+  }, [conversations, people, query, outside])
   const open = async (hit: Hit) => {
     openConversation(hit.message.conversation, hit.message.thread ?? hit.message.id)
     if (hit.message.thread) openThread(hit.message.thread)
