@@ -163,6 +163,7 @@ impl Page {
             seq,
             timestamp: 0,
             density: 1.0,
+            url: String::new(),
         }));
     }
 
@@ -1263,6 +1264,39 @@ async fn the_library_lists_reads_and_deletes_by_id() {
     let left: Vec<_> = std::fs::read_dir(library.dir()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(changes.first(3).await, ["started", "finished", "deleted"]);
+}
+
+/// From 161 on, unless its field trials are off, Chromium writes a picture of a
+/// quality below 90 with a scan for each of its colours. Read up to the first of
+/// them, it is a green one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_with_a_scan_for_each_colour_keeps_them_all() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let css = (120, 88);
+    let page = Page::new(css);
+    page.send(css, include_bytes!("support/chromium-161.jpg"), 2);
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    wait_until(|| library.get(&id).unwrap().has_poster).await;
+    sleep(Duration::from_millis(500)).await;
+    let info = recording.stop().await.unwrap();
+
+    let still = image::load_from_memory(&library.poster(&id).unwrap()).unwrap();
+    let still = still.into_rgb8();
+    for (across, down, painted) in [
+        (1, 1, [224, 32, 32]),
+        (3, 1, [32, 160, 64]),
+        (1, 3, [32, 80, 208]),
+        (3, 3, [240, 192, 32]),
+    ] {
+        let at = (still.width() * across / 4, still.height() * down / 4);
+        let kept = still.get_pixel(at.0, at.1).0;
+        assert!(close(kept, painted), "still: {kept:?}, not {painted:?}");
+        let filmed = colour(&info.path, 0.0, css.0 * across / 4, css.1 * down / 4);
+        assert!(close(filmed, painted), "video: {filmed:?}, not {painted:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
