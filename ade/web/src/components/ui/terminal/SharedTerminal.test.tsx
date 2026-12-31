@@ -667,6 +667,25 @@ describe("the keys beside a phone's keyboard", () => {
     expect(bar()).toBeNull()
   })
 
+  it('offers to copy what a finger has marked, and takes the mark away', async () => {
+    await open(true)
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    const copy = () =>
+      [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Copy',
+      )
+    expect(copy()).toBeUndefined()
+    surfaces[0].getSelection.mockReturnValue('https://example.com')
+    act(() => surfaces[0].options.onSelectionChange())
+    await act(async () => copy()?.click())
+    expect(writeText).toHaveBeenCalledWith('https://example.com')
+    expect(surfaces[0].clearSelection).toHaveBeenCalled()
+    surfaces[0].getSelection.mockReturnValue('')
+    act(() => surfaces[0].options.onSelectionChange())
+    expect(copy()).toBeUndefined()
+  })
+
   it('stay away where there is a mouse', async () => {
     await open(false)
     act(() => field.focus())

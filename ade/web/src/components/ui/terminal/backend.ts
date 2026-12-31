@@ -28,6 +28,7 @@ export interface TerminalBackend {
   isAtBottom(): boolean
   /** The marked text, wrapped lines joined; '' without a mark. */
   getSelection(): string
+  clearSelection(): void
   /** Searches the scrollback and the screen; absent where the engine can't. */
   find?(query: string, step: TerminalFindStep): TerminalFindResult
   /** Ends the search: the match is no longer marked. */

@@ -299,10 +299,10 @@ describe("GhosttyTerminalSurface visibility", () => {
           ),
         );
       },
-      touch(type: string, clientY: number, pointerId = 2) {
+      touch(type: string, clientY: number, pointerId = 2, clientX = 40) {
         canvas.dispatchEvent(
           Object.assign(new Event(type, { cancelable: true }), {
-            clientX: 40,
+            clientX,
             clientY,
             pointerId,
             pointerType: "touch",
@@ -999,6 +999,70 @@ describe("GhosttyTerminalSurface visibility", () => {
     lookup.mockClear();
     harness.pointer("pointermove", 21, 0);
     expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks what a finger rests on, and more as it moves", async () => {
+    const harness = createHarness();
+    const onSelectionChange = vi.fn();
+    const onLinkActivate = vi.fn();
+    const surface = await harness.create({
+      onSelectionChange,
+      canActivateLink: () => true,
+      onLinkActivate,
+    });
+    const focus = vi.spyOn(surface, "focus");
+    const show = (text: string) => {
+      surface.write(`\x1b[2J\x1b[H${text}`);
+      harness.flushFrame();
+    };
+    show("hello world");
+    harness.touch("pointerdown", 5);
+    vi.advanceTimersByTime(499);
+    expect(surface.getSelection()).toBe("");
+    vi.advanceTimersByTime(1);
+    expect(surface.getSelection()).toBe("hello");
+    harness.touch("pointermove", 5, 2, 70);
+    harness.touch("pointerup", 5, 2, 70);
+    expect(surface.getSelection()).toBe("hello world");
+    expect(onSelectionChange).toHaveBeenCalled();
+    // The keyboard would come up over it.
+    expect(focus).not.toHaveBeenCalled();
+
+    // An address that runs over two lines is one, and is not opened.
+    const address = "https://example.com/a/b/c";
+    expect(address.length).toBeGreaterThan(harness.renderedSnapshot.cols);
+    show(address);
+    harness.touch("pointerdown", 5);
+    vi.advanceTimersByTime(500);
+    harness.touch("pointerup", 5);
+    expect(surface.getSelection()).toBe(address);
+    expect(onLinkActivate).not.toHaveBeenCalled();
+  });
+
+  it("scrolls or taps with a finger that does not rest, and marks nothing", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("hello world");
+    harness.flushFrame();
+    harness.touch("pointerdown", 5);
+    harness.touch("pointermove", 30);
+    vi.advanceTimersByTime(1000);
+    harness.touch("pointerup", 30);
+    expect(surface.getSelection()).toBe("");
+    harness.touch("pointerdown", 5);
+    harness.touch("pointerup", 5);
+    vi.advanceTimersByTime(1000);
+    expect(surface.getSelection()).toBe("");
+    // Two fingers zoom.
+    harness.touch("pointerdown", 5);
+    harness.touch("pointerdown", 40, 3);
+    vi.advanceTimersByTime(1000);
+    expect(surface.getSelection()).toBe("");
+    // Where nothing is written.
+    harness.touch("pointerup", 5);
+    harness.touch("pointerdown", 60);
+    vi.advanceTimersByTime(1000);
+    expect(surface.getSelection()).toBe("");
   });
 
   it("activates an OSC 8 link only on a click, and only if the host allows its scheme", async () => {

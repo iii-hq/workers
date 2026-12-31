@@ -25,6 +25,7 @@ import {
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
+import { TouchCopy } from './TouchCopy'
 import { TouchKeys } from './TouchKeys'
 import { readTerminalTheme } from './theme'
 import { type TouchKey, type TouchModifier, withModifier } from './touch-keys'
@@ -111,6 +112,7 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     scrollToBottom: () => surface.scrollToBottom(),
     isAtBottom: () => surface.isAtBottom(),
     getSelection: () => surface.getSelection(),
+    clearSelection: () => surface.clearSelection(),
     dispose: () => surface.dispose(),
   }
 }
@@ -587,6 +589,18 @@ export function SharedTerminal({
   }
   const disarm = useCallback(() => arm(null), [arm])
 
+  const onMarked = useCallback((listener: () => void) => {
+    selectionListenersRef.current.add(listener)
+    return () => {
+      selectionListenersRef.current.delete(listener)
+    }
+  }, [])
+  const readMark = useCallback(
+    () => backendRef.current?.getSelection() ?? '',
+    [],
+  )
+  const clearMark = useCallback(() => backendRef.current?.clearSelection(), [])
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: the class decides the colours read from the element; the observer catches theme changes.
   useEffect(() => {
     const mount = mountRef.current
@@ -621,10 +635,11 @@ export function SharedTerminal({
         // The page's own background and text, so the terminal follows the app
         // theme (`readTerminalTheme` reads these off the element); a caller
         // that wants another terminal colour overrides with `className`.
-        'flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
+        'relative flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
         className,
       )}
     >
+      <TouchCopy onMarked={onMarked} read={readMark} clear={clearMark} />
       <TouchKeys
         terminal={mountRef}
         modifier={modifier}
