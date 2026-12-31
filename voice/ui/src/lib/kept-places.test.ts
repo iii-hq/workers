@@ -20,7 +20,7 @@ const inChat = (sessionId: string) => {
 
 describe('KeptPlaces', () => {
   it('gives each kept dictation its own place back, whatever ran since', () => {
-    const { places, fails } = kept()
+    const { places, fails, settles } = kept()
     const [one, two] = [{}, {}]
     const [a, b] = [inChat('a'), inChat('b')]
     fails(one)
@@ -33,6 +33,8 @@ describe('KeptPlaces', () => {
     places.ended(() => b.to)
     places.tidy()
     expect(places.take()).toBe(b.to)
+    settles(two)
+    expect(places.take()).toBe(a.to)
     expect(a.release).not.toHaveBeenCalled()
   })
 

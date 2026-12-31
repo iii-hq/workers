@@ -9,10 +9,7 @@
  * text comes.
  */
 
-import {
-  composerTarget,
-  composerUsedLast,
-} from './composer-insert'
+import { composerTarget, composerUsedLast } from './composer-insert'
 import { isInCode, type StoredSpot, writeInto } from './stored-draft-lines'
 
 export interface PlaceAround {

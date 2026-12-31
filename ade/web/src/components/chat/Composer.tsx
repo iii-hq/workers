@@ -991,7 +991,7 @@ export function Composer({
   const sendRef = useRef<() => void>(() => {})
   const submitRef = useRef<() => void>(() => {})
   const mountedRef = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false

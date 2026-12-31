@@ -21,7 +21,7 @@
   takes what there is. Sound that got lost on its way to the worker is noticed,
   and the whole dictation is then written again by itself. Of one over half an hour,
   which can't be sent again, it says that words may be missing. Each dictation that
-  failed stays until you decide about it.
+  failed stays until you decide about it, and its words go where that one was meant to.
 - **A microphone that hears nothing says so** while you speak: unplugged, muted,
   or stopped by the browser for a call.
 - **A mic in every box where sentences are written.** A comment, a commit

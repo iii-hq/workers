@@ -170,8 +170,23 @@ describe('a dictation that was not written is kept', () => {
     await r.say(3)
     const stopped = r.controller.stop()
     r.emit({ kind: 'error', reason: 'Down.' })
+    // It is over once: whoever keeps its place would give it away before the answer.
+    expect(r.controller.getState()).toMatchObject({ status: 'stopping', unwritten: undefined })
     await stopped
-    expect(r.controller.getState().unwritten?.others).toBe(0)
+    expect(r.controller.getState()).toMatchObject({ status: 'error', unwritten: { why: 'Down.', heard: 'Half', others: 0 } })
+  })
+  it('is not over before all of it was written again, though a sentence failed meanwhile', async () => {
+    const r = rig()
+    r.fails.push = (id, seq) => id === 's1' && seq === 2
+    await r.controller.start()
+    await r.say(10)
+    const seen: string[] = []
+    r.controller.subscribe(() => seen.push(r.controller.getState().status))
+    const stopped = r.controller.stop()
+    r.emit({ kind: 'error', reason: 'Down.' })
+    expect(await stopped).toBe('10 chunks')
+    expect([...new Set(seen)]).toEqual(['stopping', 'idle'])
+    expect(r.controller.newestKept()).toBeNull()
   })
   it('says so when sound got lost of one that is too long to be sent again', async () => {
     const r = rig()

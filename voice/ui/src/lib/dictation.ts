@@ -403,6 +403,11 @@ export class DictationController {
         if (!active || obsolete() || event.session_id !== this.sessionId) return
         const next = reduceTranscriptEvent(this.state, event)
         if (next === this.state) return
+        if (event.kind === 'error' && this.stopping && this.kept.canBeSent) {
+          // The answer to Stop is on its way. It says so too, or all of it is written again and brings a text.
+          this.set({ ...next, status: 'stopping', error: undefined })
+          return
+        }
         if (event.kind === 'closed' || event.kind === 'error') this.releaseSession()
         // It ended without us: a sentence could not be written, or nothing was heard for too long.
         const ended = event.kind === 'error' || (event.kind === 'closed' && !this.stopping)

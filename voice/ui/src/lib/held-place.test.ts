@@ -166,7 +166,10 @@ describe('a dictation that could not be written', () => {
 
   it('goes to its own place when it is written again, also much later', () => {
     const { first, holdPlace, controller, held } = failed()
+    // `KeptPlaces` has it meanwhile.
+    const own = held.take()
     vi.advanceTimersByTime(600_000)
+    held.put(own)
     controller.to('stopping')
     controller.to('idle')
     expect(holdPlace).toHaveBeenCalledOnce()

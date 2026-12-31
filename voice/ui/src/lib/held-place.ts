@@ -44,7 +44,7 @@ const TEXT_MAY_COME_MS = 180_000
 
 interface Dictating {
   lastEndDiscarded?(): boolean
-  getState(): Pick<DictationState, 'status' | 'unwritten'>
+  getState(): Pick<DictationState, 'status'>
   subscribe(listener: () => void): () => void
 }
 
@@ -78,8 +78,7 @@ export function followDictation(controller: Dictating, chat: PlaceCapableChat | 
       const ended = place
       const discarded = controller.lastEndDiscarded?.() ?? false
       setTimeout(() => {
-        // One that could not be written can be tried again for as long as it is kept.
-        if (place === ended && (discarded || !controller.getState().unwritten)) drop()
+        if (place === ended) drop()
       }, discarded ? 0 : TEXT_MAY_COME_MS)
       return
     }
