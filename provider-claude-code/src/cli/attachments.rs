@@ -214,11 +214,40 @@ fn blocks(message: &Value) -> Vec<Value> {
     }
 }
 
-/// The text blocks of `content`.
+/// How a client begins what a file says, and a skill, beside the person's words.
+const FILE_TEXT: &str = "<attached-file ";
+const SKILL_TEXT: &str = "<skill ";
+
+/// `text` up to the first line that begins what a client added: a file's text,
+/// and in a shell message a skill too.
+fn typed_part(text: &str, runs: Runs) -> &str {
+    let added = |line: &str| {
+        line.starts_with(FILE_TEXT) || (runs == Runs::Shell && line.starts_with(SKILL_TEXT))
+    };
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if added(line) {
+            return text[..at].trim_end_matches('\n');
+        }
+        at += line.len();
+    }
+    text
+}
+
+/// The text blocks of `content`. Of a message that Claude Code `runs` only the
+/// person's words; it has the file's path.
 fn words_of(content: &[Value]) -> Vec<String> {
     let texts = content.iter().filter(|b| b["type"] == "text");
-    texts
+    let words: Vec<String> = texts
         .filter_map(|b| b["text"].as_str().filter(|t| !t.is_empty()))
+        .map(str::to_string)
+        .collect();
+    let Some(runs) = runs(&words) else {
+        return words;
+    };
+    let typed = words.iter().map(|text| typed_part(text, runs));
+    typed
+        .filter(|text| !text.is_empty())
         .map(str::to_string)
         .collect()
 }
@@ -533,6 +562,70 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// A message with a text file, as the console sends it: the words, what the
+    /// file says, and the stored file.
+    fn with_a_text_file(words: &str, says: &str) -> Value {
+        json!({ "role": "user", "content": [
+            { "type": "text", "text": words },
+            { "type": "text", "text": format!("<attached-file path=\"notes.txt\" size=\"9\">\n{says}\n</attached-file>") },
+            { "type": "file", "attachment_id": "a1", "name": "notes.txt" }] })
+    }
+
+    fn with_a_store(root: &std::path::Path) -> Arc<Worker> {
+        let w = tests_support::worker(root);
+        tests_support::record_calls(&w);
+        tests_support::reply(
+            &w,
+            "session::get-attachment",
+            |_| json!({ "data": "aGVsbG8=", "attachment": {} }),
+        );
+        w
+    }
+
+    #[tokio::test]
+    async fn a_shell_message_has_the_path_of_a_file_and_not_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = with_a_store(dir.path());
+        for words in ["!ls", "!cat @attachment(id=\"a1\")"] {
+            let message = with_a_text_file(words, "one\ntwo");
+            let typed = crate::cli::pane::typed_text(&w.prompt_for("s1", &message).await);
+            assert!(typed.starts_with(&words[..3]), "{typed:?}");
+            assert!(typed.contains("notes.txt"), "{typed:?}");
+            assert!(!typed.contains("two"), "{typed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_has_the_path_of_a_file_and_not_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = with_a_store(dir.path());
+        let prompt = |words, says| {
+            let (w, message) = (w.clone(), with_a_text_file(words, says));
+            async move { w.prompt_for("s1", &message).await }
+        };
+        let typed = prompt("/review this", "one\ntwo").await;
+        assert!(typed.starts_with("/review this /"), "{typed:?}");
+        assert!(typed.ends_with("notes.txt"), "{typed:?}");
+        assert!(!typed.contains("two"), "{typed:?}");
+        // A message the model reads keeps it.
+        let read = prompt("What is in it?", "one\ntwo").await;
+        assert!(read.contains("one\ntwo\n</attached-file>"), "{read:?}");
+        let path = prompt("/var/log/x.log is full", "one\ntwo").await;
+        assert!(path.contains("one\ntwo"), "{path:?}");
+    }
+
+    #[test]
+    fn what_a_client_adds_ends_the_words() {
+        let typed = |text| typed_part(text, Runs::Shell);
+        let file = "!ls\n\n<attached-file a>\nx\n</attached-file>";
+        assert_eq!(typed(file), "!ls");
+        assert_eq!(typed("!echo '<attached-file '"), "!echo '<attached-file '");
+        assert_eq!(typed("!ls\n"), "!ls\n");
+        let skill = "<skill id=\"a\">\nx\n</skill>";
+        assert_eq!(typed(skill), "");
+        assert_eq!(typed_part(skill, Runs::Command), skill);
     }
 
     #[test]
