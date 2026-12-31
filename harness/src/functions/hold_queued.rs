@@ -178,5 +178,5 @@ async fn go_on(
         return Ok(());
     }
     let _guard = deps.locks.guard(session_id).await;
-    crate::turn_loop::alone::start_waiting(deps, session_id).await
+    crate::turn_loop::alone::start_waiting(deps, session_id, true).await
 }

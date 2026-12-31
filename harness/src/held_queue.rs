@@ -1053,11 +1053,11 @@ async fn answer(
     if released.is_empty() {
         // What was held had been carried out when the last run died. Something that came
         // since can still wait behind it.
-        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, true).await?;
         return Ok(0);
     }
     if crate::stands_alone::is_next(deps, session_id).await? {
-        crate::turn_loop::alone::start_waiting(deps, session_id).await?;
+        crate::turn_loop::alone::start_waiting(deps, session_id, true).await?;
         return Ok(released.len());
     }
     // All that waits, in the order of the queue: another Resume can be releasing the

@@ -1287,6 +1287,58 @@ async fn news_before_a_persons_message_is_not_held() {
     }
 }
 
+// Prevents: a schedule's message that waits for a known limit without a try, though a
+// person has just pressed Resume; and one that is tried though nobody did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_tries_a_schedules_message_at_once() {
+    for resumes in [true, false] {
+        let stack = one_at_its_limit_and_one_idle().await;
+        let row = crate::state::QueuedMessage {
+            id: "q_nightly".into(),
+            session_id: "s2".into(),
+            message: AgentMessage::user_text("every night"),
+            entry_id: "e_nightly".into(),
+            origin: None,
+            channel: Some(crate::functions::send::DeliveryChannel::Direct),
+            written_at: None,
+            turn_opts: Some(crate::functions::ext_turn::TurnOpts {
+                model: Some("m".into()),
+                provider: Some("p".into()),
+                carry_on: true,
+                ..Default::default()
+            }),
+            voice: None,
+            carry_on: false,
+            hold_on_restart: false,
+            held: resumes,
+            held_for: resumes.then_some(crate::held_queue::HeldFor::Stop),
+            editors: Vec::new(),
+            alone: None,
+            after_turn: false,
+            picks: None,
+            queued_at: AgentMessage::now_ms(),
+        };
+        crate::state::enqueue_message(&stack.deps.iii, &row, 1_000)
+            .await
+            .unwrap();
+
+        if resumes {
+            let session_id = "s2".into();
+            let req = crate::held_queue::ResumeQueuedRequest { session_id };
+            crate::held_queue::resume(&stack.deps, req).await.unwrap();
+        } else {
+            let last = stack.record("s2").await;
+            let _guard = stack.deps.locks.guard("s2").await;
+            crate::functions::ext_turn::start_waiting(&stack.deps, &last)
+                .await
+                .unwrap();
+        }
+
+        let turns = stack.calls(TURN);
+        assert_eq!(turns.len(), if resumes { 2 } else { 1 }, "{turns:?}");
+    }
+}
+
 // Prevents: a chat that somebody stopped started again by news.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn news_does_not_undo_a_stop() {
