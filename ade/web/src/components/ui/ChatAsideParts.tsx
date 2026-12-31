@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
+import { cn } from '@/lib/utils'
 import { BottomSheetContent } from './BottomSheet'
 import { PageSidebar } from './PageChrome'
 
@@ -67,6 +68,24 @@ export function ChatAsidePanel({
       className={
         side === 'left' ? 'border-r border-edge' : 'border-l border-edge'
       }
+    />
+  )
+}
+
+/** The list of chats, with the hairline where it meets the chat. */
+export function ChatListPanel({
+  side,
+  ...props
+}: Omit<ComponentProps<typeof PageSidebar>, 'className'>) {
+  return (
+    <PageSidebar
+      {...props}
+      side={side}
+      // learn-iii-conversations: tour anchor (workers/learn-iii). Do not remove.
+      className={cn(
+        'learn-iii-conversations bg-sidebar border-border',
+        side === 'right' ? 'border-l' : 'border-r',
+      )}
     />
   )
 }

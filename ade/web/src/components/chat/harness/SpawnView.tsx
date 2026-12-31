@@ -26,7 +26,7 @@ import {
   type ActivityStatusTone,
 } from '@/components/ui/ActivityStatus'
 import { eyebrowClassName } from '@/components/ui/Eyebrow'
-import { OpenDetailsAffordance } from '@/components/ui/OpenDetailsAffordance'
+import { OpenSubagentAffordance } from '@/components/ui/OpenDetailsAffordance'
 import { Pressable } from '@/components/ui/Pressable'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -307,12 +307,9 @@ export function SpawnActivityCard({
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-border pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
         <SubagentStatus status={status} activityAge={activityAge} />
         {onOpen ? (
-          <OpenDetailsAffordance
-            className="group-hover/subagent:bg-surface-active"
-            data-subagent-open=""
-          >
+          <OpenSubagentAffordance data-subagent-open="">
             Open chat
-          </OpenDetailsAffordance>
+          </OpenSubagentAffordance>
         ) : null}
       </div>
     </div>

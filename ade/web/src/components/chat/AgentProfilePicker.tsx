@@ -22,12 +22,12 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { Popover, PopoverTitle } from '@/components/shadcn/popover'
 import {
-  Popover,
-  PopoverContent,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@/components/shadcn/popover'
+  AgentPopoverContent,
+  AgentPopoverTrigger,
+  AgentSheetTrigger,
+} from '@/components/ui/AgentPickerParts'
 import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
@@ -515,8 +515,6 @@ export function AgentProfilePicker({
   const triggerProps = {
     'aria-label': `Agent profile: ${label}`,
     title: label,
-    className:
-      'composer-agent-trigger inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 font-inter text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
   }
   const triggerContent = (
     <>
@@ -766,14 +764,14 @@ export function AgentProfilePicker({
   if (sheet) {
     return (
       <>
-        <Pressable
+        <AgentSheetTrigger
           {...triggerProps}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => handleOpenChange(!open)}
         >
           {triggerContent}
-        </Pressable>
+        </AgentSheetTrigger>
         <BottomSheet open={open} onOpenChange={handleOpenChange}>
           <BottomSheetContent
             heading="Choose an agent"
@@ -809,20 +807,16 @@ export function AgentProfilePicker({
         handleOpenChange(next)
       }}
     >
-      <PopoverTrigger {...triggerProps}>{triggerContent}</PopoverTrigger>
-      <PopoverContent
-        keepMounted
-        align="start"
-        side="top"
-        sideOffset={8}
-        className="max-h-[min(32rem,var(--available-height))] w-[23rem] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
-      >
+      <AgentPopoverTrigger {...triggerProps}>
+        {triggerContent}
+      </AgentPopoverTrigger>
+      <AgentPopoverContent keepMounted align="start" side="top" sideOffset={8}>
         <div className="flex min-h-12 shrink-0 items-center justify-between gap-3 px-4 py-3">
           <PopoverTitle>Choose an agent</PopoverTitle>
           {lockNote}
         </div>
         {body}
-      </PopoverContent>
+      </AgentPopoverContent>
     </Popover>
   )
 }

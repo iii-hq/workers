@@ -20,11 +20,6 @@
       "count": 5
     }
   },
-  "src/components/chat/AgentProfilePicker.tsx": {
-    "shadcn/no-restyle": {
-      "count": 14
-    }
-  },
   "src/components/chat/AttachmentChip.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -36,11 +31,6 @@
     },
     "shadcn/no-inline-styles": {
       "count": 3
-    }
-  },
-  "src/components/chat/ChatPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 5
     }
   },
   "src/components/chat/ChatSettingsSheet.tsx": {
@@ -237,9 +227,6 @@
   "src/components/chat/harness/SpawnView.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "src/components/chat/harness/SubmitResultView.tsx": {
