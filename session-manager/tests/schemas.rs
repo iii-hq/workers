@@ -108,6 +108,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::delete-attachment",
             "session::read-attachment",
             "session::search",
+            "session::find",
             "session::sizes",
             "session::mention::search",
             "session::mention::get",
