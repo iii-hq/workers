@@ -9,6 +9,7 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import type { Mapping } from '@tiptap/pm/transform'
+import type { EditorView } from '@tiptap/pm/view'
 import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
@@ -39,12 +40,34 @@ export function setPlaces(tr: Transaction, places: Places): Transaction {
   return tr.setMeta(PLACES, places)
 }
 
+/**
+ * The browser tells of a moved caret a moment later, and a press on the mic can
+ * come before that: let ProseMirror look now, as it does before each key.
+ */
+export function readCaret(view: EditorView): void {
+  if (view.isDestroyed || !view.hasFocus()) return
+  // Not in ProseMirror's types, and it has no public way to ask for this.
+  const { domObserver } = view as unknown as {
+    domObserver: { forceFlush(always: boolean): void }
+  }
+  domObserver.forceFlush(true)
+}
+
 /** Keeps each marked place where it is in the words while they change. */
 export const ComposerPlacesExtension = Extension.create({
   name: 'composer-places',
   addProseMirrorPlugins: () => [
     new Plugin<Places>({
       key: PLACES,
+      // A press takes the focus along, and without it ProseMirror looks no more.
+      view: (view) => {
+        const page = view.dom.ownerDocument
+        const read = () => readCaret(view)
+        page.addEventListener('pointerdown', read, true)
+        return {
+          destroy: () => page.removeEventListener('pointerdown', read, true),
+        }
+      },
       state: {
         init: () => new Map(),
         apply: (tr, places) => {

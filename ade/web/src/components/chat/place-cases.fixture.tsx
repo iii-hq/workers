@@ -175,11 +175,27 @@ export function describePlaces(
       expect(draft()).toBe('Check it all now, please')
     })
 
+    it('where the person sees the caret, when a press took the focus and the editor missed that it moved', async () => {
+      await open('Check now, please')
+      await select(17)
+      const mic = document.body.appendChild(document.createElement('button'))
+      await run(() => {
+        moveUnheard(box(), 6)
+        mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        mic.focus()
+      })
+      expect(document.activeElement).toBe(mic)
+      const place = await hold()
+      await put(place, 'it ')
+      expect(draft()).toBe('Check it now, please')
+    })
+
     it('leaves the caret where the person just put it, also when the editor missed that', async () => {
       await open('Check now, please')
       await select(6)
       const place = await hold()
       await run(() => moveUnheard(box(), 17))
+      expect(driver.selection(box())).toEqual([6, 6])
       await put(place, 'it ')
       expect(draft()).toBe('Check it now, please')
       expect(driver.selection(box())).toEqual([20, 20])
