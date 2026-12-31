@@ -67,6 +67,10 @@ pub struct Step {
     pub ended: Option<i64>,
     /// Null: it is under way.
     pub ok: Option<bool>,
+    /// The same words with nothing of the page in them, for what is kept of a page
+    /// that leaves nothing else.
+    #[serde(skip)]
+    pub bare: String,
 }
 
 /// What an element is, when it has no name.
@@ -336,6 +340,17 @@ impl Doing {
         }
     }
 
+    /// The act and nothing of where it was.
+    fn bare(mut self) -> Self {
+        if let Doing::Navigate(url) = &mut self {
+            url.clear();
+        }
+        if let Some(on) = self.element() {
+            *on = Element::unknown();
+        }
+        self.told()
+    }
+
     /// Only a field is written in, whatever the act named.
     fn told(mut self) -> Self {
         if let Doing::Write(on) | Doing::Choose(on) = &mut self {
@@ -436,6 +451,7 @@ impl Entry {
             (Tense::Done, [_, _, ..]) => format!("Wrote in {} fields", fields.len()),
             _ => self.doing.says(tense),
         };
+        self.step.bare = self.doing.clone().bare().says(tense);
     }
 
     /// Those that a person need not read one by one.
@@ -500,6 +516,7 @@ impl Steps {
                 began: now,
                 ended: None,
                 ok: None,
+                bare: String::new(),
             },
             act,
             doing: Doing::Look,

@@ -592,8 +592,8 @@ expected page state after it returns.
 `browser::recording::start` / `browser::recording::stop` record a tab's page
 to a video (see [Recording a tab](#recording-a-tab)). Nothing is injected into
 the page for the viewer: the live viewport shows the page exactly as it draws
-itself. `browser::doctor` reports whether recording and attach mode are
-available.
+itself, and what a video has besides is drawn into the video alone.
+`browser::doctor` reports whether recording and attach mode are available.
 
 ## Recording a tab
 
@@ -607,6 +607,40 @@ as long as the recording did: 15 times a second the newest picture of the page
 is filmed again or anew, so a page that stands still takes its time too, and a
 busy machine loses repeated pictures, never seconds. There is no sound.
 
+- **Who began it.** `started_by` says so on every recording, in `start`, `stop`,
+  `list`, `get` and `browser::on-recording-changed`: `{ kind: "agent",
+  conversation: { id, name } }`, or `{ kind: "person" }` when one of the worker's
+  own screens did. The worker knows it from the call itself, as it knows [who has
+  a page](#who-has-a-page). `requested_by` is what the caller wrote there.
+- **Taps are drawn.** Where a click or a tap lands, a disc with a dark ring
+  shows in the film for 0.6 s: an agent's and, in a recording that a person
+  began, a person's, by video or by pictures. It is drawn on the picture that
+  goes to ffmpeg, so the page, the live view, the thumbnails and the still have
+  nothing of it, and a film without a tap costs nothing more. A drag, a scroll,
+  a pinch and a key leave no mark, nor does a click in a browser window of the
+  person's own, which the worker does not see. When the worker gives the page
+  another size the marks end, and a press that was begun before that, or before
+  there is a picture of the page at its new size, leaves none: nobody knows
+  where on the picture it was. A window that the person resizes themselves (in a
+  browser that the worker attached to) tells it nothing, so there a mark can be
+  beside its place, for its 0.6 s. `taps_drawn: true` says so from the start; it
+  turns false when a picture could not be drawn on, and the film goes on without
+  marks.
+- **`moments`** in `browser::recording::get` are what was done on the page and
+  when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order
+  of the film. An agent's steps are there by the words of `browser::steps`, but
+  for looks and waits, each where it began. A person's presses, in a recording
+  that a person began, are `kind: "tap"`, "Pressed", and those within a second
+  of each other are one. There are 200 at the most; past that, of the two that
+  are the closest one goes. They are kept with the recording, as its title and
+  its address are, so they outlive the tab. Of an incognito tab, whose
+  recording has neither, they name nothing of the page: "Wrote in a field",
+  "Opened a page".
+- **An agent's recording never tells what a person presses:** no mark and no
+  moment, whoever has the page. On a keypad that a page draws they would tell a
+  PIN, which the page itself never shows. To show an agent something, a person
+  records it themselves, and that video has all of it. A call that comes from a
+  conversation is its agent's, also when it says `by: "person"`.
 - **Format.** `mp4` (H.264, the default, its index at the front so a player
   starts before the whole file came) or `webm` (VP9, which not every phone
   plays). `format` names it, or else the ending of `path`; a path that ends in
@@ -659,10 +693,15 @@ lists it, never deletes it, and serves it as long as it is still the file it
 wrote.
 
 A tab that closes or goes to sleep finishes its recording like a stop, and
-the first `browser::recording::stop` after that still returns it. A
-recording cut by a crash of the worker is finished at the next start from what
-was on disk (all but the last seconds), or removed when there is nothing to
-play; it is not listed before that.
+the first `browser::recording::stop` after that still returns it. When a person
+or another agent stops the recording that an agent began, they get the video, and
+so does the agent's own `stop`, once: it ends no recording that somebody else
+began meanwhile. With several to return, an agent gets its own first, and a
+person the one that ended last. Of those that one conversation began on a tab,
+its sub-agents included, only the last is returned. A recording cut by a crash
+of the worker is finished at the next start from what was on disk (all but the
+last seconds), or removed when there is nothing to play; it is not listed before
+that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.
@@ -1303,7 +1342,7 @@ with `iii.observe`:
 | `browser::on-handoff-requested` | none; filter on `input.session_id` | An agent asked a human for a step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
 | `browser::on-handoff-resolved` | none; filter on `input.session_id` | What was asked for is over: done, no longer waited for (`timeout`), or gone with its tab or for another request (`cancelled`) | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
-| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
+| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", started_by?, timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing). Not for agents | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)). Not for agents | `{ session_id, rev, field, ack, refused? }` |
 | `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |
@@ -1688,6 +1727,14 @@ keep the video path close to a local window:
   1.7 s after a tab is back from sleep. A page busy with its own script holds
   none of it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
+- **A page that turned, not the one before.** A page at rest paints nothing, so
+  after a resize the host asks the capture for a picture. One made before the
+  page got there is cut out of the page as it was, at the size of the new one,
+  and the page's own could be lost just after it: a track with a frame rate of
+  its own leaves out what comes less than 5 ms later, and now and then Chromium
+  sends none. The viewer then kept the old one for as long as the page rested.
+  The rate is the capture's alone now, and the host asks until a picture was
+  made of the page in its new shape.
 - **One capture of a tab, never lost.** Chromium captures a tab once at a
   time, so all its viewers share one, also one still on its way, and each
   starts and stops without touching the others. A capture that begins while
@@ -2058,7 +2105,8 @@ in a tab. Nobody passes them: they are made from the act itself.
   name for it. An `id` that isn't there yet is a step of its own, and it goes
   where its `id` puts it: they rise from step to step.
 - A person's own acts are no steps, nor is an act that was not done because a
-  person has the page. A worker that starts again begins with none.
+  person has the page. A worker that starts again begins with none: only a
+  recording keeps its own ([Recording a tab](#recording-a-tab), `moments`).
 
 ## What went wrong on a page
 
