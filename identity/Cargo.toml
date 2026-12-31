@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-identity"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Who is on a team, for the workers that serve one: members, invites and tokens, with or without an account elsewhere"
 license = "Apache-2.0"
