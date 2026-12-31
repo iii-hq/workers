@@ -6,6 +6,7 @@ use iii_chat_client::emoji;
 use iii_chat_client::session::Note;
 use iii_chat_client::view::EmojiView;
 use iii_chat_protocol::api::Member;
+use iii_chat_protocol::entry::Content;
 use support::{Device, Hub};
 
 /// The beginning of a picture that is this wide and tall.
@@ -132,4 +133,33 @@ async fn what_is_none_is_refused_and_nothing_of_it_stays() {
     ana.session.set_features(&[]).unwrap();
     let old = ana.session.add_emoji("other", &picture(64)).await;
     assert_eq!(old.unwrap_err().code, "SERVER_OLD");
+}
+
+#[tokio::test]
+async fn a_name_becomes_the_emoji_in_what_is_sent_and_in_what_is_changed() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    ana.session
+        .add_emoji("ship_day", &picture(64))
+        .await
+        .unwrap();
+    let general = ana.general();
+    let words = ana
+        .session
+        .content(":tada: `:tada:` :ship_day:", None, vec![], false);
+    let id = ana.send(&general, Content::Text(words)).await;
+    bia.hear().await;
+    let text = |device: &Device| {
+        let message = device.session.core().store.message(&id).unwrap();
+        message.unwrap().text
+    };
+    assert_eq!(text(&bia), "🎉 `:tada:` :ship_day:");
+
+    let mine = ana.session.core().store.message(&id).unwrap().unwrap();
+    ana.session.say_again(&mine, "out :rocket:", None).unwrap();
+    ana.session.send_waiting().await.unwrap();
+    bia.hear().await;
+    assert_eq!((text(&ana), text(&bia)), ("out 🚀".into(), "out 🚀".into()));
 }

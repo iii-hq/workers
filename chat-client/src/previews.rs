@@ -159,16 +159,16 @@ impl Session {
         let before = before.map_or((Vec::new(), Vec::new()), |now| {
             (links(&now.text), now.previews)
         });
-        let text = text.trim_end();
-        let now = links(text);
+        let text = self.with_emoji(text.trim_end());
+        let now = links(&text);
         let mut kept = before.1.clone();
         kept.retain(|preview| {
             now.contains(&preview.url) && stay.is_none_or(|stay| stay.contains(&preview.url))
         });
         let content = Content::Edit {
             target: message.id.clone(),
-            text: text.to_owned(),
-            mentions: crate::view::mentions(&self.core(), text),
+            mentions: crate::view::mentions(&self.core(), &text),
+            text,
             previews: (kept.len() != before.1.len()).then_some(kept),
         };
         self.queue(&message.conversation, Item::Content { content })?;
