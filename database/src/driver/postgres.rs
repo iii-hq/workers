@@ -6,6 +6,7 @@ use crate::driver::{
 };
 use crate::error::DbError;
 use crate::pool::PostgresPool;
+use crate::pool::pg_session::PgSession;
 use crate::pool::postgres::PgClient;
 use crate::value::{JsonParam, RowValue};
 use postgres_types::{ToSql, Type};
@@ -21,10 +22,7 @@ pub async fn query(
 ) -> Result<QueryResult, DbError> {
     super::read_sql::check(DriverKind::Postgres, sql)?;
     let timeout_ms = opts.timeout_ms;
-    let mut client = ReadClient {
-        client: Some(pool.acquire().await?),
-        pool: pool.clone(),
-    };
+    let mut client = HeldClient::acquire(pool).await?;
     let started = std::time::Instant::now();
     let work = client.read(sql, params, opts.max_rows);
     let result = tokio::time::timeout(Duration::from_millis(timeout_ms), work)
@@ -34,7 +32,7 @@ pub async fn query(
             timeout_ms,
         })?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    client.give_back().await;
+    client.give_back_read().await;
     let (columns, rows, truncated) = result?;
 
     let mut out_rows: Vec<Row> = Vec::with_capacity(rows.len());
@@ -57,15 +55,30 @@ pub async fn query(
 /// locks before its connection is closed instead.
 const GIVE_BACK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A pooled connection for one read. Only [`ReadClient::give_back`] returns it
-/// to the pool. Dropped in any other way (a timeout, a cancelled call) its
-/// statement is cancelled and it is closed.
-struct ReadClient {
+/// The columns, the rows, and whether more existed.
+type ReadRows = (Vec<ColumnMeta>, Vec<tokio_postgres::Row>, bool);
+
+/// A pooled connection for one read or one transaction. Only the two
+/// `give_back` functions return it to the pool. Dropped in any other way (a
+/// timeout, a cancelled call) its statement is cancelled and it is closed, so
+/// that the next caller never draws it inside this one's transaction.
+struct HeldClient {
     client: Option<PgClient>,
     pool: PostgresPool,
 }
 
-impl ReadClient {
+impl HeldClient {
+    async fn acquire(pool: &PostgresPool) -> Result<Self, DbError> {
+        Ok(Self {
+            client: Some(pool.acquire().await?),
+            pool: pool.clone(),
+        })
+    }
+
+    fn session(&mut self) -> &mut PgSession {
+        self.client.as_mut().expect("held until it is given back")
+    }
+
     /// `database::query` is the READ surface a narrowed agent policy grants;
     /// a read-only transaction makes the server enforce it (writes fail with
     /// 25006 read_only_sql_transaction) — this also catches data-modifying
@@ -78,17 +91,38 @@ impl ReadClient {
         sql: &str,
         params: &[JsonParam],
         max_rows: Option<u64>,
-    ) -> Result<(Vec<ColumnMeta>, Vec<tokio_postgres::Row>, bool), DbError> {
-        let client = self.client.as_mut().expect("held until it is given back");
-        // Dropped at the end, which sends the rollback. `give_back` waits for
-        // it.
+    ) -> Result<ReadRows, DbError> {
+        let result = self.attempt_read(sql, params, max_rows).await;
+        // A failed attempt is rolled back by now.
+        if let Err(error) = &result
+            && self.session().outdated(sql, error).await
+        {
+            return self.attempt_read(sql, params, max_rows).await;
+        }
+        result
+    }
+
+    async fn attempt_read(
+        &mut self,
+        sql: &str,
+        params: &[JsonParam],
+        max_rows: Option<u64>,
+    ) -> Result<ReadRows, DbError> {
+        let PgSession {
+            client, statements, ..
+        } = self.session();
+        // Dropped at the end, which sends the rollback. `give_back_read` waits
+        // for it.
         let tx = client
             .build_transaction()
             .read_only(true)
             .start()
             .await
             .map_err(map_err)?;
-        let stmt = tx.prepare(sql).await.map_err(map_err)?;
+        let stmt = statements
+            .prepare(tx.client(), sql)
+            .await
+            .map_err(map_err)?;
         let bound = bind_params(tx.client(), &stmt, params).await?;
         let bound_refs: Vec<&(dyn ToSql + Sync)> =
             bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
@@ -117,19 +151,30 @@ impl ReadClient {
         Ok((column_meta(stmt.columns()), rows, truncated))
     }
 
-    /// Return the connection without the session's advisory locks: they
-    /// outlive the rollback, and an idle connection would keep them.
-    async fn give_back(mut self) {
-        let client = self.client.as_ref().expect("held until it is given back");
-        let release = client.batch_execute("SELECT pg_catalog.pg_advisory_unlock_all()");
+    /// Return the connection after a read, without the session's advisory
+    /// locks: they outlive the rollback, and an idle connection would keep
+    /// them. Nothing else does, so the session is as new.
+    async fn give_back_read(mut self) {
+        let release = self
+            .session()
+            .batch_execute("SELECT pg_catalog.pg_advisory_unlock_all()");
         let released = tokio::time::timeout(GIVE_BACK_TIMEOUT, release).await;
-        if matches!(released, Ok(Ok(()))) {
-            drop(self.client.take());
+        if matches!(released, Ok(Ok(())))
+            && let Some(client) = self.client.take()
+        {
+            self.pool.give_back_as_new(client);
+        }
+    }
+
+    /// Return the connection after a transaction that has ended.
+    fn give_back_used(mut self) {
+        if let Some(client) = self.client.take() {
+            self.pool.give_back_used(client);
         }
     }
 }
 
-impl Drop for ReadClient {
+impl Drop for HeldClient {
     fn drop(&mut self) {
         if let Some(client) = self.client.take() {
             self.pool.discard(client);
@@ -649,16 +694,45 @@ pub async fn execute(
     returning: &[String],
 ) -> Result<ExecuteResult, DbError> {
     warn_returning_option_ignored(returning);
-    let client = pool.acquire().await?;
+    let mut client = pool.acquire().await?;
     let started = std::time::Instant::now();
-    // Prepare explicitly — not deadpool's `prepare_cached`: a cached plan
-    // outlives the call, and a later statement that recreates a table with
-    // a different shape would hit `0A000 cached plan must not change result
-    // type`. `client.query(&str)` prepares internally anyway, so this is one
-    // round trip fewer, not one more.
-    let stmt = client.prepare(sql).await.map_err(map_err)?;
-    let mut result = run_write(&client, &stmt, sql, params).await?;
-    result.elapsed_ms = started.elapsed().as_millis() as u64;
+    let mut result = write(&mut client, sql, params).await;
+    if let Err(error) = &result
+        && client.outdated(sql, error).await
+    {
+        result = write(&mut client, sql, params).await;
+    }
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    pool.give_back_used(client);
+    let mut result = result?;
+    result.elapsed_ms = elapsed_ms;
+    Ok(result)
+}
+
+/// One write in a transaction of its own.
+async fn write(
+    session: &mut PgSession,
+    sql: &str,
+    params: &[JsonParam],
+) -> Result<ExecuteResult, DbError> {
+    // Not deadpool's `prepare_cached`: its statements stay for ever, and one
+    // whose table was recreated with a different shape fails with `0A000 cached
+    // plan must not change result type`.
+    let stmt = session.prepare_kept(sql).await.map_err(map_err)?;
+    let result = run_write(session, &stmt, sql, params).await?;
+    session.statements.ran(sql);
+    Ok(result)
+}
+
+/// The same with a statement that is only for this call.
+async fn write_once(
+    session: &mut PgSession,
+    sql: &str,
+    params: &[JsonParam],
+) -> Result<ExecuteResult, DbError> {
+    let stmt = session.prepare(sql).await.map_err(map_err)?;
+    let result = run_write(session, &stmt, sql, params).await?;
+    session.statements.ran(sql);
     Ok(result)
 }
 
@@ -667,14 +741,43 @@ pub async fn transaction(
     statements: Vec<TxStatement>,
     isolation: Option<Isolation>,
 ) -> Result<Vec<TxStepResult>, DbError> {
-    let client = pool.acquire().await?;
+    let mut client = HeldClient::acquire(pool).await?;
     let begin_sql = match isolation {
         Some(Isolation::ReadCommitted) => "BEGIN ISOLATION LEVEL READ COMMITTED",
         Some(Isolation::RepeatableRead) => "BEGIN ISOLATION LEVEL REPEATABLE READ",
         Some(Isolation::Serializable) => "BEGIN ISOLATION LEVEL SERIALIZABLE",
         None => "BEGIN",
     };
-    client.batch_execute(begin_sql).await.map_err(map_err)?;
+    let session = client.session();
+    let mut result = attempt_transaction(session, &statements, begin_sql).await;
+    if let Err(error) = &result
+        && let Some(failed) = failed_step(error, &statements)
+        && session.outdated(&failed.sql, error).await
+    {
+        // It was rolled back, so all of its steps run again. The statements of
+        // the others may be outdated too.
+        for step in &statements {
+            session.statements.forget(&step.sql);
+        }
+        result = attempt_transaction(session, &statements, begin_sql).await;
+    }
+    client.give_back_used();
+    result
+}
+
+fn failed_step<'a>(error: &DbError, statements: &'a [TxStatement]) -> Option<&'a TxStatement> {
+    match error {
+        DbError::DriverError { failed_index, .. } => statements.get((*failed_index)?),
+        _ => None,
+    }
+}
+
+async fn attempt_transaction(
+    session: &mut PgSession,
+    statements: &[TxStatement],
+    begin_sql: &str,
+) -> Result<Vec<TxStepResult>, DbError> {
+    session.batch_execute(begin_sql).await.map_err(map_err)?;
 
     let mut results: Vec<TxStepResult> = Vec::with_capacity(statements.len());
     for (idx, stmt) in statements.iter().enumerate() {
@@ -684,32 +787,46 @@ pub async fn transaction(
         // inside BEGIN back to the pool (the Fast recycler issues no ROLLBACK),
         // and every later caller drawing it would fail with "current
         // transaction is aborted, commands ignored".
-        match run_tx_step(&client, stmt).await {
+        match run_tx_step(session, stmt, idx == 0).await {
             Ok(step) => results.push(step),
             Err(e) => {
-                let _ = client.batch_execute("ROLLBACK").await;
+                let _ = session.batch_execute("ROLLBACK").await;
                 return Err(with_failed_index(e, idx));
             }
         }
     }
 
-    if let Err(e) = client.batch_execute("COMMIT").await {
+    if let Err(e) = session.batch_execute("COMMIT").await {
         // Best-effort ROLLBACK so the connection isn't returned to the pool
         // mid-transaction. deadpool's Fast recycler does not issue ROLLBACK,
         // so without this the next caller on this connection sees
         // "current transaction is aborted, commands ignored".
-        let _ = client.batch_execute("ROLLBACK").await;
+        let _ = session.batch_execute("ROLLBACK").await;
         return Err(map_err(e));
     }
     Ok(results)
 }
 
 /// One step of an atomic batch. Prepared here, after the previous steps ran,
-/// because a step may create the table the next one writes to. The `Statement`
-/// is dropped with this frame, so its `Close` goes out before COMMIT.
-async fn run_tx_step(client: &Client, stmt: &TxStatement) -> Result<TxStepResult, DbError> {
-    let prepared = client.prepare(&stmt.sql).await.map_err(map_err)?;
-    let result = run_write(client, &prepared, &stmt.sql, &stmt.params).await?;
+/// because a step may create the table the next one writes to. A `Statement`
+/// that is not kept is dropped with this frame, so its `Close` goes out before
+/// COMMIT.
+///
+/// Only the first step runs a kept statement. A kept one means what it meant on
+/// a new session, and an earlier step may have changed that, also through a
+/// function or a trigger: the server doesn't notice a temporary table that hides
+/// the one it knows, a new `search_path` leaves the parameters their old types,
+/// and a new time zone the string constants their old values.
+async fn run_tx_step(
+    session: &mut PgSession,
+    stmt: &TxStatement,
+    is_first: bool,
+) -> Result<TxStepResult, DbError> {
+    let result = if is_first {
+        write(session, &stmt.sql, &stmt.params).await?
+    } else {
+        write_once(session, &stmt.sql, &stmt.params).await?
+    };
     Ok(TxStepResult {
         affected_rows: result.affected_rows,
         rows: result.returned_rows,
@@ -761,8 +878,7 @@ pub async fn tx_execute(
     returning: &[String],
 ) -> Result<ExecuteResult, DbError> {
     warn_returning_option_ignored(returning);
-    let stmt = client.prepare(sql).await.map_err(map_err)?;
-    run_write(client, &stmt, sql, params).await
+    write_once(client, sql, params).await
 }
 
 pub async fn run_prepared(
@@ -778,6 +894,7 @@ pub async fn run_prepared(
         .query(&stmt, bound_refs.as_slice())
         .await
         .map_err(map_err)?;
+    client.statements.ran(sql);
     let columns: Vec<ColumnMeta> = stmt
         .columns()
         .iter()
@@ -2063,5 +2180,724 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(&result.rows[0].0[0], RowValue::Int(42)));
+    }
+
+    async fn pool_with(change: impl FnOnce(&mut PoolConfig)) -> Option<PostgresPool> {
+        let u = url()?;
+        let tls = crate::config::TlsConfig {
+            mode: crate::config::TlsMode::Disable,
+            ..Default::default()
+        };
+        let mut cfg = PoolConfig {
+            max: 1,
+            ..PoolConfig::default()
+        };
+        change(&mut cfg);
+        Some(PostgresPool::new(&u, &cfg, &tls).await.unwrap())
+    }
+
+    /// One connection that keeps its statements prepared.
+    async fn pool_that_keeps() -> Option<PostgresPool> {
+        pool_with(|cfg| cfg.statement_cache = 128).await
+    }
+
+    async fn text_of(p: &PostgresPool, sql: &str) -> String {
+        let opts = crate::driver::ReadOptions {
+            timeout_ms: 30_000,
+            ..Default::default()
+        };
+        let read = query(p, sql, &[], opts).await.unwrap();
+        match &read.rows[0].0[0] {
+            RowValue::Text(text) => text.clone(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    async fn write_all(p: &PostgresPool, statements: &[&str]) {
+        for sql in statements {
+            execute(p, sql, &[], &[]).await.unwrap();
+        }
+    }
+
+    fn steps(statements: &[&str]) -> Vec<TxStatement> {
+        statements
+            .iter()
+            .map(|sql| TxStatement {
+                sql: sql.to_string(),
+                params: vec![],
+            })
+            .collect()
+    }
+
+    fn code_of(error: &DbError) -> &str {
+        match error {
+            DbError::DriverError {
+                code: Some(code), ..
+            } => code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// All that the reset takes back, as one text.
+    const SESSION: &str = "SELECT concat_ws('|', current_setting('work_mem'), \
+         to_regclass('pg_temp.db_s_temp')::text, \
+         (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()), \
+         (SELECT count(*) FROM pg_listening_channels()), \
+         (SELECT count(*) FROM pg_cursors), current_user)";
+
+    const LEAVE_SOMETHING: [&str; 5] = [
+        "SET work_mem = '7MB'",
+        "CREATE TEMP TABLE db_s_temp (n INT)",
+        "SELECT pg_advisory_lock_shared(4711)",
+        "LISTEN db_s_channel",
+        "SET ROLE pg_read_all_data",
+    ];
+
+    /// What one caller leaves in the session is gone for the next, whichever
+    /// way the connection came back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_session_state_does_not_reach_the_next_caller() {
+        for (reset_on_return, statement_cache) in [(false, 0), (false, 128), (true, 128)] {
+            let changed = pool_with(|cfg| {
+                cfg.reset_on_return = reset_on_return;
+                cfg.statement_cache = statement_cache;
+            });
+            let Some(p) = changed.await else { return };
+            let as_new = text_of(&p, SESSION).await;
+            for sql in LEAVE_SOMETHING {
+                execute(&p, sql, &[], &[]).await.unwrap();
+                assert_eq!(text_of(&p, SESSION).await, as_new, "{sql}");
+            }
+            transaction(&p, steps(&LEAVE_SOMETHING), None)
+                .await
+                .unwrap();
+            assert_eq!(text_of(&p, SESSION).await, as_new, "a transaction");
+            text_of(
+                &p,
+                "SELECT set_config('work_mem', '9MB', false) || pg_advisory_lock_shared(4712)::text",
+            )
+            .await;
+            assert_eq!(text_of(&p, SESSION).await, as_new, "a read");
+            // As a pinned connection comes back: only dropped.
+            let client = p.acquire().await.unwrap();
+            client
+                .batch_execute(&LEAVE_SOMETHING.join(";"))
+                .await
+                .unwrap();
+            drop(client);
+            assert_eq!(text_of(&p, SESSION).await, as_new, "a dropped connection");
+        }
+    }
+
+    /// The same with many callers at once on few connections. Some of them give
+    /// up in the middle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pg_session_state_does_not_leak_between_concurrent_callers() {
+        let busy = pool_with(|cfg| {
+            cfg.max = 3;
+            cfg.reset_on_return = true;
+            cfg.statement_cache = 128;
+            cfg.acquire_timeout_ms = 60_000;
+        });
+        let Some(p) = busy.await else { return };
+        let as_new = text_of(&p, SESSION).await;
+        let mut callers = Vec::new();
+        for n in 0..240_usize {
+            let (p, as_new) = (p.clone(), as_new.clone());
+            callers.push(tokio::spawn(async move {
+                let leave = LEAVE_SOMETHING[n % LEAVE_SOMETHING.len()];
+                match n % 4 {
+                    0 => {
+                        execute(&p, leave, &[], &[]).await.unwrap();
+                    }
+                    1 => {
+                        let all = steps(&[leave, "SELECT pg_sleep(0.02)"]);
+                        let limit = Duration::from_millis(n as u64 % 40);
+                        let _ = tokio::time::timeout(limit, transaction(&p, all, None)).await;
+                    }
+                    2 => {
+                        let limit = Duration::from_millis(n as u64 % 10);
+                        let _ = tokio::time::timeout(limit, execute(&p, leave, &[], &[])).await;
+                    }
+                    _ => assert_eq!(text_of(&p, SESSION).await, as_new),
+                }
+            }));
+        }
+        for caller in callers {
+            caller.await.unwrap();
+        }
+        assert_eq!(text_of(&p, SESSION).await, as_new);
+    }
+
+    /// A lock that a write took is free without another call on the pool.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_write_is_reset_while_nobody_waits() {
+        let Some(p) = pool_with(|cfg| cfg.reset_on_return = true).await else {
+            return;
+        };
+        let Some(other) = pool_of_one().await else {
+            return;
+        };
+        execute(&p, "SELECT pg_advisory_lock(4713)", &[], &[])
+            .await
+            .unwrap();
+        let free = "SELECT (SELECT count(*) FROM pg_locks \
+             WHERE locktype = 'advisory' AND objid = 4713)::text";
+        for _ in 0..100 {
+            if text_of(&other, free).await == "0" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the lock is still held");
+    }
+
+    /// The next caller must not run inside a transaction that nobody ends: its
+    /// write would be acknowledged and lost.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_cancelled_transaction_does_not_take_the_next_write_with_it() {
+        let Some(p) = pool_of_one().await else { return };
+        let Some(other) = pool_of_one().await else {
+            return;
+        };
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_cancel",
+                "CREATE TABLE db_s_cancel (n INT)",
+            ],
+        )
+        .await;
+        let slow = steps(&["INSERT INTO db_s_cancel VALUES (1)", "SELECT pg_sleep(1)"]);
+        let given_up =
+            tokio::time::timeout(Duration::from_millis(300), transaction(&p, slow, None)).await;
+        assert!(given_up.is_err());
+        execute(&p, "INSERT INTO db_s_cancel VALUES (2)", &[], &[])
+            .await
+            .unwrap();
+        let seen = "SELECT coalesce(string_agg(n::text, ','), 'nothing') FROM db_s_cancel";
+        assert_eq!(text_of(&other, seen).await, "2");
+        write_all(&p, &["DROP TABLE db_s_cancel"]).await;
+    }
+
+    /// Runs `sql` on a connection of its own while this thread, and with it the
+    /// pool's connections, stands still.
+    fn meanwhile(sql: &'static str) {
+        let run = async move {
+            let (client, connection) =
+                tokio_postgres::connect(&url().unwrap(), tokio_postgres::NoTls)
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            client.batch_execute(sql).await.unwrap();
+        };
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run)
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// A connection that rested is asked before a caller gets it, one that the
+    /// server closed meanwhile is replaced, and no write runs twice.
+    #[tokio::test]
+    async fn pg_a_dead_connection_is_replaced_and_no_write_repeated() {
+        let Some(mut u) = url() else { return };
+        u.push_str(if u.contains('?') { "&" } else { "?" });
+        u.push_str("application_name=db_s_dead");
+        let tls = crate::config::TlsConfig {
+            mode: crate::config::TlsMode::Disable,
+            ..Default::default()
+        };
+        let cfg = PoolConfig {
+            max: 1,
+            statement_cache: 128,
+            ..PoolConfig::default()
+        };
+        let p = PostgresPool::new(&u, &cfg, &tls).await.unwrap();
+        meanwhile("DROP TABLE IF EXISTS db_s_dead; CREATE TABLE db_s_dead (n INT)");
+        let insert = "INSERT INTO db_s_dead (n) VALUES (1)";
+        let count = "SELECT count(*)::text FROM db_s_dead";
+        let pid = "SELECT pg_backend_pid()::text";
+        let mut written = 0;
+        // The first time the pool has not read yet that the server closed it.
+        for notice in [Duration::ZERO, Duration::from_millis(50)] {
+            for call in ["read", "write", "transaction"] {
+                execute(&p, insert, &[], &[]).await.unwrap();
+                written += 1;
+                let before = text_of(&p, pid).await;
+                tokio::time::sleep(Duration::from_millis(550)).await;
+                meanwhile(
+                    "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
+                     WHERE application_name = 'db_s_dead'",
+                );
+                if !notice.is_zero() {
+                    tokio::time::sleep(notice).await;
+                }
+                match call {
+                    "read" => {}
+                    "write" => {
+                        execute(&p, insert, &[], &[]).await.unwrap();
+                        written += 1;
+                    }
+                    _ => {
+                        transaction(&p, steps(&[insert, insert]), None)
+                            .await
+                            .unwrap();
+                        written += 2;
+                    }
+                }
+                assert_eq!(text_of(&p, count).await, written.to_string(), "{call}");
+                assert_ne!(text_of(&p, pid).await, before, "{call}");
+            }
+        }
+        meanwhile("DROP TABLE db_s_dead");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_no_statement_stays_prepared_by_default() {
+        let Some(p) = pool_of_one().await else { return };
+        let count = "SELECT count(*)::text FROM pg_prepared_statements";
+        for _ in 0..3 {
+            write_all(&p, &["SELECT 1", "SELECT 2"]).await;
+            // Itself.
+            assert_eq!(text_of(&p, count).await, "1");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_statements_stay_prepared_up_to_the_limit() {
+        let Some(p) = pool_with(|cfg| cfg.statement_cache = 20).await else {
+            return;
+        };
+        for n in 0..100 {
+            let sql = format!("SELECT {n}::text");
+            assert_eq!(text_of(&p, &sql).await, n.to_string());
+        }
+        // Some are the driver's own.
+        let count = "SELECT count(*)::text FROM pg_prepared_statements";
+        let kept: usize = text_of(&p, count).await.parse().unwrap();
+        assert!((20..=24).contains(&kept), "{kept}");
+        let last = "SELECT max(prepare_time)::text FROM pg_prepared_statements";
+        let before = text_of(&p, last).await;
+        for _ in 0..5 {
+            text_of(&p, count).await;
+            assert_eq!(text_of(&p, "SELECT 99::text").await, "99");
+        }
+        assert_eq!(text_of(&p, last).await, before, "one was prepared again");
+    }
+
+    /// A result with other columns or a parameter of another type: the caller
+    /// sees none of it. The table changes behind the pool's back, by another
+    /// connection.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_kept_statement_survives_a_changed_table() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        let Some(other) = fresh_pool().await else {
+            return;
+        };
+        let change = async |sql: &str| {
+            let client = other.acquire().await.unwrap();
+            client.batch_execute(sql).await.unwrap();
+        };
+        let columns = async || {
+            let read = "SELECT * FROM db_s_shape ORDER BY 1 DESC LIMIT 1";
+            let opts = crate::driver::ReadOptions {
+                timeout_ms: 30_000,
+                max_rows: Some(10),
+            };
+            query(&p, read, &[], opts).await.unwrap().columns.len()
+        };
+        let count = "SELECT count(*)::text FROM db_s_shape";
+        let insert = "INSERT INTO db_s_shape (a) VALUES ($1)";
+        change("DROP TABLE IF EXISTS db_s_shape; CREATE TABLE db_s_shape (a INT)").await;
+        execute(&p, insert, &[JsonParam::Int(1)], &[])
+            .await
+            .unwrap();
+        assert_eq!(columns().await, 1);
+
+        change("ALTER TABLE db_s_shape ALTER a TYPE TEXT, ADD b INT DEFAULT 5").await;
+        execute(&p, insert, &[JsonParam::Text("x".into())], &[])
+            .await
+            .unwrap();
+        assert_eq!(columns().await, 2);
+
+        // Only the length of the text changes, not its type.
+        change("ALTER TABLE db_s_shape ALTER a TYPE VARCHAR(9)").await;
+        assert_eq!(columns().await, 2);
+        change("ALTER TABLE db_s_shape ALTER a TYPE VARCHAR(19)").await;
+        assert_eq!(columns().await, 2);
+
+        // A value that can't even be written as the old type.
+        change("ALTER TABLE db_s_shape DROP a, ADD a BYTEA").await;
+        execute(&p, insert, &[JsonParam::Text("AAH/".into())], &[])
+            .await
+            .unwrap();
+        change("ALTER TABLE db_s_shape DROP a, ADD a TEXT").await;
+        execute(&p, insert, &[JsonParam::Text("no base64!".into())], &[])
+            .await
+            .unwrap();
+
+        // Both steps have an outdated statement, and the second one shows it.
+        let label = "INSERT INTO db_s_shape (b) VALUES ($1)";
+        execute(&p, label, &[JsonParam::Int(1)], &[]).await.unwrap();
+        change(
+            "DROP TABLE db_s_shape; CREATE TABLE db_s_shape (a VARCHAR(5), b TEXT, c TEXT, d TEXT)",
+        )
+        .await;
+        let step = |sql: &str| TxStatement {
+            sql: sql.into(),
+            params: vec![JsonParam::Text("y".into())],
+        };
+        transaction(&p, vec![step(insert), step(label), step(insert)], None)
+            .await
+            .unwrap();
+        assert_eq!(columns().await, 4);
+        assert_eq!(text_of(&p, count).await, "3");
+
+        execute(
+            &p,
+            "SELECT 1 FROM (SELECT query_to_xml('SELECT 1', true, true, '')) AS x",
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        // Gone from the server, not from the pool: that is an error once.
+        let client = p.acquire().await.unwrap();
+        client.batch_execute("DEALLOCATE ALL").await.unwrap();
+        drop(client);
+        let z = [JsonParam::Text("z".into())];
+        let error = execute(&p, insert, &z, &[]).await.unwrap_err();
+        assert_eq!(code_of(&error), "26000");
+        execute(&p, insert, &z, &[]).await.unwrap();
+        assert_eq!(text_of(&p, count).await, "4");
+        change("DROP TABLE db_s_shape").await;
+    }
+
+    /// The caller's own error is reported as it is, and the statement that
+    /// failed while it ran does not run again: a sequence never goes back, so
+    /// it counts the runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_kept_statement_that_fails_runs_once() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_once",
+                "DROP SEQUENCE IF EXISTS db_s_runs",
+                "CREATE SEQUENCE db_s_runs",
+                "CREATE TABLE db_s_once (n INT, q INT)",
+            ],
+        )
+        .await;
+        // `OFFSET 0`: the division is done while it runs, after `nextval`.
+        let insert = "INSERT INTO db_s_once SELECT n, 10 / d \
+             FROM (SELECT nextval('db_s_runs') AS n, $1::int AS d OFFSET 0) AS x";
+        let step = |n| TxStatement {
+            sql: insert.into(),
+            params: vec![JsonParam::Int(n)],
+        };
+        execute(&p, insert, &[JsonParam::Int(1)], &[])
+            .await
+            .unwrap();
+        execute(&p, insert, &[JsonParam::Int(2)], &[])
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let error = execute(&p, insert, &[JsonParam::Int(0)], &[])
+                .await
+                .unwrap_err();
+            assert_eq!(code_of(&error), "22012");
+            let error = transaction(&p, vec![step(5), step(0)], None)
+                .await
+                .unwrap_err();
+            assert_eq!(code_of(&error), "22012");
+        }
+        // 2 that worked, and twice 1 + 2.
+        let runs = "SELECT last_value::text FROM db_s_runs";
+        assert_eq!(text_of(&p, runs).await, "8");
+        assert_eq!(
+            text_of(&p, "SELECT count(*)::text FROM db_s_once").await,
+            "2"
+        );
+
+        // A function can raise the codes of an outdated statement too.
+        write_all(
+            &p,
+            &["CREATE OR REPLACE FUNCTION db_s_refuse(code TEXT) RETURNS BIGINT LANGUAGE plpgsql AS \
+               $$ DECLARE n BIGINT := nextval('db_s_runs'); BEGIN \
+               IF code <> '' THEN RAISE EXCEPTION 'no' USING ERRCODE = code; END IF; \
+               RETURN n; END $$"],
+        )
+        .await;
+        let call = "SELECT db_s_refuse($1)";
+        for (n, code) in ["0A000", "26000", "42804"].into_iter().enumerate() {
+            let text = |code: &str| [JsonParam::Text(code.into())];
+            execute(&p, call, &text(""), &[]).await.unwrap();
+            let error = execute(&p, call, &text(code), &[]).await.unwrap_err();
+            assert_eq!(code_of(&error), code);
+            assert_eq!(text_of(&p, runs).await, (10 + 2 * n).to_string(), "{code}");
+        }
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_once",
+                "DROP FUNCTION db_s_refuse",
+                "DROP SEQUENCE db_s_runs",
+            ],
+        )
+        .await;
+    }
+
+    /// A column that became wider would get its values through the old type.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_wider_column_is_seen_after_the_workers_own_change() {
+        let keeps = pool_with(|cfg| {
+            cfg.max = 3;
+            cfg.statement_cache = 128;
+        });
+        let Some(p) = keeps.await else { return };
+        let insert = "INSERT INTO db_s_wide (a) VALUES ($1)";
+        let widen = "ALTER TABLE db_s_wide ALTER a TYPE DOUBLE PRECISION";
+        for way in ["execute", "transaction", "interactive"] {
+            write_all(
+                &p,
+                &[
+                    "DROP TABLE IF EXISTS db_s_wide",
+                    "CREATE TABLE db_s_wide (a REAL)",
+                ],
+            )
+            .await;
+            // On each connection of the pool.
+            let value = [JsonParam::Float(0.1)];
+            let inserts = || async {
+                let all = (0..12).map(|_| execute(&p, insert, &value, &[]));
+                for done in futures_util::future::join_all(all).await {
+                    done.unwrap();
+                }
+            };
+            inserts().await;
+            match way {
+                "execute" => write_all(&p, &[widen]).await,
+                "transaction" => {
+                    transaction(&p, steps(&[widen]), None).await.unwrap();
+                }
+                _ => {
+                    let mut client = p.acquire().await.unwrap();
+                    tx_begin(&mut client, None).await.unwrap();
+                    tx_execute(&mut client, widen, &[], &[]).await.unwrap();
+                    tx_commit(&mut client).await.unwrap();
+                }
+            }
+            write_all(&p, &["DELETE FROM db_s_wide"]).await;
+            inserts().await;
+            assert_eq!(
+                text_of(
+                    &p,
+                    "SELECT string_agg(DISTINCT a::text, ',') FROM db_s_wide"
+                )
+                .await,
+                "0.1",
+                "{way}"
+            );
+        }
+        write_all(&p, &["DROP TABLE db_s_wide"]).await;
+    }
+
+    /// PostgreSQL turns the literal into a constant when it prepares the
+    /// statement, with the settings of that moment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_statement_read_under_other_settings_is_not_kept() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        let sql = "SELECT ('2026-01-01 00:00'::timestamptz AT TIME ZONE 'UTC')::text";
+        write_all(
+            &p,
+            &[
+                "CREATE OR REPLACE FUNCTION db_s_tokyo() RETURNS TEXT LANGUAGE sql AS \
+               $$ SELECT set_config('timezone', 'Asia/Tokyo', true) $$",
+            ],
+        )
+        .await;
+        let as_new = text_of(&p, sql).await;
+        for set in [
+            "SET LOCAL timezone = 'Asia/Tokyo'",
+            "SELECT set_config('timezone', 'Asia/Tokyo', true)",
+            "SELECT U&\"set\\005fconfig\"('timezone', 'Asia/Tokyo', true)",
+            "SELECT db_s_tokyo()",
+        ] {
+            let done = transaction(&p, steps(&[set, sql]), None).await.unwrap();
+            assert!(
+                matches!(&done[1].rows[0].0[0], RowValue::Text(t) if *t == "2025-12-31 15:00:00"),
+                "{set}"
+            );
+            assert_eq!(text_of(&p, sql).await, as_new, "{set}");
+        }
+        write_all(&p, &["DROP FUNCTION db_s_tokyo"]).await;
+    }
+
+    /// A transaction makes a temporary table `t`, or turns to another schema, and
+    /// then writes to `t`. The rows must go to that `t`, also when the same INSERT
+    /// was prepared before, for the permanent table of this name: PostgreSQL does
+    /// not always notice that a kept statement means another table now, and tells
+    /// nobody.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_transaction_writes_to_the_table_that_it_made() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        let function = |name: &str, body: &str| {
+            format!(
+                "CREATE OR REPLACE FUNCTION {name}() RETURNS INT LANGUAGE plpgsql AS \
+                 $f$ BEGIN {body}; RETURN 1; END $f$"
+            )
+        };
+        let makes = function(
+            "db_s_makes",
+            "CREATE TEMP TABLE db_s_named (a FLOAT8, place TEXT DEFAULT 'temporary')",
+        );
+        let turns = function("db_s_turns", "SET LOCAL search_path = db_s_other");
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_named",
+                "DROP SCHEMA IF EXISTS db_s_other CASCADE",
+                "CREATE TABLE db_s_named (a REAL, place TEXT DEFAULT 'permanent')",
+                "CREATE SCHEMA db_s_other",
+                "CREATE TABLE db_s_other.db_s_named (a FLOAT8, place TEXT DEFAULT 'other')",
+                &makes,
+                &turns,
+            ],
+        )
+        .await;
+        let insert = "INSERT INTO db_s_named (a) VALUES ($1) RETURNING place, a::text";
+        let value = || vec![JsonParam::Float(0.1)];
+        let said = |rows: &[Row]| match &rows[0].0[..] {
+            [RowValue::Text(place), RowValue::Text(a)] => format!("{place} {a}"),
+            [RowValue::Null, RowValue::Text(a)] => format!("without default {a}"),
+            other => format!("{other:?}"),
+        };
+        let mut wrong = Vec::new();
+        for (first, right) in [
+            (
+                "CREATE TEMP TABLE db_s_named (a FLOAT8, place TEXT DEFAULT 'temporary')",
+                "temporary 0.1",
+            ),
+            (
+                "SELECT 1::float8 AS a, place INTO TEMP db_s_named FROM db_s_named WHERE false",
+                "without default 0.1",
+            ),
+            ("SELECT db_s_makes()", "temporary 0.1"),
+            ("SET LOCAL search_path = db_s_other", "other 0.1"),
+            ("SELECT db_s_turns()", "other 0.1"),
+        ] {
+            // The session has had a temporary table before, as a pooled one may.
+            write_all(&p, &["CREATE TEMP TABLE db_s_before (n INT)"]).await;
+            for _ in 0..2 {
+                let kept = execute(&p, insert, &value(), &[]).await.unwrap();
+                assert_eq!(said(&kept.returned_rows), "permanent 0.1");
+            }
+            let mut both = steps(&[first, insert]);
+            both[1].params = value();
+            let done = transaction(&p, both, None).await.unwrap();
+            let got = said(&done[1].rows);
+            if got != right {
+                wrong.push(format!("after `{first}`: {got}, not {right}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_named",
+                "DROP SCHEMA db_s_other CASCADE",
+                "DROP FUNCTION db_s_makes",
+                "DROP FUNCTION db_s_turns",
+            ],
+        )
+        .await;
+    }
+
+    /// The same outside of a transaction: what a call leaves in the session, by a
+    /// function or by itself, is gone before the next one runs a kept statement.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_kept_statement_runs_on_a_session_as_new() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        write_all(
+            &p,
+            &[
+                "DROP TABLE IF EXISTS db_s_alone",
+                "DROP SCHEMA IF EXISTS db_s_far CASCADE",
+                "CREATE TABLE db_s_alone (a REAL, place TEXT DEFAULT 'permanent')",
+                "CREATE SCHEMA db_s_far",
+                "CREATE TABLE db_s_far.db_s_alone (a FLOAT8, place TEXT DEFAULT 'far')",
+                "CREATE OR REPLACE FUNCTION db_s_leaves() RETURNS INT LANGUAGE plpgsql AS $f$ BEGIN \
+                 CREATE TEMP TABLE db_s_alone (a FLOAT8, place TEXT DEFAULT 'temporary'); \
+                 SET search_path = db_s_far; SET timezone = 'Asia/Tokyo'; RETURN 1; END $f$",
+            ],
+        )
+        .await;
+        let insert = "INSERT INTO db_s_alone (a) VALUES (0.1) RETURNING place || ' ' || a::text";
+        let zone = "SELECT ('2026-01-01 00:00'::timestamptz AT TIME ZONE 'UTC')::text";
+        let as_new = text_of(&p, zone).await;
+        for leaves in [
+            "SELECT db_s_leaves()",
+            "CREATE TEMP TABLE db_s_alone (a FLOAT8, place TEXT DEFAULT 'temporary')",
+            "SELECT set_config('timezone', 'Asia/Tokyo', false), \
+             set_config('search_path', 'db_s_far', false)",
+        ] {
+            for _ in 0..2 {
+                execute(&p, leaves, &[], &[]).await.unwrap();
+                let done = execute(&p, insert, &[], &[]).await.unwrap();
+                assert!(
+                    matches!(&done.returned_rows[0].0[0], RowValue::Text(t) if t == "permanent 0.1"),
+                    "{leaves}: {done:?}"
+                );
+                execute(&p, leaves, &[], &[]).await.unwrap();
+                assert_eq!(text_of(&p, zone).await, as_new, "{leaves}");
+            }
+        }
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_alone",
+                "DROP SCHEMA db_s_far CASCADE",
+                "DROP FUNCTION db_s_leaves",
+            ],
+        )
+        .await;
+    }
+
+    /// Its statement was running: that is for the caller to know, and it does
+    /// not run again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pg_a_statement_killed_while_it_runs_is_not_repeated() {
+        let Some(p) = pool_that_keeps().await else {
+            return;
+        };
+        let slow = "SELECT 'db_s_slow' || pg_sleep(20)::text";
+        let running = tokio::spawn({
+            let p = p.clone();
+            async move { execute(&p, slow, &[], &[]).await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        meanwhile(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
+             WHERE query LIKE 'SELECT ''db_s_slow''%'",
+        );
+        assert_eq!(code_of(&running.await.unwrap().unwrap_err()), "57P01");
+        assert_eq!(text_of(&p, "SELECT 'here'").await, "here");
     }
 }

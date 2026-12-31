@@ -248,3 +248,50 @@ describe('what the others and the worker say meanwhile', () => {
     expect(model.state.status?.stage).toBe('removed')
   })
 })
+
+describe('another team on this machine', () => {
+  it('shows nothing of the one before, nor what was asked of it', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    const ids = () => model.state.conversations?.map((c) => c.id) ?? null
+    answers['conversation::list'] = { conversations: [{ id: 'c' }] }
+    hear({ type: 'lists' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids()).toEqual(['c'])
+
+    let late: (value: unknown) => void = () => {}
+    answers['conversation::list'] = new Promise((ok) => {
+      late = ok
+    })
+    hear({ type: 'lists' })
+    answers['conversation::list'] = { conversations: [{ id: 'd' }] }
+    hear({ type: 'status', status: { ...status, team: { id: 't2', name: 'Other' } } })
+    expect(ids()).toBeNull()
+    expect(model.state.talks).toEqual({})
+    late({ conversations: [{ id: 'c' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ids()).toEqual(['d'])
+  })
+
+  it('nothing stays when a machine that comes back to the page reads that it was turned away', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    answers['conversation::list'] = { conversations: [{ id: 'c' }] }
+    hear({ type: 'lists' })
+    await vi.advanceTimersByTimeAsync(0)
+    answers.status = { ...status, stage: 'refused' }
+    await model.refresh()
+    expect(model.state.conversations).toBeNull()
+  })
+
+  it('a list that comes after this machine was turned away is not kept', async () => {
+    const { model, answers, hear } = await started(() => new Promise(() => {}))
+    let late: (value: unknown) => void = () => {}
+    answers['conversation::list'] = new Promise((ok) => {
+      late = ok
+    })
+    hear({ type: 'lists' })
+    hear({ type: 'status', status: { ...status, stage: 'refused' } })
+    late({ conversations: [{ id: 'c' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(model.state.conversations).toBeNull()
+  })
+})
