@@ -11,6 +11,9 @@ workers=(queue state iii-directory session-manager context-manager cron harness 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$repo/target/acp-client-e2e"}
 engine=${III_BIN:-$(command -v iii || true)}
 [ -x "$engine" ] || { echo "no iii engine: put it on PATH or name it in III_BIN" >&2; exit 2; }
+# Links lead to both, from other folders.
+engine=$(cd "$(dirname "$engine")" && pwd)/$(basename "$engine")
+mkdir -p "$CARGO_TARGET_DIR" && CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
 
 if [ "${1:-}" != --no-build ]; then
   for worker in "${workers[@]}"; do

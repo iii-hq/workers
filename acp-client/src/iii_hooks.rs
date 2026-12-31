@@ -316,12 +316,12 @@ async fn ask(
         request["wait_ms"] = json!(left.saturating_sub(MARGIN).as_millis() as u64);
         host.call(REPORT_FN, request, left.as_millis() as u64)
     };
-    let (mut away, mut hooks_by) = (false, None);
+    let mut hooks_by = None;
     loop {
         let error = match once().await {
             Err(error) if not_found(&error) || stopped(&error) => error,
-            // Back, but not complete yet.
-            Ok(said) if away && watched && said["observed"] != true => {
+            // It may just be back, and the hook not yet.
+            Ok(said) if watched && said["observed"] != true => {
                 let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
                 if Instant::now() + AGAIN >= by {
                     return Ok(said);
@@ -331,7 +331,6 @@ async fn ask(
             }
             said => return said,
         };
-        away = true;
         if listed(host).await {
             // After a lost connection its functions come back in any order.
             tokio::time::sleep(REST).await;
