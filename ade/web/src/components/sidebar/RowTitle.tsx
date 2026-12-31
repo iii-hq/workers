@@ -22,8 +22,8 @@ export function RowTitle({
       className={cn(className, 'relative truncate text-muted-foreground')}
     >
       {title}
-      <ActivityShimmerOverlay className="truncate">
-        {title}
+      <ActivityShimmerOverlay>
+        <span className="block truncate">{title}</span>
       </ActivityShimmerOverlay>
       <span role="status" className="sr-only">
         Regenerating title
