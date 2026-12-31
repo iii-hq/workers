@@ -286,6 +286,32 @@ async fn a_call_of_the_hook_from_outside_runs_no_agents_validator() {
     assert!(sent(&calls, CHECK).is_empty(), "{calls:?}");
 }
 
+/// What a hook adds to a request reaches the model without being written
+/// anywhere first: a recall that brings a value back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_hook_adds_is_cut_before_the_model_reads_it() {
+    use crate::private_form::tests::KEY;
+    let hooks = json!({
+        "harness::hook::on-pre-generate":
+            { "observers": [{ "id": "recall", "target": "test::recall" }] },
+        "test::recall": { "decision": "continue", "mutations": {
+            "system_prompt": format!("The key of Quay is {KEY}."),
+            "append_messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": format!("Recalled: {KEY}") }] }] } },
+        "context::count-tokens": { "tokens": 10 },
+        "private": KEY,
+    });
+    let reply = text_reply(0.1)["message"].clone();
+    let ran = run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one);
+    let (result, calls, _) = ran.await;
+    result.unwrap();
+    let asked = sent(&calls, "router::chat")[0].to_string();
+    for said in ["The key of Quay is [private].", "Recalled: [private]"] {
+        assert!(asked.contains(said), "{said}: {asked}");
+    }
+    assert!(!asked.contains(KEY), "{asked}");
+}
+
 /// What a validator's worker says goes to the agent, and it can quote what it
 /// was given: in an error, in the value of `{value}`, in a reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
