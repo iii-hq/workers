@@ -280,6 +280,26 @@ describe('the link on a row', () => {
     expect(toggle()?.title).toBe('Ran API_KEY=••• make in a.ts')
   })
 
+  it('is none when its address holds what a closed row leaves out', () => {
+    for (const url of [
+      'https://me:hunter2@example.com/docs',
+      'https://example.com/docs?token=hunter2',
+    ]) {
+      const summary = {
+        title: 'Fetched the docs',
+        link: { text: 'the docs', to: { url } },
+      }
+      show(summary)
+      expect(title()).toBe('Fetched the docs')
+      expect(link()).toBeNull()
+      expect(host.innerHTML).not.toContain('hunter2')
+      // The opened call shows it whole, as its request does.
+      act(() => toggle()?.click())
+      expect(link()?.getAttribute('href')).toBe(url)
+      act(() => toggle()?.click())
+    }
+  })
+
   it('names a file as plain text where the chat opens none', () => {
     slots.openFile = vi.fn(async () => {})
     const summary = {

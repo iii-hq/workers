@@ -1023,8 +1023,13 @@ export function FunctionCallCard({
     !expandableCustomDisplay &&
     observeTitle === undefined &&
     summary?.link &&
-    // Not one whose words a closed row leaves out.
+    // Not one whose words or address hold what a closed row leaves out: the
+    // browser shows the address on hover.
     summaryTitle?.includes(summary.link.text) &&
+    !(
+      'url' in summary.link.to &&
+      shown(summary.link.to.url) !== summary.link.to.url
+    ) &&
     !('file' in summary.link.to && message.calledNamespace) &&
     (openLink || 'url' in summary.link.to)
       ? summary.link
