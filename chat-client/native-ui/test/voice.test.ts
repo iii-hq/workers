@@ -245,6 +245,29 @@ describe('speaking', () => {
     expect([ids().length, ids()[0] === ids()[1], ids()[1] === ids()[2]]).toEqual([3, true, false])
   })
 
+  test('that could not go as a voice message can still be words', async () => {
+    const w = world()
+    const { calls } = listener()
+    let ended: string | null = null
+    const { host, did } = await general(w, {
+      ...calls,
+      // The worker has it as one thing or as the other.
+      'voice::end': (p: { as: string }) => {
+        if (ended && ended !== p.as) throw new HostError('NOT_FOUND', 'NOT_FOUND: This recording is over.')
+        ended = p.as
+        return calls['voice::end'](p)
+      },
+    })
+    w.failing['message::send'] = 'You are not in this channel.'
+    await tap(host, 'speak')
+    await host.speak(1_000)
+    await tap(host, 'send-spoken')
+    expect(host.prop('note', 'text')).toBe('You are not in this channel.')
+    await host.select('as', 1)
+    await tap(host, 'send-spoken')
+    expect([did('message::send').length, host.prop('message', 'value')]).toEqual([1, 'We ship on Thursday'])
+  })
+
   test('two taps are one, also while the app asks whether it may', async () => {
     const w = world()
     w.mayHear = false

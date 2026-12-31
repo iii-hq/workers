@@ -26,7 +26,7 @@ const OVER: Record<string, string> = {
   failed: 'Your machine could not be reached: the last of it is missing.',
 }
 
-/** So much of a second is in what the worker names and in what the app heard at most, when nothing is missing. */
+/** The worker names whole seconds: the app heard at most so much more of them when nothing is missing. */
 const SLACK = 1.25
 const NOBODY = 'Nobody writes down what is said.'
 
@@ -61,6 +61,8 @@ export function createRecorder(conversation: string) {
   let isStarting = false
   /** The message it becomes: sent again, because the answer was lost, it is the same one. */
   let message = ''
+  /** The worker has it as a voice message, and as nothing else after that. */
+  let spoken: Spoken | undefined
   let deaf = () => {}
 
   const close = () => {
@@ -98,6 +100,7 @@ export function createRecorder(conversation: string) {
       mic = now
       heard = 0
       message = newId()
+      spoken = undefined
       deaf = hear((event) => {
         // The engine may bring them in another order.
         if (event.type !== 'voice' || event.id !== id || event.seq <= heard) return
@@ -172,12 +175,17 @@ export function createRecorder(conversation: string) {
       const over = await mic?.done
       if (mine !== turn) return null
       if (!knows && over?.reason === 'failed') throw new Error(OVER.failed)
-      const ended = await call<{ voice?: Spoken; text?: string }>('voice::end', { id, as: as() }, LAST_WORDS_MS)
+      const what = as()
+      const ended = spoken
+        ? { voice: spoken }
+        : await call<{ voice?: Spoken; text?: string }>('voice::end', { id, as: what }, LAST_WORDS_MS)
       if (mine !== turn) return null
-      if (!ended.voice && !ended.text)
-        throw new Error('No words were heard. Send it as a voice message, or say it again.')
-      if (!knows && ended.voice && (over?.seconds ?? 0) - ended.voice.seconds > SLACK) throw new Error(OVER.failed)
-      return ended
+      spoken = ended.voice
+      if (!knows && spoken && (over?.seconds ?? 0) - spoken.seconds > SLACK) throw new Error(OVER.failed)
+      if (what === 'voice') return ended
+      const text = spoken?.words ?? ended.text
+      if (!text) throw new Error('No words were heard. Send it as a voice message, or say it again.')
+      return { text }
     } catch (error) {
       if (mine === turn) setNote(say(error))
       return null
