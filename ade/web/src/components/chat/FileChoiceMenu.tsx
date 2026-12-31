@@ -50,24 +50,26 @@ export function FileChoiceMenu({
               key={path}
               title={path}
               onSelect={() => onChoose(path)}
-              // Nothing is cut: two rows may differ in any part of the folder.
-              className="flex-wrap items-baseline gap-x-2 gap-y-0 [overflow-wrap:anywhere]"
             >
-              <span>{path.slice(at + 1)}</span>
-              <span className="min-w-0 text-xs text-ink-faint">
-                {folderOf(path.slice(0, at), choice.root)}
+              {/* Nothing is cut: two rows may differ in any part of the folder. */}
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
+                <span>{path.slice(at + 1)}</span>
+                <span className="min-w-0 text-xs text-ink-faint">
+                  {folderOf(path.slice(0, at), choice.root)}
+                </span>
               </span>
             </DropdownMenuItem>
           )
         })}
         {choice.more === 'here' ? (
           <DropdownMenuItem
-            className="text-xs text-ink-faint [overflow-wrap:anywhere]"
             onSelect={() => {
               searches.current = true
             }}
           >
-            {`More files fit: search ${choice.root.slice(choice.root.lastIndexOf('/') + 1)}`}
+            <span className="min-w-0 text-xs text-ink-faint [overflow-wrap:anywhere]">
+              {`More files fit: search ${choice.root.slice(choice.root.lastIndexOf('/') + 1)}`}
+            </span>
           </DropdownMenuItem>
         ) : null}
         {choice.more === 'elsewhere' ? (

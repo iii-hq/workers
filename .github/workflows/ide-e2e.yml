@@ -92,6 +92,21 @@ jobs:
           pnpm --filter 'chat-app...' install --frozen-lockfile
           III_BIN="$(command -v iii)" pnpm --dir ade/web exec vitest run src/lib/find-chat-file.real.test.ts
 
+      # Without an engine these tests skip themselves, so no other job runs them.
+      # Outgoing connections never take a port this low.
+      - name: Observable functions with a real engine
+        working-directory: ide
+        env:
+          III_ENGINE_WS_URL: ws://127.0.0.1:21134
+          III_E2E_REQUIRE: '1'
+        run: |
+          dir=$(mktemp -d)
+          printf 'workers:\n  - name: iii-worker-manager\n    config: { host: 127.0.0.1, port: 21134 }\n' > "$dir/config.yaml"
+          (cd "$dir" && exec iii --no-update-check --config config.yaml) > "$dir/log" 2>&1 &
+          engine=$!
+          trap 'kill "$engine"; tail -n 40 "$dir/log"' EXIT
+          cargo test --locked --test observe_engine -- --nocapture
+
       # Reuse the binary built by the default suite — saves ~40s of cargo build.
       - name: Run jailed harness (2 cases, S-C1 regression)
         working-directory: ide/tests/e2e
