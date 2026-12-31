@@ -664,7 +664,8 @@ pub fn extract_text(reply: &str) -> String {
 
 /// Where llm-router says which model the person chose for all texts.
 const KINDS: &str = "router::kinds";
-const KINDS_TIMEOUT_MS: u64 = 2_000;
+/// It answers within 3 s, also when the engine doesn't name it the functions.
+const KINDS_TIMEOUT_MS: u64 = 4_000;
 const UNSAID: &str = "llm-router's settings may name a model for texts, and nobody can say which now; \
                       the text went to no other one. Look at `writing.model` there, update \
                       llm-router, or choose a model for the clean-up itself";
