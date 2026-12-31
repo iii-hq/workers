@@ -62,7 +62,7 @@ export function PaneRow({
     if (waits)
       paneRootOf(tab)
         ?.querySelector('[data-pane-tab-shown]')
-        ?.querySelector<HTMLElement>('[data-autofocus="tab"]')
+        ?.querySelector<HTMLElement>('[data-autofocus~="tab"]')
         ?.focus({ preventScroll: true })
   }, [pointedAt, shown])
   if (pages.length < 2 && !pages.some(({ id }) => lent.has(id))) return null

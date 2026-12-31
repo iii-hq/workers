@@ -233,7 +233,8 @@ export interface LentTabs {
   activeId: string | null
   /** The person picked one. The console brings the page to the front, and after
       a click (not the arrow keys, not a finger) moves the focus to the page's
-      `data-autofocus="tab"` once `activeId` is this one: leave both alone. */
+      `data-autofocus="tab"` once `activeId` is this one: leave both alone.
+      `"open tab"` is for an element that also takes it when the page opens. */
   onSelect(id: string): void
   /** The person closes one; the page may ask first. Resolves with whether the
       panel may close, as by its own ×, if that was the last one: `false` when

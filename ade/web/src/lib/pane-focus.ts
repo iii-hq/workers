@@ -83,7 +83,12 @@ export function focusPane(root: HTMLElement, restore = false): void {
   // Other tabs stay mounted behind the shown one. Their targets never win,
   // even while the shown page is still waiting for its worker.
   const page = root.querySelector('[data-pane-tab-shown]') ?? root
-  const target = () => page.querySelector<HTMLElement>('[data-autofocus]')
+  // `tab` alone is for a click on one of the page's own tabs: a file that is
+  // open after a reload must not take the first letter somebody presses.
+  const target = () =>
+    page.querySelector<HTMLElement>(
+      '[data-autofocus]:not([data-autofocus="tab"])',
+    )
   const available = () =>
     document.activeElement === document.body || document.activeElement === root
   if (restore && !available()) return

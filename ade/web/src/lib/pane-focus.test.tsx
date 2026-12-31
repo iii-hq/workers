@@ -79,6 +79,23 @@ describe('pane focus', () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
+  it("leaves what only a click on a page's own tab may focus", async () => {
+    const frame = pane('one')
+    const file = mount(frame)
+    file.dataset.autofocus = 'tab'
+    focusPane(frame)
+    expect(document.activeElement).toBe(frame)
+    // Loaded later, it is no target either.
+    const second = mount(frame)
+    second.dataset.autofocus = 'tab'
+    await Promise.resolve()
+    expect(document.activeElement).toBe(frame)
+    // A page can say that one element is both.
+    file.dataset.autofocus = 'open tab'
+    focusPane(frame)
+    expect(document.activeElement).toBe(file)
+  })
+
   it('keeps the root until the shown tab gets its target, then lets go', async () => {
     const frame = pane('one')
     const behind = vi.spyOn(mount(frame), 'focus')

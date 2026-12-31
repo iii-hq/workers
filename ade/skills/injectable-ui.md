@@ -235,7 +235,8 @@ kept it, or the page still shows something else. To ask first, call
 `bringToFront?.()`, then ask. Where people type at once, put
 `data-autofocus="tab"` on an element that is there as soon as `activeId` says
 so: a click on a tab moves the focus to it, the arrow keys and a finger leave
-it in the row.
+it in the row. With `"open tab"` the same element also takes the focus when the
+page opens.
 
 Live data: a page registers a handler over `host.iii` with an id like
 `iii::<worker>-ui::events` and observes its worker's event functions with
