@@ -284,8 +284,18 @@ async fn no_end_is_told_while_a_turn_is_ending() {
     let (stack, turn) = ended().await;
     stack.deps.finished.add("s1", "watcher");
     let ending = stack.deps.locks.guard("s1").await;
-    look(&stack.deps, "s1");
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let deps = stack.deps.clone();
+    let mut telling = tokio::spawn(async move { tell(&deps, "s1", None).await });
+    // It has seen the session finished, and waits for the turn that ends.
+    let waits = async {
+        while stack.deps.locks.users("s1") < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = waits => {}
+        _ = &mut telling => panic!("it did not wait for the turn that ends"),
+    }
     assert_eq!(stack.calls(ON_SESSION_FINISHED_FN), Vec::<Value>::new());
     // The turn that answers the message begins.
     let last = stack.record("s1").await;
@@ -297,7 +307,7 @@ async fn no_end_is_told_while_a_turn_is_ending() {
     let swapped = swap_record(&stack.deps, Some(&last), Some(&next)).await;
     assert!(swapped.unwrap());
     drop(ending);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    telling.await.unwrap();
     assert_eq!(stack.calls(ON_SESSION_FINISHED_FN), Vec::<Value>::new());
     assert_ne!(next.turn_id, turn);
 }
