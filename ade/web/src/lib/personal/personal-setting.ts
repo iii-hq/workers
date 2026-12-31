@@ -23,6 +23,7 @@ interface Listed {
   /** or a whole number between two others. */
   from?: number
   to?: number
+  unit?: string
 }
 export const personalSettings: readonly Listed[] = list.settings
 
@@ -56,6 +57,14 @@ export function readListed(
     : null
 }
 
+/** A value as a person reads it. */
+const inWords = ({ unit }: Listed, value: ChoiceValue): string => {
+  const text = String(value)
+  return unit
+    ? `${text} ${unit}`
+    : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+}
+
 export interface PersonalSetting<V extends ChoiceValue>
   extends EngineChoice<V> {
   /** What counts: the choice, else the default. */
@@ -68,14 +77,50 @@ export interface PersonalSetting<V extends ChoiceValue>
   use(): V
 }
 
-const made: EngineChoice[] = []
+/** What this browser had before it first met the engine, where another
+ *  device had chosen something else. The engine's counts meanwhile. */
+export interface Difference {
+  id: string
+  name: string
+  had: string
+  now: string
+}
+interface InUse extends EngineChoice {
+  subscribe(listener: () => void): () => void
+  difference(): Difference | null
+  settle(everywhere: boolean): void
+}
+
+const made: InUse[] = []
 /** Every setting that is in use on this page, for `EngineChoices`. */
 export const settingsInUse = (): readonly EngineChoice[] => made
+
+let last: readonly Difference[] = []
+function differences(): readonly Difference[] {
+  const next = made.flatMap((setting) => setting.difference() ?? [])
+  if (JSON.stringify(next) !== JSON.stringify(last)) last = next
+  return last
+}
+function subscribeAll(listener: () => void): () => void {
+  const offs = made.map((setting) => setting.subscribe(listener))
+  return () => {
+    for (const off of offs) off()
+  }
+}
+export const useDifferences = (): readonly Difference[] =>
+  useSyncExternalStore(subscribeAll, differences, differences)
+
+/** The person's answer to all of them: what this browser had counts
+ *  everywhere, or it is forgotten. */
+export function settleDifferences(everywhere: boolean): void {
+  for (const setting of made) setting.settle(everywhere)
+}
 
 /**
  * One line per setting. `keptBefore` reads what this browser chose before the
  * setting followed the person: the first browser gives its choice to the
- * engine, a later one follows what is there.
+ * engine, a later one follows what is there and asks once if its own was
+ * another (`useDifferences`).
  */
 export function personalSetting<V extends ChoiceValue>(
   id: string,
@@ -84,23 +129,44 @@ export function personalSetting<V extends ChoiceValue>(
   const listed = personalSettings.find((one) => one.id === id)
   if (!listed) throw new Error(`${id} isn't in settings.json`)
   const read = (value: unknown) => readListed(listed, value) as V | null
-  const store = createKeptChoice<V, object>({
+  const store = createKeptChoice<V, { had: V | null }>({
     entry: id,
     storageKey: `iii-setting:${id}`,
     read,
-    more: { none: {}, read: () => ({}) },
+    more: { none: { had: null }, read: (raw) => ({ had: read(raw.had) }) },
     keptBefore: keptBefore && (() => read(keptBefore())),
+    replaced: (had) => ({ had }),
     changed: () => store.tell(),
   })
+  // Where it was kept before is written anew without it.
+  if (store.kept().choice !== null) store.keep(store.kept())
   const now = (): V => store.kept().choice ?? (listed.default as V)
-  const setting: PersonalSetting<V> = {
+  const setting: PersonalSetting<V> & InUse = {
     entry: id,
     read: now,
     chosen: () => store.kept().choice,
     write(value) {
       const choice = read(value)
       if (value !== null && choice === null) return
-      store.choose({ ...store.kept(), choice })
+      store.choose({ ...store.kept(), choice, had: null })
+    },
+    difference() {
+      const { had } = store.kept()
+      return had === null
+        ? null
+        : {
+            id,
+            name: listed.name,
+            had: inWords(listed, had),
+            now: inWords(listed, now()),
+          }
+    },
+    settle(everywhere) {
+      const kept = store.kept()
+      if (kept.had === null) return
+      if (everywhere) return setting.write(kept.had)
+      store.keep({ ...kept, had: null })
+      store.tell()
     },
     subscribe: store.subscribe,
     receive: store.receive,

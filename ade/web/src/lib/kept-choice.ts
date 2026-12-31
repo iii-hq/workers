@@ -34,6 +34,7 @@ export function createKeptChoice<V extends ChoiceValue, More extends object>({
   read,
   more,
   keptBefore,
+  replaced,
   changed,
 }: {
   entry: string
@@ -44,6 +45,10 @@ export function createKeptChoice<V extends ChoiceValue, More extends object>({
   /** A choice this browser made before it had an entry, or `null`. It goes up
    *  where the engine has none yet. */
   keptBefore?: () => V | null
+  /** The engine's choice takes the place of the one here: what to keep beside
+   *  it. `own` is this browser's own from before it first met the engine, if
+   *  that was another one. */
+  replaced?: (own: V | null) => Partial<More>
   /** Told of another tab's word it must only read: two tabs that each wrote
    *  an answer would go on for ever. */
   changed: (told: { writes: boolean }) => void
@@ -162,7 +167,8 @@ export function createKeptChoice<V extends ChoiceValue, More extends object>({
       }
       if (choice === now.choice && now.sent && now.met) return
       chosenNow = false
-      keep({ ...now, choice, sent: true, met: true })
+      const own = now.met || choice === now.choice ? null : now.choice
+      keep({ ...now, ...replaced?.(own), choice, sent: true, met: true })
       changed({ writes: true })
     },
     storeWith(next: Save<V> | undefined) {

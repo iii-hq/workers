@@ -3,6 +3,7 @@ import { AgentLookNotice } from '@/components/AgentLookNotice'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { InstalledThemes } from '@/components/InstalledThemes'
+import { SettingsDifferNotice } from '@/components/SettingsDifferNotice'
 import { Sheet } from '@/components/ui/Sheet'
 import {
   hashForSettingsLanding,
@@ -91,6 +92,7 @@ export function Standalone({
         </div>
         <ExtOverlays />
         <AgentLookNotice />
+        <SettingsDifferNotice />
         <InstalledThemes />
         <EngineHost />
         {settingsOpen ? (

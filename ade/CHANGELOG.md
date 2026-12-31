@@ -35,8 +35,9 @@
   too, and your colours stay as you chose them. Whoever asks for more contrast keeps every line and
   every mark. Ctrl+Cmd+S (Alt+Shift+S) goes to iii's own look and back.
 - **Light or dark, contrast, panel animation and menu opacity follow you** to every browser on the same
-  engine, the phone included. What a browser had chosen before is taken over. The chat's width and the
-  picture behind it stay with the device.
+  engine, the phone included. What a browser had chosen before is taken over; where another
+  device had chosen something else, it asks once which one counts everywhere. The chat's width and
+  the picture behind it stay with the device.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.

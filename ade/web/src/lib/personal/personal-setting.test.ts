@@ -81,6 +81,51 @@ it('gives the engine what this browser had before, if it has none', async () => 
   expect(save).toHaveBeenCalledTimes(1)
 })
 
+it('keeps an older choice, though its old place is written without it', () => {
+  let older: string | null = 'softer'
+  const setting = contrast(() => older)
+  older = null
+  expect(setting.read()).toBe('softer')
+})
+
+it('says once what this browser had, where another device had chosen', async () => {
+  const save = vi.fn(async (_: ChoiceValue | null) => undefined)
+  const meet = (own: string, engine: string | null) => {
+    localStorage.clear()
+    const setting = contrast(() => own)
+    setting.storeWith(save)
+    setting.receive(engine)
+    return setting as typeof setting & {
+      difference(): { had: string; now: string } | null
+      settle(everywhere: boolean): void
+    }
+  }
+  // The same on both, or nothing there yet: nothing to ask.
+  expect(meet('more', 'more').difference()).toBeNull()
+  expect(meet('more', null).difference()).toBeNull()
+
+  const asked = meet('more', 'softer')
+  expect(asked.read()).toBe('softer')
+  expect(asked.difference()).toMatchObject({ had: 'More', now: 'Softer' })
+  // Still there after a reload, and gone when another choice comes.
+  expect((contrast() as typeof asked).difference()?.had).toBe('More')
+  asked.receive('standard')
+  expect(asked.difference()).toBeNull()
+  asked.receive('softer')
+  expect(asked.difference()).toBeNull()
+
+  const no = meet('more', 'softer')
+  save.mockClear()
+  no.settle(false)
+  expect([no.read(), no.difference()]).toEqual(['softer', null])
+  expect(save).not.toHaveBeenCalled()
+
+  const yes = meet('more', 'softer')
+  yes.settle(true)
+  expect([yes.read(), yes.difference()]).toEqual(['more', null])
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith('more'))
+})
+
 it("keeps its entries out of the workers' settings, and only its own", () => {
   const id = 'console-contrast'
   const ours = { id, metadata: { iii_console: 'personal' } }
