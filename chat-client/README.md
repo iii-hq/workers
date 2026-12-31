@@ -174,6 +174,8 @@ ADE offers to send a longer text as a file.
   from it. When somebody takes you out of a conversation, what you began there
   stays in **Drafts & sent**, to copy or delete. The ADE says that you are out,
   with what you were writing.
+  Words that did not get to the worker yet are kept by the page or the app itself,
+  on that device and not sealed, until they do.
 - **Files**, up to 10 in a message, are dropped, pasted or chosen in the ADE. In
   the iii app **+** has **Photos and files**, in a version of the app that can
   choose them; an older one shows what others sent. Send at once if you like: the
