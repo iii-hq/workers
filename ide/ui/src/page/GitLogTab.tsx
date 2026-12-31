@@ -41,7 +41,6 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { MergeDraft } from './merge-draft'
 import { ActionRail, type GitAction, menuItems } from './ActionRail'
 import { glyphColor, glyphOf } from './CommitGraph'
 import { type ContextMenuAnchor, useContextMenu } from './ContextMenu'
@@ -60,11 +59,13 @@ import {
   type RefTreeNode,
   refsTree,
 } from './git-log-window'
+import type { MergeDraft } from './merge-draft'
+import type { PushTarget } from './push'
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
 import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
 import { BranchNameForm, MergeForm, NewWorktreeForm } from './WorktreeForms'
+import { pushTarget, type Worktree, worktreeAt } from './worktrees'
 import { writeBranchForCommit, writeBranchForItsCommits } from './written-texts'
-import { type PushTarget, pushTarget, type Worktree, worktreeAt } from './worktrees'
 
 interface Layout {
   tree: number
@@ -1167,13 +1168,15 @@ export function GitLogTab({
         description={
           pushing === null
             ? ''
-            : pushing.target.setUpstream
-              ? `It goes to ${pushing.target.name}, which becomes the branch it tracks.`
-              : pushing.target.ahead === 0
-                ? `${pushing.target.name} has its commits already.`
-                : pushing.target.ahead === null
-                  ? `Its commits go to ${pushing.target.name}.`
-                  : `${pushing.target.ahead} ${pushing.target.ahead === 1 ? 'commit goes' : 'commits go'} to ${pushing.target.name}.`
+            : pushing.target.tracks !== null
+              ? `It goes to ${pushing.target.name}. ${pushing.target.tracks}, which it tracks, stays as it is.`
+              : pushing.target.setUpstream
+                ? `It goes to ${pushing.target.name}, which becomes the branch it tracks.`
+                : pushing.target.ahead === 0
+                  ? `${pushing.target.name} has its commits already.`
+                  : pushing.target.ahead === null
+                    ? `Its commits go to ${pushing.target.name}.`
+                    : `${pushing.target.ahead} ${pushing.target.ahead === 1 ? 'commit goes' : 'commits go'} to ${pushing.target.name}.`
         }
         confirmLabel="Push branch"
         onConfirm={() => {
