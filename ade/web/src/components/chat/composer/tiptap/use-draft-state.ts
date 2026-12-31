@@ -249,6 +249,7 @@ export function useDraftState(
     const from = loaded.current
     const files = filesRef.current
     const changed =
+      editorRef.current?.choseSkills() ||
       edit.text !== from?.text.trim() ||
       files.length !== from.attachments.length ||
       files.some((file, i) => file.id !== from.attachments[i].id)
@@ -262,7 +263,7 @@ export function useDraftState(
     clear()
     // What was to go out with the files is gone; they must not go alone.
     waitsForFiles.current = null
-  }, [browse, clear, read, show])
+  }, [browse, clear, editorRef, read, show])
 
   // Before the effect below, which would say that the edit is still here.
   const queued = host.queue?.messages
@@ -580,9 +581,10 @@ export function useDraftState(
           textRef.current,
           direction,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       ),
-    [load],
+    [editorRef, load],
   )
 
   // The queue's Edit. A request already here on mount was answered before.
@@ -603,6 +605,7 @@ export function useDraftState(
           textRef.current,
           request.id,
           filesRef.current,
+          editorRef.current?.choseSkills(),
         ),
       )
       editorRef.current?.focus()
