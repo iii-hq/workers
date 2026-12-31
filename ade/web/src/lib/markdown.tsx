@@ -1275,7 +1275,8 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
     children: source,
     urlTransform,
     remarkPlugins: [...remarkPlugins, readBlocks],
-    rehypePlugins,
+    // Its end is still being written; a finished block ends in a blank line.
+    rehypePlugins: rehypePluginsWriting,
     components,
   }) as ReactElement<{ children?: ReactNode }>
   const { children } = tree.props
