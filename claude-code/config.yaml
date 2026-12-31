@@ -9,9 +9,9 @@ defaults:
   allowed_tools: []
   disallowed_tools: []
 
-# Route Claude Code permission prompts through policy::check_permissions
-# (harness approval gate). Fail-closed when the gate is unreachable.
-# Requires the harness worker; leave false for standalone use.
+# Ask policy::check_permissions about the headless tool calls that need
+# permission. Requires a worker that registers that function (none in this
+# repository does): without one those calls are refused, the iii CLI included.
 approval_gate: false
 
 # Event feeds are not configured here: AgentEvent frames are published on the
