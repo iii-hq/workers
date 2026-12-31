@@ -36,6 +36,7 @@ import {
   useState,
 } from 'react'
 import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
+import { canWriteIn } from './away'
 import { ActButton, Avatar, namesOf, Tile, useGoes } from './bits'
 import { BookmarksBar, BookmarksRefused } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
@@ -154,6 +155,7 @@ export function useLooking(visible: boolean): boolean {
   return visible && focused
 }
 
+/** After the last message, where what they write will stand. */
 export function Typing({ id, among }: { id: string; among: readonly PersonRef[] }) {
   const { model } = useScreen()
   const typing = useChat(
@@ -164,7 +166,16 @@ export function Typing({ id, among }: { id: string; among: readonly PersonRef[] 
   const people = typing?.map((t) => t.person).filter((p) => among.some((q) => q.name === p.name)) ?? []
   return (
     <div aria-live="polite" className="tc-typing">
-      {people.length > 0 ? `${namesOf(people)} ${people.length === 1 ? 'is' : 'are'} writing…` : null}
+      {people.length > 0 ? (
+        <>
+          <span aria-hidden className="tc-typing__dots">
+            <i />
+            <i />
+            <i />
+          </span>
+          {`${namesOf(people)} ${people.length === 1 ? 'is' : 'are'} writing`}
+        </>
+      ) : null}
     </div>
   )
 }
@@ -309,7 +320,7 @@ export function Conversation({
   const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
-  const canWrite = c.member && !c.archived && !c.blocked
+  const canWrite = canWriteIn(c)
   const drop = useDrop(composer, canWrite && !editing)
   const { actions, dialog, went } = useActions(
     null,
@@ -572,6 +583,7 @@ export function Conversation({
       >
         <div className="tc-list__inner" ref={inner}>
           {body}
+          {canWrite && loaded && !talk?.moreAfter ? <Typing among={c.people} id={c.id} /> : null}
         </div>
       </div>
       <div className="tc-foot">
@@ -609,7 +621,6 @@ export function Conversation({
               }}
               ref={composer}
             />
-            <Typing among={c.people} id={c.id} />
           </>
         ) : (
           <CannotWrite conversation={c} online={status.online} onAct={act} />
@@ -906,6 +917,7 @@ export function Thread({
             </Fragment>
           ))}
           {rows.after}
+          {c && canWrite && ready ? <Typing among={c.people} id={id} /> : null}
         </div>
       </div>
       <div className="tc-foot">
@@ -922,7 +934,6 @@ export function Thread({
               ref={composer}
               thread={id}
             />
-            <Typing among={c.people} id={id} />
           </>
         ) : null}
       </div>

@@ -14,6 +14,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { CircleAlert, Laptop, MessageSquare, WifiOff, X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Conversation as ConversationInfo, inside, lockedWords, onlyLooks } from './api'
+import { canWriteIn } from './away'
 import { Tile } from './bits'
 import { Conversation } from './conversation'
 import { forgetPictures } from './custom'
@@ -398,6 +399,8 @@ export function ChatPage({
   const wide = side !== null && WIDE.has(side.is) ? side.is : null
   const alone = medium || wide !== null
   const showTalk = narrow ? !listing && !showSide : !(alone && showSide)
+  // Its field says it, where what is written waits.
+  const saysAway = !!current && !outside && canWriteIn(current) && (showTalk || side?.is === 'thread')
 
   return (
     // A recording of the console never holds the chat.
@@ -412,7 +415,7 @@ export function ChatPage({
           </div>
         </PageHeader>
       )}
-      {status && !connected ? (
+      {saysAway ? null : status && !connected ? (
         <StatusPanel
           className="tc-offline"
           detail={ready && !outside ? 'What you write waits here and goes out by itself.' : undefined}

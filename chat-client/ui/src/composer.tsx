@@ -29,7 +29,7 @@ import { format, type Mark, markOfKey, marksAt, newLine, unmarked, type Written,
 import { FormatRow, useFormatting } from './format-row'
 import { Smile } from './icons'
 import { lookOf } from './look'
-import { Paused } from './paused'
+import { Away, Paused } from './paused'
 import { useNames } from './rich'
 import { say } from './say'
 import { useScreen } from './screen'
@@ -326,26 +326,27 @@ export function Composer({
   return (
     <>
       {dialog}
+      <Away conversation={conversation} thread={thread} />
       <Paused conversation={conversation} />
       {editing ? null : <GoesOut conversation={conversation.id} thread={thread} />}
       {tooLong ? (
-        <p className="tc-line" role="status">
+        <p className="tc-line" data-warn role="status">
           <CircleAlert size={16} />
           <span>
             {length.toLocaleString()} characters. A message has up to {MAX_TEXT.toLocaleString()}.
           </span>
           {editing ? null : (
-            <button className="tc-link" disabled={saving} onClick={() => void sendFile()} type="button">
+            <button className="tc-line__act" disabled={saving} onClick={() => void sendFile()} type="button">
               {saving ? 'Sending…' : 'Send as a file'}
             </button>
           )}
         </p>
       ) : answer || line?.is === 'none' ? (
-        <p className="tc-line" role="status">
+        <p className="tc-line" data-warn={answer && !answer.wrong ? undefined : ''} role="status">
           {answer && !answer.wrong ? <Check size={16} /> : <CircleAlert size={16} />}
           <span>{answer?.words ?? (line?.is === 'none' ? line.why : '')}</span>
           {!answer || line?.is === 'none' ? (
-            <button className="tc-link" onClick={() => void send(true)} type="button">
+            <button className="tc-line__act" onClick={() => void send(true)} type="button">
               Send as a message
             </button>
           ) : null}

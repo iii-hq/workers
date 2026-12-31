@@ -111,6 +111,9 @@
   --radius-tc-card: 12px;
   --radius-tc-chip: 15px;
 
+  /* One round of the three dots of who is writing. */
+  --tc-writing: 1s;
+
   --shadow-tc-menu: 0 18px 48px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.7));
   --shadow-floating: var(--shadow-tc-menu), 0 0 0 1px var(--color-popover-edge);
   /* In the light it has an edge around it; in the dark a pale one inside, as it is lighter than the page. */

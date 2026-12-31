@@ -245,24 +245,6 @@
 [data-iii-ui="chat-client"] .tc-composer__hint [data-over] {
   color: var(--color-alert);
 }
-[data-iii-ui="chat-client"] .tc-typing {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  overflow: hidden;
-  padding: 3px max(48px, (100% - 760px) / 2 + 18px);
-  color: var(--color-ink-faint);
-  font-size: 12px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui="chat-client"] :is(.tc-beside, .tc-body[data-narrow]) .tc-typing {
-  padding: 0 28px;
-  font-size: 11px;
-  line-height: 14px;
-}
 [data-iii-ui="chat-client"] .tc-uploads {
   display: flex;
   gap: 8px;
@@ -565,9 +547,45 @@
 }
 [data-iii-ui="chat-client"] .tc-line > span {
   flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] button.tc-line > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-line[data-warn] {
+  background: var(--color-warn-muted);
+  color: var(--color-warn);
+}
+[data-iii-ui="chat-client"] .tc-line__act {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-warn);
+  color: var(--color-tc-on-teal);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-line__act:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+[data-iii-ui="chat-client"] .tc-line strong {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-semibold);
+}
+/* A ring: it waits, and nothing is lost. */
+[data-iii-ui="chat-client"] .tc-line > .tc-line__dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--color-warn);
 }
 [data-iii-ui="chat-client"] button.tc-line {
   cursor: pointer;
