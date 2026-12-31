@@ -9,7 +9,7 @@
 //! suggestion, and never an error: nobody asked for one by hand.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
@@ -240,12 +240,24 @@ async fn ask(deps: &Deps, summary: &SessionSummary, text: &str) -> Result<String
     Ok(answer["text"].as_str().unwrap_or_default().to_string())
 }
 
+/// A model that explains why it has none: "Next step isn't obvious, so no
+/// suggestion." People write these words too ("List errors only; no
+/// suggestions."), so only the bare phrase counts, and the two endings that
+/// were seen, with no quote or colon before them.
+static EXPLAINS_NONE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r#"(?i)^(?:(?:[^:"“‘`]*, so )?no suggestions?|(?:[^:"“‘`]*; )?nothing to suggest)[.!…]*$"#,
+    )
+    .expect("a valid pattern")
+});
+
 /// The suggestion on one line, or none when it is not worth showing: a dash,
-/// an ellipsis, an essay.
+/// an ellipsis, an essay, or a sentence that there is none.
 fn offerable(text: &str) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let says_something = line.chars().any(char::is_alphanumeric);
-    (says_something && line.chars().count() <= MAX_CHARS).then_some(line)
+    let offered = says_something && line.chars().count() <= MAX_CHARS;
+    (offered && !EXPLAINS_NONE.is_match(&line)).then_some(line)
 }
 
 #[cfg(test)]

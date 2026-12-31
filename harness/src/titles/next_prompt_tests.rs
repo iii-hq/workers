@@ -79,6 +79,29 @@ fn only_a_line_somebody_would_send_is_offered() {
     }
 }
 
+/// Adapted from T3 Code's test of the same name in `promptSuggestion.test.ts`.
+#[test]
+fn a_sentence_that_there_is_none_is_no_suggestion() {
+    for explains in [
+        "Next step isn't obvious, so no suggestion.",
+        "<system-reminder> is not present; nothing to suggest.",
+        "No suggestion.",
+        "no suggestions",
+        "Nothing to suggest…",
+    ] {
+        assert_eq!(offerable(explains), None, "{explains}");
+    }
+    for meant in [
+        "Add a test for when autocomplete returns no suggestions.",
+        "List errors only; no suggestions.",
+        "Change the empty state to “No matches; no suggestions”",
+        "Change the empty state to \"No matches; no suggestions\".",
+        "Use this exact label: No matches; no suggestions.",
+    ] {
+        assert_eq!(offerable(meant).as_deref(), Some(meant));
+    }
+}
+
 /// Only what was written goes along: no call, no result, no notification.
 #[test]
 fn the_model_gets_the_last_words_only() {
