@@ -352,9 +352,9 @@
 /* What is offered for the word that is written. It begins over the words themselves, as it is of them. */
 [data-iii-ui="chat-client"] .tc-choices {
   position: absolute;
-  right: 1px;
+  right: 0;
   bottom: calc(100% - 46px);
-  left: 1px;
+  left: 0;
   z-index: 5;
   max-height: min(400px, 55vh);
   padding: 6px;
