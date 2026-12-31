@@ -150,7 +150,8 @@
   that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
-- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them.
+- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
+  the field of a question that has nothing but a field.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
